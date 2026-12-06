@@ -106,11 +106,11 @@ user namespaces. If either is unavailable, the command is refused with
 
 The same user `sandbox` settings apply. Use Linux absolute paths for declared
 roots. The filesystem is readable and read-only by default. Commands can write
-to the workspace, declared roots and their private `/tmp`. Explicit grants under
-`/tmp` expose the granted paths. The command's `TMPDIR` points to its own scratch
-directory when one is allocated. Protected Git controls, Grapt configuration,
-binaries and shim remain read-only inside those roots. Missing
-protected paths cannot be created. A protected path crossing a mutable symlink
+to the workspace, declared roots and a private `/tmp` capped at 512 MiB per
+command. Explicit grants under `/tmp` expose the granted paths. The command's
+`TMPDIR` points to its own scratch directory when one is allocated. Protected Git
+controls, Grapt configuration, binaries and shim remain read-only inside those
+roots. Missing protected paths cannot be created. A protected path crossing a mutable symlink
 refuses startup.
 
 Protected files with hard-link aliases and protected directory symlinks also

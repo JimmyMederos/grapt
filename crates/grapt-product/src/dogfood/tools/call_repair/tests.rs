@@ -1,10 +1,14 @@
 use super::super::{prepare_effect, EDIT_TOOL, EXECUTE_TOOL, READ_TOOL, SHELL_TOOL};
 use super::*;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn call(value: &serde_json::Value) -> Result<BoundedToolInput, Box<dyn std::error::Error>> {
     Ok(BoundedToolInput::new(serde_json::to_vec(value)?)?)
+}
+
+fn repair_call(tool: &str, arguments: Value) -> TestResult<(BoundedToolInput, Option<Repair>)> {
+    Ok(repair(tool, call(&arguments)?))
 }
 
 /// A model call to a served tool, screened before preparation.
@@ -19,12 +23,12 @@ fn object(input: &BoundedToolInput) -> Result<Value, serde_json::Error> {
 #[test]
 fn aliases_rename_keys_and_never_touch_their_values() -> TestResult {
     let anchor = "  old\r\n\tline with file_path ";
-    let (repaired, change) = repair(
+    let (repaired, change) = repair_call(
         EDIT_TOOL,
-        call(&serde_json::json!({
+        serde_json::json!({
             "file_path": "src/../lib.rs", "old_string": anchor, "new_string": "new"
-        }))?,
-    );
+        }),
+    )?;
     assert_eq!(change, Some(Repair::Alias));
     assert_eq!(
         object(&repaired)?,
@@ -48,38 +52,31 @@ fn aliases_rename_keys_and_never_touch_their_values() -> TestResult {
 
 #[test]
 fn only_exact_textual_scalars_become_the_declared_type() -> TestResult {
-    let (repaired, change) = repair(
+    let (repaired, change) = repair_call(
         READ_TOOL,
-        call(&serde_json::json!({"path": "7", "offset": "10", "limit": "5"}))?,
-    );
+        serde_json::json!({"path": "7", "offset": "10", "limit": "5"}),
+    )?;
     assert_eq!(change, Some(Repair::Coercion));
     assert_eq!(
         object(&repaired)?,
         serde_json::json!({"path": "7", "offset": 10, "limit": 5})
     );
     for kept in ["-1", "1e3", " 5", "0x5", "", "99999999999999999999"] {
-        let (_, change) = repair(
-            READ_TOOL,
-            call(&serde_json::json!({"path": "a", "offset": kept}))?,
-        );
+        let (_, change) = repair_call(READ_TOOL, serde_json::json!({"path": "a", "offset": kept}))?;
         assert_eq!(change, None, "{kept:?}");
     }
-    let (repaired, change) = repair(
+    let (repaired, change) = repair_call(
         EDIT_TOOL,
-        call(
-            &serde_json::json!({"filePath": "a", "old_text": "x", "new_text": "y",
+        serde_json::json!({"filePath": "a", "old_text": "x", "new_text": "y",
             "replace_all": "true"}),
-        )?,
-    );
+    )?;
     assert_eq!(change, Some(Repair::AliasAndCoercion));
     assert_eq!(object(&repaired)?["replace_all"], Value::Bool(true));
-    let (_, change) = repair(
+    let (_, change) = repair_call(
         EDIT_TOOL,
-        call(
-            &serde_json::json!({"path": "a", "old_text": "x", "new_text": "y",
+        serde_json::json!({"path": "a", "old_text": "x", "new_text": "y",
             "replace_all": "True"}),
-        )?,
-    );
+    )?;
     assert_eq!(change, None);
     Ok(())
 }
@@ -87,10 +84,10 @@ fn only_exact_textual_scalars_become_the_declared_type() -> TestResult {
 #[test]
 fn shell_text_and_published_tools_are_never_rewritten() -> TestResult {
     let command = r#"echo "file_path" 10 true; rm -rf "$HOME/x""#;
-    let (repaired, change) = repair(
+    let (repaired, change) = repair_call(
         SHELL_TOOL,
-        call(&serde_json::json!({"command": command, "timeout_ms": "1000"}))?,
-    );
+        serde_json::json!({"command": command, "timeout_ms": "1000"}),
+    )?;
     assert_eq!(change, Some(Repair::Coercion));
     assert_eq!(object(&repaired)?["command"], Value::from(command));
     let foreign = call(&serde_json::json!({"file_path": "a", "limit": "5"}))?;
@@ -116,10 +113,10 @@ fn preparation_sees_the_repaired_call() -> TestResult {
         (repaired.action, repaired.resource),
         (expected.action, expected.resource)
     );
-    let (outside, _) = repair(
+    let (outside, _) = repair_call(
         READ_TOOL,
-        call(&serde_json::json!({"file_path": "../outside.txt"}))?,
-    );
+        serde_json::json!({"file_path": "../outside.txt"}),
+    )?;
     assert!(prepare_effect(root.path(), READ_TOOL, &outside, &routes).is_err());
     Ok(())
 }

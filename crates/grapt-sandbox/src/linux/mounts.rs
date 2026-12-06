@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
+
 pub(super) struct Mounts {
     pub arguments: Vec<OsString>,
     targets: Vec<Target>,
@@ -99,7 +101,9 @@ impl Mounts {
             mounts.arguments.extend(["--tmpfs".into(), "/".into()]);
         }
         if private_tmp {
-            mounts.arguments.extend(["--tmpfs".into(), "/tmp".into()]);
+            mounts
+                .arguments
+                .extend(["--size", PRIVATE_TMP_BYTES, "--tmpfs", "/tmp"].map(OsString::from));
         }
         for path in &readable {
             if !host_root || (private_tmp && path.starts_with("/tmp")) {

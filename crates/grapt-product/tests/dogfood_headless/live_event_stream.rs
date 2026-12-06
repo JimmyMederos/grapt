@@ -105,18 +105,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// One response that opens with a reasoning item, as current OpenAI models
 /// stream before acting, and then calls `read`.
 fn reasoning_then_read(call: &str, path: &str) -> String {
-    let arguments = serde_json::json!({"path": path}).to_string();
-    let arguments = serde_json::to_string(&arguments)
-        .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"));
-    format!(
-        "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_{call}\",\"summary\":[]}}}}\n\n\
-         data: {{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_{call}\",\"summary_index\":0,\"delta\":\"Looking at the file.\"}}\n\n\
-         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_{call}\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"Looking at the file.\"}}],\"encrypted_content\":\"opaque\"}}}}\n\n\
-         data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"read\"}}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{arguments}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n"
-    )
+    reasoning_then_calls(&[call], path, "Looking at the file.")
 }
 
 fn multi_tool_turn(case: &str, scripts: Vec<Script>, calls: &[&str]) -> Observed {
@@ -208,20 +197,21 @@ fn a_reasoning_multi_tool_turn_publishes_its_tools_live() {
 /// One response that reasons, then calls `read` twice, as the benchmark's
 /// model did (9 tool calls across 7 assistant messages).
 fn reasoning_then_reads(calls: &[&str], path: &str) -> String {
-    let arguments = serde_json::json!({"path": path}).to_string();
-    let arguments = serde_json::to_string(&arguments)
-        .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"));
+    reasoning_then_calls(calls, path, "Reading.")
+}
+
+fn reasoning_then_calls(calls: &[&str], path: &str, summary: &str) -> String {
     let first = calls[0];
     let mut body = format!(
         "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_{first}\",\"summary\":[]}}}}\n\n\
-         data: {{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_{first}\",\"summary_index\":0,\"delta\":\"Reading.\"}}\n\n\
-         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_{first}\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"Reading.\"}}],\"encrypted_content\":\"opaque\"}}}}\n\n"
+         data: {{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_{first}\",\"summary_index\":0,\"delta\":\"{summary}\"}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"reasoning\",\"id\":\"rs_{first}\",\"summary\":[{{\"type\":\"summary_text\",\"text\":\"{summary}\"}}],\"encrypted_content\":\"opaque\"}}}}\n\n"
     );
     for call in calls {
-        body.push_str(&format!(
-            "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"read\"}}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{arguments}}}\n\n\
-             data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n"
+        body.push_str(&skill_activation::tool_call_frames(
+            call,
+            "read",
+            serde_json::json!({"path": path}),
         ));
     }
     body.push_str("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n");

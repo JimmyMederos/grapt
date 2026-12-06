@@ -1,5 +1,9 @@
 use super::*;
 
+fn read_fixture_lines(root: &Path, path: &str) -> Result<serde_json::Value, String> {
+    call(root, READ_LINES_TOOL, serde_json::json!({"path": path}))
+}
+
 #[test]
 fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -20,11 +24,7 @@ fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
             &rule,
             format!("---\n{metadata}\n---\nmatching paths policy\n@../../shared.md\n"),
         )?;
-        let matched = call(
-            root,
-            READ_LINES_TOOL,
-            serde_json::json!({"path":"src/file.rs"}),
-        )?;
+        let matched = read_fixture_lines(root, "src/file.rs")?;
         let rows = matched["scopedInstructions"]
             .as_array()
             .ok_or("scoped instructions absent")?;
@@ -33,11 +33,7 @@ fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
             .is_some_and(|text| text.contains("matching paths policy")
                 && text.contains("imported paths policy"))));
         assert!(rows.iter().all(|row| row.get("unavailable").is_none()));
-        let other = call(
-            root,
-            READ_LINES_TOOL,
-            serde_json::json!({"path":"src/file.txt"}),
-        )?;
+        let other = read_fixture_lines(root, "src/file.txt")?;
         assert!(!other.to_string().contains("paths policy"));
         assert!(!other.to_string().contains("unavailable"));
     }
@@ -51,11 +47,7 @@ fn paths_frontmatter_matches_public_reads_and_refuses_ambiguous_aliases(
         ("paths: '[broken'", "malformed"),
     ] {
         std::fs::write(&rule, format!("---\n{metadata}\n---\nrefused policy\n"))?;
-        let refused = call(
-            root,
-            READ_LINES_TOOL,
-            serde_json::json!({"path":"src/file.rs"}),
-        )?;
+        let refused = read_fixture_lines(root, "src/file.rs")?;
         assert!(refused["scopedInstructions"]
             .as_array()
             .ok_or("scoped refusal absent")?
@@ -94,11 +86,7 @@ fn file_reads_attach_only_matching_rules_in_stable_scope_order(
         root.join(".grapt/rules/other.md"),
         "---\nglobs: '**/*.py'\n---\n@missing.md\n",
     )?;
-    let read = call(
-        root,
-        READ_LINES_TOOL,
-        serde_json::json!({"path":"src/file.rs"}),
-    )?;
+    let read = read_fixture_lines(root, "src/file.rs")?;
     let instructions = read["scopedInstructions"]
         .as_array()
         .ok_or("scoped instructions absent")?;
@@ -120,11 +108,7 @@ fn file_reads_attach_only_matching_rules_in_stable_scope_order(
     assert!(instructions
         .iter()
         .all(|row| row.get("unavailable").is_none()));
-    let other = call(
-        root,
-        READ_LINES_TOOL,
-        serde_json::json!({"path":"src/file.txt"}),
-    )?;
+    let other = read_fixture_lines(root, "src/file.txt")?;
     assert!(!other.to_string().contains("near policy"));
     assert!(!other.to_string().contains("root first"));
     let compact = String::from_utf8(call_bytes(
@@ -175,11 +159,7 @@ fn instruction_acquisition_substitutions_cannot_redirect_or_block_file_reads(
                 observed.store(true, Ordering::Relaxed);
                 substitution.apply(phase);
             }));
-            let result = call(
-                root,
-                READ_LINES_TOOL,
-                serde_json::json!({"path":"src/file.rs"}),
-            );
+            let result = read_fixture_lines(root, "src/file.rs");
             #[cfg(unix)]
             if let Some((stop, watchdog)) = watchdog {
                 let _ = stop.send(());

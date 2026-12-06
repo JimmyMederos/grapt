@@ -232,6 +232,61 @@ mod tests {
     }
 
     #[test]
+    fn dangling_install_links_require_missing_siblings_outside_other_authority(
+    ) -> std::io::Result<()> {
+        use crate::tests::TempTree;
+        use std::os::unix::fs::symlink;
+
+        let TempTree(root) = &TempTree::new(&std::env::temp_dir())?;
+        let install = root.join("bin");
+        fs::create_dir(&install)?;
+        let helper = install.join("helper");
+        fs::write(&helper, "image")?;
+        let link = install.join("alias");
+        let missing = install.join("missing");
+        symlink(&missing, install.join("chain"))?;
+        for (case, target, writable, protected, accepted) in [
+            ("direct sibling", missing.clone(), vec![], vec![], true),
+            (
+                "writable install",
+                missing.clone(),
+                vec![install.clone()],
+                vec![],
+                false,
+            ),
+            (
+                "outside target",
+                root.join("missing"),
+                vec![],
+                vec![],
+                false,
+            ),
+            (
+                "indirect target",
+                install.join("chain"),
+                vec![],
+                vec![],
+                false,
+            ),
+            (
+                "protected target",
+                missing,
+                vec![],
+                vec![install.join("missing/child")],
+                false,
+            ),
+        ] {
+            symlink(target, &link)?;
+            let mut paths = vec![install.clone()];
+            paths.extend(protected);
+            let outcome = check(&paths, &writable, Some(&helper));
+            assert_eq!(outcome.is_ok(), accepted, "{case}: {outcome:?}");
+            fs::remove_file(&link)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_link_count_that_changes_during_the_walk_refuses() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("grapt-relink-{}", std::process::id()));
         fs::create_dir_all(&root)?;
