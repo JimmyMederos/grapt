@@ -11,6 +11,10 @@ use thiserror::Error;
 pub const READY_RECEIPT_FILE: &str = "serve-ready.json";
 const READY_LOCK_FILE: &str = ".serve-ready.lock";
 const MAX_READY_RECEIPT_BYTES: usize = 8_192;
+/// Custody is held only for one bounded receipt read and write, so a busy
+/// lock clears within milliseconds; these bound the wait at one second.
+const CUSTODY_ATTEMPTS: usize = 50;
+const CUSTODY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
 
 #[derive(Debug, Error)]
 pub enum ReadyReceiptRefusal {
@@ -77,13 +81,25 @@ impl CustodyLock {
                 path: path.clone(),
                 reason: error.to_string(),
             })?;
-        file.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => ReadyReceiptRefusal::CustodyBusy { path },
-            std::fs::TryLockError::Error(error) => ReadyReceiptRefusal::Write {
-                path,
-                reason: error.to_string(),
-            },
-        })?;
+        let mut attempt = 1;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if attempt < CUSTODY_ATTEMPTS => {
+                    attempt += 1;
+                    std::thread::sleep(CUSTODY_INTERVAL);
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(ReadyReceiptRefusal::CustodyBusy { path })
+                }
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(ReadyReceiptRefusal::Write {
+                        path,
+                        reason: error.to_string(),
+                    })
+                }
+            }
+        }
         // Closing releases the OS lock after crashes too. Never unlink a lock
         // inode: doing so would let concurrent holders lock different files.
         Ok(Self { _file: file })
@@ -170,6 +186,23 @@ pub(crate) fn retire_dead_predecessor(
         reason: error.to_string(),
     })?;
     Ok(true)
+}
+
+/// Remove a receipt no registration attributes, left by an owner that
+/// stopped or crashed before retiring it. Only a caller holding the elected
+/// controller authority over an empty slot reaches this: a live owner would
+/// hold that same election lock, or be named by the slot.
+pub(crate) fn retire_orphan(service_root: &Path) -> Result<bool, ReadyReceiptRefusal> {
+    let _lock = CustodyLock::acquire(service_root)?;
+    let path = service_root.join(READY_RECEIPT_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ReadyReceiptRefusal::Write {
+            path,
+            reason: error.to_string(),
+        }),
+    }
 }
 
 /// Publish only into empty custody. An exact replay is idempotent; any other

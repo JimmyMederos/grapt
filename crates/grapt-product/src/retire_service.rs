@@ -73,12 +73,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
     }
     let discovered = controller.discover().map_err(detail)?;
     if discovered.bytes().is_none() {
-        match std::fs::symlink_metadata(root.join(ready::READY_RECEIPT_FILE)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(detail(error)),
-            Ok(_) => return Err("registration is empty but a ready receipt remains; its custody cannot be retired without its registration".into()),
-        }
-        return receipt("slot_already_empty", &expected, false, false, None);
+        // The held election over an empty slot proves no owner remains, so a
+        // ready receipt left here is an orphan.
+        let ready_retired = ready::retire_orphan(&root).map_err(detail)?;
+        return receipt("slot_already_empty", &expected, false, ready_retired, None);
     }
     if discovered.bytes() != Some(expected_bytes.as_slice()) {
         return Err("registration changed or is unreadable; capture the intended owner's registration before retrying".into());
