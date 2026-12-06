@@ -27,5 +27,8 @@ toml = { workspace = true }
 # deliberately does not restrict this table.
 serde_json = { workspace = true }
 regex-lite = { workspace = true }
-syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit", "visit-mut"] }
 quote = "1"
+# The structural laws weigh test against production code by source line,
+# which needs token line numbers outside a procedural macro.
+proc-macro2 = { version = "1", features = ["span-locations"] }

@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 import landing
+import ratchet_monotonic
 from fixture_environment import isolated_environment
 from test_landing import command, commit, fixture as compiler_fixture, invoke, receipt_input, exported_checkout
 
@@ -20,7 +21,7 @@ def fixture():
     # stand-ins; their real rules run in this slice's repository affected gate.
     with compiler_fixture(a_source="pub fn value() -> u32 {\n    1\n}\n") as (outer, canonical, root, _, env):
         (canonical / 'Cargo.toml').write_text('[workspace]\nmembers=["a","b","grapt-types","grapt-store"]\nresolver="2"\n')
-        for name, targets in [('grapt-types', ('no_god_files', 'direct_include_format', 'crate_graph')),
+        for name, targets in [('grapt-types', ('no_god_files', 'direct_include_format', 'crate_graph', 'structural_laws')),
                               ('grapt-store', ('write_chokepoint',))]:
             crate = canonical / name
             (crate / 'tests').mkdir(parents=True)
@@ -38,6 +39,7 @@ def fixture():
             'crates/grapt-types/tests/include-ratchet.json': {'carriers': {}},
             'crates/grapt-types/tests/legacy-expect-ratchet.json': {'files': {}},
             'scripts/build/module-cycles.json': {'deep': [], 'configs': [], 'cycles': {}, 'edges': {}},
+            **{path: {'entries': {}} for path in ratchet_monotonic.STRUCTURAL_RATCHETS},
         }
         for rel, doc in ratchet_files.items():
             dest = canonical / rel

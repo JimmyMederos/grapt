@@ -398,8 +398,6 @@ def main():
                     if args.mode == 'reviewed' else
                     gate_plan.commands(args.mode, packages, paths, root, base=base,
                                        nightly=args.nightly, staging=args.staging, batch=args.batch))
-        for line in gate_plan.god_file_advisories(paths, root, base):
-            print(line, flush=True)
         if (root/"crates/grapt-product/Cargo.toml").is_file():
             gate_plan.slow_tests.validate(root)
         if (args.mode in ("full", "composition", "reviewed") or touched) and not Path(os.environ["SECODE_FIXTURES"]).is_dir():
