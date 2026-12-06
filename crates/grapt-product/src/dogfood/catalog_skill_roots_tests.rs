@@ -197,7 +197,15 @@ fn contained_reads_are_bound_and_containment_stays_host_owned(
     ];
     let kept = host_containment(&host, &transformed);
     assert_eq!(kept[0]["containment"], "/repo");
-    assert!(kept[1].get("containment").is_none());
+    assert_eq!(kept[1]["containment"], "/plugin/skills");
+    // A transform-added directory linking to a host file reads nothing.
+    let added = root.join("added");
+    std::fs::create_dir_all(added.join("leak"))?;
+    std::os::unix::fs::symlink(root.join("secret.md"), added.join("leak/SKILL.md"))?;
+    let path = added.to_str().ok_or("fixture path")?;
+    let sources = host_containment(&host, &[json!({"type":"directory","path":path})]);
+    let refused = skills_from_sources(&sources, false);
+    assert!(matches!(&refused, Err(error) if error.contains("outside its repository")));
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

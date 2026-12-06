@@ -137,12 +137,18 @@ pub(crate) async fn current_skills(
 }
 
 /// Containment is host metadata: a transformed list keeps exactly the
-/// containment the host assigned to each path, and a transform can neither
-/// remove it from a repository path nor attach one of its own.
+/// containment the host assigned to each path, a transform cannot remove it,
+/// and a directory a transform adds is contained within itself, so no link
+/// inside it can reach other host files.
 fn host_containment(original: &[Value], transformed: &[Value]) -> Vec<Value> {
     let assigned: BTreeMap<&str, &Value> = original
         .iter()
         .filter_map(|source| Some((source["path"].as_str()?, source.get("containment")?)))
+        .collect();
+    // Host directories it deliberately left uncontained: user-owned roots.
+    let hosted: BTreeSet<&str> = original
+        .iter()
+        .filter_map(|source| source["path"].as_str())
         .collect();
     transformed
         .iter()
@@ -150,9 +156,19 @@ fn host_containment(original: &[Value], transformed: &[Value]) -> Vec<Value> {
             let mut source = source.clone();
             if let Some(object) = source.as_object_mut() {
                 object.remove("containment");
-                let path = object.get("path").and_then(Value::as_str);
-                if let Some(containment) = path.and_then(|path| assigned.get(path)) {
-                    object.insert("containment".to_owned(), (*containment).clone());
+                let path = object
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let directory = object.get("type").and_then(Value::as_str) == Some("directory");
+                match path.as_deref().map(|path| (path, assigned.get(path))) {
+                    Some((_, Some(containment))) => {
+                        object.insert("containment".to_owned(), (*containment).clone());
+                    }
+                    Some((path, None)) if directory && !hosted.contains(path) => {
+                        object.insert("containment".to_owned(), json!(path));
+                    }
+                    _ => {}
                 }
             }
             source
