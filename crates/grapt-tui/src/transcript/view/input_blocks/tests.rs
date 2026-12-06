@@ -36,7 +36,6 @@ fn prompt_text_is_literal_and_tiny_widths_stay_bounded() {
 #[test]
 fn human_prompts_and_wrapped_notices_have_distinct_surfaces_and_exact_heights() -> Result {
     use super::super::Transcript;
-    use grapt_client::Slice;
     for light in [false, true] {
         for width in [12, 40, 80] {
             let p = Palette::new(light);
@@ -50,20 +49,7 @@ fn human_prompts_and_wrapped_notices_have_distinct_surfaces_and_exact_heights() 
             ]
             .into_iter()
             .enumerate()
-            .map(|(ordinal, (kind, text))| Slice {
-                compaction: None,
-                kind,
-                ordinal,
-                text: text.to_owned(),
-                tool_id: None,
-                tool_phase: None,
-                read_detail_start: None,
-                tool_summary: None,
-                marks: Vec::new(),
-                closed: true,
-                footer: None,
-                truncated_bytes: 0,
-            })
+            .map(|(ordinal, (kind, text))| crate::test_support::slice(kind, ordinal, text, true))
             .collect();
             transcript.update(true, 0, slices);
             let user_height = transcript.height(0, width);

@@ -119,8 +119,7 @@ mod tests {
 mod uncertain {
     use super::*;
     use grapt_client::{
-        Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
-        WireResponse,
+        Bounds, ContractDouble, Operation, Transport, TransportError, WireRequest, WireResponse,
     };
     #[derive(Debug)]
     struct Peer {
@@ -139,17 +138,7 @@ mod uncertain {
             Ok(response)
         }
     }
-    impl Connection for Peer {
-        fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-            self.inner.poll_frame()
-        }
-        fn subscribed(&self) -> bool {
-            self.inner.subscribed()
-        }
-        fn resubscribe(&mut self) {
-            self.inner.resubscribe();
-        }
-    }
+    crate::test_support::delegate_connection!(Peer);
     #[test]
     fn lost_first_creation_keeps_the_shared_no_replay_guard(
     ) -> Result<(), Box<dyn std::error::Error>> {

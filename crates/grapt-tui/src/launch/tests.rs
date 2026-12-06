@@ -8,8 +8,7 @@ use crate::{
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{
     wire::{SessionWireId, Spelled},
-    Bounds, ContractDouble, FramePoll, Operation, Transport, TransportError, WireRequest,
-    WireResponse,
+    Bounds, ContractDouble, Operation, Transport, TransportError, WireRequest, WireResponse,
 };
 use std::sync::mpsc;
 
@@ -167,17 +166,7 @@ impl Transport for Peer {
         Ok(response)
     }
 }
-impl Connection for Peer {
-    fn poll_frame(&mut self) -> std::result::Result<FramePoll, TransportError> {
-        self.inner.poll_frame()
-    }
-    fn subscribed(&self) -> bool {
-        self.inner.subscribed()
-    }
-    fn resubscribe(&mut self) {
-        self.inner.resubscribe();
-    }
-}
+crate::test_support::delegate_connection!(Peer);
 
 fn client() -> Result<(Client<Peer>, SessionWireId)> {
     let mut inner = ContractDouble::new();

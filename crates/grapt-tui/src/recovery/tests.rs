@@ -177,20 +177,12 @@ fn failed_input(text: &str) -> std::result::Result<Ui, Box<dyn std::error::Error
     ui.transcript.update(
         true,
         0,
-        vec![grapt_client::Slice {
-            compaction: None,
-            kind: grapt_client::SliceKind::User,
-            tool_id: None,
-            tool_phase: None,
-            ordinal: 0,
-            text: text.into(),
-            read_detail_start: None,
-            tool_summary: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        }],
+        vec![crate::test_support::slice(
+            grapt_client::SliceKind::User,
+            0,
+            text,
+            true,
+        )],
     );
     Ok(ui)
 }
@@ -301,20 +293,12 @@ fn later_failure_waits_for_its_prompt_instead_of_restoring_prior_success() -> Re
     ui.transcript.update(
         false,
         1,
-        vec![grapt_client::Slice {
-            compaction: None,
-            kind: grapt_client::SliceKind::User,
-            tool_id: None,
-            tool_phase: None,
-            ordinal: 1,
-            text: failed.into(),
-            read_detail_start: None,
-            tool_summary: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        }],
+        vec![crate::test_support::slice(
+            grapt_client::SliceKind::User,
+            1,
+            failed,
+            true,
+        )],
     );
     assert!(ui.restore_failed_input());
     assert_eq!(keys::draft(&ui), failed);
@@ -348,20 +332,12 @@ fn a_provider_slot_wait_never_claims_to_be_a_running_or_retrying_request() -> Re
 fn failed_wake_never_recovers_older_human_input_or_touches_the_composer() -> Result {
     for human_draft in ["", "unfinished human follow-up", " "] {
         let mut ui = failed_input("previous successful HUMAN input")?;
-        let mut automated = grapt_client::Slice {
-            compaction: None,
-            kind: grapt_client::SliceKind::Automated,
-            tool_id: None,
-            tool_phase: None,
-            ordinal: 1,
-            text: "PRIVATE_WAKE_PACKET\nresume and mail instructions".into(),
-            read_detail_start: None,
-            tool_summary: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        };
+        let mut automated = crate::test_support::slice(
+            grapt_client::SliceKind::Automated,
+            1,
+            "PRIVATE_WAKE_PACKET\nresume and mail instructions",
+            true,
+        );
         for (truncated, kind) in [
             (0, grapt_client::SliceKind::Automated),
             (50, grapt_client::SliceKind::Automated),
