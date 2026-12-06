@@ -218,7 +218,7 @@ fn assert_breakpoints(
     bodies: &[serde_json::Value],
 ) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(body["model"], "claude-live");
-    assert_eq!(body["prompt_cache_key"], coding[0]["prompt_cache_key"]);
+    assert!(body.get("prompt_cache_key").is_none());
     let text = body.to_string();
     assert_eq!(
         text.matches(MARKER).count(),
@@ -572,7 +572,7 @@ fn assert_one_coding_affinity(bodies: &[serde_json::Value]) {
         assert!(body["prompt_cache_key"].is_string());
     }
     for body in bodies.iter().filter(|body| is_summary(body)) {
-        assert!(body.get("prompt_cache_key").is_none());
+        assert_eq!(body["prompt_cache_key"], coding[0]["prompt_cache_key"]);
     }
 }
 
