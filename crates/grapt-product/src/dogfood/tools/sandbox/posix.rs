@@ -79,12 +79,13 @@ impl Pending {
         let suffix = entropy
             .expose()
             .iter()
+            .take(16)
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         // The protected registry keeps this path within sockaddr_un's limit
         // and prevents another contained command from replacing the listener.
         // No policy or environment content enters its name or process arguments.
-        let path = Bwrap::ipc_directory()?.join(suffix);
+        let path = Bwrap::ipc_directory(&plan.profile_scope_name())?.join(suffix);
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| "sandbox IPC needs the runtime")?;
         let _entered = runtime.enter();
@@ -419,6 +420,8 @@ mod tests {
             protected: vec![],
             denied: Vec::new(),
             network: false,
+            #[cfg(unix)]
+            profile_scope: [0; 16],
             private_temp_parent: None,
             git_pointers: Vec::new(),
             protected_scratch_anchor: None,

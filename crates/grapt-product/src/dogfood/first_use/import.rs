@@ -15,6 +15,9 @@ use grapt_types::IdAuthority;
 mod sign_in;
 mod staging;
 
+// Existing clients consume this schema identifier in the initializer receipt.
+const INIT_PROFILE_SCHEMA: &str = "secode.init-profile.v1";
+
 const CONFIG_BYTES: usize = 64 * 1_024;
 const INVENTORY_BYTES: usize = 16 * 1_024 * 1_024;
 
@@ -26,43 +29,44 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
     }
     let _protection = grapt_login::profile_security::ProtectionBatch::begin()
         .map_err(|error| format!("profile protection could not start: {:?}", error.kind()))?;
-    let staged = staging::StagedProfile::begin(requested)?;
-    let root = staged.root();
-    let build = super::executable_build()?;
-    // This is the same first contact as explicit import, scoped to this
-    // initializer's unpublished private directory. No target is needed.
-    drop(
-        grapt_platform::PlatformFirstContact::inspect(root)
-            .open(&build)
-            .map_err(|error| error.to_string())?,
-    );
-    let config = serde_json::json!({
-        "product":{"build":build},
-    });
-    super::write_new(
-        &root.join("grapt.jsonc"),
-        &serde_json::to_vec_pretty(&config).map_err(|_| "profile configuration encoding failed")?,
-    )?;
-    super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-    let ids = grapt_store::OsRandomIds::seed()
-        .map_err(|_| "profile authentication identity unavailable")?;
-    let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
-    super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
-    super::write_new(
-        &root.join("model-catalog.json"),
-        grapt_connections::catalog::BUNDLED,
-    )?;
-    grapt_connections::store::Store::open(root)
-        .and_then(|mut store| {
-            store.save(&grapt_connections::store::Connections {
-                connections: Vec::new(),
-                default_model: None,
+    let root = staging::initialize(requested, |root| {
+        let build = super::executable_build()?;
+        // This is the same first contact as explicit import, scoped to this
+        // initializer's unpublished private directory. No target is needed.
+        drop(
+            grapt_platform::PlatformFirstContact::inspect(root)
+                .open(&build)
+                .map_err(|error| error.to_string())?,
+        );
+        let config = serde_json::json!({
+            "product":{"build":build},
+        });
+        super::write_new(
+            &root.join("grapt.jsonc"),
+            &serde_json::to_vec_pretty(&config)
+                .map_err(|_| "profile configuration encoding failed")?,
+        )?;
+        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
+        let ids = grapt_store::OsRandomIds::seed()
+            .map_err(|_| "profile authentication identity unavailable")?;
+        let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
+        super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
+        super::write_new(
+            &root.join("model-catalog.json"),
+            grapt_connections::catalog::BUNDLED,
+        )?;
+        grapt_connections::store::Store::open(root)
+            .and_then(|mut store| {
+                store.save(&grapt_connections::store::Connections {
+                    connections: Vec::new(),
+                    default_model: None,
+                })
             })
-        })
-        .map_err(|error| format!("empty connection metadata refused: {:?}", error.kind()))?;
-    let root = staged.publish()?;
+            .map_err(|error| format!("empty connection metadata refused: {:?}", error.kind()))?;
+        Ok(())
+    })?;
     Ok(
-        serde_json::json!({"schema":"secode.init-profile.v1", "service":root,
+        serde_json::json!({"schema":INIT_PROFILE_SCHEMA, "service":root,
         "outcome":"setup-required"})
         .to_string(),
     )
@@ -91,83 +95,83 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Stri
     };
     let build = super::executable_build()?;
     let initial = bootstrap(&original, &parsed, &build)?;
-    let staged = staging::StagedProfile::begin(requested)?;
-    let root = staged.root();
-    #[cfg(test)]
-    tests::fresh_crash::cut(requested, "directory")?;
-    super::write_new(&root.join("grapt.jsonc"), &initial)?;
-    #[cfg(test)]
-    tests::fresh_crash::cut(requested, "config")?;
-    for (name, bytes) in &captured {
-        super::write_new(&root.join(name), bytes)?;
-    }
-    if let Some(tokens) = &sign_in {
-        grapt_login::chatgpt::save(root, tokens)
-            .map_err(|error| format!("new profile sign-in could not be stored: {error}"))?;
-    }
-    super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-    let ids = grapt_store::OsRandomIds::seed()
-        .map_err(|_| "profile authentication identity unavailable")?;
-    let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
-    super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
-    if let Some(managed) = &mut managed {
-        managed
-            .install(root, ids.mint().as_str())
-            .map_err(|error| {
-                format!("new profile connection import refused: {error}; repair the source connection inputs and rerun setup")
-            })?;
-    }
-    #[cfg(test)]
-    tests::fresh_crash::cut(requested, "inputs")?;
-    drop(
-        grapt_platform::PlatformOwner::prepare(root)
-            .map_err(feedback)?
-            .settle(),
-    );
-    #[cfg(test)]
-    tests::fresh_crash::cut(requested, "store")?;
-    #[cfg(test)]
-    tests::fresh_crash::cut(requested, "final-config")?;
-    // First run and explicit import publish the managed connection generation
-    // within the same unpublished profile; no extra live-profile write path.
-    grapt_platform::PublishedConfig::load(root)
-        .map_err(|error| error.to_string())?
-        .ensure_connection_store()
-        .map_err(|error| error.to_string())?;
-    if let Some(managed) = &managed {
-        managed
-            .check()
-            .map_err(|_| "account changed during profile import")?;
-    } else {
-        let (current_files, current_sign_in) = capture_legacy(source, &parsed)?;
-        if current_files != captured || current_sign_in != sign_in {
-            return Err("account inputs changed during profile import; retry with a stable account directory".into());
+    let root = staging::initialize(requested, |root| {
+        #[cfg(test)]
+        tests::fresh_crash::cut(requested, "directory")?;
+        super::write_new(&root.join("grapt.jsonc"), &initial)?;
+        #[cfg(test)]
+        tests::fresh_crash::cut(requested, "config")?;
+        for (name, bytes) in &captured {
+            super::write_new(&root.join(name), bytes)?;
         }
-        grapt_connections::store::ProfileImport::require_absent(source)
-            .map_err(|_| "account connections changed during profile import; retry with a stable account directory")?;
-    }
-    if same_file::Handle::from_path(source)
-        .map_err(|_| "account directory changed during profile import")?
-        != source_identity
-        || super::super::legacy_names::config_resolution(source).spelling != source_spelling
-        || capture(&source_config, CONFIG_BYTES)? != original
-        || managed.is_some()
-            && captured.iter().any(|(name, bytes)| {
-                capture(&source.join(name), INVENTORY_BYTES).as_ref() != Ok(bytes)
-            })
-        || managed.is_some()
-            && captured.is_empty()
-            && std::fs::symlink_metadata(source.join("model-catalog.json"))
-                .err()
-                .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound)
-    {
-        return Err(
-            "account inputs changed during profile import; retry with a stable account directory"
-                .into(),
+        if let Some(tokens) = &sign_in {
+            grapt_login::chatgpt::save(root, tokens)
+                .map_err(|error| format!("new profile sign-in could not be stored: {error}"))?;
+        }
+        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
+        let ids = grapt_store::OsRandomIds::seed()
+            .map_err(|_| "profile authentication identity unavailable")?;
+        let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
+        super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
+        if let Some(managed) = &mut managed {
+            managed
+                .install(root, ids.mint().as_str())
+                .map_err(|error| {
+                    format!("new profile connection import refused: {error}; repair the source connection inputs and rerun setup")
+                })?;
+        }
+        #[cfg(test)]
+        tests::fresh_crash::cut(requested, "inputs")?;
+        drop(
+            grapt_platform::PlatformOwner::prepare(root)
+                .map_err(feedback)?
+                .settle(),
         );
-    }
-    let root = staged.publish()?;
-    Ok(serde_json::json!({"schema":"secode.init-profile.v1", "service":root, "outcome":"configured", "provider_calls":0, "next":"grapt code --profile <profile> [repository]"}).to_string())
+        #[cfg(test)]
+        tests::fresh_crash::cut(requested, "store")?;
+        #[cfg(test)]
+        tests::fresh_crash::cut(requested, "final-config")?;
+        // First run and explicit import publish the managed connection generation
+        // within the same unpublished profile; no extra live-profile write path.
+        grapt_platform::PublishedConfig::load(root)
+            .map_err(|error| error.to_string())?
+            .ensure_connection_store()
+            .map_err(|error| error.to_string())?;
+        if let Some(managed) = &managed {
+            managed
+                .check()
+                .map_err(|_| "account changed during profile import")?;
+        } else {
+            let (current_files, current_sign_in) = capture_legacy(source, &parsed)?;
+            if current_files != captured || current_sign_in != sign_in {
+                return Err("account inputs changed during profile import; retry with a stable account directory".into());
+            }
+            grapt_connections::store::ProfileImport::require_absent(source)
+                .map_err(|_| "account connections changed during profile import; retry with a stable account directory")?;
+        }
+        if same_file::Handle::from_path(source)
+            .map_err(|_| "account directory changed during profile import")?
+            != source_identity
+            || super::super::legacy_names::config_resolution(source).spelling != source_spelling
+            || capture(&source_config, CONFIG_BYTES)? != original
+            || managed.is_some()
+                && captured.iter().any(|(name, bytes)| {
+                    capture(&source.join(name), INVENTORY_BYTES).as_ref() != Ok(bytes)
+                })
+            || managed.is_some()
+                && captured.is_empty()
+                && std::fs::symlink_metadata(source.join("model-catalog.json"))
+                    .err()
+                    .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound)
+        {
+            return Err(
+                "account inputs changed during profile import; retry with a stable account directory"
+                    .into(),
+            );
+        }
+        Ok(())
+    })?;
+    Ok(serde_json::json!({"schema":INIT_PROFILE_SCHEMA, "service":root, "outcome":"configured", "provider_calls":0, "next":"grapt code --profile <profile> [repository]"}).to_string())
 }
 
 /// A managed account carries its model catalog when it has one; an absent

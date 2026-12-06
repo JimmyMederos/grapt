@@ -316,7 +316,7 @@ impl Runner {
         // cannot create a prompt-to-subscribe miss window.
         let mut events = self
             .client
-            .events_with_approver((self.auto != crate::AutoReply::Off).then_some(&session))
+            .events_with_auto_reply((self.auto != crate::AutoReply::Off).then_some(&session))
             .await?;
         let accepted = self.admit_prompt(&session, prompt).await?;
         progress(output, &accepted, &format!("prompt accepted for {session}"))?;
@@ -406,14 +406,14 @@ impl Runner {
                         self.observe_progress(session, admitted, watch, output).await?;
                         if !self.client.session_active(session).await? {
                             if self.resident {
-                                *events = self.client.events_with_approver(
+                                *events = self.client.events_with_auto_reply(
                                     (self.auto != crate::AutoReply::Off).then_some(session),
                                 ).await?;
                             }
                             return Ok(());
                         }
                         watch.waiting.reconnect()?;
-                        *events = self.client.events_with_approver(
+                        *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),
                         ).await?;
                     }

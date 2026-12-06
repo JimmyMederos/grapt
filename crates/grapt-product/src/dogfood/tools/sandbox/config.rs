@@ -140,9 +140,23 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         git_pointers,
         denied,
         network,
+        #[cfg(unix)]
+        profile_scope: profile_scope(sources.environment.service_root())?,
         private_temp_parent,
         protected_scratch_anchor,
     }))
+}
+
+#[cfg(unix)]
+fn profile_scope(profile: &Path) -> Result<[u8; 16], String> {
+    let profile = canonical(profile)?;
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        profile.as_os_str().as_encoded_bytes(),
+    );
+    let mut scope = [0; 16];
+    scope.copy_from_slice(&digest.as_ref()[..16]);
+    Ok(scope)
 }
 
 /// The sandbox settings every document declares, after user documents set

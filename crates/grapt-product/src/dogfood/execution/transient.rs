@@ -157,7 +157,7 @@ impl LiveExecutor {
         Ok(plan
             .with_shell_description(
                 self.location
-                    .shell_description(Path::new(record.placement.directory()))?,
+                    .shell_description(Path::new(record.placement.directory()), false)?,
             )
             .with_instructions(EffectiveInstructions {
                 roots,

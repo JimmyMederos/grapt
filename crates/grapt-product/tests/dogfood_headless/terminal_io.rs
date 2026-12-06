@@ -176,6 +176,15 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         for path in [&install, &home, &config, &workspace, &temporary] {
             fs::create_dir(path)?;
         }
+        let git_config = workspace.join(".git/config");
+        if reply == "session" {
+            let status = Command::new("git")
+                .args(["init", "--quiet"])
+                .arg(&workspace)
+                .status()?;
+            assert!(status.success(), "Git fixture was not initialized");
+            fs::remove_file(&git_config)?;
+        }
         let target = base.join("approved[*]-file");
         let sibling = base.join("approved[probe]-file");
         fs::write(&target, "original")?;
@@ -251,6 +260,10 @@ fn exact_write_consent_retries_inside_containment_and_revokes_each_scope(
         )?;
         child.stop_after_witness(&service);
         drop(child);
+        assert!(
+            !git_config.try_exists()?,
+            "sandbox retry created Git config"
+        );
         process_fixture::cleanup(&base);
     }
     Ok(())

@@ -47,6 +47,54 @@ pub struct PrefixGuard {
     _identity: same_file::Handle,
 }
 
+/// Exclusion for a private, disposable context. The owner must finish all
+/// work in the context before removing its lock.
+#[derive(Debug)]
+pub struct TemporaryPrefixGuard {
+    guard: PrefixGuard,
+    prefix: PathBuf,
+}
+
+#[derive(Clone, Copy)]
+enum LockLifetime {
+    Persistent,
+    Temporary,
+}
+
+impl TemporaryPrefixGuard {
+    pub fn exclusive(prefix: &Path) -> Result<Self, PrefixError> {
+        Ok(Self {
+            guard: PrefixGuard::exclusive_for(prefix, LockLifetime::Temporary)?,
+            prefix: prefix.to_path_buf(),
+        })
+    }
+
+    pub fn remove_empty_context(self) -> Result<(), PrefixError> {
+        let lock = self.prefix.join("lock");
+        #[cfg(not(windows))]
+        identified(&self.guard._file, &self.prefix)?;
+        #[cfg(windows)]
+        windows::revalidate(&self.guard._identity, &lock)?;
+        std::fs::remove_file(&lock).map_err(io)?;
+        let Self { guard, prefix } = self;
+        drop(guard);
+        match std::fs::remove_dir(&prefix) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            // A contender may have opened a new lock after unlink. An old
+            // handle cannot claim that lock because acquisition checks identity.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                    && std::fs::symlink_metadata(lock)
+                        .is_ok_and(|entry| entry.is_file() && !linked(&entry)) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(io(error)),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Drop for PrefixGuard {
     fn drop(&mut self) {
@@ -104,7 +152,7 @@ fn linked(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-fn lock_file(prefix: &Path) -> Result<File, PrefixError> {
+fn lock_file(prefix: &Path, _lifetime: LockLifetime) -> Result<File, PrefixError> {
     directory(prefix)?;
     #[cfg(unix)]
     {
@@ -135,7 +183,7 @@ fn lock_file(prefix: &Path) -> Result<File, PrefixError> {
     #[cfg(windows)]
     let before = windows::optional_identity(&path)?;
     #[cfg(windows)]
-    windows::lock_options(&mut options);
+    windows::lock_options(&mut options, _lifetime);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -185,9 +233,13 @@ fn identified(file: &File, prefix: &Path) -> Result<(), PrefixError> {
 impl PrefixGuard {
     /// Update/revert: refuse immediately when any prefix user holds the lock.
     pub fn exclusive(prefix: &Path) -> Result<Self, PrefixError> {
+        Self::exclusive_for(prefix, LockLifetime::Persistent)
+    }
+
+    fn exclusive_for(prefix: &Path, lifetime: LockLifetime) -> Result<Self, PrefixError> {
         #[cfg(windows)]
         let directories = windows::directories(prefix)?;
-        let file = lock_file(prefix)?;
+        let file = lock_file(prefix, lifetime)?;
         #[cfg(windows)]
         let identity = windows::identity(&file)?;
         match file.try_lock() {
@@ -213,7 +265,7 @@ impl PrefixGuard {
     pub fn shared(prefix: &Path) -> Result<Self, PrefixError> {
         #[cfg(windows)]
         let directories = windows::directories(prefix)?;
-        let file = lock_file(prefix)?;
+        let file = lock_file(prefix, LockLifetime::Persistent)?;
         #[cfg(windows)]
         let identity = windows::identity(&file)?;
         for attempt in 0..START_ATTEMPTS {

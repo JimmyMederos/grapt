@@ -5,11 +5,18 @@ use super::*;
 fn ir_nonempty_profile_created_before_publish_is_preserved() -> Result<(), String> {
     let scratch = Scratch::new("stranger-at-publish")?;
     let target = scratch.0.join("profile");
-    let staged = StagedProfile::begin(&target)?;
-    fs::write(staged.root().join("ready"), b"IR_STAGED").map_err(|error| error.to_string())?;
-    fs::create_dir(&target).map_err(|error| error.to_string())?;
-    fs::write(target.join("keep"), b"IR_USER_DATA").map_err(|error| error.to_string())?;
-    assert!(staged.publish().is_err());
+    let result = initialize(&target, |root| {
+        fs::write(root.join("ready"), b"IR_STAGED").map_err(|error| error.to_string())?;
+        fs::create_dir(&target).map_err(|error| error.to_string())?;
+        fs::write(target.join("keep"), b"IR_USER_DATA").map_err(|error| error.to_string())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read_dir(&scratch.0)
+            .map_err(|error| error.to_string())?
+            .count(),
+        1
+    );
     assert_eq!(
         fs::read(target.join("keep")).map_err(|error| error.to_string())?,
         b"IR_USER_DATA"
