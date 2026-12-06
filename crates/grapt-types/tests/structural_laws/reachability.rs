@@ -237,9 +237,27 @@ impl<'ast> Visit<'ast> for Locals {
     }
 
     fn visit_expr_let(&mut self, expr: &'ast syn::ExprLet) {
-        // `if let` / `while let`: the binding is visible in what follows.
+        // Binds in the scope `visit_expr_if` / `visit_expr_while` opened.
         self.visit_expr(&expr.expr);
         self.bind(&expr.pat);
+    }
+
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        // `if let` bindings reach the `then` branch only, never `else`.
+        self.scoped(|this| {
+            this.visit_expr(&expr.cond);
+            this.visit_block(&expr.then_branch);
+        });
+        if let Some((_, otherwise)) = &expr.else_branch {
+            self.visit_expr(otherwise);
+        }
+    }
+
+    fn visit_expr_while(&mut self, expr: &'ast syn::ExprWhile) {
+        self.scoped(|this| {
+            this.visit_expr(&expr.cond);
+            this.visit_block(&expr.body);
+        });
     }
 
     fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {

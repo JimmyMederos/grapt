@@ -241,9 +241,14 @@ struct PathAttributes {
 }
 
 impl PathAttributes {
-    /// Whether the `cfg_attr` predicates cover every configuration.
+    /// Whether the `cfg_attr` predicates cover every configuration: one is
+    /// `all()`, or both `p` and `not(p)` appear.
     fn exhaustive(&self) -> bool {
         self.conditional.iter().any(|(predicate, _)| {
+            if predicate == "all()" {
+                // `all()` with no predicates always holds.
+                return true;
+            }
             let negated = format!("not({predicate})");
             self.conditional.iter().any(|(other, _)| *other == negated)
         })

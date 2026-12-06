@@ -372,16 +372,23 @@ fn evasion_workspace() -> Result<Scratch, String> {
                 "macro_rules! level { ($l:ident) => { #[$l(dead_code)] fn hidden() {} }; }\nlevel!(allow);\n",
                 "#[expect(dead_code)]\nfn unexplained() {}\n",
                 "pub struct MockClock;\npub struct HTTPMock;\npub fn shadowed() {}\n",
-                "pub fn ptr_target() {}\npub fn closure_twin() {}\n",
+                "pub fn ptr_target() {}\npub fn closure_twin() {}\npub fn else_target() {}\n",
+                "#[cfg_attr(all(), path = \"actual.rs\")]\nmod leaf;\n",
                 "#[expect(unused, reason = \"  \")]\nfn blank() {}\n",
                 "macro_rules! wrap { ($m:meta) => { #[$m] fn wrapped() {} }; }\n",
                 "#[cfg_attr(windows, path = \"win\")]\n#[cfg_attr(not(windows), path = \"nix\")]\nmod alt {\n    pub mod imp;\n}\n",
                 "pub fn live() {\n    let shadowed = 1;\n    let _ = shadowed;\n    deep::inner::helper();\n",
                 "    {\n        let ptr_target = 1;\n        let _ = ptr_target;\n    }\n    let _f: fn() = ptr_target;\n",
-                "    let closure_twin = || ();\n    closure_twin();\n}\n",
+                "    let closure_twin = || ();\n    closure_twin();\n",
+                "    if let Some(else_target) = Some(1) {\n        let _ = else_target;\n    } else {\n        else_target();\n    }\n}\n",
             ),
         ),
-        ("crates/lib-b/src/deep.rs", "pub mod inner;\npub mod nested;\n"),
+        ("crates/lib-b/src/deep.rs", "pub mod inner;\npub mod nested;\npub mod passed;\n"),
+        (
+            "crates/lib-b/src/deep/passed.rs",
+            "macro_rules! take { ($($p:tt)*) => { use $($p)*; }; }\ntake!(super::{inner, super::{live}});\n",
+        ),
+        ("crates/lib-b/src/actual.rs", ""),
         (
             "crates/lib-b/src/deep/nested.rs",
             "macro_rules! up2 { () => { use super::{inner, super::{live, live as again}}; }; }\n",
@@ -432,6 +439,10 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
         has(&climbs, "crates/lib-b/src/deep/nested.rs", "super::super"),
         "nested macro use group"
     );
+    assert!(
+        has(&climbs, "crates/lib-b/src/deep/passed.rs", "super::super"),
+        "a use tree passed to a macro"
+    );
     let dead = reachability::inventory(&workspace, &[("grapt-app", "grapt-app")])?;
     assert!(
         has(&dead, lib, "fn shadowed"),
@@ -454,6 +465,14 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
         "an inline cfg_attr alternative was orphaned"
     );
     assert!(!dead.contains_key("crates/lib-b/src/nix/imp.rs"));
+    assert!(
+        !has(&dead, lib, "fn else_target"),
+        "an if-let binding leaked into else"
+    );
+    assert!(
+        !dead.contains_key("crates/lib-b/src/actual.rs"),
+        "a cfg_attr(all()) path was orphaned"
+    );
     let doubles = test_doubles::inventory(&workspace);
     assert!(has(&doubles, lib, "inline struct MockClock"));
     assert!(
