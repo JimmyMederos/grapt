@@ -140,8 +140,12 @@ impl StartupSnapshot {
             .join(crate::ready::READY_RECEIPT_FILE)
             .try_exists()
             .map_err(|error| refused(format!("ready receipt observation failed: {error}")))?
+            && election_lock_held(root)?
         {
-            return Err(refused("ready receipt has no attributable registration"));
+            // Without the election lock held, startup retires the orphan.
+            return Err(refused(
+                "ready receipt has no attributable registration while another process holds the election lock; retry once it has started or exited",
+            ));
         }
         Ok((
             snapshot.generation.value(),
@@ -198,6 +202,10 @@ impl StartupSnapshot {
                 .map_err(|error| ProductRefusal::Custody(error.to_string()))?;
             Retirement::Retired
         } else {
+            // The held election authority over an empty slot is itself the
+            // observed absence of any owner: a receipt here is an orphan.
+            crate::ready::retire_orphan(root)
+                .map_err(|error| ProductRefusal::Custody(error.to_string()))?;
             Retirement::NoIncumbent
         };
         let switch = controller
@@ -489,6 +497,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_orphaned_receipt_blocks_startup_only_while_the_election_is_held() {
+        let root =
+            std::env::temp_dir().join(format!("grapt-startup-orphan-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|error| panic!("fixture root: {error}"));
+        std::fs::write(root.join(crate::ready::READY_RECEIPT_FILE), b"{}")
+            .unwrap_or_else(|error| panic!("{error}"));
+        {
+            let _holder = hold_election_lock(&root);
+            assert!(
+                StartupSnapshot::inspect(&root, "product", "internal-alpha", "desktop-new")
+                    .await
+                    .is_err(),
+                "an unattributed receipt was admitted while the election lock is held"
+            );
+        }
+        assert!(
+            StartupSnapshot::inspect(&root, "product", "internal-alpha", "desktop-new")
+                .await
+                .is_ok(),
+            "an orphaned receipt must not block startup"
+        );
+        std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    #[tokio::test]
     async fn startup_snapshot_cannot_overwrite_changed_or_corrupt_registration() {
         let root =
             std::env::temp_dir().join(format!("grapt-startup-snapshot-{}", std::process::id()));
@@ -499,16 +532,6 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{error}")),
             (0, "desktop-new".to_owned())
         );
-        std::fs::write(root.join(crate::ready::READY_RECEIPT_FILE), b"{}")
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert!(
-            StartupSnapshot::inspect(&root, "product", "internal-alpha", "desktop-new")
-                .await
-                .is_err(),
-            "unattributed receipt was admitted"
-        );
-        std::fs::remove_file(root.join(crate::ready::READY_RECEIPT_FILE))
-            .unwrap_or_else(|error| panic!("{error}"));
         let original = owner();
         let version = ServiceRegistrationVersion::new("0.1.0").unwrap_or_else(|| panic!("version"));
         let record =

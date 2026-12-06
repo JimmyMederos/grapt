@@ -6,6 +6,7 @@
 //! server's own names and its verbs go to the product, which owns its
 //! runtime, installation guard and exit; a launcher may start the server
 //! through a path that does not carry its name, so a verb alone is enough.
+//! The fixed Windows launcher first hands a server verb to the active build.
 //! Then the product's and the interface's helper modes run, before any
 //! runtime, installation guard or log exists. Everything else is the command
 //! line, with this process hosting the services it would start as children.
@@ -29,6 +30,10 @@ fn main() {
     let arguments: Vec<OsString> = raw.collect();
     match entry(&program, arguments.first().map(OsString::as_os_str)) {
         Entry::Server => {
+            // The fixed Windows launcher hands the verb to the active build.
+            if let Some(code) = entrypoint::server_redirect(&arguments) {
+                std::process::exit(code);
+            }
             // Reads this process's arguments itself and never returns.
             grapt_product::run();
             return;
