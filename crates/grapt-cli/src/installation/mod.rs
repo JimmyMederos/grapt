@@ -79,15 +79,39 @@ pub async fn windows_redirect(
 
 /// The binary a server verb is started from. For the fixed Windows launcher
 /// that is the active build, so the started process is the server whose
-/// readiness its parent waits on, not a launcher forwarding to it. Any other
-/// binary, or a launcher whose active build cannot be read, is returned as is;
-/// that launcher still forwards, and refuses with its reason.
-pub(crate) fn server_binary(product: &std::path::Path) -> std::path::PathBuf {
+/// readiness its parent waits on, not a launcher forwarding to it; that
+/// selection holds until this value is dropped, after the spawn.
+#[derive(Debug)]
+pub(crate) struct ServerLaunch {
+    binary: std::path::PathBuf,
     #[cfg(windows)]
-    if let Some(active) = windows_bootstrap::active_binary(product) {
-        return active;
+    _active: Option<windows_bootstrap::ActiveServer>,
+}
+
+impl ServerLaunch {
+    pub(crate) fn binary(&self) -> &std::path::Path {
+        &self.binary
     }
-    product.to_path_buf()
+}
+
+pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, String> {
+    #[cfg(windows)]
+    if windows_bootstrap::installed_prefix(product)?.is_some() {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .ok_or("LOCALAPPDATA is unknown; the installed launcher cannot select a build")?;
+        if let Some(active) = windows_bootstrap::active_server(product, &local)? {
+            return Ok(ServerLaunch {
+                binary: active.binary().to_path_buf(),
+                _active: Some(active),
+            });
+        }
+    }
+    Ok(ServerLaunch {
+        binary: product.to_path_buf(),
+        #[cfg(windows)]
+        _active: None,
+    })
 }
 
 pub async fn run(arguments: &[String]) -> Result<String, String> {

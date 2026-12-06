@@ -248,7 +248,9 @@ async fn spawn_product(
     crate::client::chatgpt::renew_before_start(profile).await?;
     let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
-    let mut launch = Command::new(crate::installation::server_binary(product));
+    // Held until the spawn below returns.
+    let server = crate::installation::server_launch(product)?;
+    let mut launch = Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     if let Some(approval) = approval {
         launch
