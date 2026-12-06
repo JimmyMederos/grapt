@@ -52,19 +52,19 @@ fn write_octal(field: &mut [u8], value: u64) {
 fn header_block(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
     let mut block = [0u8; BLOCK];
     block[..name.len()].copy_from_slice(name.as_bytes());
-    write_octal(&mut block[124..132], size);
-    block[148] = typeflag;
+    write_octal(&mut block[124..136], size);
+    block[156] = typeflag;
     block[257..263].copy_from_slice(b"ustar\0");
     block[263..265].copy_from_slice(b"00");
     let mut sum = 0u64;
     for (index, byte) in block.iter().enumerate() {
-        sum += if (140..148).contains(&index) {
+        sum += if (148..156).contains(&index) {
             0x20
         } else {
             u64::from(*byte)
         };
     }
-    write_octal(&mut block[140..148], sum);
+    write_octal(&mut block[148..156], sum);
     block.to_vec()
 }
 
