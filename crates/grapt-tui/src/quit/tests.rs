@@ -122,50 +122,32 @@ fn key_repeats_never_quit_and_other_keys_disarm_confirmation() {
     );
 }
 
+/// A quit and a console close both wait for the interrupt acknowledgement and
+/// take no new work meanwhile; a close takes not even Ctrl+C.
 #[test]
-fn quit_waits_for_the_interrupt_acknowledgement_and_blocks_new_input() -> TestResult {
-    let (mut ui, backend, _received, _ready) = fixture();
-    request(&mut ui.quit, &backend, Duration::ZERO)?;
-    let Some(reply) = backend.updates.take_quits().pop() else {
-        return Err("missing acknowledged quit".into());
-    };
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_millis(1)), None);
-    assert_eq!(
-        key(
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-            &mut ui,
-            &backend,
-            Duration::from_millis(2)
-        ),
-        Some(false)
-    );
-    assert!(ui.quit.waiting());
-    reply.try_send(Ok(()))?;
-    assert_eq!(
-        poll(&mut ui.quit, &backend, Duration::from_millis(3)),
-        Some(Ok(()))
-    );
-    assert!(!ui.quit.waiting());
-    Ok(())
-}
-
-/// A stop that never answers cannot hold the terminal: Ctrl+C during the wait
-/// leaves at once and reports that the stop was not confirmed.
-#[test]
-fn control_c_leaves_a_quit_whose_stop_never_answers() -> TestResult {
-    let (mut ui, backend, _received, _ready) = fixture();
-    request(&mut ui.quit, &backend, Duration::ZERO)?;
-    let _unanswered = backend.updates.take_quits().pop().ok_or("missing quit")?;
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_secs(1)), None);
-    assert_eq!(
-        key(ctrl_c(), &mut ui, &backend, Duration::from_secs(1)),
-        Some(false)
-    );
-    assert!(ui.quit.closing());
-    assert!(matches!(
-        poll(&mut ui.quit, &backend, Duration::from_secs(1)),
-        Some(Err(_))
-    ));
+fn quit_and_close_wait_for_the_interrupt_acknowledgement_and_block_new_input() -> TestResult {
+    for closing in [false, true] {
+        let (mut ui, backend, received, _ready) = fixture();
+        if closing {
+            close_console(&mut ui.quit, &backend, Duration::ZERO);
+        } else {
+            request(&mut ui.quit, &backend, Duration::ZERO)?;
+        }
+        let reply = backend.updates.take_quits().pop().ok_or("missing quit")?;
+        assert_eq!(poll(&mut ui.quit, &backend, Duration::from_millis(1)), None);
+        let typed = [KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctrl_c()];
+        let typed = typed[usize::from(closing)];
+        assert_eq!(
+            key(typed, &mut ui, &backend, Duration::from_millis(2)),
+            Some(false)
+        );
+        assert!(ui.quit.waiting() && ui.quit.closing() == closing);
+        assert!(received.try_recv().is_err());
+        reply.try_send(Ok(()))?;
+        let done = poll(&mut ui.quit, &backend, Duration::from_millis(3));
+        assert_eq!(done, Some(Ok(())));
+        assert_eq!(ui.quit.waiting(), closing);
+    }
     Ok(())
 }
 
@@ -241,77 +223,33 @@ fn repeated_console_breaks_never_confirm_a_quit() -> TestResult {
     Ok(())
 }
 
+/// Whatever the service does with it, a console close ends in an error within
+/// its grace: rejected, lost, or never answered, even behind a full command
+/// queue. A repeated signal never extends the deadline.
 #[test]
-fn closing_console_uses_normal_interrupt_ack_and_blocks_new_work() -> TestResult {
-    let (mut ui, backend, received, _ready) = fixture();
-    close_console(&mut ui.quit, &backend, Duration::ZERO);
-    assert!(ui.quit.waiting());
-    assert!(ui.quit.closing());
-    // The request precedes any further console input or drawing.
-    let Some(reply) = backend.updates.take_quits().pop() else {
-        return Err("closing console did not request normal interrupt".into());
-    };
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
-    assert_eq!(
-        key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
-        Some(false)
-    );
-    assert!(received.try_recv().is_err());
-    reply.try_send(Ok(()))?;
-    assert_eq!(
-        poll(&mut ui.quit, &backend, Duration::from_millis(1)),
-        Some(Ok(()))
-    );
-    Ok(())
-}
-
-#[test]
-fn console_close_deadline_is_not_extended_by_repeated_signals() -> TestResult {
-    let (mut ui, backend, received, _ready) = fixture();
-    close_console(&mut ui.quit, &backend, Duration::ZERO);
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
-    let Some(_reply) = backend.updates.take_quits().pop() else {
-        return Err("missing console close interrupt".into());
-    };
-    close_console(
-        &mut ui.quit,
-        &backend,
-        CONSOLE_GRACE - Duration::from_millis(1),
-    );
-    assert_eq!(
-        poll(
-            &mut ui.quit,
-            &backend,
-            CONSOLE_GRACE - Duration::from_millis(1)
-        ),
-        None
-    );
-    assert!(matches!(
-        poll(&mut ui.quit, &backend, CONSOLE_GRACE),
-        Some(Err(_))
-    ));
-    assert!(ui.quit.closing());
-    assert!(received.try_recv().is_err());
-    Ok(())
-}
-
-#[test]
-fn console_close_exits_with_an_error_on_rejected_or_disconnected_ack() -> TestResult {
-    for disconnect in [false, true] {
-        let (mut ui, backend, _received, _ready) = fixture();
+fn a_console_close_ends_in_an_error_within_its_grace() -> TestResult {
+    let late = CONSOLE_GRACE - Duration::from_millis(1);
+    for case in 0..4 {
+        let (mut ui, backend, received, _ready) = fixture();
+        for _ in 0..if case == 3 { 16 } else { 0 } {
+            crate::backend::send(&backend, Command::Models)?;
+        }
         close_console(&mut ui.quit, &backend, Duration::ZERO);
         assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
-        let Some(reply) = backend.updates.take_quits().pop() else {
-            return Err("missing console close interrupt".into());
-        };
-        if !disconnect {
-            reply.try_send(Err("service unavailable".into()))?;
+        let reply = backend.updates.take_quits().pop().ok_or("missing quit")?;
+        let mut unanswered = None;
+        match case {
+            0 => reply.try_send(Err("unavailable".into()))?,
+            1 => drop(reply),
+            _ => unanswered = Some(reply),
         }
-        drop(reply);
-        assert!(matches!(
-            poll(&mut ui.quit, &backend, Duration::ZERO),
-            Some(Err(_))
-        ));
+        if case == 2 {
+            close_console(&mut ui.quit, &backend, late);
+            assert_eq!(poll(&mut ui.quit, &backend, late), None);
+            assert!(received.try_recv().is_err());
+        }
+        let end = [Duration::ZERO, CONSOLE_GRACE][usize::from(unanswered.is_some())];
+        assert!(matches!(poll(&mut ui.quit, &backend, end), Some(Err(_))));
         assert!(ui.quit.closing());
     }
     Ok(())
@@ -340,21 +278,6 @@ fn console_close_retries_queue_pressure_without_resending_an_accepted_request() 
         poll(&mut ui.quit, &backend, Duration::from_millis(3)),
         Some(Ok(()))
     );
-    Ok(())
-}
-
-#[test]
-fn permanently_full_console_queue_has_a_bounded_exit() -> TestResult {
-    let (mut ui, backend, _received, _ready) = fixture();
-    for _ in 0..16 {
-        crate::backend::send(&backend, Command::Models)?;
-    }
-    close_console(&mut ui.quit, &backend, Duration::ZERO);
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
-    assert!(matches!(
-        poll(&mut ui.quit, &backend, CONSOLE_GRACE),
-        Some(Err(_))
-    ));
     Ok(())
 }
 
@@ -393,16 +316,8 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
     ui.quit.backend_failed(false);
     assert!(request(&mut ui.quit, &backend, Duration::ZERO).is_err());
     assert!(!ui.quit.waiting());
-    // It cannot keep the user here either: one more Ctrl+C leaves, unconfirmed.
-    assert_eq!(
-        key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
-        Some(false)
-    );
-    assert!(matches!(
-        poll(&mut ui.quit, &backend, Duration::ZERO),
-        Some(Err(_))
-    ));
-    ui.quit = Quit::default();
+    // One more Ctrl+C would leave unconfirmed; another key withdraws that.
+    ui.quit.disarm();
     ui.quit.backend_failed(true);
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),

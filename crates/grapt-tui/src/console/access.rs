@@ -1,6 +1,6 @@
 //! Once Windows begins closing the console, no terminal cleanup or diagnostics
 //! may consume the remaining interrupt acknowledgement grace period.
-use std::{cell::Cell, io::Write};
+use std::{cell::Cell, io::Write, sync::mpsc, time::Duration};
 
 #[derive(Debug, Default)]
 pub struct Access {
@@ -26,30 +26,28 @@ impl Access {
         }
     }
 
-    pub fn report<W: Write>(&self, sink: impl FnOnce() -> W, reason: &str) {
-        self.with_output(|| {
-            let _ = writeln!(sink(), "grapt-tui: {reason}");
-        });
-    }
-
-    /// Report a close-path diagnostic without ever waiting on the terminal.
+    /// Report a diagnostic, waiting at most `wait` for stderr to take it.
     ///
-    /// A close must not be delayed by output. stderr is often a pipe, and a
+    /// No exit may be held open by output. stderr is often a pipe, and a
     /// reader that stopped draining it blocks `write` until the pipe is read or
-    /// the process dies, so an ordinary report would hold the exit open. A
-    /// thread does the write, and the caller never waits for it: losing a
-    /// diagnostic is always better than delaying a close.
+    /// the process dies. A thread does the write and the caller waits only as
+    /// long as it can afford: losing a diagnostic is better than never exiting.
     ///
     /// This deliberately ignores the closing flag. Terminal restoration must be
     /// skipped once a close begins, but a lost terminal is often the reason the
     /// close began, and its diagnostic is the one worth keeping.
-    pub fn report_on_close(&self, reason: &str) {
+    pub fn report_within(&self, reason: &str, wait: Duration) {
         let line = format!("grapt-tui: {reason}\n");
-        let _ = std::thread::Builder::new()
-            .name("tui-r-close-report".into())
+        let (written, done) = mpsc::sync_channel(1);
+        let writer = std::thread::Builder::new()
+            .name("tui-r-report".into())
             .spawn(move || {
                 let _ = std::io::stderr().write_all(line.as_bytes());
+                let _ = written.send(());
             });
+        if writer.is_ok() {
+            let _ = done.recv_timeout(wait);
+        }
     }
 }
 

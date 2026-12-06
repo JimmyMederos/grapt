@@ -260,7 +260,15 @@ impl Decoder {
             46 => Some(KeyCode::Delete),
             code => crate::record_input::function_key(code),
         };
-        for _ in 0..key.repeat_count.max(1) {
+        // A held key reports one record with a repeat count. Ctrl+C asks to
+        // interrupt and, pressed again, to quit: one record is one press, so a
+        // single held keypress can never arm, confirm and force a quit at once.
+        let repeats = if key.u_char == 0x03 {
+            1
+        } else {
+            key.repeat_count.max(1)
+        };
+        for _ in 0..repeats {
             if let Some(code) = special {
                 events.push(Event::Key(KeyEvent::new(code, modifiers)));
                 continue;

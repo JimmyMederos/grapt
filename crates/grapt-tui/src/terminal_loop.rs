@@ -468,15 +468,11 @@ impl TerminalLoop<'_> {
             now.duration_since(self.input_started),
         ) {
             if self.ui.quit.closing() {
-                // The close is over whichever way it went. A timeout is reported
-                // and the process exits anyway: the service's own close grace
-                // covers the rare stop that never acknowledged, and hanging here
-                // would be worse than a bounded uncertain exit.
-                if let Err(reason) = &stopped {
-                    // Never a direct write: a full stderr pipe would block the
-                    // exit this close is trying to reach.
-                    self.access.report_on_close(reason);
-                }
+                // The close is over whichever way it went. A timeout is returned,
+                // reported once the terminal is restored, and the process exits
+                // anyway: the service's own close grace covers the rare stop that
+                // never acknowledged, and hanging here would be worse than a
+                // bounded uncertain exit.
                 return Some(stopped);
             }
             match stopped {

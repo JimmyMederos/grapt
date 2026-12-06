@@ -15,7 +15,6 @@ signal.signal(signal.SIGHUP, signal.SIG_IGN)
 pid = os.fork()
 if pid == 0:
     os.setpgid(0, 0)
-    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     signal.signal(signal.SIGTTOU, signal.SIG_IGN)
     os.tcsetpgrp(tty, os.getpid())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
@@ -28,8 +27,7 @@ def opened():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
     return master, slave
 def cooked(fd):
-    flags = termios.tcgetattr(fd)[3]
-    return bool(flags & termios.ICANON) and bool(flags & termios.ECHO)
+    return termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO) == termios.ICANON | termios.ECHO
 def pump(seconds, done):
     until = time.monotonic() + seconds
     while not done() and time.monotonic() < until:
@@ -43,18 +41,25 @@ try:
     env = {'HOME': root, 'XDG_CONFIG_HOME': root, 'XDG_DATA_HOME': root,
            'PATH': '/usr/bin:/bin', 'TERM': 'xterm-256color'}
     args = [tui, '--service', root, '--directory', root]
-    if mode == 'stalled':
+    stalled = mode.startswith('stalled')
+    if stalled:
         # Connections complete in the kernel backlog and are never answered.
         silent.bind(('127.0.0.1', 0))
         silent.listen(8)
-        with open(os.path.join(root, 'serve-ready.json'), 'w') as ready:
-            json.dump({'schema': 'secode.product.ready.v2', 'operation': 'serve', 'pid': 1,
-                       'build': 'placeholder', 'environment': 'placeholder',
-                       'service_instance': 'placeholder',
-                       'observed_endpoint': 'http://127.0.0.1:%d' % silent.getsockname()[1]}, ready)
-        with open(os.path.join(root, 'basic.credential'), 'w') as credential:
-            credential.write('placeholder:not-a-secret\n')
+        ready = dict(schema='secode.product.ready.v2', operation='serve', pid=1, build='placeholder', environment='placeholder', service_instance='placeholder', observed_endpoint='http://127.0.0.1:%d' % silent.getsockname()[1])
+        with open(os.path.join(root, 'serve-ready.json'), 'w') as receipt, open(os.path.join(root, 'basic.credential'), 'w') as credential:
+            receipt.write(json.dumps(ready)), credential.write('placeholder:not-a-secret\n')
     master, slave = opened()
+    errors = slave
+    if mode == 'stalled-full-stderr':
+        # A stderr pipe its reader stopped draining: any blocking write hangs.
+        drained, errors = os.pipe()
+        os.set_blocking(errors, False)
+        for size in (4096, 1):
+            try:
+                while True: os.write(errors, b'x' * size)
+            except BlockingIOError: pass
+        os.set_blocking(errors, True)
     if mode == 'eof':
         # Input comes from a second terminal whose hangup only its leader is told of.
         input_master, input_slave = opened()
@@ -63,7 +68,7 @@ try:
                                  pass_fds=(input_slave,), start_new_session=True)
         os.close(input_slave)
     else:
-        child = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env,
+        child = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=errors, env=env,
                                  start_new_session=True,
                                  preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
     output = bytearray()
@@ -75,9 +80,8 @@ try:
     elif mode == 'eof':
         os.close(input_master)
     else:
-        os.write(master, b'\x03')
-        pump(0.2, lambda: False)
-        os.write(master, b'\x03')
+        for _ in range(2):
+            os.write(master, b'\x03'), pump(0.2, lambda: False)
         assert not pump(1, lambda: child.poll() is not None), 'quit did not wait for its stop'
         os.write(master, b'\x03')
     exited = pump(3, lambda: child.poll() is not None)
@@ -90,12 +94,9 @@ try:
         assert b'Exited before the session stop was confirmed' in output, bytes(output[-400:])
 finally:
     if child is not None:
-        for pid in filter(str.isdigit, os.listdir('/proc')):
-            try:
-                if os.getsid(int(pid)) == child.pid:
-                    os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
+        for pid in [int(pid) for pid in os.listdir('/proc') if pid.isdigit()]:
+            try: os.getsid(pid) == child.pid and os.kill(pid, signal.SIGKILL)
+            except OSError: pass
         child.wait()
     silent.close()
     shutil.rmtree(root)
@@ -105,11 +106,8 @@ fn exits_restored(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     let result = std::process::Command::new("python3")
         .args(["-I", "-c", HARNESS, env!("CARGO_BIN_EXE_grapt-tui"), mode])
         .output()?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{report}");
     Ok(())
 }
 
@@ -121,6 +119,12 @@ fn a_termination_signal_restores_the_terminal() -> Result<(), Box<dyn std::error
 #[test]
 fn closed_terminal_input_exits_and_restores() -> Result<(), Box<dyn std::error::Error>> {
     exits_restored("eof")
+}
+
+/// The unconfirmed-quit report must not hold the exit on a stderr nobody reads.
+#[test]
+fn a_full_stderr_pipe_cannot_hold_an_unconfirmed_exit() -> Result<(), Box<dyn std::error::Error>> {
+    exits_restored("stalled-full-stderr")
 }
 
 #[test]

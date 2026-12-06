@@ -64,6 +64,10 @@ impl Event {
 mod tests {
     use super::*;
 
+    fn close(terminal_kept: bool) -> Intent {
+        Intent::Close { terminal_kept }
+    }
+
     #[cfg(windows)]
     #[test]
     fn console_events_distinguish_interrupt_from_unavoidable_exit() {
@@ -71,12 +75,7 @@ mod tests {
             assert_eq!(event.intent(), Intent::Interrupt);
         }
         for event in [Event::Close, Event::Logoff, Event::Shutdown] {
-            assert_eq!(
-                event.intent(),
-                Intent::Close {
-                    terminal_kept: false
-                }
-            );
+            assert_eq!(event.intent(), close(false));
         }
     }
 
@@ -85,18 +84,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_termination_signals_close_deliberately() {
-        assert_eq!(
-            Event::Hangup.intent(),
-            Intent::Close {
-                terminal_kept: false
-            }
-        );
-        assert_eq!(
-            Event::Terminate.intent(),
-            Intent::Close {
-                terminal_kept: true
-            }
-        );
+        assert_eq!(Event::Hangup.intent(), close(false));
+        assert_eq!(Event::Terminate.intent(), close(true));
         assert_eq!(Event::SignalInterrupt.intent(), Intent::Interrupt);
     }
 }
