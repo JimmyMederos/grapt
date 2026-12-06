@@ -668,6 +668,7 @@ impl OwnedGeneration {
 
     pub(super) fn is_serviceable(&self) -> bool {
         self.health.violation().is_none()
+            && self.processes.values().any(|process| process.is_running())
     }
 
     pub(super) fn retire(&self) -> Result<(), PluginError> {

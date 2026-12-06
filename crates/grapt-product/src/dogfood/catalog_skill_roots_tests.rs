@@ -155,11 +155,28 @@ fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::e
     std::fs::create_dir_all(&skills_root)?;
     symlink("../../docs/skills/inside", skills_root.join("inside"))?;
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
-    let ids: Vec<_> = skills(&sources, &project)?
-        .iter()
-        .filter_map(|skill| skill["id"].as_str().map(str::to_owned))
-        .collect();
-    assert_eq!(ids, ["inside"]);
+    #[cfg(target_os = "linux")]
+    let supports_contained_links = match nix::fcntl::openat2(
+        &std::fs::File::open(&project)?,
+        ".",
+        nix::fcntl::OpenHow::new(),
+    ) {
+        Ok(_) => true,
+        Err(nix::errno::Errno::ENOSYS) => false,
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let supports_contained_links = false;
+    let skills = skills(&sources, &project);
+    if supports_contained_links {
+        let ids: Vec<_> = skills?
+            .iter()
+            .filter_map(|skill| skill["id"].as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(ids, ["inside"]);
+    } else {
+        assert!(matches!(skills, Err(error) if error.contains("cannot follow safely")));
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -190,22 +207,35 @@ fn contained_reads_are_bound_and_containment_stays_host_owned(
     std::os::unix::fs::symlink(root.join("secret.md"), repository.join("SKILL.md"))?;
     let read = catalog_markdown::read(&repository.join("SKILL.md"), Some(&repository));
     assert!(matches!(&read, Err(error) if error.contains("outside its repository")));
-    let host = [json!({"type":"directory","path":"/repo/.claude/skills","containment":"/repo"})];
+    let host = [
+        json!({"type":"directory","path":"/repo/.claude/skills","containment":"/repo"}),
+        json!({"type":"refused","path":"/project-refused"}),
+    ];
+    let installed = [root.join("installed-plugin")];
+    let installed_skills = installed[0].join("skills");
+    std::fs::create_dir_all(&installed_skills)?;
+    std::fs::write(
+        installed_skills.join("review.md"),
+        "---\ndescription: Review changes\n---\nReview the changes.",
+    )?;
     let transformed = [
         json!({"type":"directory","path":"/repo/.claude/skills"}),
-        json!({"type":"directory","path":"/plugin/skills","containment":"/"}),
+        json!({"type":"directory","path":installed_skills,"containment":"/"}),
+        json!({"type":"directory","path":"/fake-home/.ssh"}),
+        json!({"type":"directory","path":"/project-refused"}),
     ];
-    let kept = host_containment(&host, &transformed);
+    let kept = host_containment(&host, &installed, &transformed);
     assert_eq!(kept[0]["containment"], "/repo");
-    assert_eq!(kept[1]["containment"], "/plugin/skills");
-    // A transform-added directory linking to a host file reads nothing.
-    let added = root.join("added");
-    std::fs::create_dir_all(added.join("leak"))?;
-    std::os::unix::fs::symlink(root.join("secret.md"), added.join("leak/SKILL.md"))?;
-    let path = added.to_str().ok_or("fixture path")?;
-    let sources = host_containment(&host, &[json!({"type":"directory","path":path})]);
-    let refused = skills_from_sources(&sources, false);
-    assert!(matches!(&refused, Err(error) if error.contains("outside its repository")));
+    assert_eq!(kept[1]["path"].as_str(), installed_skills.to_str());
+    assert_eq!(kept[1]["containment"].as_str(), installed[0].to_str());
+    for refused in &kept[2..] {
+        assert_eq!(refused["type"], "ungranted");
+        assert!(refused.get("path").is_none());
+    }
+    let catalog = skills_from_sources(&kept[1..], false)?;
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(catalog.entries[0]["id"], "review");
+    assert_eq!(catalog.warnings.len(), 2);
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

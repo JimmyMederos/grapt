@@ -136,8 +136,8 @@ fn provider_completes_with_a_withheld_plugin_generation() {
 /// the next call, from another Session, tries to read through it.
 const EVENT_PROBE: &str = r#"let held
 const settle = (promise) => Promise.race([
-  promise.then((item) => `leaked:${JSON.stringify(item).slice(0, 64)}`, (error) => `refused:${error}`),
-  new Promise((resolve) => setTimeout(() => resolve("waited"), 3000)),
+  promise.then((item) => item.done ? "closed" : "event", (error) => `refused:${error}`),
+  new Promise((resolve) => setTimeout(() => resolve("timed out"), 3000)),
 ])
 export default { id: "cpk.fixture.events", async setup(ctx) {
   await ctx.tool.transform((draft) => draft.add({
@@ -145,7 +145,13 @@ export default { id: "cpk.fixture.events", async setup(ctx) {
     async execute() {
       if (held === undefined) {
         held = ctx.event.subscribe()
-        return {title:"opened", output:`opened:${await settle(held.next())}`, metadata:{}}
+        const titleChanged = async () => {
+          for (;;) {
+            const item = await held.next()
+            if (item.done || item.value?.type === "session.title.changed") return item
+          }
+        }
+        return {title:"opened", output:`opened:${await settle(titleChanged())}`, metadata:{}}
       }
       return {title:"probe", output:await settle(held.next()), metadata:{}}
     },
@@ -190,7 +196,7 @@ fn a_plugin_event_subscription_never_reads_through_another_session(
     ]);
     let mut child = spawn_with(&root, provider.address, &pairs);
     let address = await_ready(&root, &mut child);
-    for _ in ["owner", "other"] {
+    for role in ["owner", "other"] {
         let session = json(address, "POST", "/api/session", "{}")["data"]["id"]
             .as_str()
             .ok_or("session absent")?
@@ -201,11 +207,35 @@ fn a_plugin_event_subscription_never_reads_through_another_session(
             &format!("/api/session/{session}/prompt"),
             r#"{"text":"Call the event probe."}"#,
         );
+        if role == "owner" {
+            // Rename through the published route while the plugin waits. Each
+            // distinct title emits a Session event without queuing another turn.
+            let mut rename = 0;
+            let returned = permission_residuals::wait_until(
+                Duration::from_secs(15),
+                Duration::from_millis(100),
+                || {
+                    if provider.calls.load(Ordering::SeqCst) >= 2 {
+                        return true;
+                    }
+                    rename += 1;
+                    let (status, _) = request(
+                        address,
+                        "POST",
+                        &format!("/api/session/{session}/rename"),
+                        &serde_json::json!({"title":format!("Owner event {rename}")}).to_string(),
+                    );
+                    assert_eq!(status, 204);
+                    false
+                },
+            );
+            assert!(returned.is_some(), "the owner did not return a tool result");
+        }
         permission_residuals::wait_session_idle(address, &session);
     }
     let owner = permission_boundaries::output(&provider, "call_owner");
     assert!(
-        owner.contains("opened:") && !owner.contains("refused"),
+        owner_received_an_event(&owner)?,
         "the owning Session could not read its own subscription: {owner}"
     );
     let other = permission_boundaries::output(&provider, "call_other");
@@ -215,6 +245,19 @@ fn a_plugin_event_subscription_never_reads_through_another_session(
     );
     child.stop_after_witness(&root);
     process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn owner_received_an_event(output: &str) -> Result<bool, serde_json::Error> {
+    let result: serde_json::Value = serde_json::from_str(output)?;
+    Ok(result["output"] == "opened:event")
+}
+
+#[test]
+fn a_timed_out_plugin_event_owner_is_rejected() -> Result<(), serde_json::Error> {
+    assert!(!owner_received_an_event(
+        r#"{"output":"opened:timed out"}"#
+    )?);
     Ok(())
 }
 

@@ -462,8 +462,8 @@ export default {
         "the lost process was not classified as exited: {lost:?}"
     );
     assert!(
-        supervisor.current_is_serviceable(first.id())?,
-        "one plugin's exit retired its whole generation"
+        !supervisor.current_is_serviceable(first.id())?,
+        "a generation with no living bridge was reported serviceable"
     );
     let recovered = gated_activate(&supervisor, declaration, serde_json::json!({}))?;
     assert!(recovered.id().value() > first.id().value());

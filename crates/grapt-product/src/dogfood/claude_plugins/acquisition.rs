@@ -4,6 +4,7 @@ use super::git_command;
 use super::git_tree::Inventory;
 use super::snapshot::{io, Snapshot};
 use grapt_plugin::claude::GitSource;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -95,26 +96,44 @@ const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host;
 /// connections to those addresses so a later DNS answer cannot redirect the
 /// fetch to an internal service. Each pin names ONE address: older libcurl
 /// silently skips a multi-address entry, which would leave the host unpinned.
-async fn public_resolution(source: &GitSource) -> Result<Vec<String>, String> {
+async fn public_resolution(
+    source: &GitSource,
+    curl: Option<(u32, u32)>,
+) -> Result<Vec<String>, String> {
     let url = grapt_web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
     let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
-    Ok(addresses
-        .iter()
-        .take(MAX_PINNED_ATTEMPTS)
-        .map(|address| resolve_pin(url.host(), url.port(), address))
-        .collect())
+    let pins = resolve_pins(url.host(), url.port(), &addresses, curl);
+    if pins.is_empty() {
+        return Err("Git could not pin an IPv6 address for this source; use an IPv4-capable source or upgrade Git and libcurl".into());
+    }
+    Ok(pins)
 }
 
 const MAX_PINNED_ATTEMPTS: usize = 4;
 
-/// One `http.curloptResolve` entry: `host:port:addr`.
-pub(super) fn resolve_pin(host: &str, port: u16, address: &std::net::SocketAddr) -> String {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let address = match address.ip() {
-        std::net::IpAddr::V4(ip) => ip.to_string(),
-        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+/// One `http.curloptResolve` entry per attempt: `host:port:addr`.
+pub(super) fn resolve_pins(
+    host: &str,
+    port: u16,
+    addresses: &[SocketAddr],
+    curl: Option<(u32, u32)>,
+) -> Vec<String> {
+    // libcurl added bracketed addresses in 7.57 and bracketed host keys in 8.13.
+    let ipv6_minimum = if host.starts_with('[') {
+        (8, 13)
+    } else {
+        (7, 57)
     };
-    format!("http.curloptResolve={host}:{port}:{address}")
+    let ipv6 = curl.is_some_and(|version| version >= ipv6_minimum);
+    addresses
+        .iter()
+        .filter_map(|address| match address.ip() {
+            IpAddr::V4(ip) => Some(format!("http.curloptResolve={host}:{port}:{ip}")),
+            IpAddr::V6(ip) if ipv6 => Some(format!("http.curloptResolve={host}:{port}:[{ip}]")),
+            IpAddr::V6(_) => None,
+        })
+        .take(MAX_PINNED_ATTEMPTS)
+        .collect()
 }
 
 /// Run one network Git command pinned to each validated address in turn,
@@ -171,9 +190,9 @@ async fn acquire(
     }
     git_command::run(program, scratch, &init, 4096).await?;
     literal_reference(program, scratch, source).await?;
-    pinning_supported(program, scratch).await?;
+    let curl = pinning_supported(program, scratch).await?;
     // Resolve after every local refusal and before the first network command.
-    let pins = public_resolution(source).await?;
+    let pins = public_resolution(source, curl).await?;
     let revision = revision(program, scratch, source, &pins).await?;
     pinned(
         program,
@@ -255,28 +274,36 @@ async fn acquire(
 async fn pinning_supported(
     program: &std::ffi::OsStr,
     scratch: &Path,
-) -> Result<(), git_command::Error> {
-    let output = git_command::run(program, scratch, &["--version"], 256).await?;
+) -> Result<Option<(u32, u32)>, git_command::Error> {
+    let output = git_command::run(program, scratch, &["version", "--build-options"], 4096).await?;
     let text = std::str::from_utf8(&output).map_err(|_| "plugin Git version is not UTF-8")?;
     if pins_addresses(text) {
-        Ok(())
+        Ok(curl_version(text))
     } else {
         Err("plugin Git acquisition requires Git 2.37 or newer to pin the resolved address; upgrade Git and retry".into())
     }
 }
 
-/// Whether `git --version` output names Git 2.37 or newer.
+/// Whether Git reports version 2.37 or newer.
 pub(super) fn pins_addresses(version: &str) -> bool {
-    let mut numbers = version
-        .trim()
-        .strip_prefix("git version ")
-        .unwrap_or_default()
-        .split(|ch: char| !ch.is_ascii_digit())
-        .map(str::parse::<u32>);
-    match (numbers.next(), numbers.next()) {
-        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (2, 37),
-        _ => false,
-    }
+    version
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("git version "))
+        .and_then(major_minor)
+        .is_some_and(|version| version >= (2, 37))
+}
+
+pub(super) fn curl_version(build_options: &str) -> Option<(u32, u32)> {
+    build_options
+        .lines()
+        .find_map(|line| line.strip_prefix("libcurl: "))
+        .and_then(major_minor)
+}
+
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// Refuse a fetch refspec locally, before any name resolution or network use.

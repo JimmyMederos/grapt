@@ -162,7 +162,12 @@ fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree() 
         .operation(json!({"action":"install","plugin":"one@local"}))?
         .contains("already installed"));
     let sources = fixture.sources()?;
-    let skills = skills(&sources)?;
+    let (skills, roots) = skills(&sources)?;
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots[0].join("skills/review/SKILL.md").to_str(),
+        skills[0]["skill"]["location"].as_str()
+    );
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0]["skill"]["id"], "one:review");
     let body = skills[0]["skill"]["content"]
@@ -750,18 +755,31 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(
 
 #[test]
 fn git_connections_are_pinned_to_one_validated_address_per_entry() {
-    let v4 = std::net::SocketAddr::from(([192, 0, 2, 10], 443));
-    let v6 = std::net::SocketAddr::from((
-        std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10),
-        443,
-    ));
+    let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 443));
+    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
+    let ipv4 = "http.curloptResolve=plugins.example.test:443:127.0.0.1";
+    let ipv6 = "http.curloptResolve=plugins.example.test:443:[::1]";
+    for version in ["libcurl: 7.56.1", "cpu: x86_64", "libcurl: unknown"] {
+        let curl = acquisition::curl_version(version);
+        assert_eq!(
+            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+            [ipv4],
+            "{version}"
+        );
+        assert!(acquisition::resolve_pins("plugins.example.test", 443, &[v6], curl).is_empty());
+    }
+    for version in ["libcurl: 7.57.0", "libcurl: 8.18.0"] {
+        let curl = acquisition::curl_version(version);
+        assert_eq!(
+            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+            [ipv6, ipv4],
+            "{version}"
+        );
+    }
+    assert!(acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 12))).is_empty());
     assert_eq!(
-        acquisition::resolve_pin("plugins.example.com", 443, &v4),
-        "http.curloptResolve=plugins.example.com:443:192.0.2.10"
-    );
-    assert_eq!(
-        acquisition::resolve_pin("plugins.example.com", 443, &v6),
-        "http.curloptResolve=plugins.example.com:443:[2001:db8::10]"
+        acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 13))),
+        ["http.curloptResolve=[::1]:443:[::1]"]
     );
 }
 

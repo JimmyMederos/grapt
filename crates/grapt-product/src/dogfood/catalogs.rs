@@ -126,52 +126,62 @@ pub(crate) async fn current_skills(
 ) -> Result<SkillCatalog, String> {
     let sources =
         CatalogSources::read(directory, CatalogEnvironment::read(plugins.service_root())?)?;
-    let source_values = skill_sources(&sources, directory)?;
+    let (source_values, installed_roots) = skill_sources_with_installs(&sources, directory)?;
     let transformed = plugins
         .transform_current("skill", json!({"sources":source_values}))
         .await?;
     let transformed = transformed["sources"]
         .as_array()
         .ok_or_else(|| "plugin skill transform removed the source list".to_owned())?;
-    skills_from_sources(&host_containment(&source_values, transformed), false)
+    skills_from_sources(
+        &host_containment(&source_values, &installed_roots, transformed),
+        false,
+    )
 }
 
-/// Containment is host metadata: a transformed list keeps exactly the
-/// containment the host assigned to each path, a transform cannot remove it,
-/// and a directory a transform adds is contained within itself, so no link
-/// inside it can reach other host files.
-fn host_containment(original: &[Value], transformed: &[Value]) -> Vec<Value> {
-    let assigned: BTreeMap<&str, &Value> = original
+/// Only host-discovered directories and verified installed plugin roots can
+/// authorize a filesystem read. A transform can select sources and supply
+/// embedded skills, but it cannot grant a path or change containment.
+fn host_containment(
+    original: &[Value],
+    installed_roots: &[PathBuf],
+    transformed: &[Value],
+) -> Vec<Value> {
+    let mut directories = BTreeMap::new();
+    for source in original
         .iter()
-        .filter_map(|source| Some((source["path"].as_str()?, source.get("containment")?)))
-        .collect();
-    // Host directories it deliberately left uncontained: user-owned roots.
-    let hosted: BTreeSet<&str> = original
-        .iter()
-        .filter_map(|source| source["path"].as_str())
-        .collect();
+        .filter(|source| source["type"] == "directory")
+    {
+        if let Some(path) = source["path"].as_str() {
+            let containment = source["containment"].as_str();
+            let grant = directories.entry(path).or_insert(containment);
+            *grant = grant.or(containment);
+        }
+    }
     transformed
         .iter()
         .map(|source| {
-            let mut source = source.clone();
-            if let Some(object) = source.as_object_mut() {
-                object.remove("containment");
-                let path = object
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let directory = object.get("type").and_then(Value::as_str) == Some("directory");
-                match path.as_deref().map(|path| (path, assigned.get(path))) {
-                    Some((_, Some(containment))) => {
-                        object.insert("containment".to_owned(), (*containment).clone());
-                    }
-                    Some((path, None)) if directory && !hosted.contains(path) => {
-                        object.insert("containment".to_owned(), json!(path));
-                    }
-                    _ => {}
-                }
+            if source["type"] != "directory" {
+                return source.clone();
             }
-            source
+            let Some(path) = source["path"].as_str() else {
+                return json!({"type":"ungranted"});
+            };
+            let installed = installed_roots.iter().find_map(|root| {
+                let relative = Path::new(path).strip_prefix(root).ok()?;
+                relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    .then_some(root.to_str()?)
+            });
+            match installed
+                .map(Some)
+                .or_else(|| directories.get(path).copied())
+            {
+                Some(Some(root)) => json!({"type":"directory","path":path,"containment":root}),
+                Some(None) => json!({"type":"directory","path":path}),
+                None => json!({"type":"ungranted"}),
+            }
         })
         .collect()
 }
@@ -229,6 +239,13 @@ pub(super) fn skill_sources(
     sources: &CatalogSources,
     directory: &Path,
 ) -> Result<Vec<Value>, String> {
+    skill_sources_with_installs(sources, directory).map(|(values, _)| values)
+}
+
+fn skill_sources_with_installs(
+    sources: &CatalogSources,
+    directory: &Path,
+) -> Result<(Vec<Value>, Vec<PathBuf>), String> {
     // Skill host roots; see THIRD_PARTY_NOTICES.md.
     // Project discovery stops at the repository; explicit user/config roots
     // remain available even when the selected workspace is beneath them.
@@ -289,11 +306,12 @@ pub(super) fn skill_sources(
             }
         }
     }
-    values.extend(super::claude_plugins::skills(sources)?);
+    let (embedded, installed_roots) = super::claude_plugins::skills(sources)?;
+    values.extend(embedded);
     if values.len() > 512 {
         return Err("skill source census exceeds 512 directories".to_owned());
     }
-    Ok(values)
+    Ok((values, installed_roots))
 }
 
 /// A directory skill source; `containment` bounds where its entries may resolve.
@@ -318,8 +336,11 @@ pub(crate) struct SkillCatalog {
 }
 
 pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, String> {
-    sources.iter().enumerate().filter(|(_, source)| matches!(source["type"].as_str(), Some("url" | "refused")))
+    sources.iter().enumerate().filter(|(_, source)| matches!(source["type"].as_str(), Some("url" | "refused" | "ungranted")))
         .map(|(index, source)| {
+            if source["type"] == "ungranted" {
+                return Ok(format!("Skill source {} was ignored because the plugin named a directory outside the host skill grants. Add it to your user skill configuration or install the plugin that owns it.", index + 1));
+            }
             if source["type"] == "refused" {
                 return Ok(format!("Skill source {} was ignored: project configuration may only name skill directories inside this workspace. Move the skills into the repository, or list the directory in your user configuration.", index + 1));
             }
@@ -350,7 +371,7 @@ fn skills_from_sources(
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| "skill source type is absent".to_owned())?;
-        if kind == "url" || kind == "refused" {
+        if matches!(kind, "url" | "refused" | "ungranted") {
             continue;
         }
         if kind == "embedded" {
