@@ -17,6 +17,7 @@ use grapt_client_transport::contract::Operation;
 use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::{PermissionWireId, Spelled};
 
+mod retry;
 mod terminals;
 
 /// Stream rebinds allowed in a row without an event for the prompt's
@@ -79,6 +80,7 @@ impl PromptEvents {
             .await
             .map_err(remote)?
         {
+            self.witness_queued(state, events).await;
             return service
                 .settled_response(state, input, self.usage.take(), &mut self.delivery)
                 .await
@@ -105,7 +107,9 @@ impl PromptEvents {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
             }
-            "session.text.started" | "session.reasoning.started" if !self.delivery.had_gap() => {
+            // Also after a gap: the service ends the stream when it discards
+            // an attempt, and its retry restarts the block on the new stream.
+            "session.text.started" | "session.reasoning.started" => {
                 service
                     .slice_started(state, event, &mut self.delivery)
                     .await?
@@ -300,6 +304,12 @@ impl AcpService {
                 }
                 "form.created" => {
                     self.cancel_form(state, event.data()).await;
+                    continue;
+                }
+                "session.status" => {
+                    if retry::is_attempt_retry(event.data()) {
+                        prompt.delivery.witness_retry();
+                    }
                     continue;
                 }
                 "session.input.promoted"
@@ -532,11 +542,21 @@ impl AcpService {
         if !delivery.restart_text(&key) {
             return Ok(());
         }
+        self.restarted(state, kind, &key.0).await
+    }
+
+    /// Tell the client that `message`'s `kind` text restarts here.
+    pub(super) async fn restarted(
+        &self,
+        state: &AttachedSession,
+        kind: &str,
+        message: &str,
+    ) -> Result<(), RpcFault> {
         self.update(
             state,
             json!({
                 "sessionUpdate": kind,
-                "messageId": key.0,
+                "messageId": message,
                 "content": {"type": "text", "text": RESTARTED_NOTICE},
             }),
         )
