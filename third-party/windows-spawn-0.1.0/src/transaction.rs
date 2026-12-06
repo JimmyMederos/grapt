@@ -564,7 +564,7 @@ fn wide_nul(value: &OsStr) -> io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::fs::{self, File};
     use std::os::windows::ffi::OsStringExt;
 
     use super::*;
@@ -821,5 +821,79 @@ mod tests {
         );
         drop(transaction.commit_suspended());
         process.assert_exited("dropping SuspendedChild did not terminate the process");
+    }
+
+    #[test]
+    fn executable_search_honors_the_child_path() -> io::Result<()> {
+        const TEST: &str = "transaction::tests::executable_search_honors_the_child_path";
+        const INNER: &str = "WINDOWS_SPAWN_PATH_SEARCH_PROBE";
+        const PROGRAM: &str = "windows-spawn-path-probe.exe";
+
+        if let Some(path) = std::env::var_os(INNER) {
+            assert!(Command::new(PROGRAM)
+                .arg("--list")
+                .spawn()?
+                .wait()?
+                .success());
+            let mut cleared = Command::new(PROGRAM);
+            cleared.env_clear();
+            match cleared.spawn() {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+                Ok(mut child) => {
+                    child.wait()?;
+                    return Err(io::Error::other(
+                        "cleared environment searched the parent PATH",
+                    ));
+                }
+            }
+            let mut removed = Command::new(PROGRAM);
+            removed.env_remove("PATH");
+            match removed.spawn() {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::NotFound),
+                Ok(mut child) => {
+                    child.wait()?;
+                    return Err(io::Error::other("removed PATH was still searched"));
+                }
+            }
+            assert!(Command::new(PROGRAM)
+                .env_clear()
+                .env("PATH", path)
+                .arg("--list")
+                .spawn()?
+                .wait()?
+                .success());
+            return Ok(());
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let root = env::temp_dir().join(format!(
+            "windows-spawn-path-search-{}-{nonce}",
+            std::process::id()
+        ));
+        let real = root.join("real");
+        let shadow = root.join("shadow");
+        fs::create_dir_all(&real)?;
+        fs::create_dir_all(shadow.join(PROGRAM))?;
+        let result = (|| {
+            let test_binary = std::env::current_exe()?;
+            fs::copy(&test_binary, real.join(PROGRAM))?;
+            let path = std::env::join_paths([shadow, real]).map_err(io::Error::other)?;
+            let status = std::process::Command::new(test_binary)
+                .args(["--exact", TEST])
+                .env(INNER, &path)
+                .env("PATH", &path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "path lookup probe exited with {status}"
+                )));
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
     }
 }
