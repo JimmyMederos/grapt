@@ -11,8 +11,12 @@ use grapt_client::{
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
-const JSON: &str = "[{\"id\":\"prj_1\",\"name\":\"caf\u{e9} \u{2014} \u{4e16}\u{754c} \u{2713}\"}]";
-const EVENT_DATA: &str = "{\"type\":\"server.heartbeat\",\"text\":\"h\u{e9}llo \u{4e16}\u{754c}\"}";
+// The shared cuts end chunks at body bytes 1, 3, 8 and 21, and restart with
+// each event: each payload puts a multibyte character across one of them.
+/// `é` spans bytes 2-3 and `界` bytes 7-9, so both are split.
+const JSON: &str = "[\"\u{e9}\u{4e16}\u{754c} caf\u{e9} \u{2014} \u{2713}\"]";
+/// After `data: `, `é` spans event bytes 7-8, split at 8.
+const EVENT_DATA: &str = "\"\u{e9}h\u{e9}llo \u{4e16}\u{754c}\"";
 
 /// A connection to a service whose event subscriptions are handed to the
 /// test to feed, and whose every other reply is [`JSON`].

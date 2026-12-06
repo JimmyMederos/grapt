@@ -74,27 +74,22 @@ fn editor_growth_and_resize_take_a_complete_frame() -> Result<(), Box<dyn std::e
 }
 
 #[test]
-fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).map_err(|e| e.to_string())?;
+fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
     let mut ui = Ui::new(false);
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let before = terminal.backend().buffer().clone();
-    ui.usage = crate::usage::tests::measured().map_err(|e| e.to_string())?;
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, false))
-        .map_err(|e| e.to_string())?;
+    ui.usage = crate::usage::tests::measured()?;
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     assert_eq!(
         terminal.backend().buffer(),
         &before,
         "routine usage must stay in the details view"
     );
     ui.usage_pane = Some(crate::usage::Pane::default());
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, true))?;
     let text = terminal
         .backend()
         .buffer()
@@ -106,9 +101,7 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut() -> Re
     assert!(text.contains("Cache:"));
     let before = terminal.backend().buffer().clone();
     ui.usage = grapt_client::view::status::Snapshot::default();
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, true))?;
     assert_ne!(
         terminal.backend().buffer(),
         &before,
@@ -118,15 +111,14 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut() -> Re
 }
 
 #[test]
-fn recovery_feedback_invalidates_cached_chrome_without_losing_draft() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(40, 16)).map_err(|e| e.to_string())?;
+fn recovery_feedback_invalidates_cached_chrome_without_losing_draft(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(40, 16))?;
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     ui.composer.insert_str("KEPT draft");
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     ui.feedback = Some(grapt_client::projection::feedback::Feedback::Failed {
         message: "Inspect the Session before retrying.".into(),
     });
@@ -134,9 +126,7 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft() -> Result<
         .chrome
         .as_ref()
         .is_some_and(|c| !c.matches(&ui, ratatui::layout::Rect::new(0, 0, 40, 16))));
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let text = terminal
         .backend()
         .buffer()
@@ -147,9 +137,7 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft() -> Result<
     assert!(text.contains("Execution failed"));
     assert!(text.contains("KEPT draft"));
     ui.feedback = None;
-    terminal
-        .draw(|f| presenter.render(&mut ui, f, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|f| presenter.render(&mut ui, f, false))?;
     let text = terminal
         .backend()
         .buffer()
@@ -163,21 +151,17 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft() -> Result<
 }
 
 #[test]
-fn command_result_owns_cached_paints_until_closed() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(|e| e.to_string())?;
+fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     let mut ui = Ui::new(false);
     ui.composer.insert_str("retained draft");
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.command_pane = Some(crate::command_pane::Pane::new(vec![
         "CORE COMMAND RESULT".into()
     ]));
     for input in [true, false] {
-        terminal
-            .draw(|frame| presenter.render(&mut ui, frame, input))
-            .map_err(|e| e.to_string())?;
+        terminal.draw(|frame| presenter.render(&mut ui, frame, input))?;
         let text: String = terminal
             .backend()
             .buffer()
@@ -192,9 +176,7 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), String> {
         );
     }
     ui.command_pane = None;
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let text: String = terminal
         .backend()
         .buffer()
@@ -249,22 +231,19 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
 }
 
 #[test]
-fn agent_picker_temporarily_disables_completions_and_preserves_the_editor() -> Result<(), String> {
+fn agent_picker_temporarily_disables_completions_and_preserves_the_editor(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = Ui::new(false);
     ui.composer.insert_str("/rew");
     ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
     let mut presenter = Presenter::default();
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).map_err(|e| e.to_string())?;
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(!ui.mentions_enabled());
     assert!(!ui.slash.visible());
     assert_eq!(crate::keys::draft(&ui), "/rew");
     ui.agent_picker = None;
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(ui.mentions_enabled());
     assert!(ui.slash.visible());
     assert_eq!(
@@ -279,23 +258,20 @@ fn agent_picker_temporarily_disables_completions_and_preserves_the_editor() -> R
 }
 
 #[test]
-fn bypass_indicator_survives_pane_close_status_and_input_paints() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(40, 16)).map_err(|e| e.to_string())?;
+fn bypass_indicator_survives_pane_close_status_and_input_paints(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(40, 16))?;
     let mut ui = Ui::new(false);
     ui.policy = Some("Bypass permissions on | Preset: bypass | effective: bypass".into());
     ui.bypass_permissions = true;
     ui.command_pane = Some(crate::command_pane::Pane::new(vec!["PERMISSIONS".into()]));
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.command_pane = None;
     for status in ["Connected", "Service reconnecting", "Connected"] {
         ui.status = status.into();
         ui.composer.insert_str("x");
-        terminal
-            .draw(|frame| presenter.render(&mut ui, frame, true))
-            .map_err(|e| e.to_string())?;
+        terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
         let screen = terminal
             .backend()
             .buffer()
@@ -307,9 +283,7 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints() -> Result<(), 
     }
     ui.policy = Some("Preset: bypass | effective: inspect".into());
     ui.bypass_permissions = false;
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = terminal
         .backend()
         .buffer()
@@ -320,9 +294,7 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints() -> Result<(), 
     assert!(!screen.contains("effective: inspect"));
     assert!(!screen.contains("Bypass permissions on"));
     ui.policy = Some("Preset unavailable: disconnected".into());
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = terminal
         .backend()
         .buffer()
@@ -336,14 +308,13 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints() -> Result<(), 
 }
 
 #[test]
-fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(40, 16)).map_err(|e| e.to_string())?;
+fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(40, 16))?;
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     // This is an input paint on a previously healthy retained canvas.
     ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Unavailable);
     ui.mail_recovery
@@ -351,9 +322,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback() -> Resu
     ui.mail_recovery
         .advance(ui.mail_attention, std::time::Duration::from_secs(30));
     ui.composer.insert_str("a draft");
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let screen = |terminal: &Terminal<TestBackend>| {
         terminal
             .backend()
@@ -365,24 +334,16 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback() -> Resu
     };
     assert!(screen(&terminal).contains("offline"));
     ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Retrying);
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::RebindRequired);
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert!(!screen(&terminal).contains("retrying"));
     ui.command_pane = Some(crate::command_pane::Pane::new(vec!["STATUS".into()]));
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.command_pane = None;
     ui.composer.insert_str(" still here");
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert_eq!(crate::keys::draft(&ui), "a draft still here");
     assert_eq!(
@@ -390,9 +351,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback() -> Resu
         "mail availability is independent of the service connection"
     );
     ui.mail_attention = None;
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(!screen(&terminal).contains("offline"));
     Ok(())
 }
