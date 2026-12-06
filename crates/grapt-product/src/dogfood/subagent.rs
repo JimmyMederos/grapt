@@ -14,11 +14,13 @@ use super::{
 };
 
 mod admission;
+mod custody;
 mod placement;
 #[cfg(test)]
 mod reader_tests;
 mod run_output;
 pub(super) use admission::{admit_with_options, ChildOptions};
+pub(super) use custody::SettleOnDrop;
 pub(super) use run_output::child_output_for_execution;
 
 /// What a child run BECAME, as a value rather than as a sentence.
@@ -143,9 +145,10 @@ fn child_routing(
 /// Take this process's runtime generation, and settle what the last one left.
 ///
 /// Called once at composition, before anything can run. An operation left
-/// `running` by a process that is gone has lost its execution owner, so nothing
-/// will ever settle it, and a reconcile
-/// would read it as work still to do. It settles `Cancelled(ProcessLoss)` —
+/// `running` by a process that is gone, or `admitted` by one that died before
+/// starting it, has lost its execution owner, so nothing will ever settle it;
+/// a reconcile would read it as work still to do, and the parent's automatic
+/// resume would wait on it forever. It settles `Cancelled(ProcessLoss)` —
 /// never replayed, because a child that may already have spoken to a provider
 /// must not be silently run a second time.
 ///

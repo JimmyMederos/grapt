@@ -118,6 +118,47 @@ fn a_dead_generation_running_operation_settles_process_loss_and_never_replays() 
     Ok(())
 }
 
+/// A runtime that died between admission and start left its row `admitted`:
+/// restart settles it too, so the parent's active-child gate opens again.
+#[test]
+fn an_admitted_operation_a_dead_runtime_never_started_settles_process_loss() -> TestResult {
+    let mut svc = service_for(&["ses_parent"])?;
+    let orphan = op("sub_orphan");
+    svc.open(
+        &admission(
+            "sub_orphan",
+            "ses_child1",
+            "ses_parent",
+            SubagentMode::Background,
+        ),
+        10,
+    )?;
+    assert_eq!(
+        svc.get(&orphan)?.ok_or("orphan")?.0,
+        OperationStatus::Admitted
+    );
+
+    let settled = svc.settle_dead_generation(RuntimeGeneration::new(1), 30)?;
+    assert_eq!(settled, vec![orphan.clone()]);
+    assert_eq!(
+        svc.get(&orphan)?.ok_or("orphan")?.0,
+        OperationStatus::Terminal(SubagentTerminal::Cancelled(
+            SubagentCancelReason::ProcessLoss
+        ))
+    );
+    let active: i64 = svc.store().connection().query_row(
+        "SELECT COUNT(*) FROM subagent_operation
+         WHERE parent_session_id = 'ses_parent' AND status IN ('admitted', 'running', 'ambiguous')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(active, 0, "the parent still has an unsettled child");
+    assert!(svc
+        .settle_dead_generation(RuntimeGeneration::new(2), 31)?
+        .is_empty());
+    Ok(())
+}
+
 // ---- claim + delivery -------------------------------------------------------
 
 #[test]

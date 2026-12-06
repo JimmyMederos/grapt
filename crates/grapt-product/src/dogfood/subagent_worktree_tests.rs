@@ -165,3 +165,88 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
     );
     Ok(())
 }
+
+/// A child spawned into a fresh checkout under custody, then dropped (after
+/// the driver's claim when `claimed`): its status, checkout, active children.
+async fn dropped_spawn(
+    claimed: bool,
+) -> Result<(grapt_subagent::OperationStatus, bool, i64), Box<dyn std::error::Error>> {
+    let root = Root::new()?;
+    commit_source(&root.0)?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        &root.0,
+        grapt_store::EventStore::open_in_memory()?,
+        &target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
+    let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
+    let options = ChildOptions::new(SubagentMode::Background)
+        .with_worktree(&app, &parent)
+        .await?;
+    let mut custody = crate::dogfood::subagent::SettleOnDrop::new(app.clone(), &options);
+    let child = admit_with_options(&app, &parent, &agent, "spawn", None, &options)?;
+    custody.admitted(child.operation.clone());
+    let checkout = std::path::PathBuf::from(app.get_record(&child.session)?.placement.directory());
+    if claimed {
+        crate::dogfood::subagent::claim_single_prompt(&app, &child.session)?;
+    }
+    drop(custody);
+    // Removal runs Git on the runtime; give it a bounded time to finish.
+    for _ in 0..200 {
+        if checkout.exists() == claimed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let (session, parent) = (child.session.clone(), parent.clone());
+    let (status, active) = on_writer(&app, move |held| {
+        let status = grapt_subagent::SubagentService::child_operation_on(held.store(), &session)?
+            .ok_or("child operation")?
+            .1;
+        let active: i64 = held.store().connection().query_row(
+            "SELECT COUNT(*) FROM subagent_operation
+             WHERE parent_session_id = ?1 AND status IN ('admitted', 'running', 'ambiguous')",
+            [parent.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok((status, active))
+    })?;
+    Ok((status, checkout.exists(), active))
+}
+
+/// A spawn dropped after admission but before the prompt driver claimed the
+/// child (the tool was cancelled) settles the child and removes its checkout,
+/// so the parent has no active child left to wait on.
+#[tokio::test]
+async fn a_spawn_dropped_before_its_claim_settles_the_child_and_removes_its_checkout() -> TestResult
+{
+    let (status, exists, active) = dropped_spawn(false).await?;
+    assert_eq!(
+        status,
+        grapt_subagent::OperationStatus::Terminal(grapt_subagent::SubagentTerminal::Cancelled(
+            grapt_subagent::SubagentCancelReason::Interrupted
+        ))
+    );
+    assert!(!exists, "the unused child checkout was left on disk");
+    assert_eq!(
+        active, 0,
+        "the parent still waits on a child that never ran"
+    );
+    Ok(())
+}
+
+/// Once the prompt driver claimed the child, dropping the spawn leaves the
+/// child running in its checkout: that owner settles it.
+#[tokio::test]
+async fn a_spawn_dropped_after_its_claim_leaves_the_child_to_its_owner() -> TestResult {
+    let (status, exists, active) = dropped_spawn(true).await?;
+    assert!(matches!(
+        status,
+        grapt_subagent::OperationStatus::Running(_)
+    ));
+    assert!(exists, "a claimed child's checkout was removed");
+    assert_eq!(active, 1);
+    Ok(())
+}
