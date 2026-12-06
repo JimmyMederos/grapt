@@ -753,8 +753,8 @@ async fn a_delayed_subscription_consumer_drains_the_buffered_frame() -> TestResu
         &output(&request?, "se.event-stream/v1", heartbeat),
     )
     .await?;
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    // Let the initial wire budget expire without ever polling this consumer.
+    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
     assert!(matches!(
         stream?.next().await?,
         StreamFrame::Heartbeat { .. }
