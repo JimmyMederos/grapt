@@ -282,9 +282,6 @@ impl ProductPlan {
                 .cloned(),
         );
         tools.extend(tool_catalog::live(&self.published).cloned());
-        if !self.interactive_approver {
-            tools.retain(|tool| !crate::dogfood::tools::needs_interactive_approver(&tool.name));
-        }
         // A tool the Session's permissions deny outright is not offered at
         // all, as the oracle withholds it; one denied in part stays offered
         // and is refused when a call names the denied part.

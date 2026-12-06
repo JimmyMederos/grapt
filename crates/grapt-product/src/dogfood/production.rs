@@ -166,7 +166,6 @@ pub(super) struct ProductPlan {
     /// The Session's permission policy: a tool it withholds is never offered.
     policy: Option<super::permission_preset::ResolvedPolicy>,
     shell_description: Option<String>,
-    interactive_approver: bool,
     output_continuation: output_continuation::State,
 }
 
@@ -347,7 +346,6 @@ impl ProductPlan {
             compaction: super::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
-            interactive_approver: false,
             output_continuation: output_continuation::State::default(),
         }
     }
@@ -397,7 +395,6 @@ impl ProductPlan {
             compaction: super::compaction_config::CompactionSettings::default(),
             policy: None,
             shell_description: None,
-            interactive_approver: false,
             output_continuation: output_continuation::State::default(),
         }
     }
@@ -428,11 +425,6 @@ impl ProductPlan {
 
     pub(super) fn with_shell_description(mut self, description: String) -> Self {
         self.shell_description = Some(description);
-        self
-    }
-
-    pub(super) fn with_interactive_approver(mut self, available: bool) -> Self {
-        self.interactive_approver = available;
         self
     }
 

@@ -347,10 +347,6 @@ impl LiveLocation {
         let refusal = |reason: String| self.refused(opening.session, reason);
         let (session, gateway, admitted) = (opening.session, &opening.gateway, &opening.admitted);
         let principal = &admitted.principal;
-        let interactive_approver = self
-            .hub
-            .has_interactive_approver(&principal.principal, session, &admitted.record.placement)
-            .map_err(|error| refusal(error.to_string()))?;
         let plan = ProductPlan::new(
             admitted.targets.protocol_family(),
             prompt,
@@ -364,7 +360,6 @@ impl LiveLocation {
             opening.step,
         )
         .with_ephemeral(self.ephemeral)
-        .with_interactive_approver(interactive_approver)
         .with_retry_feedback(retry_feedback.clone())
         .with_trim_feedback(TrimFeedback::new(
             gateway.clone(),
@@ -386,7 +381,7 @@ impl LiveLocation {
         .with_compaction(admitted.compaction)
         .with_policy(admitted.policy.clone())
         .with_shell_description(
-            self.shell_description(&admitted.tool_root, interactive_approver)
+            self.shell_description(&admitted.tool_root)
                 .map_err(refusal)?,
         )
         .with_web_search(

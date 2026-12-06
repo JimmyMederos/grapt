@@ -63,14 +63,11 @@ pub(crate) use windows_shim::shim_main;
 
 pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY. session_id feeds write_stdin. timeout_ms: 1..86400000. shell: PATH name or absolute path. login defaults false; true loads profiles. workdir in workspace. Marks omissions. Credentials stripped. Ends process group on exit; daemons may escape. Windows msys_unconfined=true asks Once/Session consent for MSYS children.";
 
-pub(in crate::dogfood) fn exec_description(
-    environment: &shell_environment::Environment,
-    interactive_approver: bool,
-) -> String {
+pub(in crate::dogfood) fn exec_description(environment: &shell_environment::Environment) -> String {
     format!(
         "{EXEC_DESCRIPTION} Available shells: {}.{}",
         shell_path::available(environment),
-        if interactive_approver && environment.sandbox().is_some() {
+        if environment.sandbox().is_some() {
             " Denied write: request_sandbox_access for retry."
         } else {
             ""

@@ -78,10 +78,9 @@ fn questions_answer_decline_disconnect_and_restart_without_replaying_a_wait(
                 serde_json::from_str(bodies.first().ok_or("provider request absent")?)?;
             let tools = first["tools"].as_array().ok_or("provider tools absent")?;
             for name in ["request_user_input", "request_sandbox_access"] {
-                assert_eq!(
+                assert!(
                     tools.iter().any(|tool| tool["name"] == name),
-                    mode != "headless",
-                    "{mode}: {name}"
+                    "{mode}: provider tools omitted {name}"
                 );
             }
         }

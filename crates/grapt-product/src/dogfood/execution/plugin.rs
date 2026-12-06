@@ -7,11 +7,7 @@ use std::sync::Arc;
 use super::{registry_location, LiveExecutor, LiveLocation, PermissionToolRunner};
 
 impl LiveLocation {
-    pub(super) fn shell_description(
-        &self,
-        workspace: &Path,
-        interactive_approver: bool,
-    ) -> Result<String, String> {
+    pub(super) fn shell_description(&self, workspace: &Path) -> Result<String, String> {
         let credentials = self
             .provider_snapshot()?
             .targets
@@ -24,10 +20,7 @@ impl LiveLocation {
             workspace,
             &credentials,
         )?;
-        Ok(super::super::tools::exec_description(
-            &environment,
-            interactive_approver,
-        ))
+        Ok(super::super::tools::exec_description(&environment))
     }
 
     pub(super) fn load_hooks(

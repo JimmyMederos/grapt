@@ -185,21 +185,6 @@ impl ApprovalWatch {
 }
 
 impl DogfoodEventHub {
-    /// Whether this Session has a live recipient for requests needing a human.
-    pub fn has_interactive_approver(
-        &self,
-        principal: &SealedPrincipal,
-        session: &SessionId,
-        location: &LocationRef,
-    ) -> Result<bool, SseError> {
-        let registry = self
-            .subscribers
-            .lock()
-            .map_err(|_| SseError::RegistryUnavailable)?;
-        let available = live_approvers(&registry, principal, session, location)
-            .any(|approver| !approver.automated);
-        Ok(available)
-    }
     /// A global form needs a live, explicitly authenticated location-wide UI.
     /// This is availability, not an answer grant; global-form routes still
     /// authenticate and validate their real location at settlement.
