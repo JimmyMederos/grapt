@@ -158,12 +158,7 @@ pub fn fold(cu: u32) -> u32 {
         }
     });
     if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            unsafe { FOLDS.get_unchecked(index) }
-        } else {
-            FOLDS.get(index).expect("Invalid index")
-        };
-        fr.apply(cu)
+        FOLDS[index].apply(cu)
     } else {
         cu
     }
@@ -180,12 +175,7 @@ fn uppercase(cu: u32) -> u32 {
         }
     });
     if let Ok(index) = searched {
-        let fr: &FoldRange = if cfg!(feature = "prohibit-unsafe") {
-            unsafe { TO_UPPERCASE.get_unchecked(index) }
-        } else {
-            TO_UPPERCASE.get(index).expect("Invalid index")
-        };
-        fr.apply(cu)
+        TO_UPPERCASE[index].apply(cu)
     } else {
         cu
     }

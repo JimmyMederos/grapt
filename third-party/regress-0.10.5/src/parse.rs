@@ -35,6 +35,14 @@ pub struct Error {
     pub text: String,
 }
 
+impl Error {
+    pub(crate) fn node_limit() -> Self {
+        Self {
+            text: "Regular expression IR node limit exceeded".into(),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.text)
@@ -388,6 +396,9 @@ where
     /// Active disjunctions and Unicode set expressions.
     depth: usize,
 
+    /// Reserve before building additional alternation and class-set nodes.
+    nodes_remaining: usize,
+
     /// Number of loops.
     loop_count: u32,
 
@@ -485,6 +496,14 @@ where
         result
     }
 
+    fn charge_nodes(&mut self, count: usize) -> Result<(), Error> {
+        self.nodes_remaining = self
+            .nodes_remaining
+            .checked_sub(count)
+            .ok_or_else(Error::node_limit)?;
+        Ok(())
+    }
+
     /// ES6 21.2.2.3 Disjunction.
     fn consume_disjunction(&mut self) -> Result<ir::Node, Error> {
         self.nested(Self::disjunction)
@@ -493,7 +512,8 @@ where
     fn disjunction(&mut self) -> Result<ir::Node, Error> {
         let mut terms = vec![self.consume_term()?];
         while self.try_consume('|') {
-            terms.push(self.consume_term()?)
+            self.charge_nodes(1)?;
+            terms.push(self.consume_term()?);
         }
         Ok(make_alt(terms))
     }
@@ -506,14 +526,16 @@ where
             let mut start_offset = result.len();
             let mut quantifier_allowed = true;
 
-            let nc = self.peek();
-            if nc.is_none() {
-                return Ok(make_cat(result));
+            let Some(c) = self.peek() else {
+                break;
+            };
+            let atom = to_char_sat(c);
+            // A closing parenthesis or alternation ends the concatenation.
+            if matches!(atom, ')' | '|') {
+                break;
             }
-            let c = nc.unwrap();
-            match to_char_sat(c) {
-                // A concatenation is terminated by closing parens or vertical bar (alternations).
-                ')' | '|' => break,
+            self.charge_nodes(1)?;
+            match atom {
                 // Term :: Assertion :: ^
                 '^' => {
                     self.consume('^');
@@ -564,6 +586,7 @@ where
                                     icase: self.flags.icase,
                                 });
                             } else {
+                                self.charge_nodes(1)?;
                                 start_offset += 1;
                                 result.push(ir::Node::Char {
                                     c: u32::from('\\'),
@@ -666,10 +689,14 @@ where
                 '[' if self.flags.unicode_sets => {
                     self.consume('[');
                     let negate_set = self.try_consume('^');
-                    result.push(
-                        self.consume_class_set_expression(negate_set)?
-                            .node(self.flags.icase, negate_set),
-                    );
+                    let class = self.consume_class_set_expression(negate_set)?;
+                    // The enclosing class atom has already been charged.
+                    // Each alternative can add a concatenation and an Alt.
+                    let additional = class.alternatives.0.iter().fold(0_usize, |count, string| {
+                        count.saturating_add(string.len().saturating_add(2))
+                    });
+                    self.charge_nodes(additional)?;
+                    result.push(class.node(self.flags.icase, negate_set));
                 }
 
                 '[' => {
@@ -722,6 +749,7 @@ where
                 if matches!(quant.max, Some(max) if quant.min > max) {
                     return error("Invalid quantifier");
                 }
+                self.charge_nodes(1 + usize::from(result.len() - start_offset != 1))?;
                 let quantifee = result.split_off(start_offset);
                 if self.loop_count as usize >= MAX_LOOPS {
                     return error("Loop count limit exceeded");
@@ -734,6 +762,7 @@ where
                 });
             }
         }
+        self.charge_nodes(usize::from(result.len() != 1))?;
         Ok(make_cat(result))
     }
 
@@ -1957,15 +1986,23 @@ pub fn try_parse<I>(pattern: I, flags: api::Flags) -> Result<ir::Regex, Error>
 where
     I: Iterator<Item = u32> + Clone,
 {
+    const MAX_PATTERN_CODEPOINTS: usize = ir::MAX_IR_NODES * 4;
+    if pattern.clone().take(MAX_PATTERN_CODEPOINTS + 1).count() > MAX_PATTERN_CODEPOINTS {
+        return error("Regular expression source length limit exceeded");
+    }
     let mut p = Parser {
         input: pattern.peekable(),
         flags,
         depth: 0,
+        nodes_remaining: ir::MAX_IR_NODES - 2, // Root concatenation and Goal.
+
         loop_count: 0,
         group_count: 0,
         named_group_indices: HashMap::new(),
         group_count_max: 0,
         has_lookbehind: false,
     };
-    p.try_parse()
+    let regex = p.try_parse()?;
+    regex.remaining_nodes().ok_or_else(Error::node_limit)?;
+    Ok(regex)
 }

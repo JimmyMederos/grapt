@@ -6,6 +6,8 @@ use crate::types::{BracketContents, CaptureGroupID, CaptureGroupName};
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::fmt;
 
+pub const MAX_IR_NODES: usize = 16_384;
+
 #[derive(Debug, Copy, Clone)]
 pub enum AnchorType {
     StartOfLine, // ^
@@ -461,7 +463,15 @@ pub struct Regex {
     pub flags: api::Flags,
 }
 
-impl Regex {}
+impl Regex {
+    pub(crate) fn remaining_nodes(&self) -> Option<usize> {
+        let mut count = 0_usize;
+        walk(false, self.flags.unicode, &self.node, &mut |_, _| {
+            count = count.saturating_add(1);
+        });
+        MAX_IR_NODES.checked_sub(count)
+    }
+}
 
 fn display_node(node: &Node, depth: usize, f: &mut fmt::Formatter) -> fmt::Result {
     for _ in 0..depth {

@@ -38,7 +38,7 @@ default = [
 ]
 index-positions = []
 pattern = []
-prohibit-unsafe = []
+prohibit-unsafe = ["index-positions"]
 std = ["memchr/std"]
 utf16 = []
 

@@ -9,7 +9,6 @@ use alloc::{boxed::Box, vec::Vec};
 
 /// When unrolling a loop, the largest minimum count we will unroll.
 const LOOP_UNROLL_THRESHOLD: usize = 5;
-const MAX_IR_NODES: usize = 16_384;
 
 /// Things that a Pass may do.
 pub enum PassAction {
@@ -527,12 +526,10 @@ fn simplify_brackets(n: &mut Node, _walk: &Walk) -> PassAction {
     }
 }
 
-pub fn optimize(r: &mut Regex) {
-    let mut nodes = 0_usize;
-    walk_mut(false, r.flags.unicode, &mut r.node, &mut |_, _| {
-        nodes = nodes.saturating_add(1);
-    });
-    let mut remaining = MAX_IR_NODES.saturating_sub(nodes);
+pub fn optimize(r: &mut Regex) -> Result<(), crate::parse::Error> {
+    let mut remaining = r
+        .remaining_nodes()
+        .ok_or_else(crate::parse::Error::node_limit)?;
     run_pass(r, &mut simplify_brackets);
     loop {
         let mut changed = false;
@@ -554,6 +551,7 @@ pub fn optimize(r: &mut Regex) {
             break;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -561,11 +559,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained(
-    ) -> Result<(), crate::parse::Error> {
+    fn source_over_the_ir_limit_fails_with_or_without_optimization() {
+        let source = "a".repeat(crate::ir::MAX_IR_NODES);
+        for no_opt in [false, true] {
+            let flags = crate::Flags {
+                no_opt,
+                ..crate::Flags::default()
+            };
+            assert_eq!(
+                crate::Regex::with_flags(&source, flags).err(),
+                Some(crate::parse::Error::node_limit())
+            );
+        }
+    }
+
+    #[test]
+    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained()
+    -> Result<(), crate::parse::Error> {
         let pattern = format!("{}abcdefghij{}", "(?:".repeat(5), "){5}".repeat(5));
-        let mut regex = crate::parse::try_parse(pattern.chars().map(u32::from), crate::Flags::default())?;
-        optimize(&mut regex);
+        let mut regex =
+            crate::parse::try_parse(pattern.chars().map(u32::from), crate::Flags::default())?;
+        optimize(&mut regex)?;
 
         let mut count = 0;
         let mut retained = false;
@@ -573,8 +587,14 @@ mod tests {
             count += 1;
             retained |= matches!(node, Node::Loop { .. });
         });
-        assert!(retained, "the optimizer must keep a compact loop for this pattern");
-        assert!(count <= 16_384, "the optimized IR has {count} nodes");
+        assert!(
+            retained,
+            "the optimizer must keep a compact loop for this pattern"
+        );
+        assert!(
+            count <= crate::ir::MAX_IR_NODES,
+            "the optimized IR has {count} nodes"
+        );
         Ok(())
     }
 }

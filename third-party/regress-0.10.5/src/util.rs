@@ -7,22 +7,8 @@ use core::cmp::Ordering;
 use core::ops::{Index, IndexMut};
 use core::slice::SliceIndex;
 
-// A macro which expresses either checked or unchecked reachability, depending on prohibit-unsafe.
 macro_rules! rs_unreachable {
-    () => {{
-        if cfg!(feature = "prohibit-unsafe") {
-            unreachable!();
-        } else {
-            unsafe { core::hint::unreachable_unchecked() }
-        }
-    }};
-    ($msg:expr) => {
-        if cfg!(feature = "prohibit-unsafe") {
-            unreachable!($msg);
-        } else {
-            unsafe { core::hint::unreachable_unchecked() }
-        }
-    };
+    ($($message:tt)*) => { unreachable!($($message)*) };
 }
 
 /// A trait which performs bounds checking only in debug mode.
@@ -38,9 +24,12 @@ where
     #[inline(always)]
     fn iat(&self, idx: Idx) -> &Self::Output {
         debug_assert!(self.get(idx.clone()).is_some(), "Index out of bounds");
-        if cfg!(feature = "prohibit-unsafe") {
+        #[cfg(feature = "prohibit-unsafe")]
+        {
             self.index(idx)
-        } else {
+        }
+        #[cfg(not(feature = "prohibit-unsafe"))]
+        {
             unsafe { self.get_unchecked(idx) }
         }
     }
@@ -48,9 +37,12 @@ where
     #[inline(always)]
     fn mat(&mut self, idx: Idx) -> &mut Self::Output {
         debug_assert!(self.get(idx.clone()).is_some(), "Index out of bounds");
-        if cfg!(feature = "prohibit-unsafe") {
+        #[cfg(feature = "prohibit-unsafe")]
+        {
             self.index_mut(idx)
-        } else {
+        }
+        #[cfg(not(feature = "prohibit-unsafe"))]
+        {
             unsafe { self.get_unchecked_mut(idx) }
         }
     }
@@ -63,9 +55,12 @@ where
     #[inline(always)]
     fn iat(&self, idx: Idx) -> &Self::Output {
         debug_assert!(self.get(idx.clone()).is_some(), "Index out of bounds");
-        if cfg!(feature = "prohibit-unsafe") {
+        #[cfg(feature = "prohibit-unsafe")]
+        {
             self.index(idx)
-        } else {
+        }
+        #[cfg(not(feature = "prohibit-unsafe"))]
+        {
             unsafe { self.get_unchecked(idx) }
         }
     }
@@ -73,9 +68,12 @@ where
     #[inline(always)]
     fn mat(&mut self, idx: Idx) -> &mut Self::Output {
         debug_assert!(self.get(idx.clone()).is_some(), "Index out of bounds");
-        if cfg!(feature = "prohibit-unsafe") {
+        #[cfg(feature = "prohibit-unsafe")]
+        {
             self.index_mut(idx)
-        } else {
+        }
+        #[cfg(not(feature = "prohibit-unsafe"))]
+        {
             unsafe { self.get_unchecked_mut(idx) }
         }
     }
