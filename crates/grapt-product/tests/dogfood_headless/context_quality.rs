@@ -304,7 +304,12 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
     fs::write(root.join("cq-a.txt"), "alpha contents")?;
     fs::write(root.join("cq-b.txt"), "beta contents")?;
     fs::write(root.join("cq-c.txt"), "gamma contents")?;
-    fs::write(root.join("AGENTS.md"), "x".repeat(256 * 1024))?;
+    let broken_skill = root.join(".agents/skills/broken");
+    fs::create_dir_all(&broken_skill)?;
+    fs::write(
+        broken_skill.join("SKILL.md"),
+        "---\ndescription: [unterminated\n---\nbody\n",
+    )?;
     let provider = ProviderFixture::start(cache_chain());
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -339,7 +344,7 @@ fn cq_anthropic_coding_chain_marks_a_stable_growing_prefix_and_reports_cache_usa
     assert_stable_growing_prefix(&bodies)?;
     assert!(bodies[0]["system"]
         .to_string()
-        .contains("bounded regular file"));
+        .contains("core/skill-guidance is temporarily unavailable"));
     for body in &bodies[1..] {
         assert!(body["messages"]
             .to_string()
