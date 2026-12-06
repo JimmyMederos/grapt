@@ -4,7 +4,7 @@ use super::{AdapterState, ReplayBinding};
 use grapt_types::ToolCallId;
 use serde_json::{json, Value};
 
-const MAX_SEARCH_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SEARCH_BYTES: usize = 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 128 * 1024;
 const MAX_RENDERED_BYTES: usize = 64 * 1024;
 const MALFORMED: &str = "Anthropic native replay is malformed or exceeds its bound";

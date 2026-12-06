@@ -9,7 +9,7 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
         let result = json!({"type":"web_search_tool_result", "tool_use_id":"srvtoolu_search",
             "content":if failed { json!({"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}) }
             else { json!([{"type":"web_search_result","url":"https://example.com/source",
-                "title":"Source", "encrypted_content":"R".repeat(350 * 1024), "page_age":"recent"}]) }});
+                "title":"Source", "encrypted_content":format!("OPAQUE_RESULT{}", "R".repeat(350 * 1024)), "page_age":"recent"}]) }});
         let cited = json!({"type":"text","text":"An answer.","citations":[{
             "type":"web_search_result_location","url":"https://example.com/source","title":"Source",
             "encrypted_index":"OPAQUE_INDEX","cited_text":"A fact."}]});
@@ -59,7 +59,11 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
                 .await?,
         )
         .await;
-        assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+        assert_eq!(
+            finish_of(&fragments),
+            Some(FinishReason::Stop),
+            "{fragments:?}"
+        );
         assert_eq!(
             fragments
                 .iter()

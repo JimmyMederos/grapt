@@ -457,8 +457,18 @@ impl AttemptSlot {
         self
     }
 
-    pub(super) async fn wait_for_cooldown(&self) -> Result<(), CodexError> {
-        self.registry.wait_for_cooldown().await
+    pub(super) async fn wait_for_cooldown(
+        &self,
+        activity: Option<&crate::ProviderActivityObserver>,
+    ) -> Result<(), CodexError> {
+        if let Some(activity) = activity {
+            activity(crate::ProviderActivity::WaitingForCooldown);
+        }
+        let cooldown = self.registry.wait_for_cooldown().await;
+        if let Some(activity) = activity {
+            activity(crate::ProviderActivity::CooldownFinished);
+        }
+        cooldown
     }
 
     pub(super) fn rate_limited(&self, after: Option<std::time::Duration>) {

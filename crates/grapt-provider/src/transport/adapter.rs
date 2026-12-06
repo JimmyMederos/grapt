@@ -798,14 +798,7 @@ impl StagedAttempt {
 
         // Reservations may predate a different request's 429. Recheck at the
         // dispatch boundary, including callers that stage without reserving.
-        if let Some(activity) = activity {
-            activity(crate::ProviderActivity::WaitingForCooldown);
-        }
-        let cooldown = slot.wait_for_cooldown().await;
-        if let Some(activity) = activity {
-            activity(crate::ProviderActivity::CooldownFinished);
-        }
-        if let Err(error) = cooldown {
+        if let Err(error) = slot.wait_for_cooldown(activity).await {
             return ProviderOpen::Failed(Box::new(failure(
                 ProviderFailureClass::Transport,
                 error.to_string(),

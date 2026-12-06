@@ -7,7 +7,9 @@ mod restore_error;
 pub use restore_error::ReplayError;
 mod anthropic;
 pub(crate) mod bedrock;
-pub(crate) use anthropic::{anthropic_search_state, anthropic_text_state};
+pub(crate) use anthropic::{
+    anthropic_search_state, anthropic_text_state, MAX_SEARCH_BYTES as MAX_ANTHROPIC_SEARCH_BYTES,
+};
 mod binding;
 pub(crate) use binding::{ReplayBinding, ReplayCoordinates};
 

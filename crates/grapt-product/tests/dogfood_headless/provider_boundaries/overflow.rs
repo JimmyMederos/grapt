@@ -23,7 +23,14 @@ fn gemini_vertex_bedrock_and_vllm_overflow_triggers_auto_compaction(
         configure(&root, provider_id, family, endpoint, model)?;
 
         let provider = ProviderFixture::start(vec![
-            reply(family, "settled history")?,
+            reply(
+                family,
+                &format!(
+                    "settled history{}",
+                    "\n- quoted source material".repeat(640)
+                ),
+            )?,
+            reply(family, "recent exchange")?,
             Script::Refused {
                 status: 400,
                 body: refusal,
@@ -42,7 +49,11 @@ fn gemini_vertex_bedrock_and_vllm_overflow_triggers_auto_compaction(
         );
         assert_eq!(status, 204, "{family}: {}", String::from_utf8_lossy(&body));
         let profile = root.to_str().ok_or("non-UTF-8 fixture directory")?;
-        for text in ["first user message", "continue from the earlier answer"] {
+        for text in [
+            "first user message",
+            "make one more refinement",
+            "continue from the earlier answer",
+        ] {
             let result = cli_continuity::cli(
                 &root,
                 &[
@@ -56,28 +67,34 @@ fn gemini_vertex_bedrock_and_vllm_overflow_triggers_auto_compaction(
                     "--jsonl",
                 ],
             );
-            assert_eq!(result.code, Some(0), "{family}: {}", result.stderr);
+            assert_eq!(
+                result.code,
+                Some(0),
+                "{family}: {}; provider requests: {}",
+                result.stderr,
+                locked(&provider.bodies).len()
+            );
         }
         let bodies = locked(&provider.bodies);
         assert_eq!(
             bodies.len(),
-            4,
+            5,
             "{family} did not make one summary and rebuild"
         );
         assert!(
-            bodies[2].contains("Output exactly the Markdown structure"),
+            bodies[3].contains("Output exactly the Markdown structure"),
             "{family}: no summary issued"
         );
         assert!(
-            bodies[2].contains("settled history"),
+            bodies[3].contains("settled history"),
             "{family}: summary lost history"
         );
         assert!(
-            bodies[3].contains("retain the settled history"),
+            bodies[4].contains("retain the settled history"),
             "{family}: rebuilt request lost summary"
         );
         if family == "openai-compatible" {
-            let summary: Value = serde_json::from_str(&bodies[2])?;
+            let summary: Value = serde_json::from_str(&bodies[3])?;
             assert!(summary.get("tools").is_none());
             assert!(summary.get("tool_choice").is_none());
         }
