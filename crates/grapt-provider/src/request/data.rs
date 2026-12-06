@@ -250,14 +250,11 @@ pub struct ChatGptCodexRequest {
     pub turn: CodexTurn,
 }
 
-/// The Codex route's sticky-routing token for one execution (Codex 0.155.1
-/// client.rs, `x-codex-turn-state`): the first response of a turn carries it
-/// and every later request of that turn sends it back, so the turn's requests
-/// reach the backend holding its cache. One handle is shared by an
-/// execution's requests and never by another execution's; the token is sent
-/// only for the account that received it. The stable thread identity is kept
-/// separately from the prompt cache bucket, which may be shared by a project.
-/// Never displayed.
+/// The Responses transport's sticky-routing state. The first response can
+/// supply `x-codex-turn-state`, which is echoed on later requests that share
+/// the handle and account. The opener can share a handle across turns of a
+/// Session. The request's own handle also carries independent thread identity.
+/// The token is never displayed.
 #[derive(Clone, Default)]
 pub struct CodexTurn {
     state: std::sync::Arc<std::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,

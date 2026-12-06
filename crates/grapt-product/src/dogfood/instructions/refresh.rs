@@ -103,19 +103,7 @@ impl InstructionRefresh {
         warn_skipped(&history.skipped);
         let mut prepared = epoch::prepare(history, notices)?;
         prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
-        if let Some(child) = grapt_subagent::SubagentService::child_context_on(store, &session)
-            .map_err(|error| error.to_string())?
-        {
-            let origin = grapt_session::SessionStore::over(store)
-                .history_fork_origin(&session)
-                .map_err(|error| error.to_string())?;
-            if origin == session {
-                prepared.standalone_child_context = Some(format!(
-                    "Session ID: {session}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your own work and report the result to your parent.",
-                    child.parent,
-                ));
-            }
-        }
+        prepared.standalone_child_context = standalone_child_context(store, &session)?;
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,
@@ -124,6 +112,24 @@ impl InstructionRefresh {
         }
         Ok(prepared)
     }
+}
+
+fn standalone_child_context(
+    store: &grapt_store::EventStore,
+    session: &SessionId,
+) -> Result<Option<String>, RefreshError> {
+    let Some(child) = grapt_subagent::SubagentService::child_context_on(store, session)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let origin = grapt_session::SessionStore::over(store)
+        .history_fork_origin(session)
+        .map_err(|error| error.to_string())?;
+    Ok((origin == *session).then(|| format!(
+        "Session ID: {session}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your work and report the result to your parent.",
+        child.parent,
+    )))
 }
 
 fn render_session_entries(

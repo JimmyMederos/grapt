@@ -4265,7 +4265,7 @@
   },
   {
    "file": "crates/grapt-provider/src/request/data.rs",
-   "line": 288,
+   "line": 285,
    "function": "header_for",
    "guard": "self.state",
    "kind": "std-lock",
@@ -4282,7 +4282,7 @@
   },
   {
    "file": "crates/grapt-provider/src/request/data.rs",
-   "line": 307,
+   "line": 304,
    "function": "capture",
    "guard": "self.state",
    "kind": "std-lock",
