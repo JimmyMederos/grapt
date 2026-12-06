@@ -79,17 +79,20 @@ impl Record {
             .is_ok_and(|_| bytes == self.contents)
     }
 
-    /// Whether the published target is this placeholder.
+    /// Whether the published target is this placeholder. A FIFO or device
+    /// put at the name can neither block the open nor pass the check.
     pub(super) fn owns(&self, target: &Path) -> bool {
         OpenOptions::new()
             .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(target)
             .is_ok_and(|file| self.matches(&file))
     }
 
-    /// Remove the target and any staging link that are still this
-    /// placeholder; anything else at either name survives.
+    /// Remove the target, the staging link and any copy of either moved aside
+    /// by an interrupted cleanup, while each is still this placeholder.
+    /// Anything else at those names survives, and an error means the record
+    /// must be kept.
     pub(super) fn remove(&self, target: &Path) -> Result<(), String> {
         for path in [target, self.staged.as_path()] {
             self.remove_name(path)?;
@@ -98,26 +101,43 @@ impl Record {
     }
 
     /// Unlink `path` only if it is this placeholder. The name is first moved
-    /// to a private name without replacing anything, and the moved inode is
+    /// to its aside name without replacing anything, and the moved inode is
     /// examined through its own descriptor, so a concurrent replacement of
-    /// `path` is restored instead of deleted.
+    /// `path` is restored instead of deleted. The aside name follows from
+    /// `path` alone, so a cleanup interrupted after the move is finished by
+    /// the next one from the same record.
     fn remove_name(&self, path: &Path) -> Result<(), String> {
-        if !self.owns(path) {
-            return Ok(());
-        }
         let failed = |e: rustix::io::Errno| format!("sandbox placeholder cleanup failed: {e}");
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err("sandbox placeholder has no parent".into());
         };
-        let directory = rustix::fs::open(
+        let directory = match rustix::fs::open(
             parent,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
-        )
-        .map_err(failed)?;
-        let mut aside = OsString::from(".");
-        aside.push(name);
-        aside.push(format!(".grapt-removing-{}", std::process::id()));
+        ) {
+            Ok(directory) => directory,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(failed(error)),
+        };
+        let aside = aside_name(name);
+        let kept = || {
+            format!(
+                "sandbox placeholder cleanup found another file at {}; it was kept",
+                parent.join(&aside).display()
+            )
+        };
+        match self.open_at(&directory, &aside) {
+            Ok(file) if self.matches(&file) => {
+                rustix::fs::unlinkat(&directory, &aside, AtFlags::empty()).map_err(failed)?;
+            }
+            Ok(_) => return Err(kept()),
+            Err(rustix::io::Errno::NOENT) => {}
+            Err(error) => return Err(failed(error)),
+        }
+        if !self.owns(path) {
+            return Ok(());
+        }
         match rustix::fs::renameat_with(
             &directory,
             name,
@@ -129,14 +149,10 @@ impl Record {
             Err(rustix::io::Errno::NOENT) => return Ok(()),
             Err(error) => return Err(failed(error)),
         }
-        let moved = rustix::fs::openat(
-            &directory,
-            &aside,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(File::from);
-        if moved.is_ok_and(|file| self.matches(&file)) {
+        if self
+            .open_at(&directory, &aside)
+            .is_ok_and(|file| self.matches(&file))
+        {
             return rustix::fs::unlinkat(&directory, &aside, AtFlags::empty()).map_err(failed);
         }
         rustix::fs::renameat_with(&directory, &aside, &directory, name, RenameFlags::NOREPLACE)
@@ -148,6 +164,31 @@ impl Record {
                 )
             })
     }
+
+    /// `name` in `directory`, opened without following a link or blocking
+    /// on a FIFO.
+    fn open_at(
+        &self,
+        directory: &std::os::fd::OwnedFd,
+        name: &std::ffi::OsStr,
+    ) -> Result<File, rustix::io::Errno> {
+        rustix::fs::openat(
+            directory,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+    }
+}
+
+/// Where cleanup moves `name` while it examines it. Cleanups of one target
+/// are serialized by its registry lock, so one name per path suffices.
+fn aside_name(name: &std::ffi::OsStr) -> OsString {
+    let mut aside = OsString::from(".");
+    aside.push(name);
+    aside.push(".grapt-removing");
+    aside
 }
 
 /// Stage `contents`, publish its record through `publish`, then link it at
@@ -246,6 +287,7 @@ fn decode(text: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::FileTypeExt;
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -280,8 +322,10 @@ mod tests {
             std::env::temp_dir().join(format!("grapt-placeholder-swap-{}", std::process::id()));
         fs::create_dir(&root)?;
         let (target, record) = placeholder(&root, "commondir")?;
-        fs::remove_file(&target)?;
-        fs::write(&target, ".\n")?;
+        // Written while the placeholder still holds its inode, so the
+        // replacement cannot be handed the same inode number.
+        fs::write(root.join("replacement"), ".\n")?;
+        fs::rename(root.join("replacement"), &target)?;
         record.remove(&target)?;
         assert_eq!(fs::read(&target)?, b".\n");
         assert_eq!(fs::read_dir(&root)?.count(), 1);
@@ -315,6 +359,34 @@ mod tests {
         assert!(fs::symlink_metadata(&target).is_err());
         assert_eq!(fs::read(&record.staged)?, b"/elsewhere\n");
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_fifo_at_the_name_neither_blocks_nor_is_removed() -> Outcome {
+        let root =
+            std::env::temp_dir().join(format!("grapt-placeholder-fifo-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let (target, record) = placeholder(&root, "commondir")?;
+        fs::remove_file(&target)?;
+        nix::unistd::mkfifo(&target, nix::sys::stat::Mode::from_bits_truncate(0o600))?;
+        assert!(!record.owns(&target));
+        record.remove(&target)?;
+        assert!(fs::symlink_metadata(&target)?.file_type().is_fifo());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_cleanup_interrupted_after_the_move_is_finished_from_the_record() -> Outcome {
+        let root =
+            std::env::temp_dir().join(format!("grapt-placeholder-aside-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let (target, record) = placeholder(&root, "commondir")?;
+        fs::rename(&target, root.join(aside_name("commondir".as_ref())))?;
+        record.remove(&target)?;
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        fs::remove_dir(&root)?;
         Ok(())
     }
 }

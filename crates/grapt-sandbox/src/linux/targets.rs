@@ -199,6 +199,17 @@ impl Target {
         let file = open(&lease, true).map_err(|e| e.to_string())?;
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
+        if create.is_some() {
+            // A placeholder file from an interrupted run may still be staged
+            // or moved aside; finish its cleanup before its record is replaced.
+            let mut previous = String::new();
+            Read::take(&mut guard, 33000)
+                .read_to_string(&mut previous)
+                .map_err(|e| format!("sandbox target ownership unreadable: {e}"))?;
+            if let Some(placeholder) = file::Record::parse(&previous, target) {
+                placeholder.remove(target)?;
+            }
+        }
         match create {
             Some(Placeholder::Directory) => {
                 fs::create_dir(target)
