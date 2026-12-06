@@ -499,11 +499,7 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
     if crate::dogfood::tools::paths::instruction_path(&target)
         || protected_paths(root).iter().any(|protected| {
             protected.as_canonical().is_some_and(|protected| {
-                if cfg!(windows) {
-                    protected.eq_ignore_ascii_case(&path_text(&target))
-                } else {
-                    protected == path_text(&target)
-                }
+                grapt_types::path::same_spelling(protected, &path_text(&target))
             })
         })
     {

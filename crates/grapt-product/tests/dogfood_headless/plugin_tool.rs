@@ -461,9 +461,8 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
     });
 
     let permission_path = approve_initial_plugin_call(address, &session_id);
-    // The command's shell runs unasked under the default preset.
-    // The integration command is a shell effect: it runs unasked under the
-    // default preset.
+    // The integration command runs unasked only because the unattended user
+    // config grants its own action; a shell grant alone would not cover it.
     assert_initial_plugin_effects(
         &root,
         &provider,

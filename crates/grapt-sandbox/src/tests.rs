@@ -37,6 +37,7 @@ fn write_targets_stay_exact_and_protected_resources_cannot_be_granted(
         protected_paths: vec![protected.clone(), root.join("missing-config")],
         denied_paths: vec![root.join("credentials")],
         network: NetworkAccess::Off,
+        file_placeholders: Vec::new(),
     };
     let target = WriteTarget::resolve(&policy, &ordinary)?;
     let retry = crate::write_target::apply_to_policy(&policy, std::slice::from_ref(&target))?;
@@ -80,6 +81,7 @@ fn write_target_replacement_requires_new_approval() -> Result<(), Box<dyn std::e
         protected_paths: vec![],
         denied_paths: vec![],
         network: NetworkAccess::Off,
+        file_placeholders: Vec::new(),
     };
     let target = WriteTarget::resolve(&policy, &path)?;
     #[cfg(windows)]
@@ -147,6 +149,7 @@ fn request() -> Result<ShellRequest, std::io::Error> {
             protected_paths: vec![root.join("not-created-yet")],
             denied_paths: vec![],
             network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         },
     })
 }
@@ -414,6 +417,7 @@ fn linux_private_tmp_is_capped_and_keeps_selected_mounts() -> Result<(), Box<dyn
             protected_paths: vec![protected.clone()],
             denied_paths: vec![denied.clone()],
             network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         },
     };
     let target = WriteTarget::resolve(&request.policy, &grant)?;
@@ -570,6 +574,7 @@ fn native_network_off_refuses_the_same_reachable_direct_ip(
         protected_paths: vec![],
         denied_paths: vec![],
         network: NetworkAccess::On,
+        file_placeholders: Vec::new(),
     };
     assert_eq!(
         Mxc.spawn(&request)?.wait()?,
