@@ -642,8 +642,7 @@ fn an_oversize_summary_is_refused_and_nothing_is_committed() {
 /// three summary calls that cached nothing; the provider arm's cached all but
 /// ~5k each. The summary request is the coding request it follows, with the
 /// same instructions and tools, and one last user message: the template and
-/// the task restated. Tools stay offered for the cached prefix but are not
-/// callable (`tool_choice: none`).
+/// the task restated. The summary owner exposes no local tool executor.
 #[test]
 fn the_summary_request_extends_the_coding_request_it_follows() {
     let (bodies, triggers, calls) = journey(
@@ -672,8 +671,8 @@ fn the_summary_request_extends_the_coding_request_it_follows() {
     );
     assert_eq!(summary["tools"], sent["tools"], "tools differ");
     assert_eq!(
-        summary["tool_choice"], "none",
-        "the summary call may call tools"
+        summary["tool_choice"], sent["tool_choice"],
+        "the warm summary changed tool choice"
     );
     let sent_input = sent["input"]
         .as_array()
@@ -769,6 +768,12 @@ fn a_summary_too_large_to_send_warm_is_sent_cold() {
         !warm(&bodies[1]) && bodies[1].contains(COLD_SUMMARY),
         "an oversized coding request was sent warm"
     );
+    let coding: serde_json::Value =
+        serde_json::from_str(&bodies[0]).unwrap_or_else(|error| panic!("coding body: {error}"));
+    let summary: serde_json::Value =
+        serde_json::from_str(&bodies[1]).unwrap_or_else(|error| panic!("summary body: {error}"));
+    assert!(coding["prompt_cache_key"].is_string());
+    assert_eq!(summary["prompt_cache_key"], coding["prompt_cache_key"]);
     assert_eq!(
         PLANS.with(|plans| plans.borrow().clone()),
         vec![serde_json::json!("cold:warm-over-budget")]

@@ -25,7 +25,7 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
     let mut system = Vec::new();
     for item in input {
         let (role, content) = match item {
-            CodexInputItem::AssistantResponseStart => continue,
+            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => continue,
             CodexInputItem::Message(message) if message.role == MessageRole::System => {
                 system.push(json!({"text":message.content}));
                 continue;

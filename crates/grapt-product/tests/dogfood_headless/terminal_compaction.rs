@@ -110,7 +110,7 @@ fn await_file(path: &Path, expected: &str) -> Result<(), Box<dyn std::error::Err
 
 fn exec_arguments() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     #[cfg(unix)]
-    let command = "test -t 0 && test -t 1 || exit 17; /bin/stty -echo; printf 'launch\\n' >> launches.txt; trap 'printf interrupted >> stopped.txt; printf \"STOPPED\\n\"; exit 0' INT; printf ready > ready.flag; printf 'PTY-READY\\n'; IFS= read -r word; printf '%s\\n' \"$word\" >> markers.txt; printf 'ACK:%s\\n' \"$word\"; while :; do IFS= read -r extra || :; done";
+    let command = "test -t 0 && test -t 1 || exit 17; /bin/stty -echo; printf 'launch\\n' >> launches.txt; trap 'printf interrupted >> stopped.txt; printf \"STOPPED\\n\"; exit 0' INT; printf ready > ready.flag; printf 'PTY-READY\\n'; IFS= read -r word; printf '%s\\n' \"$word\" >> markers.txt; printf 'ACK:%s\\n' \"$word\"; while IFS= read -r extra; do :; done";
     #[cfg(windows)]
     let command = "[IO.File]::AppendAllText('launches.txt', \"launch`n\"); [IO.File]::WriteAllText('ready.flag','ready'); [Console]::WriteLine('PTY-READY'); $word=[Console]::ReadLine(); [IO.File]::AppendAllText('markers.txt',$word+\"`n\"); [Console]::WriteLine('ACK:'+$word); while($true){$null=[Console]::ReadLine()}";
     let value = serde_json::json!({"cmd":command,"login":false,"tty":true,"yield_time_ms":250,"timeout_ms":120_000,"max_output_tokens":32});
@@ -126,6 +126,71 @@ fn exec_arguments() -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         value
     };
     Ok(value)
+}
+
+#[test]
+fn restarting_with_a_background_terminal_preserves_anthropic_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("terminal-cache-restart");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    let workspace = root.with_extension("workspace");
+    let _workspace = terminal_coordination::RootCleanup(workspace.clone());
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("AGENTS.md"), "Keep terminal history intact.")?;
+    prepare(&root, 240_000);
+    context_quality::configure_anthropic(&root, 240_000);
+    unattended(&root);
+    let usage = serde_json::json!({"input_tokens":1000});
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(context_quality::anthropic_stream(
+            &[serde_json::json!({
+                "type":"tool_use", "id":"toolu_terminal_cache", "name":"exec_command",
+                "input":exec_arguments()?,
+            })],
+            "tool_use",
+            usage.clone(),
+        )),
+        context_quality::anthropic_text("terminal started", usage.clone()),
+        context_quality::anthropic_text("terminal notice received", usage),
+    ]);
+    let mut service = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut service);
+    let session = create_in(address, &workspace);
+    context_quality::select_anthropic(address, &session);
+    run_prompt(&root, address, &session, "msg_terminal_cache_before");
+    await_file(&workspace.join("ready.flag"), "ready")?;
+    service.stop_after_witness(&root);
+    drop(service);
+    let mut recovered = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut recovered);
+    run_prompt(&root, address, &session, "msg_terminal_cache_after");
+    recovered.stop_after_witness(&root);
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 3);
+    let read = |index: usize| serde_json::from_str(&bodies[index]).map(context_quality::unmarked);
+    let (prior, after) = (read(1)?, read(2)?);
+    assert!(prior["messages"].to_string().contains("PTY-READY"));
+    assert!(
+        !after["system"]
+            .to_string()
+            .contains("previously started background commands"),
+        "terminal recovery changed the System prefix"
+    );
+    let inherited = prior["messages"]
+        .as_array()
+        .ok_or("prior messages absent")?;
+    let messages = after["messages"]
+        .as_array()
+        .ok_or("recovered messages absent")?;
+    assert!(
+        messages.starts_with(inherited),
+        "terminal recovery changed prior messages"
+    );
+    let last = messages.last().ok_or("recovered user message absent")?;
+    assert_eq!(last["role"], "user");
+    assert!(last["content"].to_string().contains("status is unknown"));
+    Ok(())
 }
 
 #[test]

@@ -5,50 +5,6 @@
 use super::retained::SummaryPlan;
 use super::*;
 
-/// A summary is one bounded text answer, never a reasoning call.
-///
-/// Every summary request funnels through here: the warm plan extends a coding
-/// request, so it inherits that request's thinking mode, and the summary's
-/// 8192-token output bound is below what a thinking budget needs. Leaving
-/// thinking on made the provider refuse or truncate the call, which the
-/// recovery registry then remembered as a permanent failure.
-///
-/// This is a trade-off, not a cache-preserving change. Anthropic documents the
-/// thinking mode as part of the request the message cache is keyed on, so a
-/// warm coding request issued with thinking and extended here without it
-/// invalidates the cached prefix: the summary pays a cold prefill of a context
-/// that is near the ceiling, in latency and input tokens. Dropping thinking is
-/// still the right call, because a summary that a thinking budget truncates or
-/// the provider refuses never commits, and a cold prefill that succeeds beats a
-/// warm request that cannot. The cost is made visible instead of claimed away:
-/// the warm plan records [`SummaryPlan::WarmTextOnly`], and the summary call's
-/// own terminal usage carries the cache-read count, so a benchmark counts cold
-/// summaries and their fresh input directly.
-pub(super) fn text_only_summary(request: ProviderRequest) -> ProviderRequest {
-    match request {
-        ProviderRequest::AnthropicMessages(mut request) => {
-            request.thinking = None;
-            ProviderRequest::AnthropicMessages(request)
-        }
-        ProviderRequest::VertexAnthropic(mut request) => {
-            request.thinking = None;
-            ProviderRequest::VertexAnthropic(request)
-        }
-        other => other,
-    }
-}
-
-/// Whether [`text_only_summary`] changes this request, so the plan line can say
-/// that the cache is being traded for a summarizable answer.
-fn drops_thinking(request: &ProviderRequest) -> bool {
-    match request {
-        ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) => {
-            request.thinking.is_some()
-        }
-        _ => false,
-    }
-}
-
 impl ProductCompactor {
     fn with_manual_instructions(&self, text: &str) -> String {
         match &self.manual_instructions {
@@ -59,34 +15,28 @@ impl ProductCompactor {
         }
     }
 
-    /// The cache-warm summary request: the coding request that asked to
-    /// compact, its instructions, tools and input unchanged, and one last user
-    /// message with the summary task. The tools stay offered, byte for byte,
-    /// for the cached prefix, and are not callable (`tool_choice: none`), except
-    /// on Anthropic, which documents a changed tool_choice as invalidating the
-    /// cached message blocks, and Bedrock, which has no native "none": there
-    /// a tool call is refused before any effect and the summary counts as
-    /// unusable. Hosted web search stays offered and
-    /// granted too, so the offered tool set matches.
-    /// `Err` names why the summary goes cold instead: no coding request to
-    /// extend, a hosted search the attempt could not grant, or a changed
-    /// issued model.
-    ///
-    /// `Ok` carries the plan to record with the descriptor and whether this
-    /// warm request drops the thinking mode. That second fact is RUNTIME ONLY:
-    /// it is not a persisted label, because the previous build's decoder
-    /// refuses any plan name it does not know and retained-context loading
-    /// would then fail after a rollback. A reader that needs the fact logs it
-    /// where the request is built.
-    pub(super) fn warm_plan(
-        &self,
-    ) -> Result<Result<(PlannedAttempt, SummaryPlan, bool), SummaryPlan>, String> {
+    /// Extend the last coding request with a summary task. Local calls have
+    /// no executor during summaries. Hosted search would execute upstream,
+    /// so a request that enables it needs a cold, tool-free summary.
+    pub(super) fn warm_plan(&self) -> Result<Result<PlannedAttempt, SummaryPlan>, String> {
         let Some(mut request) = self.admission_diagnosis.coding_request() else {
             return Ok(Err(SummaryPlan::ColdNoCodingRequest));
         };
-        // Whether this coding request carries a thinking mode the summary must
-        // drop; that decision changes the plan line, because it costs the cache.
-        let text_only = drops_thinking(&request);
+        if let ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
+            web_search: Some(_),
+            tool_choice,
+            ..
+        })
+        | ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
+            web_search: Some(_),
+            tool_choice,
+            ..
+        }) = &request
+        {
+            if *tool_choice != Some(grapt_provider::ToolChoice::None) {
+                return Ok(Err(SummaryPlan::ColdHostedToolOffered));
+            }
+        }
         let mut task = super::super::summarization::warm_task_item();
         if let CodexInputItem::Message(message) = &mut task {
             message.content = self.with_manual_instructions(&message.content);
@@ -97,13 +47,9 @@ impl ProductCompactor {
         match &mut request {
             ProviderRequest::OpenAiResponses(request) => {
                 request.input.push(task);
-                request.tool_choice = Some(grapt_provider::ToolChoice::None);
                 request.max_output_tokens = Some(bound()?);
             }
-            ProviderRequest::ChatGptCodex(request) => {
-                request.input.push(task);
-                request.tool_choice = Some(grapt_provider::ToolChoice::None);
-            }
+            ProviderRequest::ChatGptCodex(request) => request.input.push(task),
             ProviderRequest::BedrockConverse(request) => {
                 request.messages.push(task);
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
@@ -132,22 +78,28 @@ impl ProductCompactor {
             // call is refused by the summary owner and counts as unusable.
             ProviderRequest::AnthropicMessages(request)
             | ProviderRequest::VertexAnthropic(request) => {
+                request.messages.push(CodexInputItem::UserTurnStart);
                 request.messages.push(task);
                 request.max_tokens = grapt_provider::MaxOutputTokens::new(
                     self.targets.anthropic_max_tokens()?.value().min(8192),
                 )
                 .ok_or("summary output token bound invalid")?;
+                if let Some(grapt_provider::ThinkingConfig::Enabled { budget_tokens }) =
+                    request.thinking
+                {
+                    if budget_tokens >= request.max_tokens.value() {
+                        return Ok(Err(SummaryPlan::ColdWarmOverBudget));
+                    }
+                }
             }
         }
         self.bind_summary(request)
-            .map(|bound| bound.map(|planned| (planned, SummaryPlan::Warm, text_only)))
     }
 
     fn bind_summary(
         &self,
         request: ProviderRequest,
     ) -> Result<Result<PlannedAttempt, SummaryPlan>, String> {
-        let request = text_only_summary(request);
         let target = self.targets.issue()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
@@ -158,9 +110,7 @@ impl ProductCompactor {
                 .tool(visibility)
                 .map_err(|error| error.to_string())?;
         }
-        // Hosted search stays offered, granted as the coding attempt granted
-        // it, and `tool_choice: none` still applies. Only when that grant
-        // cannot be made does the summary go cold, counted.
+        // An already disabled hosted tool can stay in the request's prefix.
         if let Some(visibility) = super::super::super::production::hosted_visibility(&request) {
             if visibility
                 .ok()
@@ -228,7 +178,7 @@ impl ProductCompactor {
                 ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
                     model,
                     input,
-                    prompt_cache_key: None,
+                    prompt_cache_key: self.routing_session.clone(),
                     max_output_tokens: Some(
                         grapt_provider::MaxOutputTokens::new(8192)
                             .ok_or("summary output token bound invalid")?,
@@ -249,7 +199,7 @@ impl ProductCompactor {
                 ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
                     model,
                     input,
-                    prompt_cache_key: None,
+                    prompt_cache_key: self.routing_session.clone(),
                     tools: Vec::new(),
                     web_search: None,
                     tool_choice: None,
@@ -387,24 +337,10 @@ impl ProductCompactor {
             };
             overflow.map_err(|failure| failed(format!("summary accounting failed: {failure:?}")))
         };
-        // A call the provider refused as an overflow is made again cold with
-        // less of the same quote: the warm request holds no quote to shrink.
+        // A refused warm request leaves the prepared quote available for a
+        // cold request. The caller shrinks the quote after a context overflow.
         let (mut prepared, plan) = match retry {
-            Some(mut prepared) => {
-                let quoted = prepared
-                    .requote(usize::try_from(*history).unwrap_or(usize::MAX))
-                    .map_err(failed)?;
-                if !quoted {
-                    // The provider refused the summary as an overflow and
-                    // nothing is left to quote: a context failure, as the
-                    // refusal itself was.
-                    self.failure_cause = Some(Cause::Context);
-                    return Err(failed(
-                        "the provider refused the summary as a context overflow and it cannot be made smaller",
-                    ));
-                }
-                (prepared, retained::SummaryPlan::ColdWarmOverBudget)
-            }
+            Some(prepared) => (prepared, retained::SummaryPlan::ColdWarmOverBudget),
             None => {
                 // The quoted history fills what admission's calibrated charge
                 // admits.
@@ -420,20 +356,8 @@ impl ProductCompactor {
                 // invalidate the coding prefix. The fallback still offers the
                 // same tools, with effects withheld.
                 let (warm, plan, why) = match self.warm_plan().map_err(failed)? {
-                    Ok((warm, _plan, text_only)) => match overflow(&warm, true)? {
-                        None => {
-                            if text_only {
-                                // The persisted label stays `warm` so a
-                                // previous build can still decode the retained
-                                // selection. The cache cost is stated here,
-                                // once, where it is incurred.
-                                crate::diagnostics::report(format!(
-                                    "session {}: compaction {id}: warm summary drops the thinking mode, so the provider's cached prefix is not reused",
-                                    self.continuation.session
-                                ));
-                            }
-                            (Some(warm), retained::SummaryPlan::Warm, String::new())
-                        }
+                    Ok(warm) => match overflow(&warm, true)? {
+                        None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
                         Some(why) => (
                             None,
                             retained::SummaryPlan::ColdWarmOverBudget,

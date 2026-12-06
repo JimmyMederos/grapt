@@ -160,6 +160,7 @@ pub(in crate::dogfood) struct ContinuationRead<'a, 's> {
 
 struct RequestContext {
     current_input: u64,
+    child_input: Option<u64>,
     ceiling: u64,
     identity: Option<grapt_types::RequestContextIdentity>,
     rows: Vec<(u64, CodexInputItem)>,
@@ -206,12 +207,17 @@ impl RequestContext {
             ));
         }
         input.extend(self.provider.into_iter().map(|item| (None, item)));
-        input.extend(
-            self.response_order
-                .emit_positioned(self.rows, &self.efforts)
-                .into_iter()
-                .map(|(seq, item)| (Some(seq), item)),
-        );
+        for (seq, item) in self
+            .response_order
+            .emit_positioned(self.rows, &self.efforts)
+        {
+            let user_input = matches!(&item, CodexInputItem::Message(message) if message.role == MessageRole::User)
+                || matches!(&item, CodexInputItem::ImageUser { .. });
+            if self.child_input == Some(seq) && user_input {
+                input.push((None, CodexInputItem::UserTurnStart));
+            }
+            input.push((Some(seq), item));
+        }
         input
     }
 }
@@ -422,7 +428,9 @@ fn context_item_bytes(item: &CodexInputItem) -> usize {
             input: arguments, ..
         } => arguments.as_str().len(),
         CodexInputItem::ToolOutput { output, .. } => output.as_str().len(),
-        CodexInputItem::AssistantResponseStart | CodexInputItem::CompactionTrigger => 0,
+        CodexInputItem::AssistantResponseStart
+        | CodexInputItem::UserTurnStart
+        | CodexInputItem::CompactionTrigger => 0,
     }
 }
 
@@ -777,19 +785,23 @@ impl ContinuationRead<'_, '_> {
         for (seq, notice) in notices {
             push_context(&mut context.rows, &mut bytes, seq, notice)?;
         }
-        if let Some(notice) = &self.continuation.background {
-            let item = grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
-                role: grapt_provider::MessageRole::System,
+        let background = self.continuation.background.as_ref().map(|notice| {
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
                 content: notice.clone(),
-            });
-            bytes = bytes.saturating_add(context_item_bytes(&item));
+            })
+        });
+        if let Some(item) = &background {
+            bytes = bytes.saturating_add(context_item_bytes(item));
             if bytes > MAX_CONTEXT_BYTES {
                 return Err(ContextError::over_bytes(Bound::Conversation, bytes));
             }
-            context.prefix.insert(0, item);
         }
-        let items =
-            context.rows.len() + context.response_order.boundaries() + context.efforts.len();
+        let items = context.rows.len()
+            + context.response_order.boundaries()
+            + context.efforts.len()
+            + usize::from(context.child_input.is_some())
+            + usize::from(background.is_some());
         if exceeds_item_bound(
             items,
             context.prefix.len(),
@@ -817,7 +829,14 @@ impl ContinuationRead<'_, '_> {
             .iter()
             .position(|(seq, _)| *seq == Some(current))
             .ok_or("current input has no projected durable position")?;
-        let input = positioned.into_iter().map(|(_, item)| item).collect();
+        let turn_end = protected_from
+            + 1
+            + usize::from(matches!(
+                positioned.get(protected_from),
+                Some((_, CodexInputItem::EffortUpdate(_)))
+            ));
+        let mut input: Vec<_> = positioned.into_iter().map(|(_, item)| item).collect();
+        input.splice(turn_end..turn_end, background);
         Ok((input, identity, protected_from))
     }
 }
