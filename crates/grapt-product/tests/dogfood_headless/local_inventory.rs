@@ -156,7 +156,7 @@ fn sc_fr01_a_small_local_window_runs_a_first_turn_that_fits(
 fn a_local_reasoning_stream_keeps_the_cli_alive() -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("local-reasoning-stream");
-    prepare(&root, 120_000);
+    prepare(&root, 420_000);
     configure(&root, Some(128_000))?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
