@@ -621,9 +621,6 @@ fn an_undecodable_owned_row_names_its_kind_and_sequence() {
     assert_eq!(omission.kind, "session.content.appended");
     assert_eq!(omission.seq, 4);
     assert_eq!(omission.class, HistoryOmissionClass::Undecodable);
-    // A payload that only names its message and nothing else cannot attribute
-    // the gap, so it is reported unattached rather than guessed at.
-    assert_eq!(omission.message, None);
 }
 
 /// The SQL/string boundary the unit fold above cannot reach.

@@ -55,7 +55,7 @@ fs2 = { workspace = true }
 same-file = { workspace = true }
 # The store gateway's bounded queue, one-shot replies and blocking-pool reads.
 # No timer: a full queue refuses at once.
-tokio = { workspace = true, default-features = true, features = ["rt", "sync"] }
+tokio = { workspace = true, default-features = true, features = ["rt", "rt-multi-thread", "sync"] }
 
 [dev-dependencies]
 # Compile-fail probes only, matching the pattern grapt-types/-event/-schema/

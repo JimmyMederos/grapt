@@ -1,7 +1,10 @@
 //! Agent/model selection belongs to the Session aggregate. The read, optional
 //! idempotent model comparison, append and list update share one write lock.
 use crate::{SessionStore, SessionStoreError};
-use grapt_store::{AggregateId, AppendInput, Appended, EventStore, Projector, WriteError};
+use grapt_store::{
+    AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction, Projector,
+    WriteError,
+};
 use grapt_types::{AgentId, DeterministicAuthorities, EventId, EventVersion, SessionId};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -194,13 +197,47 @@ fn select(
     projectors: &mut [&mut dyn Projector],
 ) -> Result<Option<u64>, SelectionError> {
     let aggregate = AggregateId::Session(session.clone());
-    store.elect_writer(&aggregate)?;
-    let writer = store.fencing_token(&aggregate)?;
-    let tx = store.governed_transaction().map_err(WriteError::from)?;
-    let current = SessionStore::new(&tx).record(session)?;
+    elect_for_change(store, &aggregate, |tx, writer| {
+        select_within(tx, writer, authorities, session, selection, projectors)
+    })
+}
+
+/// Elect `aggregate`'s writer for one change, in the change's transaction.
+///
+/// Electing transfers the writer, which fences whichever owner held it, so a
+/// change that turns out to be a no-op (`Ok(None)`) or fails must not keep
+/// its election: both roll back with it and the current writer keeps its
+/// epoch. Only a committed event keeps the election.
+pub(crate) fn elect_for_change<E: From<WriteError>>(
+    store: &mut EventStore,
+    aggregate: &AggregateId,
+    change: impl FnOnce(&GovernedTransaction<'_>, FencedWriter) -> Result<Option<u64>, E>,
+) -> Result<Option<u64>, E> {
+    let outcome = store.elect_writer_with(aggregate, |tx, writer| match change(tx, writer) {
+        Ok(Some(seq)) => Ok(seq),
+        Ok(None) => Err(None),
+        Err(error) => Err(Some(error)),
+    })?;
+    match outcome {
+        Ok((_, seq)) => Ok(Some(seq)),
+        Err(None) => Ok(None),
+        Err(Some(error)) => Err(error),
+    }
+}
+
+fn select_within(
+    tx: &GovernedTransaction<'_>,
+    writer: FencedWriter,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    selection: Selection<'_>,
+    projectors: &mut [&mut dyn Projector],
+) -> Result<Option<u64>, SelectionError> {
+    let aggregate = AggregateId::Session(session.clone());
+    let current = SessionStore::new(tx).record(session)?;
     let (kind_name, data) = match selection {
         Selection::SubagentModel(model) => {
-            let previous = subagent_preference(&tx, session)?;
+            let previous = subagent_preference(tx, session)?;
             if match (&previous, model) {
                 (SubagentPreference::Selected(old), Some(new)) => same_model(old, new),
                 (SubagentPreference::Cleared, None) => true,
@@ -257,7 +294,7 @@ fn select(
         None => unreachable!("one is nonzero"),
     };
     let appended = EventStore::append_within(
-        &tx,
+        tx,
         AppendInput {
             id: &event,
             aggregate,
@@ -273,7 +310,6 @@ fn select(
         Appended::Committed { seq } => seq,
         Appended::Idempotent { .. } => return Err(SelectionError::RepeatedEvent),
     };
-    tx.commit().map_err(WriteError::from)?.discard();
     Ok(Some(seq))
 }
 
