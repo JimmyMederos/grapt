@@ -55,6 +55,37 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
     let result: serde_json::Value =
         serde_json::from_slice(&tokio::time::timeout(Duration::from_secs(3), wait).await??)?;
     assert_eq!(result["timed_out"], true);
+    drop(_held);
+
+    let (owner, execution) = (child.clone(), app.mint_execution()?);
+    let (event, input) = (app.mint_event()?, "msg_wait_context".parse()?);
+    let (clock, ids) = (Arc::clone(&app.clock), Arc::clone(&app.ids));
+    let failure = grapt_session::execution::Failure::ContextCapacity;
+    let expected = failure.public().message;
+    let admitted_seq = app.on_writer(move |inbox| {
+        let outcome = inbox
+            .admit(grapt_inbox::AdmitRequest {
+                event_id: &event,
+                session: &owner,
+                input: &input,
+                text: "child task",
+                delivery: grapt_types::DeliveryMode::Queue,
+                resume: true,
+                created_ms: clock.now().as_millis(),
+            })
+            .map_err(|error| error.to_string())?;
+        let grapt_inbox::AdmitOutcome::Admitted { seq, .. } = outcome else {
+            return Err("child fixture did not admit a new input".into());
+        };
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        Change::Start.record(inbox.store_mut(), &authorities, &owner, &execution)?;
+        Change::Failed(failure).record(inbox.store_mut(), &authorities, &owner, &execution)?;
+        Ok::<_, String>(seq)
+    })??;
+    assert!(matches!(
+        child_output(&app, &child, admitted_seq, SubagentMode::Foreground),
+        Err(ChildOutcome::Failed(message)) if message == expected
+    ));
     Ok(())
 }
 
