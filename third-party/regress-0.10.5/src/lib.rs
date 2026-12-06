@@ -47,7 +47,7 @@ println!("Year: {}", &text[group]);
 
 # Example: using with Pattern trait (nightly only)
 
-When the `pattern` feature is enabled and using nightly Rust, `Regex` can be used with standard string methods:
+When the `pattern` feature is enabled without `prohibit-unsafe` and using nightly Rust, `Regex` can be used with standard string methods:
 
 ```rust,ignore
 #![feature(pattern)]
@@ -137,12 +137,16 @@ The major interpreter is the "classical backtracking" which uses an explicit bac
 
 - **utf16**. When enabled, additional APIs are made available that allow matching text formatted in UTF-16 and UCS-2 (`&[u16]`) without going through a conversion to and from UTF-8 (`&str`) first. This is particularly useful when interacting with and/or (re)implementing existing systems that use those encodings, such as JavaScript, Windows, and the JVM.
 
-- **pattern**. When enabled (nightly only), implements the `std::str::pattern::Pattern` trait for `Regex`, allowing it to be used with standard string methods like `str::find`, `str::contains`, `str::split`, etc.
+- **pattern**. When enabled without `prohibit-unsafe` (nightly only), implements the `std::str::pattern::Pattern` trait for `Regex`, allowing it to be used with standard string methods like `str::find`, `str::contains`, `str::split`, etc.
 
 */
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![cfg_attr(feature = "pattern", feature(pattern))]
+#![cfg_attr(
+    all(feature = "pattern", not(feature = "prohibit-unsafe")),
+    feature(pattern)
+)]
+#![cfg_attr(feature = "prohibit-unsafe", forbid(unsafe_code))]
 #![warn(clippy::all)]
 #![allow(
     clippy::upper_case_acronyms,

@@ -7,9 +7,17 @@ use crate::events::{frame, EventCursor, StreamFrame, STREAM_SCHEMA};
 use crate::frame::{announced_length, decode};
 use crate::wire::{IpcResponse, IpcResult};
 use crate::{IpcError, API_VERSION};
+use std::{
+    future::{poll_fn, Future},
+    task::Poll,
+    time::Duration,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
+const INITIAL_FRAME_BUDGET: Duration = Duration::from_secs(10);
+const HEARTBEAT_BUDGET: Duration = Duration::from_secs(60);
 
 /// An open subscription.
 pub struct EventStream<S> {
@@ -21,6 +29,8 @@ pub struct EventStream<S> {
     /// Bytes read toward the next frame, kept across a cancelled `next`.
     pending: Vec<u8>,
     ended: bool,
+    next_budget: Duration,
+    deadline: Option<Instant>,
 }
 
 impl<S> std::fmt::Debug for EventStream<S> {
@@ -51,45 +61,69 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
             resume,
             pending: Vec::new(),
             ended: false,
+            next_budget: INITIAL_FRAME_BUDGET,
+            deadline: None,
         }
     }
 
     /// The next frame. A lagged frame, a host error or any failure ends the
     /// stream; later calls refuse with [`IpcError::StreamEnded`]. Cancel-safe:
-    /// a `next` dropped while waiting loses no bytes of the frame it awaited.
+    /// a `next` dropped while waiting retains the partial frame and its deadline.
     pub async fn next(&mut self) -> Result<StreamFrame, IpcError> {
         if self.ended {
             return Err(IpcError::StreamEnded);
         }
-        let frame = self
-            .read_frame()
-            .await
-            .and_then(|bytes| self.accept(&bytes));
+        let budget = self.next_budget;
+        let bytes = {
+            let read = Self::read_frame(&mut self.stream, &mut self.pending, self.limit);
+            tokio::pin!(read);
+            // A delayed consumer can still take a complete frame already in
+            // memory or on the wire. Only waiting for bytes starts the clock.
+            match poll_fn(|context| Poll::Ready(read.as_mut().poll(context))).await {
+                Poll::Ready(bytes) => bytes,
+                Poll::Pending => {
+                    let deadline = *self.deadline.get_or_insert_with(|| Instant::now() + budget);
+                    tokio::time::timeout_at(deadline, read)
+                        .await
+                        .map_err(|_| IpcError::StreamTimeout(budget))
+                        .and_then(|bytes| bytes)
+                }
+            }
+        };
+        let frame = bytes.and_then(|bytes| self.accept(&bytes));
         self.ended = !matches!(
             frame,
             Ok(StreamFrame::Event(_) | StreamFrame::Heartbeat { .. })
         );
+        if !self.ended {
+            self.next_budget = HEARTBEAT_BUDGET;
+            self.deadline = None;
+        }
         frame
     }
 
     /// The next whole frame's payload. Its only await is a cancel-safe read
     /// whose bytes land in `pending` before anything else happens.
-    async fn read_frame(&mut self) -> Result<Vec<u8>, IpcError> {
+    async fn read_frame(
+        stream: &mut S,
+        pending: &mut Vec<u8>,
+        limit: u32,
+    ) -> Result<Vec<u8>, IpcError> {
         loop {
-            if let Some(prefix) = self.pending.first_chunk::<4>() {
-                let end = announced_length(*prefix, self.limit)?.saturating_add(4);
-                if self.pending.len() >= end {
-                    let frame = self.pending[4..end].to_vec();
-                    self.pending.drain(..end);
+            if let Some(prefix) = pending.first_chunk::<4>() {
+                let end = announced_length(*prefix, limit)?.saturating_add(4);
+                if pending.len() >= end {
+                    let frame = pending[4..end].to_vec();
+                    pending.drain(..end);
                     return Ok(frame);
                 }
             }
             let mut chunk = [0; READ_CHUNK_BYTES];
-            let read = self.stream.read(&mut chunk).await?;
+            let read = stream.read(&mut chunk).await?;
             if read == 0 {
                 return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
             }
-            self.pending.extend_from_slice(&chunk[..read]);
+            pending.extend_from_slice(&chunk[..read]);
         }
     }
 

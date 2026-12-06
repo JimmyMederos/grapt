@@ -67,8 +67,11 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
                 ],
             ),
             CodexInputItem::ImageUser { text, images } => {
-                let mut content = vec![json!({"text":text.as_str()})];
-                content.extend(image_content(images));
+                let content = (!text.as_str().trim().is_empty())
+                    .then(|| json!({"text":text.as_str()}))
+                    .into_iter()
+                    .chain(image_content(images))
+                    .collect();
                 ("user", content)
             }
             CodexInputItem::ImageToolOutput {
