@@ -229,6 +229,35 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// The one read buffer a streamed digest uses, whatever the input's size.
+pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Hash `reader` to its end through one fixed buffer, writing every chunk to
+/// `sink` as it is hashed, so the digest names exactly the bytes delivered.
+/// Memory stays constant: a 100 MiB runtime costs one chunk, not a copy.
+pub(crate) fn sha256_streamed(
+    mut reader: impl std::io::Read,
+    mut sink: impl std::io::Write,
+) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0_u8; STREAM_CHUNK_BYTES];
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let delivered = chunk.get(..read).ok_or_else(|| {
+            std::io::Error::other("reader reported more bytes than the chunk holds")
+        })?;
+        hasher.update(delivered);
+        sink.write_all(delivered)?;
+    }
+    sink.flush()?;
+    Ok(hex(&hasher.finalize()))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -293,5 +322,27 @@ mod tests {
             "{refused:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Records the size of every buffer the digest offers its reader.
+    struct Offered<'a>(&'a [u8], Vec<usize>);
+
+    impl std::io::Read for Offered<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.1.push(buffer.len());
+            self.0.read(buffer)
+        }
+    }
+
+    #[test]
+    fn streamed_digest_uses_one_fixed_buffer_and_matches_the_whole_file_digest() {
+        let source: Vec<u8> = (0..8 * 1024 * 1024 + 123_u32)
+            .map(|n| (n % 251) as u8)
+            .collect();
+        let (mut reader, mut delivered) = (Offered(&source, Vec::new()), Vec::new());
+        let streamed = sha256_streamed(&mut reader, &mut delivered)
+            .unwrap_or_else(|error| panic!("streamed digest failed: {error}"));
+        assert_eq!((streamed, &delivered), (sha256(&source), &source));
+        assert!(reader.1.len() > 128 && reader.1.iter().all(|size| *size == STREAM_CHUNK_BYTES));
     }
 }
