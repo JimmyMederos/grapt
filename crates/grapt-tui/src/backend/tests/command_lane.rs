@@ -102,7 +102,7 @@ fn commands_a_quit_discards_are_settled_and_later_sends_still_work() -> Result {
     let (mut refused, mut answered) = (false, false);
     fixture.take_until(|update| {
         refused |= update.outcomes.iter().any(|settled| {
-            settled.id == submit && matches!(&settled.outcome, Outcome::Submission(_, false, true))
+            settled.id == submit && matches!(&settled.outcome, Outcome::Submission(_, None, true))
         });
         answered |= update.selection == Some(select);
         refused && answered
@@ -113,7 +113,7 @@ fn commands_a_quit_discards_are_settled_and_later_sends_still_work() -> Result {
     let next = fixture.command(Command::Submit("sent after the close".into()))?;
     fixture.take_until(|update| {
         update.outcomes.iter().any(|settled| {
-            settled.id == next && matches!(&settled.outcome, Outcome::Submission(_, true, _))
+            settled.id == next && matches!(&settled.outcome, Outcome::Submission(_, Some(_), _))
         })
     })?;
     Ok(())
@@ -158,7 +158,7 @@ fn a_retry_refused_behind_a_pending_stop_still_settles_its_draft() -> Result {
     let retry = fixture.command(Command::Retry("refused behind the stop".into()))?;
     fixture.take_until(|update| {
         update.outcomes.iter().any(|settled| {
-            settled.id == retry && matches!(&settled.outcome, Outcome::Submission(_, false, true))
+            settled.id == retry && matches!(&settled.outcome, Outcome::Submission(_, None, true))
         })
     })?;
     fixture.gate.release();
@@ -278,7 +278,7 @@ fn a_quit_while_a_prompt_is_held_is_answered_once_the_prompt_settles() -> Result
     fixture.gate.release();
     fixture.take_until(|update| {
         update.outcomes.iter().any(|settled| {
-            settled.id == prompt && matches!(&settled.outcome, Outcome::Submission(_, true, _))
+            settled.id == prompt && matches!(&settled.outcome, Outcome::Submission(_, Some(_), _))
         })
     })?;
     received.recv_timeout(Duration::from_secs(5))??;
@@ -334,7 +334,7 @@ fn assert_kept_unsent(fixture: &Fixture, prompt: crate::backend::CommandId) -> R
         fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == prompt))?;
     let settled = update.outcomes.iter().find(|settled| settled.id == prompt);
     assert!(
-        settled.is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, false, _))),
+        settled.is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, None, _))),
         "the prompt was not refused"
     );
     assert_eq!(fixture.gate.calls(Operation::SessionPrompt)?, 0);
@@ -385,7 +385,8 @@ fn a_gap_while_a_sent_prompt_is_confirmed_still_confirms_it() -> Result {
         fixture.take_until(|update| update.outcomes.iter().any(|settled| settled.id == prompt))?;
     let settled = update.outcomes.iter().find(|settled| settled.id == prompt);
     assert!(
-        settled.is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, true, _))),
+        settled
+            .is_some_and(|settled| matches!(settled.outcome, Outcome::Submission(_, Some(_), _))),
         "the sent prompt was not confirmed"
     );
     assert_eq!(inputs()?, before + 1);

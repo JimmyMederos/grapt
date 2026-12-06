@@ -142,10 +142,6 @@ pub(crate) fn measured() -> std::result::Result<Snapshot, Box<dyn std::error::Er
         false,
     )?))
 }
-fn backend() -> (Backend, crate::Commands) {
-    let (backend, commands, _) = crate::test_support::backend();
-    (backend, commands)
-}
 fn key(ui: &mut Ui, backend: &Backend, code: KeyCode) -> std::result::Result<(), String> {
     keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), ui, backend).map(|_| ())
 }
@@ -161,6 +157,8 @@ fn paint(
         .collect::<Vec<_>>()
         .join("\n"))
 }
+use crate::test_support::backend;
+
 #[test]
 fn current_cache_survives_old_history_browsing_and_distinguishes_capture_from_session() -> Result {
     let mut client = client(
@@ -229,7 +227,7 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
         ui.policy =
             Some("Preset: default | effective: maintainer | applies from the next turn".into());
         ui.composer.insert_str("KEEP 中 draft");
-        let (backend, commands) = backend();
+        let (backend, commands, _) = backend();
         let initial = paint(&mut terminal, &mut ui)?;
         assert!(!initial.contains("Cache last"), "{initial}");
         key(&mut ui, &backend, KeyCode::F(4))?;
@@ -304,7 +302,7 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
 #[test]
 fn paste_is_ignored_with_usage_open_and_returns_to_normal_after_close() -> Result {
     let mut ui = Ui::new(false);
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     ui.composer.insert_str("KEPT draft");
     ui.composer
         .input(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));

@@ -109,20 +109,23 @@ impl Sending {
 
     /// Records the outcome of `text`; returns it when this queue sent it and
     /// the service refused it, so the caller can give it back.
-    pub(crate) fn settle(&mut self, text: &str, accepted: bool) -> Option<Waiting> {
+    /// `accepted` names the Session that accepted it; none when refused.
+    pub(crate) fn settle(
+        &mut self,
+        text: &str,
+        accepted: Option<&SessionWireId>,
+    ) -> Option<Waiting> {
         if self.in_flight.as_ref().map(|(sent, _)| sent.as_str()) != Some(text) {
             return None;
         }
         let sent = self.in_flight.take();
         self.revision = self.revision.wrapping_add(1);
-        if accepted {
-            // A prompt typed before any Session existed, as in a new
-            // directory, was accepted in the Session it made, which is the
-            // one shown with its acceptance: text queued behind it, before
-            // any Session existed too, belongs there. Any other selection
-            // holds the draft that would have made one unsent, never
-            // accepted, so it never binds them.
-            if let (Some((_, None)), Some(made)) = (&sent, &self.selected) {
+        if let Some(made) = accepted {
+            // A prompt typed while no Session was known, as in a new
+            // directory or a resync, was accepted in this Session: text
+            // queued behind it while none was known belongs here too, never
+            // to whatever Session is shown by the time this is heard.
+            if matches!(sent, Some((_, None))) {
                 for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
                     entry.session = Some(made.clone());
                 }
@@ -208,23 +211,19 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn text_queued_before_any_session_binds_only_where_its_first_prompt_landed(
+    fn unbound_text_follows_the_session_that_accepted_or_waits_unbound(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (made, other) = ("ses_made", "ses_other");
-        for (selected, accepted, sent) in [(made, true, true), (other, false, false)] {
+        let made = grapt_client::wire::session_id("ses_made")?;
+        for accepted in [Some(&made), None] {
             let mut sending = super::Sending::default();
             sending.start("makes the session".into());
             sending.queue("typed meanwhile".into())?;
-            sending.observe(Some(grapt_client::wire::session_id(selected)?));
+            sending.observe(Some(grapt_client::wire::session_id("ses_other")?));
             if let Some(refused) = sending.settle("makes the session", accepted) {
                 sending.requeue(refused);
             }
-            assert_eq!(
-                sending.resume() || sending.next().is_some(),
-                sent,
-                "{selected}"
-            );
-            assert_eq!(sending.held_unbound(), !sent, "{selected}");
+            assert!(!sending.resume() && sending.next().is_none());
+            assert_eq!(sending.held_unbound(), accepted.is_none());
         }
         Ok(())
     }

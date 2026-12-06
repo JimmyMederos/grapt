@@ -1,9 +1,5 @@
 use super::*;
-use crate::{
-    backend::{Backend, Command},
-    handle_key,
-    ui::Ui,
-};
+use crate::{backend::Command, handle_key, ui::Ui};
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
@@ -27,10 +23,7 @@ fn agents() -> Result<Vec<Agent>, Box<dyn std::error::Error>> {
         .collect()
 }
 
-fn backend() -> (Backend, crate::Commands) {
-    let (backend, commands, _) = crate::test_support::backend();
-    (backend, commands)
-}
+use crate::test_support::backend;
 
 #[test]
 fn session_selection_stays_visible_after_paging_and_resize(
@@ -96,7 +89,7 @@ fn session_selection_stays_visible_after_paging_and_resize(
 #[test]
 fn escape_dismisses_without_interrupting_or_losing_the_draft(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.agents = agents()?;
     ui.composer.insert_str("saved 👩‍💻 draft");
@@ -130,7 +123,7 @@ fn escape_dismisses_without_interrupting_or_losing_the_draft(
 #[test]
 fn refreshed_order_keeps_identity_and_removed_selection_cannot_switch_sessions(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.agents = agents()?;
     let original = ui.agents[90].row.id.clone();
@@ -159,7 +152,7 @@ fn refreshed_order_keeps_identity_and_removed_selection_cannot_switch_sessions(
 #[test]
 fn typing_and_pasting_filter_sessions_without_editing_the_message(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.agents = agents()?;
     ui.composer.insert_str("keep this draft");
@@ -201,7 +194,7 @@ fn typing_and_pasting_filter_sessions_without_editing_the_message(
 fn ctrl_u_clears_only_the_session_filter_and_preserves_a_valid_selection(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for light in [false, true] {
-        let (backend, commands) = backend();
+        let (backend, commands, _) = backend();
         let mut ui = Ui::new(light);
         ui.agents = agents()?.into_iter().take(3).collect();
         let query = format!("界{}", "é".repeat(120));

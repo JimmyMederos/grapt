@@ -1,14 +1,15 @@
 //! The protocol loop over a real hyper service on loopback and the real
 //! bridge with its reader thread, while event subscriptions fail and return.
 use crate::backend::tests::boundary_fixture::{wire_request, Result};
-use crate::backend::{driver::serve, Backend, Command, Handoff, Update};
+use crate::backend::{driver::serve, Backend, Command, Handoff, Selection, Update};
 use crate::bridge::Bridge;
 use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply, Seen};
 use crate::test_support::Profile;
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use grapt_client::{
-    wire::SessionWireId, Accepted, BasicCredential, Bounds, Client, ContractDouble, FramePoll,
-    HttpConnection, Transport,
+    wire::{SessionWireId, Spelled},
+    Accepted, BasicCredential, Bounds, Client, ContractDouble, FramePoll, HttpConnection,
+    Transport,
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +31,10 @@ struct Service {
     /// Message reads naming this Session are held, unanswered.
     hold_previews: Option<String>,
     parked: Vec<tokio::sync::oneshot::Sender<Reply>>,
+    /// While set, prompts are answered only once released.
+    held_prompts: Option<Vec<(tokio::sync::oneshot::Sender<Reply>, Reply)>>,
+    /// Every other request as `METHOD path`, in order.
+    requests: Vec<String>,
     /// Snapshot reads and stream connects, in the order they happened.
     log: Vec<&'static str>,
 }
@@ -45,6 +50,8 @@ impl Service {
             hold_snapshots: false,
             hold_previews: None,
             parked: Vec::new(),
+            held_prompts: None,
+            requests: Vec::new(),
             log: Vec::new(),
         }
     }
@@ -59,6 +66,15 @@ impl Service {
         };
         self.log.push("connected");
         Some(format!("id: {id}\ndata: {data}\n\n"))
+    }
+
+    /// Every prompt posted, as `POST path`, in order.
+    fn prompts(&self) -> Vec<String> {
+        let prompts = self
+            .requests
+            .iter()
+            .filter(|seen| seen.ends_with("/prompt"));
+        prompts.cloned().collect()
     }
 
     /// Open a subscription that starts with its connect.
@@ -115,6 +131,7 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
     if preview {
         held.log.push("preview");
     }
+    held.requests.push(format!("{} {}", seen.method, seen.path));
     if seen.path.ends_with("/snapshot") {
         held.log.push("snapshot");
     }
@@ -127,13 +144,23 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         "" => seen.path.clone(),
         query => format!("{}?{query}", seen.path),
     };
-    match wire_request(&seen.method, &target, &seen.body)
+    let reply = match wire_request(&seen.method, &target, &seen.body)
         .map_err(|error| error.to_string())
         .and_then(|wire| held.double.call(&wire).map_err(|error| error.to_string()))
     {
         Ok(response) => Reply::Body(response.status, response.body),
         Err(error) => Reply::Body(500, error.into_bytes()),
+    };
+    if let Some(held) = held
+        .held_prompts
+        .as_mut()
+        .filter(|_| seen.path.ends_with("/prompt"))
+    {
+        let (send, later) = tokio::sync::oneshot::channel();
+        held.push((send, reply));
+        return Reply::Later(later);
     }
+    reply
 }
 
 fn with<T>(service: &Mutex<Service>, change: impl FnOnce(&mut Service) -> T) -> Result<T> {
@@ -388,5 +415,78 @@ fn a_family_preview_left_unanswered_never_holds_the_loop_off_its_stream() -> Res
     })?;
     assert_eq!(wire.with(|service| service.parked.len())?, 1);
     wire.until(|update| update.connection.connected && update.prompt_ready)?;
+    Ok(())
+}
+
+/// Apply one view to the UI in the order the terminal loop does: a current
+/// view installs its selection before the results it carries are delivered.
+fn install(ui: &mut crate::ui::Ui, update: Update) {
+    let current = ui.accept_selection_update(update.selection, &mut []);
+    if current {
+        ui.sending.observe(update.selected.clone());
+    }
+    crate::deliver(ui, update.outcomes, current);
+}
+
+/// Install views until the UI shows `id`.
+fn shown(wire: &Wire, ui: &mut crate::ui::Ui, id: &SessionWireId) -> Result {
+    let began = tokio::time::Instant::now();
+    while ui.views.pending.is_some() || ui.sending.selected.as_ref() != Some(id) {
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err("the switch never showed".into());
+        }
+        match wire.backend.take_update() {
+            Some(update) => install(ui, update.map_err(|failure| failure.message)?),
+            None => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    Ok(())
+}
+
+/// Send what the queue releases, as the terminal loop does.
+fn advance(wire: &Wire, ui: &mut crate::ui::Ui) -> Result {
+    if let Some(text) = ui.sending.next() {
+        wire.command(Command::Submit(text.clone()))?;
+        ui.sending.start(text);
+    }
+    Ok(())
+}
+
+#[test]
+fn text_queued_while_the_selection_is_unknown_follows_the_session_that_accepted() -> Result {
+    let (double, first, other) = seeded()?;
+    let wire = Wire::start(Service::new(double), &first)?;
+    let mut ui = crate::ui::Ui::new(false);
+    install(&mut ui, wire.until(|update| update.prompt_ready)?);
+    // A resync leaves the selection unknown: text sent now names no Session.
+    ui.sending.observe(None);
+    wire.with(|service| service.held_prompts = Some(Vec::new()))?;
+    wire.command(Command::Submit("first task".into()))?;
+    ui.sending.start("first task".into());
+    ui.sending.queue("typed meanwhile".into())?;
+    wire.serving(|service| service.prompts().len() == 1)?;
+    // The operator switches away before the acceptance is heard, and the
+    // occupied hand-off makes the acceptance land in the switch's view.
+    let select = |id: &SessionWireId| wire.command(Command::Select(Selection { id: id.clone() }));
+    ui.views.pending = Some(select(&other)?);
+    wire.serving(|_| !wire.backend.updates.vacant())?;
+    let held = wire.with(|service| service.held_prompts.take())?;
+    for (send, reply) in held.unwrap_or_default() {
+        let _ = send.send(reply);
+    }
+    let snapshot = format!("GET /api/session/{}/snapshot", other.spelled());
+    wire.serving(|service| service.requests.contains(&snapshot))?;
+    std::thread::sleep(Duration::from_millis(300));
+    shown(&wire, &mut ui, &other)?;
+    advance(&wire, &mut ui)?;
+    // Shown again, the Session that accepted the first prompt receives it.
+    ui.views.pending = Some(select(&first)?);
+    shown(&wire, &mut ui, &first)?;
+    ui.sending.resume();
+    advance(&wire, &mut ui)?;
+    wire.serving(|service| service.prompts().len() == 2)?;
+    let accepted = format!("POST /api/session/{}/prompt", first.spelled());
+    let prompts = wire.with(|service| service.prompts())?;
+    assert_eq!(prompts, [accepted.clone(), accepted], "sent where shown");
     Ok(())
 }

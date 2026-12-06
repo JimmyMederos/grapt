@@ -1,12 +1,9 @@
-use crate::{backend::Backend, keys, ui::Ui};
+use crate::{keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::*, Bounds, SessionView};
 use ratatui::{backend::TestBackend, Terminal};
 use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-fn backend() -> Backend {
-    crate::test_support::backend().0
-}
 fn rows(status: &str, id: &str) -> Result<Vec<grapt_client::Slice>> {
     let fields = if status == "failed" {
         r#""error":{"type":"provider","message":"Compaction account refused"}"#
@@ -23,10 +20,12 @@ fn rows(status: &str, id: &str) -> Result<Vec<grapt_client::Slice>> {
     }
     Ok(view.slices)
 }
+use crate::test_support::backend;
+
 #[test]
 fn compaction_disclosure_uses_diff_controls_and_retains_identity_across_replay() -> Result {
     for light in [false, true] {
-        let backend = backend();
+        let (backend, ..) = backend();
         let mut ui = Ui::new(light);
         ui.composer.insert_str("keep compaction draft");
         let source = rows("completed", "msg_compaction_one")?;

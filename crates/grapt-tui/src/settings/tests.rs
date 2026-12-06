@@ -23,14 +23,13 @@ impl Drop for Profile {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn backend() -> crate::backend::Backend {
-    crate::test_support::backend().0
-}
+use crate::test_support::backend;
+
 #[test]
 fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_save(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::new()?;
-    let backend = backend();
+    let (backend, ..) = backend();
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
     ui.preferences = Preferences::load(&profile.0)?;
@@ -98,7 +97,7 @@ fn unrelated_settings_edits_preserve_temporary_and_launch_theme_overrides(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for launch_override in [false, true] {
         let profile = Profile::new()?;
-        let backend = backend();
+        let (backend, ..) = backend();
         let mut args = vec![
             "--service".into(),
             profile.0.to_string_lossy().into_owned(),

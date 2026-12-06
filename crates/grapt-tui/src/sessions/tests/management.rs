@@ -25,7 +25,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
     let profile = Profile::new()?;
     let rows = agents()?;
     let pins = assert_pin_persistence(&profile, &rows)?;
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.agents = rows.into_iter().take(3).collect();
     for (index, row) in ui.agents.iter_mut().enumerate() {
@@ -175,7 +175,7 @@ fn assert_delayed_session_search(
 fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let profile = Profile::new()?;
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.session_pins = Pins::load(&profile.0)?;
     ui.agents = agents()?.into_iter().take(2).collect();

@@ -185,7 +185,7 @@ impl Driver<'_> {
     fn submit_images(&mut self, id: CommandId, prompt: crate::images::Prompt) {
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
-            self.submissions.outcome = Some((id, (prompt.text, false, true)));
+            self.submissions.outcome = Some((id, (prompt.text, None, true)));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
@@ -197,7 +197,7 @@ impl Driver<'_> {
 
     fn submit_text(&mut self, id: CommandId, text: String, literal_startup: bool) {
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
-            self.submissions.outcome = Some((id, (text, false, !literal_startup)));
+            self.submissions.outcome = Some((id, (text, None, !literal_startup)));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
@@ -278,7 +278,7 @@ impl Driver<'_> {
             self.settle_submissions();
             return;
         };
-        self.submissions.outcome = Some((id, (text, false, true)));
+        self.submissions.outcome = Some((id, (text, None, true)));
         self.record_command_result(Err(refusal));
     }
 

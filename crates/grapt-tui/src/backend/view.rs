@@ -95,12 +95,16 @@ pub struct Settled {
     pub outcome: Outcome,
 }
 
+/// A submission's text, the Session that accepted it (none when refused),
+/// and whether a human typed it.
+pub type Submitted = (String, Option<SessionWireId>, bool);
+
 #[derive(Debug)]
 pub enum Outcome {
     Followup(crate::followups::Custody),
     Image(crate::images::Settlement),
-    /// The prompt text, whether it was accepted, and whether a human wrote it.
-    Submission(String, bool, bool),
+    /// The parts of a [`Submitted`].
+    Submission(String, Option<SessionWireId>, bool),
     Command(Box<commands::Completion>),
     Model(bool),
     Form(crate::forms::Reply),

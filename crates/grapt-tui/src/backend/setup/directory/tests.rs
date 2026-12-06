@@ -207,6 +207,6 @@ fn a_draft_created_over_a_live_catalog_keeps_its_choices_without_a_cache(
     assert!(client.selected().is_some());
     assert!(client.ready_to_chat(), "the draft's choices were dropped");
     assert_eq!(client.peer_mut().writes, 2, "create, then the prompt");
-    assert!(matches!(submissions.outcome, Some((_, (_, true, true)))));
+    assert!(matches!(submissions.outcome, Some((_, (_, Some(_), true)))));
     Ok(())
 }
