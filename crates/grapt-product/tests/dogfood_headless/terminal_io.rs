@@ -5,6 +5,8 @@ use super::*;
 #[test]
 fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
     let _journey = process_journey_custody();
     for tty in [false, true] {
         let base = root(if tty {
@@ -27,6 +29,9 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         assert!(root.join("database.sqlite3").is_file());
         let binary = install.join("grapt-server");
         fs::copy(shipped_cli::product_binary(), &binary)?;
+        let credential = root.join("credential-fixture");
+        fs::write(&credential, "fake service credential\n")?;
+        fs::set_permissions(credential, fs::Permissions::from_mode(0o600))?;
         fs::write(
             config.join("grapt.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -39,8 +44,9 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
                 call: "call_contained_start",
                 tool: "exec_command",
                 arguments: serde_json::json!({"cmd": r#"set -e
-test ! -r ../service/database.sqlite3
-test ! -r ../account-fixture/.aws/credentials
+for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials; do
+    if cat "$path" >/dev/null 2>&1; then exit 90; fi
+done
 test -r CLAUDE.md
 if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
 python3 -c 'import errno, socket
