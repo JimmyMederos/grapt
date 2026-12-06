@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { builtinModules, registerHooks } from "node:module"
 import path from "node:path"
@@ -9,10 +9,46 @@ import { format as formatValue } from "node:util"
 
 const PROTOCOL_VERSION = 2
 
+// Guest code shares this realm and may replace any prototype method or global
+// after it loads. Every check that decides what a plugin may load uses these
+// snapshots, taken before any guest module exists, never live lookups.
+const uncurry = Function.prototype.bind.bind(Function.prototype.call)
+const hasOwn = Object.hasOwn
+const freeze = Object.freeze
+const toText = String
+const stringify = JSON.stringify
+const byteLength = Buffer.byteLength
+const startsWith = uncurry(String.prototype.startsWith)
+const sliceText = uncurry(String.prototype.slice)
+const lowerText = uncurry(String.prototype.toLowerCase)
+const mapGet = uncurry(Map.prototype.get)
+const mapHas = uncurry(Map.prototype.has)
+const hashPrototype = Object.getPrototypeOf(createHash("sha256"))
+const hashUpdate = uncurry(hashPrototype.update)
+const hashDigest = uncurry(hashPrototype.digest)
+const sha256 = (bytes) => hashDigest(hashUpdate(createHash("sha256"), bytes), "hex")
+const storeOf = uncurry(AsyncLocalStorage.prototype.getStore)
+const runWith = uncurry(AsyncLocalStorage.prototype.run)
+const pathRelative = path.relative
+const pathIsAbsolute = path.isAbsolute
+const WINDOWS = process.platform === "win32"
+
+function nameSet(names) {
+  const set = Object.create(null)
+  for (const name of names) set[name] = true
+  return freeze(set)
+}
+
 // The protocol owns stdout. Guest console output and stray stdout writes go to
 // stderr, which the supervisor discards, before any guest module can load.
-const writeProtocol = process.stdout.write.bind(process.stdout)
+// A guest can still write fd 1 directly (fs.writeSync(1, ...)), so every frame
+// carries a per-launch channel token the guest never sees and starts on a
+// fresh line; the supervisor discards any line without the token.
+const writeStream = process.stdout.write.bind(process.stdout)
 const writeDiagnostic = process.stderr.write.bind(process.stderr)
+const CHANNEL = randomBytes(16).toString("hex")
+writeStream(stringify({ kind: "bridge-hello", version: PROTOCOL_VERSION, channel: CHANNEL }) + "\n")
+const writeProtocol = (frame) => writeStream("\n" + CHANNEL + " " + frame)
 process.stdout.write = (chunk, encoding, callback) => writeDiagnostic(chunk, encoding, callback)
 for (const method of ["log", "info", "debug", "warn", "error", "trace", "dir", "dirxml", "table"]) {
   console[method] = (...values) => {
@@ -38,8 +74,8 @@ let callbackSequence = 1
 let hostSequence = 1
 
 function encodeFrame(value) {
-  const encoded = JSON.stringify(value)
-  if (Buffer.byteLength(encoded) + 1 > limits.frame_bytes) return undefined
+  const encoded = stringify(value)
+  if (byteLength(encoded) + CHANNEL.length + 2 > limits.frame_bytes) return undefined
   return encoded + "\n"
 }
 
@@ -67,7 +103,7 @@ function hostCall(operation, payload = {}) {
     correlation,
     operation,
     payload,
-    authority: authority.getStore()?.authority ?? null,
+    authority: storeOf(authority)?.authority ?? null,
   })
   if (frame === undefined) return Promise.reject(new Error("plugin host request exceeds the frame bound"))
   return new Promise((resolve, reject) => {
@@ -192,23 +228,26 @@ function diagnostic(error) {
 // Pinned module loading. Every module and package.json read is verified
 // against the admitted snapshot; nothing outside it can resolve or load.
 
-const DENIED_BUILTINS = new Set([
+const DENIED_BUILTINS = nameSet([
   "child_process", "cluster", "inspector", "inspector/promises", "module", "repl", "trace_events",
   "v8", "vm", "wasi", "worker_threads", "sqlite", "test", "test/reporters",
   "net", "http", "http2", "https", "tls", "dgram", "dns", "dns/promises",
 ])
+const BUILTINS = nameSet(builtinModules)
 const LOADABLE = [".js", ".mjs", ".cjs", ".json"]
 const packageCache = new Map()
 
 function builtinName(specifier) {
-  const name = specifier.startsWith("node:") ? specifier.slice(5) : specifier
-  return builtinModules.includes(name) || specifier.startsWith("node:") ? name : undefined
+  const scheme = startsWith(specifier, "node:")
+  const name = scheme ? sliceText(specifier, 5) : specifier
+  return scheme || hasOwn(BUILTINS, name) ? name : undefined
 }
 
 function allowedBuiltin(specifier) {
+  specifier = toText(specifier)
   const name = builtinName(specifier)
   if (name === undefined) return undefined
-  if (DENIED_BUILTINS.has(name) || !builtinModules.includes(name)) {
+  if (hasOwn(DENIED_BUILTINS, name) || !hasOwn(BUILTINS, name)) {
     throw new Error(`plugin_builtin_denied: denied built-in ${specifier}; use fetch with an exact permissions.network HTTP(S) origin; process and runtime escape APIs are unavailable`)
   }
   return `node:${name}`
@@ -216,31 +255,31 @@ function allowedBuiltin(specifier) {
 
 const realGetBuiltinModule = process.getBuiltinModule
 process.getBuiltinModule = (id) => {
-  const url = allowedBuiltin(String(id))
+  const url = allowedBuiltin(toText(id))
   if (url === undefined) throw new Error(`plugin requested unknown built-in ${id}`)
   return realGetBuiltinModule(url)
 }
 
 function pinKey(relative) {
-  return process.platform === "win32" ? relative.toLowerCase() : relative
+  return WINDOWS ? lowerText(relative) : relative
 }
 
 function pinFor(relative) {
-  return pins.has(relative) ? relative : foldedPins.get(pinKey(relative))
+  return mapHas(pins, relative) ? relative : mapGet(foldedPins, pinKey(relative))
 }
 
 function relativeTo(absolute) {
-  const relative = path.relative(root, absolute)
-  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return undefined
+  const relative = pathRelative(root, absolute)
+  if (relative === "" || startsWith(relative, "..") || pathIsAbsolute(relative)) return undefined
   return relative.split(path.sep).join("/")
 }
 
 function readPinned(relative) {
   const key = pinFor(relative)
   if (key === undefined) throw new Error(`plugin module ${relative} is not part of the admitted snapshot`)
-  const pin = pins.get(key)
+  const pin = mapGet(pins, key)
   const bytes = readFileSync(path.join(root, ...key.split("/")))
-  const actual = createHash("sha256").update(bytes).digest("hex")
+  const actual = sha256(bytes)
   if (bytes.length !== pin.bytes || actual !== pin.sha256) {
     throw new Error(`plugin module ${key} changed after trust validation`)
   }
@@ -410,11 +449,11 @@ function installLoader() {
       return { url: resolvePinned(specifier, parent ?? entrypoint, conditions), shortCircuit: true }
     },
     load(url, context, nextLoad) {
-      if (url.startsWith("node:")) {
+      if (startsWith(url, "node:")) {
         allowedBuiltin(url)
         return nextLoad(url, context)
       }
-      if (!url.startsWith("file:")) throw new Error(`plugin module URL is not admitted: ${url.slice(0, 64)}`)
+      if (!startsWith(url, "file:")) throw new Error(`plugin module URL is not admitted: ${url.slice(0, 64)}`)
       const relative = relativeTo(fileURLToPath(url))
       if (relative === undefined) throw new Error("plugin module is outside its admitted snapshot")
       return { format: moduleFormat(relative), source: readPinned(relative), shortCircuit: true }
@@ -832,7 +871,7 @@ function withCall(request, run) {
   const controller = new AbortController()
   if (call !== undefined) aborts.set(call, controller)
   const store = { authority: Number.isSafeInteger(request.payload?.authority) ? request.payload.authority : null }
-  return authority.run(store, () => run(controller.signal)).finally(() => {
+  return runWith(authority, store, () => run(controller.signal)).finally(() => {
     if (call !== undefined && aborts.get(call) === controller) aborts.delete(call)
   })
 }

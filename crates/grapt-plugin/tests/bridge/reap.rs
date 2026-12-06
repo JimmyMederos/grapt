@@ -101,7 +101,7 @@ fn a_sigterm_ignoring_bridge_shuts_down_within_the_bound_and_recovers() -> Resul
     let before2 = systemd_units(&pattern2)?;
     let second = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
     assert!(second.id().value() > first.id().value());
-    assert!(supervisor.current_is_running(second.id())?);
+    assert!(supervisor.current_is_serviceable(second.id())?);
     let after2 = systemd_units(&pattern2)?;
     let candidates2: std::collections::BTreeSet<String> =
         after2.difference(&before2).cloned().collect();

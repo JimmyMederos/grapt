@@ -181,7 +181,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                 }
                 None
             };
-            let fields = match &url {
+            let mut fields = match &url {
                 Some(url) => url.fields(),
                 None => grapt_form::elicitation::fields(request.params())?,
             };
@@ -189,8 +189,14 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                 .as_str()
                 .filter(|text| text.len() <= 4096)
                 .ok_or("elicitation message absent or too long")?;
-            if fields.as_array().is_some_and(Vec::is_empty) {
-                return Ok(json!({"action":"accept","content":{}}));
+            // A form with nothing to fill in still asks the user to accept;
+            // only an explicit human decision may produce `accept`.
+            let confirm_only = url.is_none() && fields.as_array().is_some_and(Vec::is_empty);
+            if confirm_only {
+                if !self.has_recipient()? {
+                    return Ok(json!({"action":"decline"}));
+                }
+                fields = confirmation_fields();
             }
             let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
                 .parse()
@@ -267,10 +273,28 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             self.pending = None;
             match (answer, &url) {
                 (Some(answer), Some(url)) => url.response(&answer),
+                (Some(answer), None) if confirm_only => confirmation_response(&answer),
                 (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
                 (None, _) => Ok(json!({"action":"cancel"})),
             }
         })
+    }
+}
+
+/// The single explicit decision asked for an elicitation whose schema has no
+/// properties: the server still learns nothing unless the user accepts.
+fn confirmation_fields() -> Value {
+    json!([{"key":"decision","type":"string","title":"Allow this request",
+        "required":true,"custom":false,"options":[
+            {"value":"accept","label":"Accept"},
+            {"value":"decline","label":"Decline"}]}])
+}
+
+fn confirmation_response(answer: &Value) -> Result<Value, String> {
+    match answer["decision"].as_str() {
+        Some("accept") => Ok(json!({"action":"accept","content":{}})),
+        Some("decline") => Ok(json!({"action":"decline"})),
+        _ => Err("elicitation answer is not an explicit accept or decline".into()),
     }
 }
 
@@ -313,14 +337,17 @@ impl LiveForms {
         }
     }
 
+    /// With no live location-wide UI nobody can confirm, so a confirmation
+    /// declines at once rather than inventing consent or waiting out the call.
+    fn has_recipient(&self) -> Result<bool, String> {
+        self.producer
+            .hub
+            .has_global_form_recipient(&self.location)
+            .map_err(|error| error.to_string())
+    }
+
     fn check_recipient(&self) -> Result<(), String> {
-        if self.startup
-            && !self
-                .producer
-                .hub
-                .has_global_form_recipient(&self.location)
-                .map_err(|error| error.to_string())?
-        {
+        if self.startup && !self.has_recipient()? {
             return Err("startup elicitation has no live location-wide UI recipient".into());
         }
         Ok(())
