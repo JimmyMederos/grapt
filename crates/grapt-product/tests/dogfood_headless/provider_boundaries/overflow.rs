@@ -20,28 +20,7 @@ fn gemini_vertex_bedrock_and_vllm_overflow_triggers_auto_compaction(
         let _cleanup = terminal_coordination::RootCleanup(root.clone());
         prepare(&root, 120_000);
         set_compaction(&root, value!({"server_side":false}));
-        let config_path = root.join("grapt.jsonc");
-        let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
-        config["provider"]["accounts"] = value!([{
-            "id":provider_id,"route":"overflow-route","account":"fixture-account",
-            "credential_version":"fixture-v1","policy_version":"fixture-v1",
-            "protocol_family":family,"endpoint":endpoint,"credential":"overflow.credential",
-            "discovery":"overflow-models.json"
-        }]);
-        fs::write(config_path, config.to_string())?;
-        fs::write(root.join("overflow.credential"), "fixture-overflow-key")?;
-        fs::write(
-            root.join("overflow-models.json"),
-            value!({"data":[{"id":model}]}).to_string(),
-        )?;
-        let catalog_path = root.join("model-catalog.json");
-        let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
-        catalog[provider_id] = value!({"id":provider_id,"models":{
-            model:{"id":model,"name":"Overflow fixture","family":"fixture",
-                "tool_call":true,"modalities":{"input":["text"],"output":["text"]},
-                "limit":{"context":128000,"output":8192}}
-        }});
-        fs::write(catalog_path, catalog.to_string())?;
+        configure(&root, provider_id, family, endpoint, model)?;
 
         let provider = ProviderFixture::start(vec![
             reply(family, "settled history")?,
@@ -115,6 +94,38 @@ fn gemini_vertex_bedrock_and_vllm_overflow_triggers_auto_compaction(
         );
         child.stop_after_witness(&root);
     }
+    Ok(())
+}
+
+fn configure(
+    root: &Path,
+    provider_id: &str,
+    family: &str,
+    endpoint: &str,
+    model: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config_path = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)?;
+    config["provider"]["accounts"] = value!([{
+        "id":provider_id,"route":"overflow-route","account":"fixture-account",
+        "credential_version":"fixture-v1","policy_version":"fixture-v1",
+        "protocol_family":family,"endpoint":endpoint,"credential":"overflow.credential",
+        "discovery":"overflow-models.json"
+    }]);
+    fs::write(config_path, config.to_string())?;
+    fs::write(root.join("overflow.credential"), "fixture-overflow-key")?;
+    fs::write(
+        root.join("overflow-models.json"),
+        value!({"data":[{"id":model}]}).to_string(),
+    )?;
+    let catalog_path = root.join("model-catalog.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path)?)?;
+    catalog[provider_id] = value!({"id":provider_id,"models":{
+        model:{"id":model,"name":"Overflow fixture","family":"fixture",
+            "tool_call":true,"modalities":{"input":["text"],"output":["text"]},
+            "limit":{"context":128000,"output":8192}}
+    }});
+    fs::write(catalog_path, catalog.to_string())?;
     Ok(())
 }
 

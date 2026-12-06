@@ -341,7 +341,10 @@ fn a_fetched_openai_catalog_refresh_reaches_the_api_key_alongside_chatgpt(
         br#"{"data":[{"id":"gpt-refresh-fixture"}]}"#,
     )?;
 
-    let cache = seed_now(async {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let cache = runtime.block_on(async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let source = Source::loopback(listener.local_addr()?.port(), 64 * 1024)?;
@@ -366,7 +369,7 @@ fn a_fetched_openai_catalog_refresh_reaches_the_api_key_alongside_chatgpt(
             return Err("the catalog fixture did not return a body".into());
         };
         Ok::<_, Box<dyn std::error::Error>>(Cached::fetched(&bytes, etag.as_deref(), 1)?)
-    })??;
+    })?;
     cache.write(&root)?;
 
     let provider = ProviderFixture::start(Vec::new());

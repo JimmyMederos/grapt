@@ -123,16 +123,7 @@ impl CompatibleDecoder {
             let class = if classification.is_some() {
                 ProviderFailureClass::InvalidRequest
             } else {
-                match error["code"].as_u64() {
-                    Some(status @ (429 | 502 | 503)) => {
-                        crate::classify::classify_status(status as u16, None)
-                    }
-                    _ => error
-                        .get("type")
-                        .and_then(|kind| kind.as_str())
-                        .map(compat_error_class)
-                        .unwrap_or(ProviderFailureClass::InvalidProviderOutput),
-                }
+                compat_error_class(error)
             };
             // The vendor's message is NOT interpolated: it is provider-
             // controlled text on an error path, and the contract requires a
@@ -389,9 +380,13 @@ fn key(index: u64) -> String {
     format!("compat:{index}")
 }
 
-/// Map a vendor error `type` string onto the closed failure vocabulary.
-fn compat_error_class(kind: &str) -> ProviderFailureClass {
-    match kind {
+/// OpenRouter uses numeric HTTP codes for in-band failures. Other compatible
+/// servers use an error type string.
+fn compat_error_class(error: &serde_json::Value) -> ProviderFailureClass {
+    if let Some(status @ (429 | 502 | 503)) = error["code"].as_u64() {
+        return crate::classify::classify_status(status as u16, None);
+    }
+    match error["type"].as_str().unwrap_or_default() {
         "rate_limit_error" | "rate_limit_exceeded" => {
             ProviderFailureClass::RateLimit { retry_after: None }
         }

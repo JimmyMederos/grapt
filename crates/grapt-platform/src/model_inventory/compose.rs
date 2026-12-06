@@ -46,6 +46,15 @@ impl ModelInventory {
                 return Err("model catalog exceeds its model bound".into());
             }
         }
+        let mut projected = providers.clone();
+        for (provider, added) in refreshed {
+            let models = projected
+                .get_mut(&provider)
+                .and_then(|row| row["models"].as_object_mut())
+                .ok_or("refreshed provider is absent from catalog")?;
+            models.extend(added);
+        }
+        let mut codex_connections = BTreeSet::new();
         let mut connected: Vec<ProviderId> = Vec::with_capacity(accounts.len());
         let mut available = Vec::new();
         for (provider, account, metadata, shape) in &accounts {
@@ -59,21 +68,17 @@ impl ModelInventory {
             let catalog = aliases
                 .get(provider)
                 .map_or(provider, |alias| &alias.provider);
-            let models = providers
+            let catalogs = if *shape == DiscoveryShape::Codex {
+                codex_connections.insert(provider.as_str());
+                providers
+            } else {
+                &projected
+            };
+            let models = catalogs
                 .get(catalog.as_str())
                 .and_then(|row| row.get("models"))
                 .and_then(Value::as_object)
                 .ok_or("connected provider is absent from catalog")?;
-            let merged = if *shape == DiscoveryShape::Codex {
-                None
-            } else {
-                refreshed.get(catalog.as_str()).map(|added| {
-                    let mut merged = models.clone();
-                    merged.extend(added.clone());
-                    merged
-                })
-            };
-            let models = merged.as_ref().unwrap_or(models);
             let first = available.len();
             match shape {
                 DiscoveryShape::Codex => {
@@ -96,45 +101,43 @@ impl ModelInventory {
                 row.provider = provider.clone();
             }
         }
-        // Build display aliases only after all metadata lookups, so a
-        // connection named after a different provider cannot alter its catalog.
-        let mut projected: BTreeMap<String, Value> = providers.clone().into_iter().collect();
-        for (provider, added) in refreshed {
-            if let Some(models) = projected
-                .get_mut(&provider)
-                .and_then(|row| row["models"].as_object_mut())
-            {
-                models.extend(added);
-            }
-        }
-        let catalogs = &projected;
-        let mut aliased = Vec::new();
-        for (connection, alias) in aliases {
-            let uses_base = accounts
-                .iter()
-                .any(|(id, _, _, shape)| id == connection && *shape == DiscoveryShape::Codex);
-            let catalog = if uses_base {
-                providers.get(alias.provider.as_str())
-            } else {
-                catalogs.get(alias.provider.as_str())
-            };
-            let mut row = catalog
-                .ok_or("connection catalog provider is absent")?
-                .clone();
-            row["id"] = connection.as_str().into();
-            if let Some(label) = &alias.label {
-                if label.is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
-                    return Err("connection label is invalid".into());
-                }
-                row["name"] = label.as_str().into();
-            }
-            aliased.push((connection.as_str().to_owned(), row));
-        }
+        let aliased = display_aliases(aliases, &codex_connections, providers, &projected)?;
         projected.extend(aliased);
         Ok(Self {
-            providers: projected,
+            providers: projected.into_iter().collect(),
             connected,
             available,
         })
     }
+}
+
+/// Build display aliases after metadata lookup so a connection's name
+/// cannot alter the catalog used by another connection.
+fn display_aliases(
+    aliases: &BTreeMap<ProviderId, CatalogAlias>,
+    codex_connections: &BTreeSet<&str>,
+    profile: &serde_json::Map<String, Value>,
+    refreshed: &serde_json::Map<String, Value>,
+) -> Result<Vec<(String, Value)>, String> {
+    let mut rows = Vec::with_capacity(aliases.len());
+    for (connection, alias) in aliases {
+        let catalogs = if codex_connections.contains(connection.as_str()) {
+            profile
+        } else {
+            refreshed
+        };
+        let mut row = catalogs
+            .get(alias.provider.as_str())
+            .ok_or("connection catalog provider is absent")?
+            .clone();
+        row["id"] = connection.as_str().into();
+        if let Some(label) = &alias.label {
+            if label.is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
+                return Err("connection label is invalid".into());
+            }
+            row["name"] = label.as_str().into();
+        }
+        rows.push((connection.as_str().to_owned(), row));
+    }
+    Ok(rows)
 }

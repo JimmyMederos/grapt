@@ -401,7 +401,8 @@ impl ProviderCompactionCall {
                 }
                 Ok(()) = receiver.changed() => {
                     if let Some(at) = *receiver.borrow_and_update() {
-                        deadline.as_mut().reset(at + timeout);
+                        let idle_until = (at + timeout).max(deadline.deadline());
+                        deadline.as_mut().reset(idle_until);
                     }
                 }
                 () = &mut deadline, if receiver.borrow().is_some() => {

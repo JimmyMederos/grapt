@@ -259,3 +259,31 @@ async fn gemini_tolerates_proto_defaults_and_keeps_signature_and_call_arguments(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_empty_compatible_tool_list_omits_the_requested_auto_choice(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reply = sse(&[r#"{"choices":[{"delta":{"content":"valid"},"finish_reason":"stop"}]}"#]);
+    let fixture = serve(200, &[], vec![reply]).await;
+    let ProviderRequest::OpenAiCompatible(mut request) = compat_request() else {
+        return Err("compatible request missing".into());
+    };
+    request.tool_choice = Some(crate::ToolChoice::Auto);
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "compat-no-tools",
+                &fixture.base,
+                ProtocolFamily::OpenAiCompatible,
+                ProviderRequest::OpenAiCompatible(request),
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(text_of(&fragments), "valid");
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "body lock")?)?;
+    assert!(body.get("tools").is_none());
+    assert!(body.get("tool_choice").is_none());
+    Ok(())
+}

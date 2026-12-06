@@ -390,7 +390,8 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 }
                 Ok(()) = activity.changed() => {
                     if let Some(at) = *activity.borrow_and_update() {
-                        deadline.as_mut().reset(at + self.policy.no_progress_timeout);
+                        let idle_until = (at + self.policy.no_progress_timeout).max(deadline.deadline());
+                        deadline.as_mut().reset(idle_until);
                     }
                 }
                 // Content progress requires a successful commit.
