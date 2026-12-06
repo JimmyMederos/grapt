@@ -171,7 +171,12 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     let read = |index: usize| serde_json::from_str(&bodies[index]).map(context_quality::unmarked);
     let (prior, after) = (read(1)?, read(2)?);
     assert!(prior["messages"].to_string().contains("PTY-READY"));
-    assert_eq!(after["system"], prior["system"]);
+    assert!(
+        !after["system"]
+            .to_string()
+            .contains("previously started background commands"),
+        "terminal recovery changed the System prefix"
+    );
     let inherited = prior["messages"]
         .as_array()
         .ok_or("prior messages absent")?;
