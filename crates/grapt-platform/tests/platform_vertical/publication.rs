@@ -92,10 +92,13 @@ fn a_store_pending_migration_is_migrated_when_opened() -> TestResult {
 }
 
 #[test]
-fn precedence_publishes_one_catalog_issued_target_and_reload_retires_the_old_one() -> TestResult {
+fn profile_alone_publishes_one_catalog_issued_target_and_reload_retires_the_old_one() -> TestResult
+{
     let parent = scratch("precedence-parent")?;
     let child = parent.join("child");
     std::fs::create_dir_all(&child)?;
+    // A document above the profile is never merged into it: the profile's
+    // partial document stays partial instead of borrowing a provider.
     std::fs::write(
         parent.join("grapt.jsonc"),
         config("open-ready", "parent-build", &[], None),
@@ -103,6 +106,11 @@ fn precedence_publishes_one_catalog_issued_target_and_reload_retires_the_old_one
     std::fs::write(
         child.join("grapt.jsonc"),
         "{\"product\":{\"build\":\"child-build\"}}",
+    )?;
+    assert!(PublishedConfig::load(&child).is_err());
+    std::fs::write(
+        child.join("grapt.jsonc"),
+        config("open-ready", "child-build", &[], None),
     )?;
     let published = PublishedConfig::load(&child)?;
     assert_eq!(published.build().as_str(), "child-build");
