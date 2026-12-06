@@ -125,9 +125,9 @@ Set `SECODE_COMPUTE_PROFILE_DIR` to a directory containing deployment-specific
 copies of the checked-in profiles; launchers retain their command-specific profile
 selection. The checked-in profiles contain example locations and host aliases.
 
-Evidence runs require explicit `SECODE_FIXTURES` and `SECODE_EVIDENCE_ROOT`
-(or `REMOTE_COMPUTE_ARTIFACT_ROOT`) directories. Missing evidence fails rather
-than selecting an operator's checkout.
+Evidence runs require an explicit `SECODE_FIXTURES` (or
+`REMOTE_COMPUTE_ARTIFACT_ROOT`) directory. Missing evidence fails rather than
+selecting an operator's checkout.
 
 ## License
 

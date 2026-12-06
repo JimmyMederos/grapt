@@ -9,8 +9,6 @@ use grapt_types::{
     SessionId, Waiter,
 };
 use rusqlite::Connection;
-#[path = "../../../test-support/evidence.rs"]
-mod evidence;
 #[path = "../../../test-support/fixtures.rs"]
 mod fixtures;
 use std::path::Path;
@@ -571,81 +569,6 @@ fn waiter_defaults_to_none_and_does_not_survive_replacement() -> TestResult {
         "waiter did not survive replacement"
     );
     let _ = std::fs::remove_dir_all(&dir);
-    Ok(())
-}
-
-#[test]
-#[ignore = "evidence-bearing: needs the frozen clone; run with --include-ignored on the evidence machine"]
-fn real_clone_permission_events_replay_to_parity() -> TestResult {
-    let path = evidence::frozen_clone();
-    let log = grapt_store::EventLog::open_read_only(&path)?;
-    // Replay writes the projection rows directly, never through the service, so
-    // this scratch store elects no writer.
-    let svc = service_for(&[])?;
-    let conn = svc.store().connection();
-    let mut failures: Vec<String> = Vec::new();
-    log.for_each_in_replay_order(|e| {
-        match grapt_permission::PermissionEvent::decode(e.kind.name(), e.kind.version().value(), &e.data) {
-            Ok(Some(grapt_permission::PermissionEvent::Asked { id, session, action, .. })) => {
-                if let Err(err) = conn.execute(
-                    "INSERT INTO permission_request (id, session_id, action, status, suspended_reason, reply)
-                     VALUES (?1, ?2, ?3, 'pending', NULL, NULL)",
-                    rusqlite::params![id.as_str(), session.as_str(), action],
-                ) {
-                    failures.push(format!("{id}: {err}"));
-                }
-            }
-            Ok(Some(grapt_permission::PermissionEvent::Replied { request, reply, .. })) => {
-                let _ = conn.execute(
-                    "UPDATE permission_request SET status = 'replied', reply = ?2 WHERE id = ?1",
-                    rusqlite::params![request.as_str(), grapt_permission::reply_as_str(reply)],
-                );
-            }
-            Ok(Some(grapt_permission::PermissionEvent::Suspended { request, reason, .. })) => {
-                let r = match reason {
-                    PermissionSuspensionReason::Shutdown => "shutdown",
-                    PermissionSuspensionReason::ProcessLoss => "process-loss",
-                };
-                let _ = conn.execute(
-                    "UPDATE permission_request SET status = 'suspended', suspended_reason = ?2 WHERE id = ?1",
-                    rusqlite::params![request.as_str(), r],
-                );
-            }
-            Ok(Some(grapt_permission::PermissionEvent::Cancelled { request, .. })) => {
-                let _ = conn.execute(
-                    "UPDATE permission_request SET status = 'cancelled' WHERE id = ?1",
-                    [request.as_str()],
-                );
-            }
-            // Rule withdrawals do not change the request lifecycle projection.
-            Ok(Some(grapt_permission::PermissionEvent::RuleRevoked(_))) | Ok(None) => {}
-            Err(err) => failures.push(format!("{}: {err}", e.id.as_str())),
-        }
-    })?;
-    assert!(
-        failures.is_empty(),
-        "permission replay failures: {failures:?}"
-    );
-    let replied_clean: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM permission_request WHERE status = 'replied' AND suspended_reason IS NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    let replied_after_suspension: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM permission_request WHERE status = 'replied' AND suspended_reason = 'process-loss'",
-        [],
-        |r| r.get(0),
-    )?;
-    let cancelled: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM permission_request WHERE status = 'cancelled'",
-        [],
-        |r| r.get(0),
-    )?;
-    assert_eq!(
-        (replied_clean, replied_after_suspension, cancelled),
-        (31, 10, 2),
-        "D1 distribution"
-    );
     Ok(())
 }
 

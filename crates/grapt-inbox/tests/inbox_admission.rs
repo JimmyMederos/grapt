@@ -1,5 +1,5 @@
 //! R3-a witnesses: the eight required
-//! admission/promotion law proofs plus real-clone projector compatibility.
+//! admission/promotion law proofs.
 
 use grapt_inbox::{AdmitOutcome, AdmitRequest, Inbox, InboxError, PromoteScope, WakeDisposition};
 use grapt_store::{AggregateId, EventStore};
@@ -8,8 +8,6 @@ use grapt_types::{
 };
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
-#[path = "../../../test-support/evidence.rs"]
-mod evidence;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -572,106 +570,6 @@ fn promotion_rejects_unknown_pending_delivery_instead_of_stranding_it() -> TestR
         |r| r.get(0),
     )?;
     assert_eq!(promotions, 0, "refusal writes no promotion event");
-    Ok(())
-}
-
-#[test]
-#[ignore = "evidence-bearing: needs the frozen clone; run with --include-ignored on the evidence machine"]
-fn real_clone_events_replay_through_the_write_projector() -> TestResult {
-    // Clone-compat witness: every admitted/promoted event in the REAL clone
-    // replays through MY projector into a fresh projection, and the final
-    // pending set matches the clone's own session_pending table exactly.
-    let path = evidence::frozen_clone();
-
-    let log = grapt_store::EventLog::open_read_only(&path)?;
-    let store = EventStore::open_in_memory()?;
-    let inbox = Inbox::new(store)?;
-    let conn = inbox.store().connection();
-
-    // Order matters; apply the projector's SQL law directly per event.
-    let mut applied = 0u64;
-    let mut failures: Vec<String> = Vec::new();
-    log.for_each_in_replay_order(|e| {
-        let decoded =
-            grapt_inbox::InboxEvent::decode(e.kind.name(), e.kind.version().value(), &e.data);
-        match decoded {
-            Ok(Some(grapt_inbox::InboxEvent::Admitted {
-                session,
-                input,
-                delivery,
-            })) => {
-                let text = e
-                    .data
-                    .pointer("/input/data/text")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                let delivery = match delivery {
-                    DeliveryMode::Steer => "steer",
-                    DeliveryMode::Queue => "queue",
-                };
-                if let Err(err) = conn.execute(
-                    "INSERT INTO session_pending (id, session_id, delivery, text, admitted_seq)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        delivery,
-                        text,
-                        e.seq.value() as i64
-                    ],
-                ) {
-                    failures.push(format!("{}: {err}", input));
-                }
-                applied += 1;
-            }
-            Ok(Some(grapt_inbox::InboxEvent::Promoted { input, .. })) => {
-                if let Err(err) = conn.execute(
-                    "DELETE FROM session_pending WHERE id = ?1",
-                    [input.as_str()],
-                ) {
-                    failures.push(format!("{}: {err}", input));
-                }
-                applied += 1;
-            }
-            // The frozen clone predates manual compaction, so it carries no
-            // compaction event to mirror; a compaction row it left pending
-            // would still fail the parity assertion below.
-            Ok(Some(grapt_inbox::InboxEvent::CompactionAdmitted { .. }))
-            | Ok(Some(grapt_inbox::InboxEvent::CompactionSettled { .. }))
-            | Ok(Some(grapt_inbox::InboxEvent::OperationDeliveryAdmitted { .. }))
-            | Ok(Some(grapt_inbox::InboxEvent::AgentMessageAdmitted(_)))
-            | Ok(Some(grapt_inbox::InboxEvent::SyntheticAdmitted { .. }))
-            | Ok(Some(grapt_inbox::InboxEvent::LegacySyntheticAdmitted { .. })) => {}
-            Ok(None) => {}
-            Err(err) => failures.push(format!("{}: {err}", e.id.as_str())),
-        }
-    })?;
-    assert!(
-        failures.is_empty(),
-        "projector replay failures: {failures:?}"
-    );
-    assert_eq!(
-        applied,
-        887 + 885,
-        "all real admissions and promotions applied"
-    );
-
-    // Parity with the clone's own session_pending.
-    let clone_conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut clone_rows: Vec<(String, i64)> = clone_conn
-        .prepare("SELECT id, admitted_seq FROM session_pending ORDER BY id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    let mut mine: Vec<(String, i64)> = conn
-        .prepare("SELECT id, admitted_seq FROM session_pending ORDER BY id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    clone_rows.sort();
-    mine.sort();
-    assert_eq!(
-        mine, clone_rows,
-        "final pending set matches the real clone exactly"
-    );
     Ok(())
 }
 

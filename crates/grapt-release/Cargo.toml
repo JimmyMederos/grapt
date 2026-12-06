@@ -19,11 +19,6 @@ path = "src/bin/grapt-migrate.rs"
 name = "integration"
 path = "tests/integration/main.rs"
 
-# Remote release evidence runs this target by name.
-[[test]]
-name = "frozen_clone_rehearsal"
-path = "tests/frozen_clone_rehearsal.rs"
-
 [dependencies]
 rusqlite = { workspace = true, features = ["bundled", "backup"] }
 same-file = { workspace = true }

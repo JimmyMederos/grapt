@@ -694,7 +694,7 @@
     "smoke": {
       "steps": [
         {
-          "id": "evidence-root",
+          "id": "fixture-root",
           "argv": [
             "cargo",
             "+1.97.1",
@@ -702,7 +702,8 @@
             "-p",
             "grapt-event",
             "--test",
-            "evidence_root"
+            "integration",
+            "fixture_root::"
           ],
           "timeout_ms": 600000
         }
@@ -1328,7 +1329,8 @@
             "-p",
             "grapt-instruction",
             "--test",
-            "f4a_corpus_rows",
+            "integration",
+            "f4a_corpus_rows::",
             "--no-fail-fast",
             "-j",
             "8"

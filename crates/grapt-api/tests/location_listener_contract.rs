@@ -17,8 +17,7 @@ use grapt_api::location::{
 };
 use tokio::net::TcpStream;
 
-#[path = "location_support/mod.rs"]
-mod support;
+use crate::location_support as support;
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 

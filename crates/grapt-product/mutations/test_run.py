@@ -140,8 +140,8 @@ class ExactInventoryTest(unittest.TestCase):
             self.runner.command(next(r for r in rows if r["id"] == "FS04")),
             [
                 "cargo", "test", "-p", "grapt-session",
-                "--test", "session_list_acceptance_corpus",
-                "the_corpus_manifest_validates_against_the_ratified_schema",
+                "--test", "integration",
+                "session_list_acceptance_corpus::the_corpus_manifest_validates_against_the_ratified_schema",
                 "--no-fail-fast",
             ],
         )

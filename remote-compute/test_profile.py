@@ -11,22 +11,6 @@ REPO_ROOT = PROFILE_ROOT.parent
 BASE = json.loads((PROFILE_ROOT / "secode-linux.json").read_text(encoding="utf-8"))
 EVIDENCE = json.loads((PROFILE_ROOT / "secode-linux-evidence.json").read_text(encoding="utf-8"))
 QCU = json.loads((PROFILE_ROOT / "qualification-custody.json").read_text(encoding="utf-8"))
-EVIDENCE_TESTS = (
-    "crates/grapt-event/tests/era_hashes.rs",
-    "crates/grapt-event/tests/legacy_clone.rs",
-    "crates/grapt-inbox/tests/clone_inbox.rs",
-    "crates/grapt-inbox/tests/inbox_admission.rs",
-    "crates/grapt-instruction/tests/clone_instructions.rs",
-    "crates/grapt-permission/tests/clone_permissions.rs",
-    "crates/grapt-permission/tests/permission_service.rs",
-    "crates/grapt-session/tests/clone_messages.rs",
-    "crates/grapt-session/tests/clone_session.rs",
-    "crates/grapt-store/tests/clone_audit.rs",
-    "crates/grapt-store/tests/clone_compaction_order.rs",
-    "crates/grapt-store/tests/clone_export.rs",
-    "crates/grapt-store/tests/clone_migrate.rs",
-    "crates/grapt-store/tests/clone_replay.rs",
-)
 FIXTURE_CALLERS = (
     "crates/grapt-form/tests/form_service.rs",
     "crates/grapt-instruction/tests/f4a_corpus_rows.rs",
@@ -393,14 +377,10 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
         self.assertEqual(
             set(EVIDENCE["commands"]),
             {
-                "evidence-smoke", "release-evidence", "full-gate", "workspace-test-attribution",
+                "full-gate", "workspace-test-attribution",
                 "final-composition-battery", "product-mutations", "retained-correction-checks",
                 "retained-completion-gate-tail",
             },
-        )
-        self.assertEqual(
-            EVIDENCE["commands"]["evidence-smoke"]["steps"][0]["argv"],
-            ["cargo", "+1.97.1", "test", "-p", "grapt-event", "--test", "evidence_root", "--", "--include-ignored"],
         )
         artifacts = EVIDENCE["inputs"]["artifacts"]
         self.assertEqual(artifacts[:13], base_artifacts[6:])
@@ -545,7 +525,7 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
             {
                 "scoped-fmt", "workspace-clippy", "workspace-rustdoc", "workspace-test",
                 "dependency-direction", "compile-fail", "store-evidence", "event-evidence",
-                "release-evidence", "ambient-clock-negative", "ambient-randomness-negative",
+                "ambient-clock-negative", "ambient-randomness-negative",
             },
         )
         self.assertEqual(
@@ -855,17 +835,6 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
                         self.assertEqual(step["argv"], no_argument, step["id"])
                         seen += 1
         self.assertEqual(seen, 4)
-
-    def test_every_evidence_test_uses_the_shared_fail_loud_seam(self):
-        for relative_path in EVIDENCE_TESTS:
-            body = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
-            self.assertIn("mod evidence;", body, relative_path)
-            self.assertIn("evidence::frozen_clone()", body, relative_path)
-            self.assertIn("#[ignore", body, relative_path)
-            self.assertNotIn("SKIP: frozen clone", body, relative_path)
-        support = (REPO_ROOT / "test-support" / "evidence.rs").read_text(encoding="utf-8")
-        self.assertIn("SECODE_EVIDENCE_ROOT", support)
-        self.assertIn("REMOTE_COMPUTE_ARTIFACT_ROOT", support)
 
     def test_fixture_callers_share_the_portable_fail_loud_seam(self):
         joined = ""

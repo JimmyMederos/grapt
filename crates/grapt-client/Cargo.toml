@@ -15,22 +15,9 @@ path = "tests/integration/main.rs"
 name = "compile_fail"
 path = "tests/compile_fail.rs"
 
-# Mutation manifests and evidence select these targets by name.
-[[test]]
-name = "allowed_external_dependencies"
-path = "tests/allowed_external_dependencies.rs"
-
 [[test]]
 name = "dogfood_journey"
 path = "tests/dogfood_journey.rs"
-
-[[test]]
-name = "single_ingress"
-path = "tests/single_ingress.rs"
-
-[[test]]
-name = "typed_identity"
-path = "tests/typed_identity.rs"
 
 [[test]]
 name = "dependency_direction"

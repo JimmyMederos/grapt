@@ -11,10 +11,6 @@ default = []
 loopback-testkit = []
 
 [[test]]
-name = "allowed_external_dependencies"
-path = "tests/allowed_external_dependencies.rs"
-
-[[test]]
 name = "integration"
 path = "tests/integration/main.rs"
 

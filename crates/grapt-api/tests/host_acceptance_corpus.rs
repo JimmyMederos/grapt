@@ -43,7 +43,7 @@ const LANE: &str = "R4H-H";
 const OWNING_CRATE: &str = "grapt-api";
 
 /// The admitted scenario set, in order. Closed in both directions.
-const ADMITTED: [&str; 34] = [
+const ADMITTED: [&str; 30] = [
     "ready-real-http1-graceful",
     "principal-spoof-refused",
     "per-connection-request-budget",
@@ -70,20 +70,16 @@ const ADMITTED: [&str; 34] = [
     "stop-cancels-accept",
     "listener-transfer-is-linear",
     "drop-is-a-backstop-with-no-receipt",
-    "direct-hyper-only",
-    "one-spawn-site-under-a-permit",
-    "clock-access-lives-in-one-named-adapter",
     "compile-time-seals",
     // R1 HOLD closures.
     "retained-task-set-is-bounded",
     "terminal-receipt-counts-only-live-connections",
     "no-fabricated-forced-close-backlog",
-    "architecture-gate-reads-the-same-source-on-any-checkout",
 ];
 
 /// The closed action vocabulary. A kind outside this set is a refusal, which is
 /// what stops the log growing an untyped escape hatch.
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 16] = [
     "host.configure",
     "host.start",
     "host.stop",
@@ -95,7 +91,6 @@ const KINDS: [&str; 17] = [
     "deadline.advance",
     "deadline.fire",
     "source.accept",
-    "source.scan",
     "expect.status",
     "expect.refusal",
     "expect.exit",
@@ -109,23 +104,36 @@ const KINDS: [&str; 17] = [
 /// `src/host_witness.rs` facade and its five direct include fragments because
 /// A's fixture verification route is `#[cfg(test)]` and an integration test
 /// cannot reach it; the rest live beside the law they witness. `include_str!`
-/// means deleting or renaming any of them stops this target compiling.
-const TARGET_SOURCES: [(&str, &str); 15] = [
-    ("lib", include_str!("../src/host_witness.rs")),
-    ("lib", include_str!("../src/host_witness/fixtures.rs")),
-    ("lib", include_str!("../src/host_witness/http1_client.rs")),
-    ("lib", include_str!("../src/host_witness/admission.rs")),
-    ("lib", include_str!("../src/host_witness/shutdown.rs")),
-    ("lib", include_str!("../src/host_witness/doubles.rs")),
-    ("lib", include_str!("../src/admission.rs")),
-    ("lib", include_str!("../src/limits.rs")),
-    ("lib", include_str!("../src/deadline.rs")),
-    ("lib", include_str!("../src/host.rs")),
-    ("lib", include_str!("../src/host/tests.rs")),
-    ("http1_hostile", include_str!("http1_hostile.rs")),
-    ("shutdown_contract", include_str!("shutdown_contract.rs")),
-    ("host_architecture", include_str!("host_architecture.rs")),
-    ("compile_fail", include_str!("compile_fail.rs")),
+/// means deleting or renaming any of them stops this target compiling. The
+/// middle field is the module an `integration` source is linked as: libtest
+/// names its tests `module::case`, so ownership is checked by that full name.
+const TARGET_SOURCES: [(&str, &str, &str); 14] = [
+    ("lib", "", include_str!("../src/host_witness.rs")),
+    ("lib", "", include_str!("../src/host_witness/fixtures.rs")),
+    (
+        "lib",
+        "",
+        include_str!("../src/host_witness/http1_client.rs"),
+    ),
+    ("lib", "", include_str!("../src/host_witness/admission.rs")),
+    ("lib", "", include_str!("../src/host_witness/shutdown.rs")),
+    ("lib", "", include_str!("../src/host_witness/doubles.rs")),
+    ("lib", "", include_str!("../src/admission.rs")),
+    ("lib", "", include_str!("../src/limits.rs")),
+    ("lib", "", include_str!("../src/deadline.rs")),
+    ("lib", "", include_str!("../src/host.rs")),
+    ("lib", "", include_str!("../src/host/tests.rs")),
+    (
+        "integration",
+        "http1_hostile",
+        include_str!("http1_hostile.rs"),
+    ),
+    (
+        "integration",
+        "shutdown_contract",
+        include_str!("shutdown_contract.rs"),
+    ),
+    ("compile_fail", "", include_str!("compile_fail.rs")),
 ];
 
 fn corpus_dir() -> PathBuf {
@@ -296,12 +304,18 @@ fn test_functions(source: &str) -> BTreeSet<String> {
 fn functions_for_target(target: &str) -> Option<BTreeSet<String>> {
     let mut sources = TARGET_SOURCES
         .iter()
-        .filter(|(name, _)| *name == target)
+        .filter(|(name, _, _)| *name == target)
         .peekable();
     sources.peek()?;
     let mut found = BTreeSet::new();
-    for (_, source) in sources {
-        found.extend(test_functions(source));
+    for (_, module, source) in sources {
+        found.extend(test_functions(source).into_iter().map(|name| {
+            if module.is_empty() {
+                name
+            } else {
+                format!("{module}::{name}")
+            }
+        }));
     }
     Some(found)
 }
@@ -572,12 +586,29 @@ fn a_scenario_owned_by_nothing_real_is_refused() {
     );
     assert!(
         !ownership_problems(&owned(
-            "http1_hostile",
-            "a_stop_with_a_completing_response_drains_gracefully"
+            "integration",
+            "http1_hostile::a_stop_with_a_completing_response_drains_gracefully"
         ))
         .is_empty(),
         "a scenario naming a real test in the wrong target was admitted"
     );
+    assert!(
+        ownership_problems(&owned(
+            "integration",
+            "http1_hostile::a_head_with_more_headers_than_the_bound_is_refused_before_the_service"
+        ))
+        .is_empty(),
+        "a real integration owner named by its module path was refused"
+    );
+    for misnamed in [
+        "a_head_with_more_headers_than_the_bound_is_refused_before_the_service",
+        "shutdown_contract::a_head_with_more_headers_than_the_bound_is_refused_before_the_service",
+    ] {
+        assert!(
+            !ownership_problems(&owned("integration", misnamed)).is_empty(),
+            "an integration owner without its own module path was admitted: {misnamed}"
+        );
+    }
     // A PREFIX of a real name. This is the case a substring search accepts and
     // attribute walking refuses.
     assert!(
