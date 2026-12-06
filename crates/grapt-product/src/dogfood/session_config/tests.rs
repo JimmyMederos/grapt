@@ -10,7 +10,7 @@ use std::{
     },
 };
 #[path = "ingress.rs"]
-mod ingress;
+pub(in crate::dogfood) mod ingress;
 #[path = "../sandbox_worktree_api_tests.rs"]
 mod sandbox_worktree_api_tests;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

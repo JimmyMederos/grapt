@@ -1,6 +1,6 @@
 use super::super::mcp::channel::ServerRequestHandler;
 use super::*;
-use crate::dogfood::test_gateway::TestGateway;
+use crate::dogfood::{session_config::tests::ingress::form_approver, test_gateway::TestGateway};
 use grapt_form::global_catalog::GlobalFormRecord;
 use grapt_types::{CasOutcome, EventId, FormId};
 
@@ -60,6 +60,12 @@ impl Fixture {
         })?
     }
 
+    fn assert_not_suspended(&self, id: &FormId) -> Result<(), String> {
+        let state = self.form(id)?.ok_or("form")?.state;
+        assert!(!matches!(state, FormState::Suspended(_)));
+        Ok(())
+    }
+
     fn recover(&self) -> Result<Vec<String>, String> {
         let (ids, clock) = (Arc::clone(&self.ids), Arc::clone(&self.clock));
         self.inbox
@@ -69,22 +75,23 @@ impl Fixture {
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[tokio::test]
-async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait() -> TestResult {
-    let producer = producer()?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    let mut wait = live.answer(&request, None);
+async fn pending_wait<'a>(
+    live: &'a mut LiveForms,
+    request: &'a grapt_mcp::incoming::ServerRequest,
+) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+    let mut wait = live.answer(request, None);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
             .await
             .is_err()
     );
-    drop(wait);
-    // Discard volatile ownership without a finalizer, leaving the durable
-    // input the startup reconciler must consume.
-    let id = live.pending.take().ok_or("no pending form to orphan")?;
-    drop(live);
+    wait
+}
+
+#[tokio::test]
+async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait() -> TestResult {
+    let producer = producer()?;
+    let id = orphan_form(&producer).await?;
     assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
     producer.recover()?;
     assert_eq!(
@@ -94,6 +101,18 @@ async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait()
     let next = producer.connect("/elicitation-witness", "greeter")?;
     assert!(next.pending.is_none());
     Ok(())
+}
+
+async fn orphan_form(producer: &Fixture) -> Result<FormId, Box<dyn std::error::Error>> {
+    let _ui = form_approver(&producer.hub).await?;
+    let mut live = producer.connect("/elicitation-witness", "greeter")?;
+    let request = request()?;
+    drop(pending_wait(&mut live, &request).await);
+    // Discard volatile ownership without a finalizer, leaving the durable
+    // input the startup reconciler must consume.
+    let id = live.pending.take().ok_or("no pending form to orphan")?;
+    drop(live);
+    Ok(id)
 }
 
 /// The database failing under a form's settlement fails startup instead of
@@ -106,13 +125,7 @@ async fn a_database_failure_settling_a_lost_form_fails_startup() -> TestResult {
     ));
     let _ = std::fs::remove_file(&path);
     let producer = producer_on(grapt_store::EventStore::open(&path, "form-storage")?)?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    let mut wait = live.answer(&request, None);
-    let _pending = tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait).await;
-    drop(wait);
-    let id = live.pending.take().ok_or("no pending form to orphan")?;
-    drop(live);
+    let id = orphan_form(&producer).await?;
     // An engine error on the settling UPDATE, from outside the store.
     rusqlite::Connection::open(&path)?.execute_batch(
         "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
@@ -147,41 +160,56 @@ fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn st
 }
 
 fn request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
-    grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?,
-        br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#)?
+    server_request(br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#)
+}
+
+fn empty_request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
+    server_request(br#"{"jsonrpc":"2.0","id":"confirm","method":"elicitation/create","params":{"message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}"#)
+}
+
+fn server_request(
+    frame: &[u8],
+) -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
+    grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?, frame)?
         .ok_or_else(|| "request missing".into())
 }
 
 #[tokio::test]
 async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
-    for cancel in [false, true] {
+    for (empty, action) in [
+        (false, "accept"),
+        (false, "cancel"),
+        (true, "accept"),
+        (true, "decline"),
+    ] {
         let producer = producer()?;
+        let _ui = form_approver(&producer.hub).await?;
         let mut live = producer.connect("/elicitation-witness", "greeter")?;
-        let request = request()?;
-        let mut wait = live.answer(&request, None);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-                .await
-                .is_err()
-        );
+        let request = if empty { empty_request()? } else { request()? };
+        let wait = pending_wait(&mut live, &request).await;
         let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.info["sessionID"], "global");
         let event = producer.event()?;
-        let outcome = if cancel {
+        let outcome = if action == "cancel" {
             producer.cancel(event, row, 1)?
         } else {
-            producer.answer(event, row, json!({"name":"Ada"}), 1)?
+            let answer = if empty {
+                json!({"confirmed":action == "accept"})
+            } else {
+                json!({"name":"Ada"})
+            };
+            producer.answer(event, row, answer, 1)?
         };
         assert_eq!(outcome, grapt_types::CasOutcome::Applied);
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
-        assert_eq!(answer["action"], if cancel { "cancel" } else { "accept" });
+        assert_eq!(answer["action"], action);
+        if empty && action == "accept" {
+            assert_eq!(answer["content"], json!({}));
+        }
         drop(live);
-        assert!(!matches!(
-            producer.form(&row.id)?.ok_or("form")?.state,
-            FormState::Suspended(_)
-        ));
+        producer.assert_not_suspended(&row.id)?;
     }
     Ok(())
 }
@@ -189,15 +217,10 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
 #[tokio::test]
 async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> TestResult {
     let producer = producer()?;
+    let _ui = form_approver(&producer.hub).await?;
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
     let request = request()?;
-    let mut wait = live.answer(&request, None);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-            .await
-            .is_err()
-    );
-    drop(wait);
+    drop(pending_wait(&mut live, &request).await);
     drop(live);
     let rows = producer.pending()?;
     assert_eq!(rows.len(), 1);
@@ -220,17 +243,13 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
 async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -> TestResult {
     let bounds = grapt_mcp::McpBounds::conservative()?;
     let frame = br#"{"jsonrpc":"2.0","id":"rpc-7","method":"elicitation/create","params":{"mode":"url","message":"Connect manually","url":"https://example.test/connect?private=token","elicitationId":"external-9"}}"#;
-    let request = grapt_mcp::incoming::server_request(bounds, frame)?.ok_or("request")?;
+    let request = server_request(frame)?;
     for decision in ["accept", "decline", "cancel"] {
         let producer = producer()?;
+        let _ui = form_approver(&producer.hub).await?;
         let mut live = producer.connect("/elicitation-witness", "greeter")?;
         live.protocol("2025-11-25");
-        let mut wait = live.answer(&request, None);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-                .await
-                .is_err()
-        );
+        let wait = pending_wait(&mut live, &request).await;
         let row = producer
             .pending()?
             .into_iter()
@@ -250,18 +269,16 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
         let wire: Value = serde_json::from_slice(&request.result(bounds, answer)?)?;
         assert_eq!(wire["id"], "rpc-7");
         drop(live);
-        assert!(!matches!(
-            producer.form(&row.id)?.ok_or("form")?.state,
-            FormState::Suspended(_)
-        ));
+        producer.assert_not_suspended(&row.id)?;
     }
     let producer = producer()?;
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
     live.protocol("2025-06-18");
     assert!(live.answer(&request, None).await.is_err());
-    assert!(producer.pending()?.is_empty());
     let mut startup = producer.connect_startup("/elicitation-witness", "greeter")?;
     assert!(startup.answer(&request, None).await.is_err());
+    let empty = empty_request()?;
+    assert_eq!(startup.answer(&empty, None).await?["action"], "decline");
     assert!(producer.pending()?.is_empty());
     Ok(())
 }

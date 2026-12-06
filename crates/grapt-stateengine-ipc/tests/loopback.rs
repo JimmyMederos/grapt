@@ -698,7 +698,15 @@ async fn a_subscription_asks_for_its_filter_and_reads_the_first_frame() -> TestR
         StreamFrame::Heartbeat { .. }
     ));
     tokio::time::pause();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(65), stream.next()).await?;
+    // The mailbox wake branch can repeatedly cancel its pending frame read.
+    for _ in 0..3 {
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(16), stream.next())
+                .await
+                .is_err()
+        );
+    }
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), stream.next()).await?;
     assert!(matches!(result, Err(error) if error.to_string().contains("within 60s")));
     assert!(matches!(stream.next().await, Err(IpcError::StreamEnded)));
     tokio::time::resume();

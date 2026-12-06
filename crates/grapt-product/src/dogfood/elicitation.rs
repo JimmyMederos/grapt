@@ -167,7 +167,6 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
         dispatch: Option<&'a grapt_form::global::CallDispatch>,
     ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
-            self.check_recipient()?;
             let url = if request.params()["mode"] == "url" {
                 if !self.url_mode {
                     return Err("URL elicitation was not negotiated".into());
@@ -181,7 +180,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                 }
                 None
             };
-            let fields = match &url {
+            let mut fields = match &url {
                 Some(url) => url.fields(),
                 None => grapt_form::elicitation::fields(request.params())?,
             };
@@ -189,8 +188,17 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                 .as_str()
                 .filter(|text| text.len() <= 4096)
                 .ok_or("elicitation message absent or too long")?;
-            if fields.as_array().is_some_and(Vec::is_empty) {
-                return Ok(json!({"action":"accept","content":{}}));
+            let empty_form = fields.as_array().is_some_and(Vec::is_empty);
+            if !self.has_recipient()? {
+                return if empty_form {
+                    Ok(json!({"action":"decline"}))
+                } else {
+                    Err("elicitation has no live location-wide UI recipient".into())
+                };
+            }
+            if empty_form {
+                fields =
+                    json!([{"key":"confirmed","label":"Confirm","type":"boolean","required":true}]);
             }
             let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
                 .parse()
@@ -219,40 +227,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             }
             let info = json!({"id":id.as_str(),"sessionID":"global","title":format!("{} is requesting input",self.server),
                 "metadata":metadata,"fields":fields});
-            let event = self.producer.event()?;
-            let gateway = self.producer.gateway.clone();
-            let form = id.clone();
-            let owner = binding.clone();
-            let hub = Arc::clone(&self.producer.hub);
-            let created_ms = self.producer.clock.now().as_millis();
-            // Keep creation and installation of the drop guard in the same
-            // poll so cancelling the future cannot orphan a committed form.
-            super::read_projection::blocking(|| {
-                gateway.exclusive_blocking(move |inbox| {
-                    FormService::check_global_capacity(inbox.store())
-                        .map_err(|error| error.to_string())?;
-                    let aggregate = AggregateId::Form(form.clone());
-                    inbox
-                        .store_mut()
-                        .elect_writer(&aggregate)
-                        .map_err(|error| error.to_string())?;
-                    if let Err(error) = FormService::create_global_on(
-                        inbox.store_mut(),
-                        &event,
-                        &form,
-                        &owner,
-                        &info,
-                        created_ms,
-                    ) {
-                        inbox.store_mut().release_held_writer(&aggregate);
-                        return Err(error.to_string());
-                    }
-                    super::global_form_events::publish(inbox, &hub, &form, &event);
-                    Ok(())
-                })
-            })
-            .map_err(|error| error.to_string())??;
-            self.pending = Some(id.clone());
+            self.publish_form(&id, &binding, info)?;
             if let Some((session, hooks)) = &self.producer.hooks {
                 if let Err(reason) = hooks
                     .fire(super::hooks::Event::WaitingForInput, session, None)
@@ -266,6 +241,11 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             let answer = self.settle_answer(&id, &binding).await?;
             match (answer, &url) {
                 (Some(answer), Some(url)) => url.response(&answer),
+                (Some(answer), None) if empty_form => Ok(if answer["confirmed"] == true {
+                    json!({"action":"accept","content":{}})
+                } else {
+                    json!({"action":"decline"})
+                }),
                 (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
                 (None, _) => Ok(json!({"action":"cancel"})),
             }
@@ -284,6 +264,49 @@ impl Drop for LiveForms {
 }
 
 impl LiveForms {
+    fn publish_form(
+        &mut self,
+        id: &FormId,
+        binding: &GlobalFormBinding,
+        info: Value,
+    ) -> Result<(), String> {
+        let event = self.producer.event()?;
+        let gateway = self.producer.gateway.clone();
+        let form = id.clone();
+        let owner = binding.clone();
+        let hub = Arc::clone(&self.producer.hub);
+        let created_ms = self.producer.clock.now().as_millis();
+        // Keep creation and installation of the drop guard in the same
+        // poll so cancelling the future cannot orphan a committed form.
+        super::read_projection::blocking(|| {
+            gateway.exclusive_blocking(move |inbox| {
+                FormService::check_global_capacity(inbox.store())
+                    .map_err(|error| error.to_string())?;
+                let aggregate = AggregateId::Form(form.clone());
+                inbox
+                    .store_mut()
+                    .elect_writer(&aggregate)
+                    .map_err(|error| error.to_string())?;
+                if let Err(error) = FormService::create_global_on(
+                    inbox.store_mut(),
+                    &event,
+                    &form,
+                    &owner,
+                    &info,
+                    created_ms,
+                ) {
+                    inbox.store_mut().release_held_writer(&aggregate);
+                    return Err(error.to_string());
+                }
+                super::global_form_events::publish(inbox, &hub, &form, &event);
+                Ok(())
+            })
+        })
+        .map_err(|error| error.to_string())??;
+        self.pending = Some(id.clone());
+        Ok(())
+    }
+
     async fn settle_answer(
         &mut self,
         id: &FormId,
@@ -308,7 +331,6 @@ impl LiveForms {
         binding: &GlobalFormBinding,
     ) -> Result<Option<Value>, String> {
         loop {
-            self.check_recipient()?;
             let form = id.clone();
             let record =
                 super::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
@@ -326,20 +348,18 @@ impl LiveForms {
                 FormState::Suspended(_) => return Err("elicitation lost its live owner".into()),
                 FormState::Pending => {}
             }
+            if !self.has_recipient()? {
+                return Err("elicitation has no live location-wide UI recipient".into());
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
 
-    fn check_recipient(&self) -> Result<(), String> {
-        if !self
-            .producer
+    fn has_recipient(&self) -> Result<bool, String> {
+        self.producer
             .hub
             .has_global_form_recipient(&self.location)
-            .map_err(|error| error.to_string())?
-        {
-            return Err("elicitation has no live location-wide UI recipient".into());
-        }
-        Ok(())
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn suspend(&mut self) -> Result<(), String> {

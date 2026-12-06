@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 async fn host(
-    application: &Arc<ServerApplication>,
+    composition: crate::compose::ServerComposition,
 ) -> Result<grapt_api::RunningApiHost, Box<dyn std::error::Error>> {
     let limits = crate::compose_host::host_limits()?;
     let config = crate::input::ServiceConfig {
@@ -22,12 +22,6 @@ async fn host(
         close_grace_ms: None,
         max_inflight_streams: None,
     };
-    let composition = crate::compose::ServerComposition::ready(
-        application.clone(),
-        application.clone(),
-        application.hub.clone(),
-        None,
-    );
     let service = crate::compose_host::product_service(
         &limits,
         &crate::input::Credential {
@@ -47,13 +41,22 @@ async fn host(
     .start())
 }
 
+fn ready(application: &Arc<ServerApplication>) -> crate::compose::ServerComposition {
+    crate::compose::ServerComposition::ready(
+        application.clone(),
+        application.clone(),
+        application.hub.clone(),
+        None,
+    )
+}
+
 pub(super) async fn call(
     application: &Arc<ServerApplication>,
     method: &str,
     path: &str,
     body: &str,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let host = host(application).await?;
+    let host = host(ready(application)).await?;
     let address = host.ready().observed_address();
     let result = async {
         let mut socket = TcpStream::connect(address).await?;
@@ -110,7 +113,30 @@ pub(super) async fn approver(
     application: &Arc<ServerApplication>,
     query: &str,
 ) -> Result<(grapt_api::RunningApiHost, TcpStream), Box<dyn std::error::Error>> {
-    let host = host(application).await?;
+    open_approver(ready(application), query).await
+}
+
+pub(in crate::dogfood) async fn form_approver(
+    hub: &Arc<grapt_api::DogfoodEventHub>,
+) -> Result<(grapt_api::RunningApiHost, TcpStream), Box<dyn std::error::Error>> {
+    open_approver(
+        crate::compose::ServerComposition {
+            ports: Arc::new(grapt_api::u3a::ApplicationSlot::default()),
+            integrations: None,
+            installer: None,
+            hub: hub.clone(),
+            driver: None,
+        },
+        "",
+    )
+    .await
+}
+
+async fn open_approver(
+    composition: crate::compose::ServerComposition,
+    query: &str,
+) -> Result<(grapt_api::RunningApiHost, TcpStream), Box<dyn std::error::Error>> {
+    let host = host(composition).await?;
     let mut stream = TcpStream::connect(host.ready().observed_address()).await?;
     stream.write_all(format!("GET /api/event?{query} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic Zml4dHVyZTpzZWNyZXQ=\r\nx-grapt-approver: *\r\n\r\n").as_bytes()).await?;
     let mut head = Vec::new();

@@ -9,6 +9,7 @@ use crate::wire::{IpcResponse, IpcResult};
 use crate::{IpcError, API_VERSION};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
 const INITIAL_FRAME_BUDGET: Duration = Duration::from_secs(10);
@@ -25,6 +26,7 @@ pub struct EventStream<S> {
     pending: Vec<u8>,
     ended: bool,
     next_budget: Duration,
+    deadline: Instant,
 }
 
 impl<S> std::fmt::Debug for EventStream<S> {
@@ -56,26 +58,34 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
             pending: Vec::new(),
             ended: false,
             next_budget: INITIAL_FRAME_BUDGET,
+            deadline: Instant::now() + INITIAL_FRAME_BUDGET,
         }
     }
 
     /// The next frame. A lagged frame, a host error or any failure ends the
     /// stream; later calls refuse with [`IpcError::StreamEnded`]. Cancel-safe:
-    /// a `next` dropped while waiting loses no bytes of the frame it awaited.
+    /// a `next` dropped while waiting retains the partial frame and its deadline.
     pub async fn next(&mut self) -> Result<StreamFrame, IpcError> {
         if self.ended {
             return Err(IpcError::StreamEnded);
         }
         let budget = self.next_budget;
-        let frame = tokio::time::timeout(budget, self.read_frame())
+        if Instant::now() >= self.deadline {
+            self.ended = true;
+            return Err(IpcError::StreamTimeout(budget));
+        }
+        let frame = tokio::time::timeout_at(self.deadline, self.read_frame())
             .await
             .map_err(|_| IpcError::StreamTimeout(budget))
             .and_then(|bytes| self.accept(&bytes?));
-        self.next_budget = HEARTBEAT_BUDGET;
         self.ended = !matches!(
             frame,
             Ok(StreamFrame::Event(_) | StreamFrame::Heartbeat { .. })
         );
+        if !self.ended {
+            self.next_budget = HEARTBEAT_BUDGET;
+            self.deadline = Instant::now() + HEARTBEAT_BUDGET;
+        }
         frame
     }
 
