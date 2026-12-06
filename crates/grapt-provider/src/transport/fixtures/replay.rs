@@ -12,14 +12,17 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
     );
     for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
         let fixture = serve(200, &[], vec![sse(&[&frame])]).await;
-        let base = if family == ProtocolFamily::VertexGemini {
-            format!(
-                "{}/v1/projects/project-a/locations/global/publishers/google",
-                fixture.base
-            )
-        } else {
-            fixture.base.clone()
+        let endpoint = |fixture: &Fixture| {
+            if family == ProtocolFamily::VertexGemini {
+                format!(
+                    "{}/v1/projects/project-a/locations/global/publishers/google",
+                    fixture.base
+                )
+            } else {
+                fixture.base.clone()
+            }
         };
+        let base = endpoint(&fixture);
         let provider = adapter(1);
         let selected = model(
             if family == ProtocolFamily::VertexGemini {
@@ -82,7 +85,7 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
             adapter(1)
                 .open(input(
                     "gemini-overflow",
-                    &refusal.base,
+                    &endpoint(&refusal),
                     family,
                     request(native.clone()),
                 ))

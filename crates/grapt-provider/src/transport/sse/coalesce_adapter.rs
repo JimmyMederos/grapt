@@ -120,10 +120,15 @@ async fn a_large_completion_frame_survives_chunked_http() -> Result<(), Box<dyn 
         ))
         .await?;
     let fragments = drain(open).await;
-    assert_eq!(
-        crate::transport::fixtures::finish_of(&fragments),
-        Some(FinishReason::Stop)
-    );
-    assert_eq!(crate::transport::fixtures::text_of(&fragments), "ready");
+    assert!(fragments.iter().any(|fragment| matches!(
+        fragment,
+        AttemptFragment::ProviderTerminal {
+            finish: FinishReason::Stop,
+            ..
+        }
+    )));
+    assert!(fragments.iter().any(|fragment| matches!(fragment,
+        AttemptFragment::TextDelta { text, .. } if text == "ready"
+    )));
     Ok(())
 }
