@@ -37,7 +37,7 @@ class BatchStaging(unittest.TestCase):
         self.assertIn('leaf', lint[0])
         self.assertNotIn('consumer', lint[0])
         self.assertNotIn('unrelated', lint[0])
-        for law in ('no_god_files', 'direct_include_format', 'crate_graph', 'write_chokepoint'):
+        for law in ('no_god_files', 'direct_include_format', 'crate_graph', 'structural_laws', 'write_chokepoint'):
             self.assertTrue(any(law in command for command in commands), (law, commands))
         self.assertTrue(any(command[-2:] == ['scripts/release/licenses.py', 'check']
                             for command in commands), commands)
@@ -50,7 +50,7 @@ class BatchStaging(unittest.TestCase):
         self.assertTrue(all('--workspace' not in command for command in commands))
         self.assertTrue(any('unittest' in command and 'scripts/ci' in command
                             for command in commands), commands)
-        for law in ('no_god_files', 'direct_include_format', 'crate_graph', 'write_chokepoint'):
+        for law in ('no_god_files', 'direct_include_format', 'crate_graph', 'structural_laws', 'write_chokepoint'):
             self.assertTrue(any(law in command for command in commands), (law, commands))
 
     def test_staging_uses_its_own_scheduler_and_the_pinned_base(self):

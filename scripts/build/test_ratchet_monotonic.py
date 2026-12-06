@@ -44,6 +44,22 @@ class RatchetMonotonicTests(unittest.TestCase):
         }}
         self.assertTrue(any('new file' in p for p in mono.check_legacy_ratchet(base, added_file)))
 
+    def test_structural_ledgers_refuse_new_owner_new_key_or_growth(self):
+        path = mono.STRUCTURAL_RATCHETS[0]
+        base = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2}}}
+        shrank = {'entries': {'crates/a/src/lib.rs': {'dead_code': 1}}}
+        self.assertEqual(mono.check_entries_ratchet(path, base, shrank), [])
+        self.assertEqual(mono.check_entries_ratchet(path, base, {'entries': {}}), [])
+        grew = {'entries': {'crates/a/src/lib.rs': {'dead_code': 3}}}
+        self.assertTrue(any('grew from 2 to 3' in p for p in mono.check_entries_ratchet(path, base, grew)))
+        new_key = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2, 'unused': 1}}}
+        self.assertTrue(any('new key unused' in p for p in mono.check_entries_ratchet(path, base, new_key)))
+        new_owner = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2}, 'crates/b/src/lib.rs': {'x': 1}}}
+        self.assertTrue(any('new owner' in p for p in mono.check_entries_ratchet(path, base, new_owner)))
+        self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 5)
+        for ledger in mono.STRUCTURAL_RATCHETS:
+            self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
+
     def test_cycles_ratchet_refuses_new_cycle_or_new_edge_within_existing_scc(self):
         base = {
             'cycles': {'t': [['c::a', 'c::b', 'c::d']]},
@@ -78,6 +94,8 @@ class RatchetMonotonicTests(unittest.TestCase):
                 (mono.INCLUDE_RATCHET, {'carriers': {'crates/a/src/lib.rs': ['crates/a/src/p.rs']}}),
                 (mono.LEGACY_RATCHET, {'files': {'crates/a/src/lib.rs': {'clippy::too_many_lines': 1}}}),
                 (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                *((path, {'entries': {'crates/a/src/lib.rs': {'dead_code': 1}}})
+                  for path in mono.STRUCTURAL_RATCHETS),
             ):
                 p = root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -94,6 +112,18 @@ class RatchetMonotonicTests(unittest.TestCase):
             )
             problems = mono.check(root, base, live_configs=set())
             self.assertTrue(any('new lint clippy::too_many_arguments' in p for p in problems))
+            # Inflate a structural ledger in the candidate
+            (root / mono.STRUCTURAL_RATCHETS[0]).write_text(
+                json.dumps({'entries': {'crates/a/src/lib.rs': {'dead_code': 2}}}) + '\n',
+                encoding='utf-8',
+            )
+            problems = mono.check(root, base, live_configs=set())
+            self.assertTrue(any('dead_code grew from 1 to 2' in p for p in problems))
+            # A new ledger on head is checked, and an invalid one is refused.
+            extra = root / mono.STRUCTURAL_DIR / 'extra-ratchet.json'
+            extra.write_text('{not json', encoding='utf-8')
+            problems = mono.check(root, base, live_configs=set())
+            self.assertTrue(any('extra-ratchet.json: unreadable' in p for p in problems))
 
             # Unknown/invalid base commit must fail closed (never silently pass).
             bad_base = mono.check(root, '0000000000000000000000000000000000000000', live_configs=set())

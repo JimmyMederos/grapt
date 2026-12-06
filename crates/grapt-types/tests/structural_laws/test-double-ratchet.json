@@ -1,0 +1,132 @@
+{
+  "comment": "Shrink-only production src/ files named as test doubles or fixtures. Move each behind #[cfg(test)] or into tests/ and remove its entry; never add one.",
+  "entries": {
+    "crates/grapt-client-transport/src/wire/messages/assistant_build.rs": {
+      "inline enum ToolStateDouble": 1,
+      "inline fn double_state": 1
+    },
+    "crates/grapt-client/src/double.rs": {
+      "inline enum DoubleMessage": 1,
+      "inline struct ContractDouble": 1,
+      "inline struct DoubleForm": 1,
+      "inline struct DoubleSession": 1,
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/catalogs.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/forms.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/history_pages.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/permissions.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/placer.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/positions.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/producer.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/rewind.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/routes.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/session_management.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/session_snapshot.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/turn_routes.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/lib.rs": {
+      "inline mod double": 1
+    },
+    "crates/grapt-event/src/canonical.rs": {
+      "inline fn ecmascript_double": 1
+    },
+    "crates/grapt-login/src/key/cloudflare.rs": {
+      "inline fn fixture_base": 1
+    },
+    "crates/grapt-mcp/src/client/oauth/http/testkit.rs": {
+      "inline fn accept_fixture_stream": 1
+    },
+    "crates/grapt-permission/src/command_safety/lexer.rs": {
+      "inline fn double_quoted": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture.rs": {
+      "inline const MAX_FIXTURE_BYTES": 1,
+      "inline const MAX_FIXTURE_CHECKPOINTS": 1,
+      "inline enum FixtureAction": 1,
+      "inline enum FixtureApplyMode": 1,
+      "inline enum FixtureError": 1,
+      "inline fn corrupt_fixture_journal": 1,
+      "inline fn negotiate_fixture": 1,
+      "inline fn open_fixture_product": 1,
+      "inline fn recover_fixture": 1,
+      "inline fn run_fixture_corpus": 1,
+      "inline fn verify_fixture_vcs": 1,
+      "inline fn write_fixture_content": 1,
+      "inline struct FixtureAuthority": 1,
+      "inline struct FixtureCheckpointRun": 1,
+      "inline struct FixtureClock": 1,
+      "inline struct FixtureIds": 1,
+      "inline struct FixtureStepReceipt": 1,
+      "inline struct PersistentFixtureProvider": 1,
+      "inline struct PlainFixtureObserver": 1,
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture/git.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/dogfood/catalog_config.rs": {
+      "inline fn fixture_root": 1
+    },
+    "crates/grapt-product/src/dogfood/catalog_origin.rs": {
+      "inline fn fixture_ceiling": 1,
+      "inline fn fixture_spelling": 1
+    },
+    "crates/grapt-product/src/dogfood/execution/compose.rs": {
+      "inline const FIXTURE_POLICY_VERSION": 1
+    },
+    "crates/grapt-product/src/dogfood/mod.rs": {
+      "inline mod startup_fixture": 1
+    },
+    "crates/grapt-product/src/dogfood/selection.rs": {
+      "inline const FIXTURE_AGENT_IDS": 2,
+      "inline fn fixture_agents": 2
+    },
+    "crates/grapt-product/src/dogfood/startup_fixture.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/fixture_seam.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/lib.rs": {
+      "inline mod checkpoint_fixture": 1,
+      "inline mod fixture_seam": 1
+    },
+    "crates/grapt-provider/src/replay.rs": {
+      "inline fn compaction_fixture_state": 1
+    },
+    "crates/grapt-store/src/fixture_rows.rs": {
+      "inline struct FixtureRows": 1,
+      "named fixture": 1
+    },
+    "crates/grapt-store/src/lib.rs": {
+      "inline mod fixture_rows": 1
+    },
+    "crates/grapt-store/src/write/event_log.rs": {
+      "inline fn fixture_rows": 1
+    }
+  }
+}
