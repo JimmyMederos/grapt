@@ -24,7 +24,11 @@ struct Links {
 
 type Linked = BTreeMap<(u64, u64), Links>;
 
-pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), String> {
+pub(super) fn check(
+    paths: &[PathBuf],
+    writable: &[PathBuf],
+    helper: Option<&Path>,
+) -> Result<(), String> {
     let mut pending = paths
         .iter()
         .map(|path| (path.clone(), 0))
@@ -51,9 +55,11 @@ pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), Strin
         if metadata.is_symlink() {
             let target = match fs::canonicalize(&path) {
                 Ok(target) => target,
-                // A dangling descendant has no inode to protect. An explicitly
-                // named link still has to resolve to enforce its policy.
-                Err(error) if depth != 0 && error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if depth == 1
+                        && error.kind() == std::io::ErrorKind::NotFound
+                        && helper.is_some_and(|helper| unrelated_sibling(&path, helper, paths)) =>
+                {
                     continue
                 }
                 Err(error) => {
@@ -110,6 +116,19 @@ pub(super) fn check(paths: &[PathBuf], writable: &[PathBuf]) -> Result<(), Strin
     }
 }
 
+/// The install directory is protected as a whole. A dangling entry beside
+/// the helper is unrelated only when no other carveout covers or names it.
+fn unrelated_sibling(path: &Path, helper: &Path, paths: &[PathBuf]) -> bool {
+    let Some(directory) = helper.parent() else {
+        return false;
+    };
+    path != helper
+        && path.parent() == Some(directory)
+        && !paths
+            .iter()
+            .any(|root| root != directory && (path.starts_with(root) || root.starts_with(path)))
+}
+
 /// The record for one multi-link inode. A link count that changes during
 /// the walk means the tree is being relinked, so the check refuses.
 fn links<'a>(
@@ -164,15 +183,19 @@ mod tests {
         let binary = protected.join("tool");
         fs::write(&binary, "image")?;
         fs::hard_link(&binary, protected.join("deps").join("tool-0123"))?;
-        let accepted = check(std::slice::from_ref(&protected), &[]);
+        let accepted = check(std::slice::from_ref(&protected), &[], None);
         // The same tree named twice still counts each link once.
-        let twice = check(&[protected.clone(), protected.clone()], &[]);
+        let twice = check(&[protected.clone(), protected.clone()], &[], None);
         fs::hard_link(&binary, root.join("tool-elsewhere"))?;
-        let refused = check(std::slice::from_ref(&protected), &[]);
+        let refused = check(std::slice::from_ref(&protected), &[], None);
         // A second name for the same entry, through a linked parent, cannot
         // stand in for the link outside.
         std::os::unix::fs::symlink(&protected, root.join("view"))?;
-        let renamed = check(&[protected.clone(), root.join("view").join("tool")], &[]);
+        let renamed = check(
+            &[protected.clone(), root.join("view").join("tool")],
+            &[],
+            None,
+        );
         fs::remove_dir_all(&root)?;
         assert_eq!(accepted, Ok(()));
         assert_eq!(twice, Ok(()));

@@ -127,8 +127,17 @@ impl ContainedShellSpawner for Bwrap {
                 false,
             ));
         }
-        let mounts =
-            mounts::Mounts::prepare(&request.policy, targets).map_err(|e| refused(e, false))?;
+        let helper = std::fs::canonicalize(&self.helper).map_err(|error| {
+            refused(
+                format!(
+                    "Linux sandbox helper {} is unavailable: {error}",
+                    self.helper.display()
+                ),
+                false,
+            )
+        })?;
+        let mounts = mounts::Mounts::prepare(&request.policy, targets, &helper)
+            .map_err(|e| refused(e, false))?;
         let (mut info, info_write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)
             .map(|(read, write)| (std::fs::File::from(read), write))
             .map_err(|e| {
@@ -145,7 +154,7 @@ impl ContainedShellSpawner for Bwrap {
                 )
             })?;
         let mut startup_write = std::fs::File::from(startup_write);
-        let command = self.launch_command(&request, &mounts, &info_write, &startup_read);
+        let command = self.launch_command(&request, &mounts, &helper, &info_write, &startup_read);
         let (mut process, mut pipe) = spawn::start(
             &command,
             targets,
@@ -212,6 +221,7 @@ impl Bwrap {
         &self,
         request: &ShellRequest,
         mounts: &mounts::Mounts,
+        helper: &Path,
         info_write: &std::os::fd::OwnedFd,
         startup_read: &std::os::fd::OwnedFd,
     ) -> Command {
@@ -240,7 +250,7 @@ impl Bwrap {
             .args(["--cap-drop", "ALL", "--chdir"])
             .arg(&request.working_directory)
             .arg("--")
-            .arg(&self.helper)
+            .arg(helper)
             .arg(INNER_ARGUMENT)
             .arg(if request.policy.network == NetworkAccess::Off {
                 "off"

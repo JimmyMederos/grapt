@@ -42,8 +42,12 @@ impl Mounts {
         self.targets.iter().map(Target::lease_path)
     }
 
-    pub fn prepare(policy: &Policy, grants: &[crate::WriteTarget]) -> Result<Self, String> {
-        Self::prepare_with_aliases(policy, grants, &[], true)
+    pub fn prepare(
+        policy: &Policy,
+        grants: &[crate::WriteTarget],
+        helper: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_with_aliases(policy, grants, &[], Some(helper))
     }
 
     /// Platform aliases point at canonical read roots already in the policy.
@@ -53,7 +57,7 @@ impl Mounts {
         policy: &Policy,
         grants: &[crate::WriteTarget],
         aliases: &[(PathBuf, PathBuf)],
-        private_tmp: bool,
+        shell_helper: Option<&Path>,
     ) -> Result<Self, String> {
         let mut mounts = Self {
             arguments: Vec::new(),
@@ -86,7 +90,8 @@ impl Mounts {
             .chain(&policy.denied_paths)
             .cloned()
             .collect::<Vec<_>>();
-        crate::aliases::check(&carveouts, &writable)?;
+        crate::aliases::check(&carveouts, &writable, shell_helper)?;
+        let private_tmp = shell_helper.is_some();
         let host_root = readable.iter().any(|p| p == Path::new("/"));
         if host_root {
             mounts.bind("--ro-bind", Path::new("/"), Path::new("/"));
@@ -117,6 +122,17 @@ impl Mounts {
             "/dev".into(),
         ]);
         mounts.bind_writable(&writable, grants)?;
+        if let Some(helper) = shell_helper.filter(|helper| helper.starts_with("/tmp")) {
+            if readable
+                .iter()
+                .chain(&writable)
+                .any(|root| helper.starts_with(root))
+            {
+                // Restore the launcher alone inside private temp. The policy's
+                // protected and denied mounts below still take precedence.
+                mounts.bind("--ro-bind", helper, helper);
+            }
+        }
         let mut protected = policy
             .protected_paths
             .iter()
