@@ -108,7 +108,7 @@ impl EventStore {
     pub fn pooled_read_snapshot(
         &mut self,
     ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, String> {
-        crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn)
+        crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn, &self.gate)
     }
 }
 

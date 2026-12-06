@@ -41,6 +41,20 @@ pub(super) fn unfinished_cause(report: &grapt_runtime::supervisor::AttemptReport
     }
 }
 
+pub(super) struct SummaryFailure {
+    pub(super) failure: CompactionFailure,
+    pub(super) truncated: bool,
+}
+
+impl From<CompactionFailure> for SummaryFailure {
+    fn from(failure: CompactionFailure) -> Self {
+        Self {
+            failure,
+            truncated: false,
+        }
+    }
+}
+
 impl ProductCompactor {
     /// The one summary call. A tool call in the reply is refused before any
     /// effect and ignored: only the text counts, and an empty text fails the
@@ -50,7 +64,7 @@ impl ProductCompactor {
         context: &CompactionContext,
         id: &CompactionId,
         planned: PlannedAttempt,
-    ) -> Result<SummaryOwner, CompactionFailure> {
+    ) -> Result<SummaryOwner, SummaryFailure> {
         let owner = SummaryOwner {
             gateway: self.continuation.gateway.as_ref().clone(),
             artifacts: self.continuation.artifacts.clone(),
@@ -72,7 +86,7 @@ impl ProductCompactor {
             Ok(ran) => ran,
             Err(error) => {
                 self.failure_cause = Cause::of_refusal(&error);
-                return Err(failed(error));
+                return Err(failed(error).into());
             }
         };
         let answered = owner.rejection.is_some()
@@ -89,11 +103,19 @@ impl ProductCompactor {
             // failure, not a permanent one: the next input can try again.
             let cause = unfinished_cause(&report);
             self.failure_cause = Some(cause);
-            return Err(failed(format!(
-                "summary provider operation failed: {:?}; {}",
-                report.outcome,
-                cause.message()
-            )));
+            return Err(SummaryFailure {
+                failure: failed(format!(
+                    "summary provider operation failed: {:?}; {}",
+                    report.outcome,
+                    cause.message()
+                )),
+                truncated: matches!(
+                    report.outcome,
+                    StepOutcome::Ended {
+                        finish: grapt_provider::FinishReason::Length
+                    }
+                ),
+            });
         }
         usable(owner.rejection, &owner.text)?;
         Ok(owner)

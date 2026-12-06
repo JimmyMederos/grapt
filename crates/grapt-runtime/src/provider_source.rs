@@ -319,11 +319,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         if let Some(refusal) = open_refusal_faulted() {
             return AttemptPreparation::refused(refusal);
         }
-        let opened = match self.opener.open_reserved(
+        let opened = match self.opener.open_reserved_for_session(
             attempt.clone(),
             planned.authority,
             planned.request,
             capacity,
+            Some(&self.session),
         ) {
             Ok(opened) => opened.with_diagnostic_session(&self.session),
             Err(refusal) if refusal.is_saturated() => {

@@ -88,10 +88,12 @@ impl ToolCatalog {
         Ok(self.complete)
     }
 
-    pub fn finish(self) -> Result<Vec<DiscoveredTool>, McpProtocolError> {
+    pub fn finish(mut self) -> Result<Vec<DiscoveredTool>, McpProtocolError> {
         if !self.complete {
             return Err(McpProtocolError::ToolCatalogIncomplete);
         }
+        self.tools
+            .sort_unstable_by(|left, right| left.name().as_str().cmp(right.name().as_str()));
         Ok(self.tools)
     }
 }

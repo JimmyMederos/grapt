@@ -40,7 +40,7 @@ pub(super) fn project(
     let mut boundary = false;
     for item in input {
         match item {
-            Item::AssistantResponseStart => {
+            Item::AssistantResponseStart | Item::UserTurnStart => {
                 boundary = true;
             }
             Item::EffortUpdate(_) | Item::CompactionTrigger | Item::CompatibleReasoning(_) => {

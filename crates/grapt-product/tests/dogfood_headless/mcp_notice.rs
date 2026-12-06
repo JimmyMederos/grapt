@@ -88,6 +88,63 @@ fn reconnect_replaces_only_the_named_server_without_dispatching_a_tool(
     Ok(())
 }
 
+#[test]
+fn reconnecting_a_shuffled_mcp_peer_keeps_the_provider_tool_order(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("mcp-cache-order");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/mcp-producer-version-peer.py");
+    fs::write(root.join("generation"), "cache-order-z")?;
+    fs::create_dir_all(root.join("global-config"))?;
+    fs::write(root.join("global-config/grapt.json"), serde_json::json!({
+        "mcp":{"servers":{"cache":{"type":"local","command":["python3",script,root],"codemode":false}}}
+    }).to_string())?;
+    let provider = ProviderFixture::start(vec![Script::Success, Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    for name in ["z", "a"] {
+        if name == "a" {
+            fs::write(root.join("generation"), "cache-order-a")?;
+            assert_eq!(
+                request(address, "POST", "/api/mcp/cache/reconnect", "").0,
+                204
+            );
+        }
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/prompt"),
+            &serde_json::json!({"text":name,"delivery":"queue","resume":true}).to_string(),
+        );
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    child.stop_after_witness(&root);
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 2);
+    let first: serde_json::Value = serde_json::from_str(&bodies[0])?;
+    let tools = first["tools"].as_array().ok_or("provider omitted tools")?;
+    let names = tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| name.contains("sort_fixture"))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 2, "fixture tools are missing");
+    assert!(
+        names[0].ends_with("sort_fixture_a") && names[1].ends_with("sort_fixture_z"),
+        "{names:?}"
+    );
+    prompt_cache::assert_extends(
+        &bodies[0],
+        &bodies[1],
+        "MCP discovery order after reconnect",
+    );
+    Ok(())
+}
+
 /// One `grapt run` turn on `session`, in text mode, which shows notices.
 fn turn(root: &Path, session: &str) -> super::cli_continuity::CliRun {
     let service = root.to_string_lossy().into_owned();

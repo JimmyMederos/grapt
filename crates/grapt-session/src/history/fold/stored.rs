@@ -66,7 +66,6 @@ pub(in crate::history) fn assemble_history(
                     kind: versioned.clone(),
                     class: HistoryOmissionClass::Oversized,
                     detail,
-                    message: None,
                 });
                 continue;
             }
@@ -91,7 +90,6 @@ pub(in crate::history) fn assemble_history(
                     kind,
                     class: HistoryOmissionClass::Unclassified,
                     detail: reason,
-                    message: None,
                 });
                 continue;
             }
@@ -108,7 +106,6 @@ pub(in crate::history) fn assemble_history(
                     kind: name.to_owned(),
                     class: HistoryOmissionClass::Unclassified,
                     detail: format!("the stored event identity {event:?} is invalid"),
-                    message: None,
                 });
                 continue;
             }

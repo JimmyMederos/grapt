@@ -661,6 +661,7 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
         let mut boundary = RequestBoundary {
             history_start,
             protected_from,
+            turn_end: protected_from + 1,
         };
         let trimmed = plan
             .trim_context(&mut request, &mut boundary)

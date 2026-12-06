@@ -243,3 +243,22 @@ fn concurrent_first_prompts_commit_exactly_one_name() -> TestResult {
         .starts_with("Task "));
     Ok(())
 }
+#[test]
+fn a_naming_pass_with_nothing_to_name_leaves_the_live_writer_unfenced() -> TestResult {
+    use grapt_session::selection::{select_agent, select_agent_committed as reselect};
+    let dir = std::env::temp_dir().join(format!("grapt-title-fence-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let (path, source) = (dir.join("events.db"), Sources::default());
+    let (mut live, mut naming) = (EventStore::open(&path, "f")?, EventStore::open(&path, "f")?);
+    let authorities = DeterministicAuthorities::new(&source, &source);
+    let session = create(&mut live, &source, None)?;
+    let agent = grapt_types::AgentId::new("build").ok_or("agent")?;
+    select_agent(&mut live, &authorities, &session, &agent, &mut [])?;
+    // Nothing to name and the same agent: neither may take the live writer.
+    let named = name_from_first_prompt(&mut naming, &authorities, &session)?;
+    let selected = reselect(&mut naming, &authorities, &session, &agent, &mut [])?;
+    assert_eq!((named, selected), (None, None));
+    admit(&mut live, &session, "fix the parser", 1)?;
+    drop((live, naming));
+    Ok(std::fs::remove_dir_all(&dir)?)
+}

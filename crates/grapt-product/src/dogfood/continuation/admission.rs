@@ -872,7 +872,9 @@ pub(super) fn item_charge(item: &CodexInputItem) -> Result<u64, ContextFailure> 
         CodexInputItem::ToolOutput { call, output, .. } => {
             call.as_str().len().saturating_add(output.as_str().len())
         }
-        CodexInputItem::AssistantResponseStart | CodexInputItem::CompactionTrigger => 0,
+        CodexInputItem::AssistantResponseStart
+        | CodexInputItem::UserTurnStart
+        | CodexInputItem::CompactionTrigger => 0,
     };
     add(count, bytes, 64)
 }

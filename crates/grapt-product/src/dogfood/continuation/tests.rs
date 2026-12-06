@@ -116,7 +116,24 @@ struct Fixture {
     input: MessageId,
 }
 
+type FixtureAttempt = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
+
 impl Fixture {
+    async fn elect(&self, step: u32, ids: CountingIds) -> Result<FixtureAttempt, String> {
+        DurableAttemptOwner::elect_owned(
+            self.inbox()?.clone(),
+            open_artifacts(&self.artifact_root)?,
+            Arc::new(FixedClock),
+            Arc::new(ids),
+            NoLiveSubscribers,
+            self.session.clone(),
+            StepNumber::new(step).ok_or("fixture Step invalid")?,
+            None,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+
     fn new(label: &str) -> Result<Self, String> {
         let scratch = Scratch::new(label)?;
         let database = scratch.0.join("events.sqlite3");
@@ -468,18 +485,7 @@ async fn next_prompt_and_reopen_preserve_prior_user_and_assistant_context() -> R
         &fixture.input,
         "Remember cobalt orchard.",
     )?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("fixture Step invalid")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_context_memory")

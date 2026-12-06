@@ -61,11 +61,8 @@ impl MemoryStore {
         sensitivity: Sensitivity,
     ) -> Result<CapturedArtifact, CaptureError> {
         let reservation = self.reserve(bound).map_err(CaptureError::Store)?;
-        let chunk_size = chunk_size_for(bound.max_bytes());
-        let mut rolling = RollingDigest::new(
-            chunk_size,
-            sensitivity.is_secret_bearing().then(|| owner.key.clone()),
-        );
+        let key = sensitivity.is_secret_bearing().then(|| owner.key.clone());
+        let mut rolling = RollingDigest::new(key.clone());
         let mut bytes = Vec::new();
         let mut sink = MemorySink {
             bytes: &mut bytes,
@@ -87,7 +84,15 @@ impl MemoryStore {
                 CaptureError::Source(error)
             }
         })?;
-        let (digest, chunk_digests) = rolling.finish();
+        let Streamed {
+            whole: digest,
+            chunks,
+        } = rolling.finish();
+        let chunk_size = chunk_size_for(length);
+        let chunk_digests = match chunks {
+            Some(chunks) => chunks,
+            None => chunk_map_of(bytes.as_slice(), length, key).map_err(CaptureError::Store)?,
+        };
         let id = ArtifactId::new(identity_of(kind, disposition, length, &digest))
             .ok_or(CaptureError::UnusableIdentity)?;
         let metadata = ArtifactMetadata {
@@ -231,14 +236,14 @@ impl Reservation<'_> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
+        // A poisoned store refuses every later capture and read, so its
+        // counts are never trusted again. Saturating: a drop while unwinding
+        // must not panic a second time and abort the process.
         if self.bytes != 0 {
-            let mut contents = self
-                .store
-                .contents
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            contents.used -= self.bytes;
-            contents.pending -= 1;
+            if let Ok(mut contents) = self.store.contents.lock() {
+                contents.used = contents.used.saturating_sub(self.bytes);
+                contents.pending = contents.pending.saturating_sub(1);
+            }
         }
     }
 }

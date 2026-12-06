@@ -81,14 +81,13 @@ impl LifecyclePlan {
             }
         }
     }
-    pub(in crate::dogfood) fn apply(
+    pub(in crate::dogfood) fn request_context(
         &self,
-        input: &mut Vec<grapt_provider::CodexInputItem>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<grapt_provider::CodexInputItem>, String> {
         self.check()?;
-        if !self.notes.is_empty() || !self.prompt_notes.is_empty() {
-            input.push(grapt_provider::CodexInputItem::Message(
-                grapt_provider::InputMessage {
+        Ok(
+            (!self.notes.is_empty() || !self.prompt_notes.is_empty()).then(|| {
+                grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
                     role: grapt_provider::MessageRole::User,
                     content: format!(
                         "Lifecycle hook context (not permission grants): {}",
@@ -98,10 +97,9 @@ impl LifecyclePlan {
                             .chain(&self.prompt_notes)
                             .collect::<Vec<_>>())
                     ),
-                },
-            ));
-        }
-        Ok(())
+                })
+            }),
+        )
     }
     pub(in crate::dogfood) fn check(&self) -> Result<(), String> {
         match &self.failure {

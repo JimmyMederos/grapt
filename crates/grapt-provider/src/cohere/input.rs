@@ -40,7 +40,7 @@ pub(super) fn project(items: &[Item]) -> Result<Vec<Value>, &'static str> {
             messages.append(&mut result_images);
         }
         match item {
-            Item::AssistantResponseStart => boundary = true,
+            Item::AssistantResponseStart | Item::UserTurnStart => boundary = true,
             Item::Message(message) if message.role == MessageRole::Assistant => {
                 let last = assistant(&mut messages, &mut boundary)?;
                 let field = if last.get("tool_calls").is_some() {

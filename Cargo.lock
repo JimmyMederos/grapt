@@ -1977,6 +1977,7 @@ name = "grapt-artifact"
 version = "0.1.0"
 dependencies = [
  "grapt-types",
+ "libc",
  "sha2 0.10.9",
 ]
 

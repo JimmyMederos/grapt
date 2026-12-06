@@ -892,3 +892,63 @@ fn a_read_abandoned_before_its_turn_never_waits_for_a_reader() -> TestResult {
         Ok(())
     })
 }
+
+/// A synchronous reader checkout through the gateway's admission is fenced
+/// by `close` exactly like a projection: none is lent once closing begins,
+/// and `close` waits for one lent before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admitted_reader_checkouts_cannot_outlive_close() -> TestResult {
+    use grapt_store::read_pool::ReadPoolError;
+    let root = Root::new()?;
+    let owner = root.start(GatewayConfig::default())?;
+    let readers = owner
+        .handle()
+        .admitted_readers()
+        .ok_or("a file store has independent readers")?;
+    let lease = readers.checkout()?;
+    let mut closing = std::pin::pin!(owner.close());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), closing.as_mut())
+            .await
+            .is_err(),
+        "close must wait for a lent reader"
+    );
+    assert!(matches!(readers.checkout(), Err(ReadPoolError::Closed)));
+    lease.finish()?;
+    tokio::time::timeout(Duration::from_secs(2), closing).await??;
+    assert!(matches!(readers.checkout(), Err(ReadPoolError::Closed)));
+    Ok(())
+}
+
+/// A synchronous exclusive job reached from async code on the runtime's only
+/// worker: the job waits for a task on that same runtime. Parking the worker
+/// in the reply wait would starve that task and deadlock both.
+#[test]
+fn exclusive_blocking_on_a_worker_does_not_starve_the_runtime() -> TestResult {
+    let root = Root::new()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let (finished, outcome) = mpsc::channel();
+    let owner = runtime.block_on(async { root.start(GatewayConfig::default()) })?;
+    let gateway = owner.handle();
+    runtime.spawn(async move {
+        let (signal, signalled) = mpsc::channel::<()>();
+        // Spawned first, so it is queued on the one worker behind the caller.
+        tokio::spawn(async move {
+            let _sent = signal.send(());
+        });
+        let answer = gateway
+            .exclusive_blocking(move |_| signalled.recv_timeout(Duration::from_secs(5)).is_ok());
+        let _sent = finished.send(answer);
+    });
+    let answer = outcome.recv_timeout(Duration::from_secs(10))?;
+    assert_eq!(
+        answer,
+        Ok(true),
+        "the runtime task never ran while the worker waited"
+    );
+    runtime.block_on(owner.close())?;
+    Ok(())
+}
