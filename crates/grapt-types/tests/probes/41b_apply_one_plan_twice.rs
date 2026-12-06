@@ -13,7 +13,7 @@
 // Error phase: borrow checking (moved value). rustc reaches this only when the
 // file is otherwise well typed, so it must be the only law in the file.
 use grapt_types::{
-    AuthorityLease, DeterministicAuthorities, PlanPreconditionObservation, RestoreAdmission,
+    CheckpointRestoreAuthorityLease, DeterministicAuthorities, PlanPreconditionObservation, RestoreAdmission,
     RestoreRescue, SettledRestorePlan,
 };
 
@@ -23,8 +23,8 @@ fn apply_twice(
     second_rescue: RestoreRescue,
     first_observation: PlanPreconditionObservation,
     second_observation: PlanPreconditionObservation,
-    first_lease: AuthorityLease,
-    second_lease: AuthorityLease,
+    first_lease: CheckpointRestoreAuthorityLease,
+    second_lease: CheckpointRestoreAuthorityLease,
     authorities: &DeterministicAuthorities<'_>,
 ) -> (RestoreAdmission, RestoreAdmission) {
     let first = plan.apply(first_rescue, first_observation, first_lease, authorities);

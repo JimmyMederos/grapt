@@ -23,7 +23,6 @@
 
 use core::fmt;
 
-use grapt_types::{MailboxIdentityError, MAX_SEAT_RECIPIENT_ID_BYTES};
 use thiserror::Error;
 
 /// A value the boundary observed and must never render.
@@ -34,10 +33,6 @@ use thiserror::Error;
 /// `Display` print a fixed sentinel, so neither `{:?}` nor `{}` nor a
 /// `format!` in a later lane can recover the value.
 ///
-/// The inner value is retained rather than dropped so the refusal keeps its
-/// shape: `DtoTooLarge` observed *a* length, and that fact is part of what the
-/// variant means even though the number is unspeakable.
-///
 /// # No equality, deliberately (R1 finding H2)
 ///
 /// This type derived `PartialEq`/`Eq` in the first candidate, and that was an
@@ -47,10 +42,6 @@ use thiserror::Error;
 /// a type whose entire purpose is to make a value unreadable hands the value
 /// back through a side door.
 ///
-/// The derives are gone and nothing replaces them. Callers that need to know
-/// WHICH refusal occurred pattern-match the variant — `matches!(refusal,
-/// ApiRefusal::DtoTooLarge { max: 8, .. })` — which reads the bound the refusal
-/// legitimately names and cannot reach the observation at all.
 #[derive(Clone)]
 pub struct Redacted<T>(T);
 
@@ -211,59 +202,6 @@ pub enum ApiRefusal {
     #[error("the injected identity authority produced no usable client identity")]
     ClientIdentityUnavailable,
 
-    /// The request carried no verified subject at all.
-    #[error("the request is unauthenticated")]
-    Unauthenticated,
-
-    /// A DTO named a recipient that disagrees with the server-derived one.
-    ///
-    /// Refused rather than overridden: a silent override would make the two
-    /// values look interchangeable, and the next lane would read the DTO one.
-    #[error("the request names a recipient other than the authenticated one")]
-    RecipientDisagreement { observed: Redacted<String> },
-
-    /// The principal was minted under a directory generation that is no longer
-    /// current.
-    #[error("the authenticated principal was minted under a superseded directory generation")]
-    StaleDirectoryGeneration,
-
-    /// The principal is authentic but no capability proof authorizes this
-    /// action on this resource.
-    #[error("no capability proof authorizes this action for this recipient")]
-    NoCapabilityProof,
-
-    /// A capability proof was supplied but does not cover the requested
-    /// capability at the requested scope.
-    #[error("the supplied capability proof does not authorize this action")]
-    CapabilityProofDoesNotAuthorize,
-
-    /// The encoded request exceeds the decode bound.
-    ///
-    /// Refused **before** parsing, so a hostile payload is never fully
-    /// materialized. The message names `max` and nothing else.
-    #[error("request body exceeds the {max}-byte decode bound")]
-    DtoTooLarge {
-        max: usize,
-        observed: Redacted<usize>,
-    },
-
-    /// A recipient in configuration or a DTO was empty or over the bound.
-    ///
-    /// Names the type's own constant rather than the observed length.
-    ///
-    /// This variant is now used for **recipients only**. R1 finding H3 found it
-    /// standing in for a non-UTF-8 body, a malformed subject and an empty policy
-    /// version, each of which then rendered a sentence about seat recipients.
-    #[error("a seat recipient must be non-empty and at most {MAX_SEAT_RECIPIENT_ID_BYTES} bytes")]
-    RecipientMalformed { observed: Redacted<String> },
-
-    /// The request body was not valid UTF-8.
-    ///
-    /// Its own variant (H3): this is a property of the encoded body and has
-    /// nothing to do with a seat recipient.
-    #[error("a request body must be valid UTF-8")]
-    BodyNotUtf8,
-
     /// An authentication subject was empty or over the bound.
     #[error("an authentication subject must be non-empty and at most {max} bytes")]
     SubjectMalformed {
@@ -296,15 +234,6 @@ pub enum ApiRefusal {
     #[error("a verified subject may appear in the directory exactly once")]
     DuplicateSubject { observed: Redacted<String> },
 
-    /// The registry is full and the acquisition names a recipient it is not
-    /// already holding.
-    #[error("the connection registry admits at most {max} recipients")]
-    TakeoverBoundExceeded { max: usize },
-
-    /// A lease that has been displaced tried to act as the current owner.
-    #[error("this lease has been displaced by a newer acquisition")]
-    LeaseDisplaced,
-
     /// Route registration past the module capacity.
     #[error("the router admits at most {max} modules")]
     RouterBoundExceeded { max: usize },
@@ -324,21 +253,4 @@ pub enum ApiRefusal {
     /// present as "everything is refused" and read like a working deny-all.
     #[error("{bound} must be a positive capacity")]
     BoundNotPositive { bound: &'static str },
-}
-
-impl ApiRefusal {
-    /// Build the malformed-recipient refusal from the owning type's own error.
-    ///
-    /// The bound lives in `grapt-types` and is enforced by
-    /// `SeatRecipientId::try_new`; re-implementing it here would be a second
-    /// carrier for one law, and the two would drift.
-    pub fn from_recipient_error(error: &MailboxIdentityError, observed: impl Into<String>) -> Self {
-        // Both arms refuse identically on purpose: which of "empty" and "too
-        // long" occurred is an observation about the caller's input, and
-        // telling them apart outward is the oracle this vocabulary avoids.
-        let _ = error;
-        ApiRefusal::RecipientMalformed {
-            observed: Redacted::new(observed.into()),
-        }
-    }
 }

@@ -1,5 +1,5 @@
-pub(super) use crate::authority::test_support::{FixedClock, FixedIds};
 use crate::authority::{DeterministicAuthorities, Timestamp};
+pub(super) use crate::authority::{FixedClock, FixedIds};
 use crate::capability::{
     CheckpointRestoreAuthorityLease, CheckpointRestoreCapabilityId, RealizedEnforcement,
 };
@@ -84,7 +84,7 @@ pub(super) fn settled_plan_with(
     )
 }
 
-pub(super) fn settled_plan() -> Option<SettledRestorePlan> {
+pub(crate) fn settled_plan() -> Option<SettledRestorePlan> {
     settled_plan_with(
         "plan-1",
         work_root(),

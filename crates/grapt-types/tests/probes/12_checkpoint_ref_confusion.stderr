@@ -1,7 +1,7 @@
 error[E0308]: mismatched types
-  --> tests/probes/12_checkpoint_ref_confusion.rs:27:23
+  --> tests/probes/12_checkpoint_ref_confusion.rs:28:23
    |
-27 |         plan.restores(&commit);
+28 |         plan.restores(&commit);
    |              -------- ^^^^^^^ expected `&WorkspaceCheckpointRef`, found `&GitCommitId`
    |              |
    |              arguments to this method are incorrect
@@ -15,9 +15,9 @@ note: method defined here
    |            ^^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/probes/12_checkpoint_ref_confusion.rs:30:23
+  --> tests/probes/12_checkpoint_ref_confusion.rs:31:23
    |
-30 |         plan.restores(&artifact);
+31 |         plan.restores(&artifact);
    |              -------- ^^^^^^^^^ expected `&WorkspaceCheckpointRef`, found `&ArtifactId`
    |              |
    |              arguments to this method are incorrect
@@ -31,9 +31,9 @@ note: method defined here
    |            ^^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/probes/12_checkpoint_ref_confusion.rs:33:23
+  --> tests/probes/12_checkpoint_ref_confusion.rs:34:23
    |
-33 |         plan.restores(&compaction);
+34 |         plan.restores(&compaction);
    |              -------- ^^^^^^^^^^^ expected `&WorkspaceCheckpointRef`, found `&CompactionId`
    |              |
    |              arguments to this method are incorrect
@@ -47,9 +47,9 @@ note: method defined here
    |            ^^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/probes/12_checkpoint_ref_confusion.rs:36:23
+  --> tests/probes/12_checkpoint_ref_confusion.rs:37:23
    |
-36 |         plan.restores(&fork);
+37 |         plan.restores(&fork);
    |              -------- ^^^^^ expected `&WorkspaceCheckpointRef`, found `&SessionId`
    |              |
    |              arguments to this method are incorrect
@@ -63,9 +63,9 @@ note: method defined here
    |            ^^^^^^^^
 
 error[E0308]: mismatched types
-  --> tests/probes/12_checkpoint_ref_confusion.rs:40:23
+  --> tests/probes/12_checkpoint_ref_confusion.rs:41:23
    |
-40 |         plan.restores(&restore_plan);
+41 |         plan.restores(&restore_plan);
    |              -------- ^^^^^^^^^^^^^ expected `&WorkspaceCheckpointRef`, found `&CheckpointRestorePlanId`
    |              |
    |              arguments to this method are incorrect
@@ -78,22 +78,16 @@ note: method defined here
    |     pub fn restores(&self, checkpoint: &WorkspaceCheckpointRef) -> bool {
    |            ^^^^^^^^
 
-error[E0061]: this function takes 5 arguments but 4 arguments were supplied
-  --> tests/probes/12_checkpoint_ref_confusion.rs:51:5
+error[E0308]: mismatched types
+  --> tests/probes/12_checkpoint_ref_confusion.rs:53:31
    |
-51 |     SettledRestorePlan::apply(head, rescue, lease, authorities)
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^ ----          -----  ----------- argument #4 of type `CheckpointRestoreAuthorityLease` is missing
-   |                               |             |
-   |                               |             expected `PlanPreconditionObservation`, found `AuthorityLease`
-   |                               expected `SettledRestorePlan`, found `CheckpointHeadId`
+53 |     SettledRestorePlan::apply(head, rescue, observation, lease, authorities)
+   |     ------------------------- ^^^^ expected `SettledRestorePlan`, found `CheckpointHeadId`
+   |     |
+   |     arguments to this function are incorrect
    |
 note: method defined here
   --> src/checkpoint/restore_admission.rs
    |
    |     pub fn apply(
    |            ^^^^^
-help: provide the argument
-   |
-51 -     SettledRestorePlan::apply(head, rescue, lease, authorities)
-51 +     SettledRestorePlan::apply(/* SettledRestorePlan */, rescue, /* PlanPreconditionObservation */, /* CheckpointRestoreAuthorityLease */, authorities)
-   |

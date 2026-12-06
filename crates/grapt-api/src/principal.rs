@@ -178,7 +178,7 @@ impl VerifiedSubject {
     }
 }
 
-/// Redacted, for the reason `LivePermissionDecision` is: diagnostics may name a
+/// Redacted because diagnostics may name a
 /// verification without exporting the subject it verified.
 impl fmt::Debug for VerifiedSubject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

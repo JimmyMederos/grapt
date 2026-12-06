@@ -16,7 +16,7 @@
 //
 // Error phase: type mismatch, resolved during type checking.
 use grapt_types::{
-    AuthorityLease, CheckpointRestorePlanId, DeterministicAuthorities,
+    CheckpointRestoreAuthorityLease, CheckpointRestorePlanId, DeterministicAuthorities,
     PlanPreconditionObservation, RestoreAdmission, RestoreRescue, SettledRestorePlan,
     WorkspaceCheckpointRef,
 };
@@ -25,7 +25,7 @@ fn apply_a_bare_checkpoint(
     checkpoint: WorkspaceCheckpointRef,
     rescue: RestoreRescue,
     preconditions: PlanPreconditionObservation,
-    lease: AuthorityLease,
+    lease: CheckpointRestoreAuthorityLease,
     authorities: &DeterministicAuthorities<'_>,
 ) -> RestoreAdmission {
     SettledRestorePlan::apply(checkpoint, rescue, preconditions, lease, authorities)
@@ -35,7 +35,7 @@ fn apply_a_plan_identity(
     plan: CheckpointRestorePlanId,
     rescue: RestoreRescue,
     preconditions: PlanPreconditionObservation,
-    lease: AuthorityLease,
+    lease: CheckpointRestoreAuthorityLease,
     authorities: &DeterministicAuthorities<'_>,
 ) -> RestoreAdmission {
     SettledRestorePlan::apply(plan, rescue, preconditions, lease, authorities)

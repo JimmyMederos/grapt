@@ -1,22 +1,9 @@
 {
   "comment": "Shrink-only production items named by no live code reachable from a shipped binary's fn main, crates outside the shipped dependency closure, and src/ files no target compiles. Delete or wire an entry and remove it; never add one.",
   "entries": {
-    "crates/grapt-api/src/authorization.rs": {
-      "fn authenticate_and_govern": 1,
-      "fn govern": 1,
-      "impl AuthorizationDecision::fn is_allowed": 1,
-      "impl AuthorizationRequest::fn with_dto_recipient": 1,
-      "trait SeatApplication": 1
-    },
     "crates/grapt-api/src/directory.rs": {
       "impl SeatPrincipalDirectory::fn configure_empty": 1,
       "impl SeatPrincipalDirectory::fn max_mappings": 1
-    },
-    "crates/grapt-api/src/dto.rs": {
-      "fn decode_with_recipient": 1
-    },
-    "crates/grapt-api/src/error.rs": {
-      "impl ApiRefusal::fn from_recipient_error": 1
     },
     "crates/grapt-api/src/location/config.rs": {
       "impl BindPort::fn is_ephemeral": 1,
@@ -35,21 +22,6 @@
     },
     "crates/grapt-api/src/router.rs": {
       "impl ApiRouter::fn route_set": 1
-    },
-    "crates/grapt-api/src/takeover.rs": {
-      "impl Acquisition::fn displaced": 1,
-      "impl Acquisition::fn lease_ref": 1,
-      "impl Displacement::fn displaced_generation": 1,
-      "impl MaxTakeoverSlots::fn try_new": 1,
-      "impl MaxTakeoverSlots::fn value": 1,
-      "impl RecipientConnectionRegistry::fn acquire": 1,
-      "impl RecipientConnectionRegistry::fn is_current": 1,
-      "impl RecipientConnectionRegistry::fn is_empty": 1,
-      "impl RecipientConnectionRegistry::fn len": 1,
-      "impl RecipientConnectionRegistry::fn new": 1,
-      "impl RecipientConnectionRegistry::fn release": 1,
-      "struct MaxTakeoverSlots": 1,
-      "struct RecipientConnectionRegistry": 1
     },
     "crates/grapt-api/src/u3a/capture.rs": {
       "fn register_capture_event_route": 1
@@ -1681,40 +1653,10 @@
       "struct PermissionSettlement": 1,
       "struct PermissionSettlementParts": 1
     },
-    "crates/grapt-types/src/authority/live.rs": {
-      "impl LivePermissionDecision::fn answered_at": 1,
-      "impl LivePermissionDecision::fn audit_receipt": 1,
-      "impl LivePermissionDecision::fn capability": 1,
-      "impl LivePermissionDecision::fn client": 1,
-      "impl LivePermissionDecision::fn decision": 1,
-      "impl LivePermissionDecision::fn effective_graph": 1,
-      "impl LivePermissionDecision::fn enforcement": 1,
-      "impl LivePermissionDecision::fn mint": 1,
-      "impl LivePermissionDecision::fn nonce": 1,
-      "impl LivePermissionDecision::fn permission": 1,
-      "impl LivePermissionDecision::fn policy": 1,
-      "impl LivePermissionDecision::fn principal": 1,
-      "impl LivePermissionDecision::fn request": 1,
-      "impl LivePermissionDecision::fn scope": 1,
-      "impl LivePermissionDecision::fn session": 1,
-      "impl LivePermissionDecision::fn source": 1,
-      "impl fmt :: Debug for LivePermissionDecision": 1,
-      "struct LivePermissionDecision": 1,
-      "struct LivePermissionDecisionParts": 1
-    },
     "crates/grapt-types/src/blocker.rs": {
       "impl SettlementTicket < F >::fn new": 1,
       "impl SettlementTicket < F >::fn settle": 1,
       "struct SettlementTicket": 1
-    },
-    "crates/grapt-types/src/capability.rs": {
-      "impl AuthorityLease::fn once_from_live": 1,
-      "impl CapabilityGrant::fn from_live": 1,
-      "impl SessionGrant::fn capability": 1,
-      "impl SessionGrant::fn from_live": 1,
-      "impl SessionGrant::fn session": 1,
-      "impl fmt :: Debug for SessionGrant": 1,
-      "struct SessionGrant": 1
     },
     "crates/grapt-types/src/checkpoint.rs": {
       "impl CheckpointCaptureOutcome::fn proves_exact_coverage": 1

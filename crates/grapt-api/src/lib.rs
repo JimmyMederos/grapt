@@ -1,60 +1,10 @@
-//! The transport trust boundary: sealed principal, server-owned mapping,
-//! per-action authorization, bounded takeover, deterministic route composition.
-//!
-//! Law source: `specs/secode-rust-reconstruction-master-r1-2026-08-08.md` line-zero row
-//! L245-247 (`grapt-api` owns "versioned HTTP/SSE compatibility DTOs, auth, cursors and
-//! server"), C2 (L2942 — "the answering transport supplies an authenticated client
-//! identity; callers cannot self-assert it"), C3 (L2943 — the principal vocabulary is
-//! typed and closed) and F4 (L2991 — send/wake/interrupt requires a capability naming
-//! allowed recipients and actions). The API policy closes these boundaries.
-//!
-//! # The trust flow
-//!
-//! ```text
-//! untrusted request bytes
-//!   -> bounded DTO decode                  (no identity read)
-//!   -> credential adapter                  (crate-private; NO backend in this lane)
-//!   -> VerifiedSubject                     (sealed proof; no public mint)
-//!   -> SeatPrincipalDirectory::resolve
-//!        -> (SeatRecipientId, AuthenticatedClientId, DirectoryGeneration)
-//!   -> AuthenticatedSeatPrincipal          (sealed; no public mint)
-//!   -> AuthorizationDecision               for THIS action on THIS resource
-//!   -> application call
-//! ```
-//!
-//! Every arrow is a place a request can stop, and the DTO does not appear after
-//! the first one.
-//!
-//! # What this crate is not
-//!
-//! The [`location`] module owns bind intent and listener acquisition. The
-//! bounded HTTP/1 host takes ownership of the acquired listener.
-//! IA0-1R adds exactly one product route, authenticated `GET /api/health`, with
-//! no `/global/health` alias and no second product module. It writes no durable
-//! row, emits no event, and touches no store, mailbox, permission or capability
-//! settlement.
-//!
-//! It also **mints no permission authority**. Ruling R4HA-04 and answer Q1: A
-//! is the sole issuer of [`grapt_types::AuthenticatedClientId`], embeds it only
-//! inside [`auth::AuthenticatedSeatPrincipal`], and ships no conversion toward
-//! `LivePermissionDecision`, `CapabilityGrant`, `SessionGrant` or
-//! `AuthorityLease`. Under answer Q2 the two principal namespaces are
-//! permanently separate: there is no conversion in either direction between
-//! [`auth::AuthenticatedSeatPrincipal`] and
-//! [`grapt_types::AuthorityPrincipal`], and a compile-fail probe holds it.
-//!
-//! # Nothing here persists
-//!
-//! No lease, no takeover, no directory entry and no principal survives the
-//! process. That is what makes "process-local" a property rather than a wish.
+//! Authenticated HTTP hosting, route composition and versioned wire types.
 
 pub mod admission;
 pub mod auth;
 pub mod auth_basic;
-pub mod authorization;
 pub mod deadline;
 pub mod directory;
-pub mod dto;
 pub mod error;
 mod event_stream;
 pub mod host;
@@ -65,7 +15,6 @@ mod principal;
 pub mod product_health;
 pub mod router;
 mod stream;
-pub mod takeover;
 pub mod u3a;
 mod window_lease;
 
@@ -87,24 +36,14 @@ pub use auth::{
     AuthenticatedSeatPrincipal, AuthenticationPolicyVersion, PresentedCredential,
     SeatTrustBoundary, SubjectId, SubjectReceipt, VerifiedSubject, MAX_SUBJECT_ID_BYTES,
 };
-pub use authorization::{
-    authorize, govern, AuthorizationDecision, AuthorizationRequest, SeatApplication,
-    SeatCapabilityProof,
-};
 pub use directory::{
     DirectoryGeneration, MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory,
 };
-pub use dto::{decode, decode_with_recipient, MaxRequestDtoBytes, RequestEnvelope};
 pub use error::{ApiRefusal, Redacted, RoutePathDefect};
 pub use router::{
     ApiRouter, ApiRouterBuilder, MaxRouterModules, RouteKey, RouteMethod, RoutePath,
     MAX_ROUTE_PATH_BYTES, MAX_ROUTE_SEGMENTS,
 };
-pub use takeover::{
-    Acquisition, Displacement, LeaseGeneration, MaxTakeoverSlots, RecipientConnectionRegistry,
-    RecipientLease,
-};
-
 // ---------------------------------------------------------------------------
 // R4H-H: the bounded HTTP/1 host.
 //

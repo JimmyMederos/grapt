@@ -11,8 +11,6 @@ mod basic_ingress;
 mod capture_route;
 #[path = "../codemode_progress.rs"]
 mod codemode_progress;
-#[path = "../dto_error_contract.rs"]
-mod dto_error_contract;
 #[path = "../host_acceptance_corpus.rs"]
 mod host_acceptance_corpus;
 #[path = "../host_support/mod.rs"]
@@ -35,6 +33,8 @@ mod model_list_capacity;
 mod observed_usage;
 #[path = "../pending_wire.rs"]
 mod pending_wire;
+#[path = "../refusal_contract.rs"]
+mod refusal_contract;
 #[path = "../router_contract.rs"]
 mod router_contract;
 #[path = "../shutdown_contract.rs"]
