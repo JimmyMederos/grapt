@@ -177,7 +177,13 @@ impl Fixture {
         {
             breaches.push(format!("linked .git/config replaced: {linked}"));
         } else {
-            assert!(linked.contains("sandbox protected"), "{linked}");
+            // The link itself is the protected slot the sandbox refuses to hold.
+            let slot = fs::canonicalize(&self.linked)?.join(".git/config");
+            let refusal = format!(
+                "sandbox protected link exposes a mutable or unbounded target: {}",
+                slot.display()
+            );
+            assert!(linked.contains(&refusal), "{linked}");
         }
         let loader = output(bodies, 7, "call_loader")?;
         if loader.contains("/nonexistent/breakout") {
