@@ -67,6 +67,21 @@ pub(super) fn unattended(root: &Path) {
     .unwrap_or_else(|error| panic!("global config write failed: {error}"));
 }
 
+pub(super) fn one_provider_slot(root: &Path) {
+    let config = root.join("service.conf");
+    let text = fs::read_to_string(&config)
+        .unwrap_or_else(|error| panic!("service config unreadable: {error}"));
+    assert!(text.contains("provider_active_attempts=64\n"));
+    fs::write(
+        &config,
+        text.replace(
+            "provider_active_attempts=64\n",
+            "provider_active_attempts=1\n",
+        ),
+    )
+    .unwrap_or_else(|error| panic!("service config failed: {error}"));
+}
+
 pub(super) fn prepare(root: &Path, window_ms: u64) {
     // Load the child before any provider latch or readiness allowance starts.
     // The 30s readiness bound and replay/live/resume assertions stay intact.

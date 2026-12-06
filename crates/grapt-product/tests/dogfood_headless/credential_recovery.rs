@@ -202,7 +202,7 @@ fn side_question_retries_a_refreshed_credential_over_loopback() {
     let root = root("side-question-credential");
     prepare(&root, 120_000);
     prepare_model_inventory(&root, 128_000);
-    attempt_capacity::one_slot(&root);
+    provider_profile::one_provider_slot(&root);
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
     let provider = ProviderFixture::start(vec![
@@ -223,6 +223,7 @@ fn side_question_retries_a_refreshed_credential_over_loopback() {
     let path = format!("/api/session/{session}/side");
     let answer =
         thread::spawn(move || request(address, "POST", &path, r#"{"prompt":"which key?"}"#));
+    wait_calls(&provider.calls, 2);
     entered.wait();
     let rotation = fs::write(root.join("provider.credential"), "rotated-key");
     release.wait();

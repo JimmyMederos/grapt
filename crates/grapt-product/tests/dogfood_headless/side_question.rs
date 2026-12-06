@@ -195,7 +195,7 @@ fn side_question_times_out_a_stalled_stream_and_releases_the_provider_slot() {
     let root = root("side-question-idle");
     prepare(&root, 180_000);
     prepare_model_inventory(&root, 128_000);
-    attempt_capacity::one_slot(&root);
+    provider_profile::one_provider_slot(&root);
     let provider = ProviderFixture::start(vec![
         Script::SuccessText("settled parent"),
         Script::StreamWithMissingTerminal,
