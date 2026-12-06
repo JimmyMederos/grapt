@@ -200,14 +200,31 @@ impl Target {
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
         if create.is_some() {
-            // A placeholder file from an interrupted run may still be staged
-            // or moved aside; finish its cleanup before its record is replaced.
             let mut previous = String::new();
             Read::take(&mut guard, 33000)
                 .read_to_string(&mut previous)
                 .map_err(|e| format!("sandbox target ownership unreadable: {e}"))?;
-            if let Some(placeholder) = file::Record::parse(&previous, target) {
-                placeholder.remove(target)?;
+            // Absence was observed before this lock. A concurrent launch may
+            // have published the placeholder since: join its lease, never
+            // replace a target another namespace may already mount.
+            match fs::symlink_metadata(target) {
+                Ok(_) if owned(target, &previous) => {
+                    return Ok(Some(Self {
+                        target: target.into(),
+                        state,
+                        lease,
+                        file,
+                    }));
+                }
+                Ok(_) => return Err("sandbox missing target changed: it now exists".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("sandbox missing target unavailable: {error}")),
+            }
+            // The target is absent and setup and cleanup hold this lock, so
+            // nothing mounts or is creating the recorded placeholder; only
+            // its staging or aside names from an interrupted run remain.
+            if let Some(stale) = file::Record::parse(&previous, target) {
+                stale.remove(target)?;
             }
         }
         match create {
@@ -378,4 +395,32 @@ pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_concurrent_launch_joins_a_live_placeholder_without_unlinking_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("grapt-target-join-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let registry = root.join("registry");
+        fs::DirBuilder::new().mode(0o700).create(&registry)?;
+        let target = root.join("commondir");
+        let placeholder = Some(Placeholder::File(b".\n"));
+        let first = Target::acquire(&registry, &target, placeholder)?.ok_or("first lease")?;
+        let inode = fs::symlink_metadata(&target)?.ino();
+        // A second launch that saw the target absent before the lock.
+        let second = Target::acquire(&registry, &target, placeholder)?.ok_or("second lease")?;
+        assert_eq!(fs::symlink_metadata(&target)?.ino(), inode);
+        drop(second);
+        assert_eq!(fs::symlink_metadata(&target)?.ino(), inode);
+        drop(first);
+        assert!(fs::symlink_metadata(&target).is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 }
