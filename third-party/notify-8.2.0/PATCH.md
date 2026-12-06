@@ -16,9 +16,10 @@ the native boundary.
 
 ## macOS
 
-The FSEvents stream owns its callback context through stop, invalidation and
-release, all on its run-loop thread after scheduling. Callback panics stay
-within Rust, and unknown native flag bits leave the known bits available.
+The FSEvents stream owns its callback context and immutable path snapshot
+through stop, invalidation and release on its run-loop thread. Callback
+panics stay within Rust. Unknown flag bits produce a generic change event
+alongside any known events.
 
 A stop request uses an atomic flag and short, sleeping Core Foundation
 run-loop activations. The watcher can stop before the first activation or

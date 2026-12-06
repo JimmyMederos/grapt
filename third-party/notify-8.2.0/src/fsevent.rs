@@ -249,6 +249,7 @@ struct StreamContextInfo {
 
 struct Stream {
     reference: fs::FSEventStreamRef,
+    paths: cf::CFRef,
     // A Box keeps the callback's address stable until after stream release.
     _context: Box<StreamContextInfo>,
     scheduled: bool,
@@ -284,6 +285,7 @@ impl Drop for Stream {
                 fs::FSEventStreamInvalidate(self.reference);
             }
             fs::FSEventStreamRelease(self.reference);
+            cf::CFRelease(self.paths);
         }
     }
 }
@@ -291,6 +293,7 @@ impl Drop for Stream {
 const RUN_LOOP_TIMED_OUT: i32 = 3;
 
 extern "C" {
+    fn CFArrayCreateCopy(allocator: cf::CFAllocatorRef, array: cf::CFRef) -> cf::CFRef;
     fn CFRunLoopRunInMode(
         mode: cf::CFStringRef,
         seconds: cf::CFTimeInterval,
@@ -453,22 +456,30 @@ impl FsEventWatcher {
             release: None,
             copy_description: None,
         };
+        // Own an immutable path snapshot independently of the watcher. A
+        // callback may drop the watcher before this stream can be released.
+        let paths = unsafe { CFArrayCreateCopy(cf::kCFAllocatorDefault, self.paths) };
+        if paths.is_null() {
+            return Err(Error::generic("CFArrayCreateCopy failed"));
+        }
         let reference = unsafe {
             fs::FSEventStreamCreate(
                 cf::kCFAllocatorDefault,
                 callback,
                 &stream_context,
-                self.paths,
+                paths,
                 self.since_when,
                 self.latency,
                 self.flags,
             )
         };
         if reference.is_null() {
+            unsafe { cf::CFRelease(paths) };
             return Err(Error::generic("FSEventStreamCreate failed"));
         }
         let mut stream = Stream {
             reference,
+            paths,
             _context: context,
             scheduled: false,
             started: false,
@@ -557,7 +568,8 @@ unsafe fn callback_impl(
             }
         };
 
-        let flag = StreamFlags::from_bits_truncate(*event_flags.add(p));
+        let raw_flags = *event_flags.add(p);
+        let flag = StreamFlags::from_bits_truncate(raw_flags);
 
         let mut handle_event = false;
         for (p, r) in &(*info).recursive_info {
@@ -580,7 +592,11 @@ unsafe fn callback_impl(
 
         log::trace!("FSEvent: path = `{}`, flag = {:?}", path.display(), flag);
 
-        for ev in translate_flags(flag, true).into_iter() {
+        let mut events = translate_flags(flag, true);
+        if raw_flags != flag.bits() {
+            events.push(Event::new(EventKind::Any));
+        }
+        for ev in events {
             // TODO: precise
             let ev = ev.add_path(path.clone());
             let Ok(mut handler) = event_handler.lock() else {
