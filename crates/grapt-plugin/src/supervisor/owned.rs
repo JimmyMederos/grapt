@@ -657,6 +657,10 @@ impl OwnedGeneration {
             && self.processes.values().all(|process| process.is_running())
     }
 
+    pub(super) fn is_serviceable(&self) -> bool {
+        self.health.violation().is_none()
+    }
+
     pub(super) fn retire(&self) -> Result<(), PluginError> {
         {
             let Ok(mut retired) = self.retired.lock() else {

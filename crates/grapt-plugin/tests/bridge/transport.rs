@@ -72,8 +72,8 @@ export default {
         "a hung call did not reach its deadline: {timed_out:?}"
     );
     assert!(
-        !supervisor.current_is_running(first.id())?,
-        "a timed-out generation kept serving with untrustworthy correlation state"
+        supervisor.current_is_serviceable(first.id())?,
+        "one plugin's deadline retired its whole generation"
     );
     let reused = supervisor.invoke(
         first.id(),
@@ -100,7 +100,7 @@ export default {
         "one plugin's deadline terminated its sibling"
     );
     let recovered = gated_activate(&supervisor, declaration, serde_json::json!({}))?;
-    assert!(supervisor.current_is_running(recovered.id())?);
+    assert!(supervisor.current_is_serviceable(recovered.id())?);
     supervisor.shutdown()?;
     assert_eq!(supervisor.live_processes(), 0);
     std::fs::remove_dir_all(root)?;
@@ -390,7 +390,7 @@ fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
         "the cancelled call did not settle as aborted: {cancelled:?}"
     );
     assert!(
-        supervisor.current_is_running(id)?,
+        supervisor.current_is_serviceable(id)?,
         "an honored per-call cancellation invalidated the whole generation"
     );
     let steady_result = unaffected.join().map_err(|_| "steady call panicked")?;
@@ -410,7 +410,8 @@ fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
         "an ignored cancellation was not bounded: {bounded:?}"
     );
     let _ = ignoring.join();
-    assert!(!supervisor.current_is_running(id)?);
+    // The ignoring process is gone; the generation itself still serves.
+    assert!(supervisor.current_is_serviceable(id)?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -463,7 +464,7 @@ fn reload_at_the_admitted_maximum_succeeds_and_one_more_plugin_is_refused_at_adm
         "one plugin over the admitted maximum was not refused at admission: {over:?}"
     );
     assert!(
-        supervisor.current_is_running(current.id())?,
+        supervisor.current_is_serviceable(current.id())?,
         "an admission refusal disturbed the published generation"
     );
     assert_eq!(supervisor.live_processes(), 2);
@@ -507,7 +508,7 @@ export default {
         CallAuthority::Unscoped,
     )?;
     assert_eq!(output["output"], "published");
-    assert!(supervisor.current_is_running(published.id())?);
+    assert!(supervisor.current_is_serviceable(published.id())?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())

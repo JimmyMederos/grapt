@@ -203,11 +203,96 @@ fn a_plugin_event_subscription_never_reads_through_another_session(
         );
         permission_residuals::wait_session_idle(address, &session);
     }
-    assert!(permission_boundaries::output(&provider, "call_owner").contains("opened:"));
+    let owner = permission_boundaries::output(&provider, "call_owner");
+    assert!(
+        owner.contains("opened:") && !owner.contains("refused"),
+        "the owning Session could not read its own subscription: {owner}"
+    );
     let other = permission_boundaries::output(&provider, "call_other");
     assert!(
         other.contains("refused:") && other.contains("belongs to another plugin"),
         "a second Session read through the first Session's subscription: {other}"
+    );
+    child.stop_after_witness(&root);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+/// A plugin that exits after one call, and a sibling that counts its calls
+/// inside one process: a restarted sibling would count from one again.
+const CRASHER: &str = r#"export default { id: "cpk.fixture.crasher", async setup(ctx) {
+  await ctx.tool.transform((draft) => draft.add({ name: "cpk_crash", description: "Crash", args: {type:"object"},
+    async execute() { setTimeout(() => process.exit(3), 20); return {title:"crash", output:"exiting", metadata:{}} } }))
+} }
+"#;
+const COUNTER: &str = r#"let calls = 0
+export default { id: "cpk.fixture.counter", async setup(ctx) {
+  await ctx.tool.transform((draft) => draft.add({ name: "cpk_count", description: "Count", args: {type:"object"},
+    async execute() { calls += 1; return {title:"count", output:`count:${calls}`, metadata:{}} } }))
+} }
+"#;
+
+#[test]
+fn one_plugin_exiting_never_restarts_its_healthy_sibling_on_refresh(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("provider-plugin-continuity");
+    prepare(&root, 120_000);
+    fs::create_dir_all(root.join("global-config"))?;
+    fs::write(
+        root.join("global-config/grapt.json"),
+        r#"{"permission":{"cpk_crash":"allow","cpk_count":"allow"}}"#,
+    )?;
+    let mut packages = Vec::new();
+    for (name, source) in [("crasher", CRASHER), ("counter", COUNTER)] {
+        let plugin = root.join(name).join("plugin.mjs");
+        fs::create_dir_all(plugin.parent().ok_or("plugin parent")?)?;
+        fs::write(&plugin, source)?;
+        packages.push(serde_json::json!({"package":plugin}));
+    }
+    let config = root.join("declared-plugin.jsonc");
+    fs::write(&config, serde_json::json!({"plugins":packages}).to_string())?;
+    let environment = plugin_tool::plugin_environment(&root, &plugin_tool::node(), &config);
+    let pairs = environment
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect::<Vec<_>>();
+    let tool = |call, tool| Script::ToolInput {
+        call,
+        tool,
+        arguments: serde_json::json!({}),
+    };
+    let provider = ProviderFixture::start(vec![
+        tool("call_count_first", "cpk_count"),
+        Script::Success,
+        tool("call_crash", "cpk_crash"),
+        Script::Success,
+        tool("call_count_second", "cpk_count"),
+        Script::Success,
+    ]);
+    let mut child = spawn_with(&root, provider.address, &pairs);
+    let address = await_ready(&root, &mut child);
+    let session = json(address, "POST", "/api/session", "{}")["data"]["id"]
+        .as_str()
+        .ok_or("session absent")?
+        .to_owned();
+    for _ in 0..3 {
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/prompt"),
+            r#"{"text":"Call the next fixture tool."}"#,
+        );
+        permission_residuals::wait_session_idle(address, &session);
+        // Each listing refreshes the published plugin generation.
+        thread::sleep(Duration::from_millis(200));
+        json(address, "GET", "/api/plugin", "");
+    }
+    assert!(permission_boundaries::output(&provider, "call_crash").contains("exiting"));
+    let second = permission_boundaries::output(&provider, "call_count_second");
+    assert!(
+        second.contains("count:2"),
+        "a sibling's exit restarted the healthy counter plugin: {second}"
     );
     child.stop_after_witness(&root);
     process_fixture::cleanup(&root);

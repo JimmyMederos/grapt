@@ -461,12 +461,15 @@ export default {
         matches!(lost, Err(PluginError::Protocol(ref message)) if message.contains("exited")),
         "the lost process was not classified as exited: {lost:?}"
     );
-    assert!(!supervisor.current_is_running(first.id())?);
+    assert!(
+        supervisor.current_is_serviceable(first.id())?,
+        "one plugin's exit retired its whole generation"
+    );
     let recovered = gated_activate(&supervisor, declaration, serde_json::json!({}))?;
     assert!(recovered.id().value() > first.id().value());
-    assert!(supervisor.current_is_running(recovered.id())?);
+    assert!(supervisor.current_is_serviceable(recovered.id())?);
     assert!(
-        !supervisor.current_is_running(first.id())?,
+        !supervisor.current_is_serviceable(first.id())?,
         "a retired generation id was reported as the running generation"
     );
     supervisor.shutdown()?;
@@ -660,9 +663,9 @@ fn assert_duplicate_reply_invalidates_generation(
     )?;
     assert_eq!(first["output"], "first");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while supervisor.current_is_running(generation.id())? {
+    while supervisor.live_processes() > 0 {
         if tokio::time::Instant::now() > deadline {
-            return Err("a duplicated reply did not invalidate its generation".into());
+            return Err("a duplicated reply did not end its plugin process".into());
         }
         thread::sleep(Duration::from_millis(20));
     }
@@ -674,7 +677,7 @@ fn assert_duplicate_reply_invalidates_generation(
         serde_json::json!({}),
         CallAuthority::Unscoped,
     ) {
-        Ok(_) => panic!("an invalidated generation accepted another call"),
+        Ok(_) => panic!("an ended plugin process accepted another call"),
         Err(error) => error.to_string(),
     };
     assert!(

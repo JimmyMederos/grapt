@@ -139,7 +139,7 @@ fn runtime_and_bridge_bytes_are_verified_before_any_execution() -> Result<(), Bo
         );
         let generation =
             gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
-        assert!(supervisor.current_is_running(generation.id())?);
+        assert!(supervisor.current_is_serviceable(generation.id())?);
     }
     supervisor.shutdown()?;
     drop(supervisor);
@@ -181,7 +181,7 @@ export default {
         CallAuthority::Unscoped,
     )?;
     assert_eq!(output["output"], "clean");
-    assert!(supervisor.current_is_running(generation.id())?);
+    assert!(supervisor.current_is_serviceable(generation.id())?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -371,7 +371,7 @@ export default { id: "fixture.writer", async setup(ctx) { await ctx.tool.transfo
             assert_eq!(output["output"], expected);
         }
     }
-    assert!(supervisor.current_is_running(generation.id())?);
+    assert!(supervisor.current_is_serviceable(generation.id())?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())

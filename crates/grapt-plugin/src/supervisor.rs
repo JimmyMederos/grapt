@@ -569,11 +569,18 @@ impl PluginSupervisor {
         Ok(current.as_ref().map(|owned| Arc::clone(&owned.generation)))
     }
 
-    pub fn current_is_running(&self, expected: PluginGenerationId) -> Result<bool, PluginError> {
+    /// Whether `expected` is the published generation and has not been
+    /// invalidated as a whole. One plugin process ending — by exit, deadline
+    /// or broken transport — refuses calls to that plugin only; its healthy
+    /// siblings keep serving and a refresh need not replace them.
+    pub fn current_is_serviceable(
+        &self,
+        expected: PluginGenerationId,
+    ) -> Result<bool, PluginError> {
         let current = self.current.read().map_err(|_| PluginError::Poisoned)?;
         Ok(current
             .as_ref()
-            .is_some_and(|owned| owned.generation.id() == expected && owned.is_running()))
+            .is_some_and(|owned| owned.generation.id() == expected && owned.is_serviceable()))
     }
 
     fn owned(&self, generation: PluginGenerationId) -> Result<Arc<OwnedGeneration>, PluginError> {

@@ -334,7 +334,7 @@ impl PluginRuntime {
                 let healthy = match (&state.supervisor, &state.generation) {
                     (_, None) => resolved.active.is_empty(),
                     (Some(supervisor), Some(generation)) => supervisor
-                        .current_is_running(generation.id())
+                        .current_is_serviceable(generation.id())
                         .map_err(|error| error.to_string())?,
                     (None, Some(_)) => false,
                 };
