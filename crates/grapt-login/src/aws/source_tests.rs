@@ -112,6 +112,55 @@ async fn instance_metadata_uses_a_session_token_for_every_read() -> TestResult {
 }
 
 #[tokio::test]
+async fn metadata_requires_a_session_token_and_parseable_expiration() -> TestResult {
+    let cases = [
+        (
+            "missing token",
+            r#"{"Code":"Success","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"synthetic-secret","Expiration":"2030-01-01T00:00:00Z"}"#,
+        ),
+        (
+            "empty token",
+            r#"{"Code":"Success","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"synthetic-secret","Token":"","Expiration":"2030-01-01T00:00:00Z"}"#,
+        ),
+        (
+            "missing expiration",
+            r#"{"Code":"Success","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"synthetic-secret","Token":"synthetic-token"}"#,
+        ),
+        (
+            "unparseable expiration",
+            r#"{"Code":"Success","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"synthetic-secret","Token":"synthetic-token","Expiration":"2030-02-30T00:00:00Z"}"#,
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (case, document) in cases {
+        let (base, heads) = serve(vec![
+            document,
+            "synthetic-imds-token",
+            "fixture-role",
+            document,
+        ])
+        .await?;
+        let container = env(&[
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &base),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]);
+        let instance = env(&[("AWS_EC2_METADATA_SERVICE_ENDPOINT", &base)]);
+        for (provider, environment) in [("ECS", &container), ("IMDS", &instance)] {
+            match resolve(&context(environment, 0)?, None).await {
+                Ok(_) => accepted.push((provider, case)),
+                Err(error) => assert_eq!(error, Failure::Unavailable, "{provider}: {case}"),
+            }
+        }
+        assert_eq!(heads.lock().map_err(|_| "heads")?.len(), 4, "{case}");
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted malformed credentials: {accepted:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn nothing_configured_is_unavailable_and_an_explicit_profile_never_falls_back() -> TestResult
 {
     let none = env(&[("AWS_EC2_METADATA_DISABLED", "true")]);

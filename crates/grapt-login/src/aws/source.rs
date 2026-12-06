@@ -802,12 +802,13 @@ fn json_credentials(text: &str) -> Result<Credentials, Failure> {
         return Err(Failure::Unavailable);
     }
     let field = |name: &str| value[name].as_str().filter(|value| !value.is_empty());
-    match (field("AccessKeyId"), field("SecretAccessKey")) {
-        (Some(access_key_id), Some(secret)) => {
-            Ok(Credentials::new(access_key_id, secret, field("Token")))
-        }
-        _ => Err(Failure::Unavailable),
-    }
+    let access_key_id = field("AccessKeyId").ok_or(Failure::Unavailable)?;
+    let secret = field("SecretAccessKey").ok_or(Failure::Unavailable)?;
+    let token = field("Token").ok_or(Failure::Unavailable)?;
+    field("Expiration")
+        .and_then(super::time::parse_rfc3339)
+        .ok_or(Failure::Unavailable)?;
+    Ok(Credentials::new(access_key_id, secret, Some(token)))
 }
 
 /// Bounded plaintext client for link-local credential services: a short
