@@ -507,55 +507,28 @@ fn judged_threshold_request(
     Ok((planned, tokens, packed, reserve))
 }
 
-/// One honest size guards the window, judged at this target's observed ratio.
-/// A request the judged count places inside the window does not compact just
-/// because the packing margin would put it outside; that difference is exactly
-/// the defect this seam closes.
 #[test]
 fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
-    let (concrete, published, step) = threshold_target()?;
-    let (mut plan, calibration, _scratch) =
-        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-window", false)?;
-    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, packed) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    // A request the judged count itself places outside the window compacts.
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, tokens) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(
-        plan.context_admission(&planned),
-        Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
-    );
-    Ok(())
-}
-
-/// A target switched to before it reports any usage is judged at the last
-/// measured ratio, never above it, and a request with nothing compactable is
-/// refused only when even the densest tokenizer could not fit it. Judged at
-/// the packing margin, a 32K target refused its first request, so no request
-/// ever went out to measure it.
-#[test]
-fn cq_a_switched_target_is_not_refused_before_it_reports() -> Result<(), String> {
-    let (concrete, published, step) = threshold_target()?;
-    let (mut plan, calibration, _scratch) =
-        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-switched", true)?;
-    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
-    let window = 32_000;
-    assert!(smallest_fitting_window(&planned.request, tokens) <= window);
-    assert!(smallest_fitting_window(&planned.request, packed) > window);
-    concrete.context_tokens.store(window, Ordering::SeqCst);
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    // Nothing compactable: refusing is final, so only the densest bound may.
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, tokens) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(plan.context_admission(&planned), Ok(None));
+    use grapt_types::CompactionTrigger::PolicyThreshold;
+    for switched in [false, true] {
+        let (concrete, published, step) = threshold_target()?;
+        let (mut plan, calibration, _scratch) =
+            calibrated_threshold_plan(&concrete, &published, step, "cq-threshold", switched)?;
+        let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
+        let judged = smallest_fitting_window(&planned.request, tokens);
+        let packed = smallest_fitting_window(&planned.request, packed);
+        let (window, below_judged) = if switched {
+            // A target without usage must get a chance to send its first request.
+            assert!(judged <= 32_000 && packed > 32_000);
+            (32_000, None)
+        } else {
+            (packed - 1, Some(PolicyThreshold))
+        };
+        concrete.context_tokens.store(window, Ordering::SeqCst);
+        assert_eq!(plan.context_admission(&planned), Ok(None));
+        concrete.context_tokens.store(judged - 1, Ordering::SeqCst);
+        assert_eq!(plan.context_admission(&planned), Ok(below_judged));
+    }
     Ok(())
 }
 
