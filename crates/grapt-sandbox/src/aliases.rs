@@ -58,7 +58,9 @@ pub(super) fn check(
                 Err(error)
                     if depth == 1
                         && error.kind() == std::io::ErrorKind::NotFound
-                        && helper.is_some_and(|helper| unrelated_sibling(&path, helper, paths)) =>
+                        && helper.is_some_and(|helper| {
+                            missing_install_sibling(&path, helper, paths, writable)
+                        }) =>
                 {
                     continue
                 }
@@ -116,17 +118,42 @@ pub(super) fn check(
     }
 }
 
-/// The install directory is protected as a whole. A dangling entry beside
-/// the helper is unrelated only when no other carveout covers or names it.
-fn unrelated_sibling(path: &Path, helper: &Path, paths: &[PathBuf]) -> bool {
+/// Waive only a missing direct sibling in an installation directory outside
+/// all writable roots. A path through another link may lead outside that directory.
+fn missing_install_sibling(
+    link: &Path,
+    helper: &Path,
+    protected: &[PathBuf],
+    writable: &[PathBuf],
+) -> bool {
     let Some(directory) = helper.parent() else {
         return false;
     };
-    path != helper
-        && path.parent() == Some(directory)
-        && !paths
+    if link == helper
+        || link.parent() != Some(directory)
+        || writable
             .iter()
-            .any(|root| root != directory && (path.starts_with(root) || root.starts_with(path)))
+            .any(|root| directory.starts_with(root) || root.starts_with(directory))
+    {
+        return false;
+    }
+    let Ok(target) = fs::read_link(link) else {
+        return false;
+    };
+    let target = directory.join(target);
+    if target.parent() != Some(directory) {
+        return false;
+    }
+    !protected
+        .iter()
+        .filter(|root| root.as_path() != directory)
+        .any(|root| {
+            [link, target.as_path()]
+                .iter()
+                .any(|path| path.starts_with(root) || root.starts_with(path))
+        })
+        && fs::symlink_metadata(&target)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// The record for one multi-link inode. A link count that changes during
