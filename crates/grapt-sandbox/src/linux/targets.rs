@@ -14,7 +14,7 @@ use tokio::time::Instant;
 mod file;
 
 const SETUP_BOUND: Duration = Duration::from_secs(3);
-const LOCK_RETRY: Duration = Duration::from_millis(20);
+const LOCK_RETRY: Duration = Duration::from_millis(1);
 
 /// One registry per user, shared by every Grapt process so leases on the same
 /// target meet. It lives under `/var/tmp`, which survives a reboot, so a
@@ -138,6 +138,19 @@ fn try_exclusive(file: &File) -> Result<bool, String> {
     }
 }
 
+fn lock_record(file: &File, deadline: Option<Instant>) -> Result<(), String> {
+    while !try_exclusive(file)? {
+        let remaining = deadline
+            .map(|end| end.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        if remaining.is_zero() {
+            return Err("sandbox target setup is busy".into());
+        }
+        std::thread::sleep(LOCK_RETRY.min(remaining));
+    }
+    Ok(())
+}
+
 fn lock_current_state(
     path: &Path,
     create: bool,
@@ -151,30 +164,15 @@ fn lock_current_state(
             }
             Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
         };
-        let busy = if try_exclusive(&guard)? {
-            if current(&guard, path) {
-                return Ok(Some(guard));
-            }
-            false
-        } else {
-            true
-        };
-        drop(guard);
-        let remaining = deadline
-            .map(|end| end.saturating_duration_since(Instant::now()))
-            .unwrap_or_default();
-        if remaining.is_zero() {
-            return Err(if busy {
-                "sandbox target setup is busy".into()
-            } else {
-                "sandbox target registry kept changing during setup".into()
-            });
+        lock_record(&guard, deadline)?;
+        if current(&guard, path) {
+            return Ok(Some(guard));
         }
-        if busy {
-            std::thread::sleep(LOCK_RETRY.min(remaining));
+        if deadline.is_none_or(|end| Instant::now() >= end) {
+            return Err("sandbox target registry kept changing during setup".into());
         }
-        // Reopen the named inode on every retry. The last closer can remove
-        // the previous state before the next successful lock.
+        // The last closer removed the state before we obtained its lock.
+        // Reopen the named inode, with the same setup deadline.
     }
 }
 
