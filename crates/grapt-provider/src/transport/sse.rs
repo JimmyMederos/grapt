@@ -13,7 +13,7 @@
 //! knows no event name.
 
 /// Largest pending wire event, including the delimiters and UTF-8 carry.
-pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // SSE decoding

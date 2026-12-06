@@ -177,11 +177,13 @@ async fn verify_search_replay(
 #[tokio::test]
 async fn an_escaped_thinking_block_round_trips_above_the_old_frame_and_replay_caps(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let text = "\n".repeat(180 * 1024);
+    let signature = "fixture-signature";
+    let bytes = crate::replay::MAX_ANTHROPIC_THINKING_BYTES - signature.len() - 2;
+    let text = format!("\"\n{}", "\0".repeat(bytes));
     let frames = [
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":text}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"fixture-signature"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
         json!({"type":"content_block_stop","index":0}),
         json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
         json!({"type":"message_stop"}),
@@ -218,6 +220,6 @@ async fn an_escaped_thinking_block_round_trips_above_the_old_frame_and_replay_ca
     )?;
     let block = replay.anthropic_block().ok_or("replay block missing")?;
     assert_eq!(block["thinking"], text);
-    assert_eq!(block["signature"], "fixture-signature");
+    assert_eq!(block["signature"], signature);
     Ok(())
 }

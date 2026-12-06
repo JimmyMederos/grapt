@@ -347,6 +347,8 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         // such as the cancel channel closing — silently extend the stall
         // window toward twice its length.
         let mut deadline = std::pin::pin!(tokio::time::sleep(self.policy.no_progress_timeout));
+        let mut provider_ceiling =
+            std::pin::pin!(tokio::time::sleep(MAX_PROVIDER_ATTEMPT_DURATION));
         let (owner, report) = loop {
             let awaiting_decision = self
                 .decision_waits
@@ -395,6 +397,16 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                     deadline
                         .as_mut()
                         .reset(tokio::time::Instant::now() + self.policy.no_progress_timeout);
+                }
+                _ = &mut provider_ceiling, if !awaiting_decision
+                    && !provider_finished.load(Ordering::Relaxed) => {
+                    if provider_finished.load(Ordering::Relaxed)
+                        || self.decision_waits.as_ref().is_some_and(|waiting| *waiting.borrow() > 0) {
+                        continue;
+                    }
+                    timed_out = true;
+                    interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
+                    break (&mut run).await;
                 }
                 _ = &mut deadline, if !awaiting_decision
                     && activity.borrow().is_some()

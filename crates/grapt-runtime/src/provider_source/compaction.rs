@@ -378,6 +378,9 @@ impl ProviderCompactionCall {
         let interrupt = prepared.interrupt;
         let mut running = std::pin::pin!(prepared.run);
         let mut deadline = std::pin::pin!(tokio::time::sleep(timeout));
+        let mut provider_ceiling = std::pin::pin!(tokio::time::sleep(
+            crate::step::MAX_PROVIDER_ATTEMPT_DURATION
+        ));
         let mut interrupt_available = true;
         loop {
             let interrupted = *cancel.borrow();
@@ -399,6 +402,11 @@ impl ProviderCompactionCall {
                         let idle_until = (at + timeout).max(deadline.deadline());
                         deadline.as_mut().reset(idle_until);
                     }
+                }
+                () = &mut provider_ceiling => {
+                    interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
+                    let (owner, report) = running.await;
+                    return Ok((owner.inner, report));
                 }
                 () = &mut deadline, if receiver.borrow().is_some() => {
                     if receiver.borrow().is_none() || receiver.has_changed().unwrap_or(false) {

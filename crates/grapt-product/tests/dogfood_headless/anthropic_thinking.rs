@@ -5,6 +5,10 @@ use super::*;
 fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
+    let signature = "fixture-signature";
+    let bound = grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
+    let bytes = (bound - 256) / 6 - signature.len();
+    let thinking: String = ['"', '\n'].into_iter().cycle().take(bytes).collect();
     for (label, model, output, expected) in [
         (
             "adaptive",
@@ -34,7 +38,7 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
     ] {
         let root = root(&format!("anthropic-thinking-{label}"));
         prepare(&root, 120_000);
-        context_quality::configure_anthropic(&root, 200_000);
+        context_quality::configure_anthropic(&root, 1_000_000);
         for name in ["model-catalog.json", "anthropic-account-models.json"] {
             let path = root.join(name);
             let content = fs::read_to_string(&path)?;
@@ -54,35 +58,50 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
             }});
             fs::write(path, serde_json::to_vec(&listing)?)?;
         }
-        let provider = ProviderFixture::start(vec![context_quality::anthropic_text(
+        let mut scripts = vec![context_quality::anthropic_text(
             "done",
             serde_json::json!({"input_tokens":20}),
-        )]);
+        )];
+        if label == "adaptive" {
+            scripts.insert(0, context_quality::anthropic_thinking(&thinking, signature));
+        }
+        let expected_calls = scripts.len();
+        let provider = ProviderFixture::start(scripts);
         let mut child = spawn(&root, provider.address);
         let address = await_ready(&root, &mut child);
         let session = create(address);
-        let (status, _) = request(
-            address,
-            "POST",
-            &format!("/api/session/{session}/model"),
-            &serde_json::json!({"model":{"providerID":"anthropic","id":model}}).to_string(),
-        );
-        assert_eq!(status, 204);
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"id":"msg_thinking","text":"explain the answer","delivery":"queue","resume":true}"#,
-        );
-        permission_residuals::wait_session_idle(address, &session);
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        context_quality::select_anthropic_model(address, &session, model);
+        for turn in 0..expected_calls {
+            json(
+                address,
+                "POST",
+                &format!("/api/session/{session}/prompt"),
+                &serde_json::json!({"id":format!("msg_thinking_{turn}"),"text":"explain the answer","delivery":"queue","resume":true}).to_string(),
+            );
+            permission_residuals::wait_session_idle(address, &session);
+        }
         let bodies = locked(&provider.bodies).clone();
-        let body: serde_json::Value = serde_json::from_str(bodies.first().ok_or("request body")?)?;
+        assert_eq!(bodies.len(), expected_calls);
+        let body: serde_json::Value = serde_json::from_str(&bodies[0])?;
         assert_eq!(body["model"], model);
         assert_eq!(body["max_tokens"], output);
         assert_eq!(body["thinking"], expected);
         assert_eq!(body["tool_choice"]["type"], "auto");
         assert!(!body["tools"].as_array().ok_or("tools")?.is_empty());
+        if let Some(next) = bodies.get(1) {
+            let body: serde_json::Value = serde_json::from_str(next)?;
+            let messages = body["messages"].as_array().ok_or("continuation messages")?;
+            assert!(
+                messages
+                    .iter()
+                    .filter(|message| message["role"] == "assistant")
+                    .flat_map(|message| message["content"].as_array().into_iter().flatten())
+                    .any(|block| block["type"] == "thinking"
+                        && block["thinking"] == thinking
+                        && block["signature"] == signature),
+                "max-sized signed thinking was not replayed"
+            );
+        }
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&root);

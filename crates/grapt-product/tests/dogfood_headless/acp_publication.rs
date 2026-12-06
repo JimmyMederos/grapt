@@ -494,9 +494,8 @@ fn acp_text_above_public_bound_completes_with_the_public_projection() {
 
 #[test]
 fn acp_oversized_provider_frame_refuses_before_live_text() {
-    // AdapterState::MAX_BYTES also bounds SseDecoder input. This is an
-    // invalid-provider-output control, not a public-transport regression.
-    let delta = value!({"type":"response.output_text.delta","delta":"x".repeat(PUBLIC_BYTES + 1)});
+    let bytes = grapt_provider::MAX_PROVIDER_SSE_FRAME_BYTES + 1;
+    let delta = value!({"type":"response.output_text.delta","delta":"x".repeat(bytes)});
     let response = format!(
         "data: {delta}\n\n\
          data: {{\"type\":\"response.output_text.done\"}}\n\n\
@@ -504,7 +503,7 @@ fn acp_oversized_provider_frame_refuses_before_live_text() {
     );
     witness(
         "single-above-refusal",
-        PUBLIC_BYTES + 1,
+        bytes,
         Script::Raw(response),
         Outcome::ProviderRefusal,
     );

@@ -462,6 +462,11 @@ impl ProviderReplay {
     }
 }
 
+// Control bytes can each become a six-byte JSON escape. The envelope
+// reserves 256 bytes for field names, delimiters, and the 32-byte binding
+// (at most four characters per binding byte, including its separator).
+pub(crate) const MAX_ANTHROPIC_THINKING_BYTES: usize = (AdapterState::MAX_BYTES - 256) / 6;
+
 pub(crate) fn thinking_state(
     thinking: String,
     signature: String,

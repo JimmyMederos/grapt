@@ -14,6 +14,12 @@ enum Route {
     Anthropic,
 }
 
+const ROUTES: [(Route, &str); 3] = [
+    (Route::Responses, "responses"),
+    (Route::Compatible, "compatible"),
+    (Route::Anthropic, "anthropic"),
+];
+
 impl Route {
     fn configure(self, root: &Path) {
         prepare(root, 200_000);
@@ -132,13 +138,9 @@ impl Outcome {
 
     fn assert_no_tools(&self) {
         assert_eq!(
-            self.tool_admission_facts, 0,
-            "a call was durably admitted: {}",
-            self.history
-        );
-        assert_eq!(
-            self.tool_terminals, 0,
-            "an executor settled a call: {}",
+            (self.tool_admission_facts, self.tool_terminals),
+            (0, 0),
+            "unexpected tool admission or settlement: {}",
             self.history
         );
         assert!(

@@ -52,7 +52,7 @@
 //! visible model output; none is required, because a server without them is
 //! fully conformant.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use grapt_types::ToolCallId;
 
@@ -76,7 +76,7 @@ pub(crate) struct CompatibleDecoder {
     /// [`CompatibleDecoder::settle_tool_calls`]. The indices are retained so a
     /// `finish_reason` can settle them as COMPLETE, which is the only signal
     /// the protocol gives that they are.
-    open_tools: BTreeSet<u64>,
+    open_tools: BTreeMap<u64, ToolCallId>,
 }
 
 impl CompatibleDecoder {
@@ -186,18 +186,22 @@ impl CompatibleDecoder {
             // them here, while the accumulations are still open.
             let native_tool_stop =
                 self.watsonx.is_some() && reason == "stop" && !self.open_tools.is_empty();
-            if matches!(reason, "stop" | "tool_calls" | "function_call") {
-                self.settle_tool_calls(sink);
-            } else {
+            let finish = finish_reason_for(reason);
+            if matches!(
+                finish,
+                FinishReason::Length | FinishReason::ContentFilter | FinishReason::Error
+            ) {
                 self.open_tools.clear();
                 sink.close_dangling_tool_inputs();
+            } else {
+                self.settle_tool_calls(sink);
             }
             // RETAINED, not emitted. The terminal carries the usage, and the
             // usage-only chunk has not arrived yet.
             self.pending_finish = Some(if native_tool_stop {
                 FinishReason::ToolCalls
             } else {
-                finish_reason_for(reason)
+                finish
             });
             // IBM reports usage with the finishing chunk and may keep SSE open.
             if self.watsonx.is_some() {
@@ -232,7 +236,7 @@ impl CompatibleDecoder {
     /// calls this, the terminal never runs, and the shared stream reports the
     /// typed "ended without a terminal event" transport failure.
     fn settle_tool_calls(&mut self, sink: &mut DecodeSink<'_>) {
-        for index in std::mem::take(&mut self.open_tools) {
+        for index in std::mem::take(&mut self.open_tools).into_keys() {
             sink.tool_input_closed(&key(index));
         }
     }
@@ -276,22 +280,26 @@ impl CompatibleDecoder {
             );
             return;
         }
-        for (position, call) in tool_calls.iter().enumerate() {
-            let lone_continuation =
-                tool_calls.len() == 1 && call["index"].is_null() && call["id"].is_null();
-            if lone_continuation && self.open_tools.len() > 1 {
+        for call in tool_calls {
+            let index = if !call["index"].is_null() {
+                call["index"].as_u64()
+            } else if self.watsonx.is_some() {
+                Some(0)
+            } else if call["id"].is_string() {
+                // Each indexless opening gets its own slot, even if every
+                // chunk contains only one call.
+                (0..=self.open_tools.len() as u64)
+                    .find(|index| !self.open_tools.contains_key(index))
+            } else if call["id"].is_null() && tool_calls.len() == 1 && self.open_tools.len() <= 1 {
+                self.open_tools.first_key_value().map(|(&index, _)| index)
+            } else {
                 sink.fail(
                     ProviderFailureClass::InvalidProviderOutput,
-                    "a compatible tool delta has no index for its parallel call",
+                    "a compatible tool delta has no unambiguous tool index",
                 );
                 return;
-            }
-            let fallback = if lone_continuation {
-                self.open_tools.first().copied().unwrap_or_default()
-            } else {
-                position as u64
             };
-            self.apply_tool_call(call, fallback, sink);
+            self.apply_tool_call(call, index, sink);
         }
     }
 
@@ -304,13 +312,9 @@ impl CompatibleDecoder {
     fn apply_tool_call(
         &mut self,
         call: &serde_json::Value,
-        fallback: u64,
+        index: Option<u64>,
         sink: &mut DecodeSink<'_>,
     ) {
-        let index = match call.get("index") {
-            Some(value) if !value.is_null() => value.as_u64(),
-            Some(_) | None => Some(fallback),
-        };
         let Some(index) = index else {
             if self.watsonx.is_some() {
                 sink.fail(
@@ -351,8 +355,18 @@ impl CompatibleDecoder {
             .and_then(|name| name.as_str());
 
         if let (Some(id), Some(name)) = (id, name) {
-            sink.tool_input_opened(&key, id, name, ToolExecution::Local);
-            self.open_tools.insert(index);
+            if let Some(open_id) = self.open_tools.get(&index) {
+                if open_id != &id {
+                    sink.fail(
+                        ProviderFailureClass::InvalidProviderOutput,
+                        "a compatible tool index was reused for a different call",
+                    );
+                    return;
+                }
+            } else {
+                sink.tool_input_opened(&key, id.clone(), name, ToolExecution::Local);
+                self.open_tools.insert(index, id);
+            }
         }
 
         if let Some(arguments) = function
@@ -376,10 +390,11 @@ impl CompatibleDecoder {
 /// what actually keeps the Step honest.
 fn finish_reason_for(reason: &str) -> FinishReason {
     match reason {
-        "stop" => FinishReason::Stop,
+        "stop" | "eos" | "end_turn" => FinishReason::Stop,
         "length" => FinishReason::Length,
         "tool_calls" | "function_call" => FinishReason::ToolCalls,
         "content_filter" => FinishReason::ContentFilter,
+        "error" | "abort" | "cancelled" | "canceled" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
 }

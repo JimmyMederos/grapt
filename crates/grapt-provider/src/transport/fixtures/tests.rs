@@ -723,13 +723,14 @@ async fn compatible_wire_classifies_numeric_failures_for_retry(
 #[tokio::test]
 async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for reason in ["length", "tool_calls"] {
+    for reason in ["length", "content_filter", "tool_calls", "eos", "end_turn"] {
         let first = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_fixture","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
         let last = serde_json::json!({"choices":[{"delta":{"tool_calls":[
-            {"function":{"arguments":"\"fixture\"}"}}]},
-            "finish_reason":reason}]})
+            {"function":{"arguments":"\"fixture\"}"}}]}}]})
         .to_string();
-        let fixture = serve(200, &[], vec![sse(&[first, &last])]).await;
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"name":"lookup","arguments":"{\"query\":\"other\"}"}}]}}]}"#;
+        let finish = serde_json::json!({"choices":[{"finish_reason":reason}]}).to_string();
+        let fixture = serve(200, &[], vec![sse(&[first, &last, second, &finish])]).await;
         let fragments = drain(
             adapter(1)
                 .open(input(
@@ -741,16 +742,36 @@ async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
                 .await?,
         )
         .await;
-        let called = fragments.iter().find_map(|fragment| match fragment {
-            AttemptFragment::ToolCalled { input, .. } => Some(input.as_str()),
-            _ => None,
-        });
-        if reason == "length" {
-            assert_eq!(called, None);
-            assert_eq!(finish_of(&fragments), Some(FinishReason::Length));
+        let called: Vec<_> = fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                AttemptFragment::ToolCalled { call, input, .. } => {
+                    Some((call.as_str(), input.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected_finish = match reason {
+            "length" => FinishReason::Length,
+            "content_filter" => FinishReason::ContentFilter,
+            "tool_calls" => FinishReason::ToolCalls,
+            _ => FinishReason::Stop,
+        };
+        assert_eq!(finish_of(&fragments), Some(expected_finish));
+        if matches!(
+            expected_finish,
+            FinishReason::Length | FinishReason::ContentFilter
+        ) {
+            assert!(called.is_empty(), "{reason}: {called:?}");
         } else {
-            assert_eq!(called, Some(r#"{"query":"fixture"}"#));
-            assert_eq!(finish_of(&fragments), Some(FinishReason::ToolCalls));
+            assert_eq!(
+                called,
+                [
+                    ("call_fixture", r#"{"query":"fixture"}"#),
+                    ("call_followup", r#"{"query":"other"}"#),
+                ],
+                "{reason}"
+            );
         }
     }
     Ok(())

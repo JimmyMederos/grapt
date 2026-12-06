@@ -342,7 +342,8 @@ impl AnthropicDecoder {
         }
         let text = text_of(block, "thinking");
         let signature = text_of(block, "signature");
-        if text.len().saturating_add(signature.len()) > MAX_THINKING_BYTES {
+        if text.len().saturating_add(signature.len()) > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
+        {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
                 "thinking exceeds its replay bound",
@@ -558,9 +559,6 @@ impl AnthropicDecoder {
     }
 }
 
-// Keep raw thinking within the durable reasoning capture ceiling.
-const MAX_THINKING_BYTES: usize = 1024 * 1024;
-
 fn thinking_delta(
     text: &mut String,
     signature: &mut String,
@@ -581,7 +579,7 @@ fn thinking_delta(
             .len()
             .saturating_add(signature.len())
             .saturating_add(delta.len())
-            > MAX_THINKING_BYTES
+            > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
         {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
@@ -604,7 +602,7 @@ fn thinking_delta(
         .len()
         .saturating_add(signature.len())
         .saturating_add(delta.len())
-        > MAX_THINKING_BYTES
+        > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
     {
         sink.fail(
             ProviderFailureClass::InvalidProviderOutput,

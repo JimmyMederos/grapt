@@ -664,9 +664,9 @@ pub fn step_interrupt() -> (StepInterruptHandle, Cancellation) {
     )
 }
 
-/// Wraps the caller's owner and signals AFTER each successful commit, so the
-/// stall watchdog measures silence since the last durable fact rather than
-/// since the loop happened to sample.
+/// The provider phase has a fixed ceiling even if the stream keeps sending heartbeats.
+pub(crate) const MAX_PROVIDER_ATTEMPT_DURATION: Duration = Duration::from_secs(15 * 60);
+
 /// Cooldown consumes no provider idle budget. Heartbeats and the end of a
 /// cooldown both establish a new deadline without generating durable output.
 pub(crate) fn provider_activity() -> (
@@ -686,6 +686,9 @@ pub(crate) fn provider_activity() -> (
     (observer, receiver)
 }
 
+/// Wraps the caller's owner and signals AFTER each successful commit, so the
+/// stall watchdog measures silence since the last durable fact rather than
+/// since the loop happened to sample.
 pub(crate) struct ProgressOwner<O> {
     pub(crate) inner: O,
     pub(crate) progress: Arc<Notify>,

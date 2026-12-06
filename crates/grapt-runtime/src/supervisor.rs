@@ -275,6 +275,8 @@ pub enum AttemptCancelCause {
     Interrupted { by: InterruptionSource },
     /// The runtime's no-progress watchdog fired. NEVER an interruption.
     NoProgress,
+    /// The overall provider phase reached its deadline.
+    ProviderDeadline,
 }
 
 /// Handle used to interrupt a running attempt.

@@ -29,40 +29,26 @@ fn no_admission(label: &str, route: Route, partial: bool) {
     // Repeating the same drop lets the ordinary retry owner reach its own cap.
     let outcome = run(label, route, vec![eof(route, partial); 5]);
     assert!(
-        outcome.failed(),
-        "unfinished input became a completed turn: {}",
+        outcome.failed() && (1..=5).contains(&outcome.calls),
+        "unfinished input must fail within five calls, got {}: {}",
+        outcome.calls,
         outcome.history
-    );
-    assert!(
-        (1..=5).contains(&outcome.calls),
-        "drop exceeded the existing attempt bound"
     );
     outcome.assert_no_tools();
 }
 
 #[test]
-fn responses_tool_name_then_eof_never_admits_a_blank_call() {
-    no_admission("responses-name-eof", Route::Responses, false);
+fn tool_name_then_eof_never_admits_a_blank_call() {
+    for (route, label) in ROUTES {
+        no_admission(&format!("{label}-name-eof"), route, false);
+    }
 }
+
 #[test]
-fn compatible_tool_name_then_eof_never_admits_a_blank_call() {
-    no_admission("compatible-name-eof", Route::Compatible, false);
-}
-#[test]
-fn anthropic_tool_name_then_eof_never_admits_a_blank_call() {
-    no_admission("anthropic-name-eof", Route::Anthropic, false);
-}
-#[test]
-fn responses_partial_arguments_then_eof_never_admit_a_call() {
-    no_admission("responses-arguments-eof", Route::Responses, true);
-}
-#[test]
-fn compatible_partial_arguments_then_eof_never_admit_a_call() {
-    no_admission("compatible-arguments-eof", Route::Compatible, true);
-}
-#[test]
-fn anthropic_partial_arguments_then_eof_never_admit_a_call() {
-    no_admission("anthropic-arguments-eof", Route::Anthropic, true);
+fn partial_arguments_then_eof_never_admit_a_call() {
+    for (route, label) in ROUTES {
+        no_admission(&format!("{label}-arguments-eof"), route, true);
+    }
 }
 
 fn split_announcement(label: &str, route: Route) {
@@ -109,11 +95,7 @@ fn split_announcement(label: &str, route: Route) {
 }
 
 #[test]
-fn responses_split_tool_identity_is_handled_or_explicitly_refused() {
+fn split_tool_identity_is_handled_or_explicitly_refused() {
     split_announcement("responses-split-tool", Route::Responses);
-}
-
-#[test]
-fn anthropic_split_tool_identity_is_handled_or_explicitly_refused() {
     split_announcement("anthropic-split-tool", Route::Anthropic);
 }

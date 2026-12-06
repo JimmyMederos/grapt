@@ -66,7 +66,7 @@ impl std::fmt::Debug for AdapterState {
 
 impl AdapterState {
     /// Replay envelope ceiling, including JSON escaping and binding metadata.
-    pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+    pub const MAX_BYTES: usize = 1024 * 1024;
 
     pub fn none() -> Self {
         Self(None)
