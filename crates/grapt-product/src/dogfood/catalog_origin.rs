@@ -179,6 +179,8 @@ pub(super) fn written_inside_repository(
     ceiling: Option<&Path>,
 ) -> Result<bool, String> {
     let written = written(path);
+    // A fixture boundary bounds the walk under any spelling, an alias included.
+    let boundary = ceiling.and_then(|root| std::fs::canonicalize(root).ok());
     for ancestor in written.ancestors().skip(1).take(MAX_ANCESTORS) {
         match std::fs::symlink_metadata(ancestor.join(".git")) {
             Ok(_) => return Ok(true),
@@ -190,7 +192,11 @@ pub(super) fn written_inside_repository(
                 ))
             }
         }
-        if ceiling == Some(ancestor) {
+        if ceiling == Some(ancestor)
+            || boundary.as_deref().is_some_and(|root| {
+                std::fs::canonicalize(ancestor).is_ok_and(|resolved| resolved == root)
+            })
+        {
             break;
         }
     }
