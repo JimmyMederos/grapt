@@ -22,8 +22,22 @@ fn restart_retained_reader(root: &Path, provider: SocketAddr) -> process_fixture
 #[test]
 fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    adaptive_warm_summary(false)
+}
+
+#[test]
+fn a_truncated_anthropic_warm_summary_falls_back_cold() -> Result<(), Box<dyn std::error::Error>> {
+    adaptive_warm_summary(true)
+}
+
+fn adaptive_warm_summary(truncate: bool) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("summary-plan-restart");
+    let root = root(if truncate {
+        "summary-plan-truncated"
+    } else {
+        "summary-plan-restart"
+    });
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
     context_quality::configure_anthropic(&root, 1_000_000);
     for name in ["model-catalog.json", "anthropic-account-models.json"] {
@@ -43,8 +57,19 @@ fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
             "input_tokens": input, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0
         })
     };
-    let provider = ProviderFixture::start(vec![
-        context_quality::anthropic_read("toolu_summary_seed", "seed.txt", usage(200_000)),
+    let mut script = vec![context_quality::anthropic_read(
+        "toolu_summary_seed",
+        "seed.txt",
+        usage(200_000),
+    )];
+    if truncate {
+        script.push(Script::Raw(context_quality::anthropic_stream(
+            &[serde_json::json!({"type":"text", "text":"partial warm summary"})],
+            "max_tokens",
+            usage(200_000),
+        )));
+    }
+    script.extend([
         context_quality::anthropic_text(
             "## Objective\n- preserve the retained rollback marker",
             usage(200_000),
@@ -52,6 +77,7 @@ fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
         context_quality::anthropic_text("compacted answer", usage(1000)),
         context_quality::anthropic_text("continued after restart", usage(1000)),
     ]);
+    let provider = ProviderFixture::start(script);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
@@ -70,7 +96,8 @@ fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
     );
     compaction_continuity::approve(address, &session, "toolu_summary_seed");
     permission_residuals::wait_session_idle(address, &session);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    let calls = 3 + usize::from(truncate);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), calls);
     let bodies = locked(&provider.bodies).clone();
     let coding: serde_json::Value = serde_json::from_str(&bodies[0])?;
     let summary: serde_json::Value = serde_json::from_str(&bodies[1])?;
@@ -86,7 +113,17 @@ fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
         bodies[1].contains(SUMMARY_REQUEST),
         "no warm summary was sent"
     );
-    assert_eq!(summary_plans(&root)[0].0, serde_json::json!("warm"));
+    let plan = if truncate {
+        let cold: serde_json::Value = serde_json::from_str(&bodies[2])?;
+        assert!(bodies[2].contains(SUMMARY_REQUEST));
+        assert!(cold.get("thinking").is_none());
+        assert!(cold.get("tools").is_none());
+        assert!(!bodies[3].contains("partial warm summary"));
+        "cold:warm-over-budget"
+    } else {
+        "warm"
+    };
+    assert_eq!(summary_plans(&root)[0].0, serde_json::json!(plan));
     child.stop_after_witness(&root);
     drop(child);
 
@@ -100,14 +137,17 @@ fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
     );
     permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
-    assert_eq!(bodies.len(), 4, "restart did not reach the provider");
+    assert_eq!(
+        bodies.len(),
+        calls + 1,
+        "restart did not reach the provider"
+    );
     assert!(
-        bodies[3].contains("preserve the retained rollback marker"),
+        bodies[calls].contains("preserve the retained rollback marker"),
         "restart did not load retained context"
     );
     restarted.stop_after_witness(&root);
     drop(restarted);
-    process_fixture::cleanup(&root);
     Ok(())
 }
 

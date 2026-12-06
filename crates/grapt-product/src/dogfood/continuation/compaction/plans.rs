@@ -337,24 +337,10 @@ impl ProductCompactor {
             };
             overflow.map_err(|failure| failed(format!("summary accounting failed: {failure:?}")))
         };
-        // A call the provider refused as an overflow is made again cold with
-        // less of the same quote: the warm request holds no quote to shrink.
+        // A refused warm request leaves the prepared quote available for a
+        // cold request. The caller shrinks the quote after a context overflow.
         let (mut prepared, plan) = match retry {
-            Some(mut prepared) => {
-                let quoted = prepared
-                    .requote(usize::try_from(*history).unwrap_or(usize::MAX))
-                    .map_err(failed)?;
-                if !quoted {
-                    // The provider refused the summary as an overflow and
-                    // nothing is left to quote: a context failure, as the
-                    // refusal itself was.
-                    self.failure_cause = Some(Cause::Context);
-                    return Err(failed(
-                        "the provider refused the summary as a context overflow and it cannot be made smaller",
-                    ));
-                }
-                (prepared, retained::SummaryPlan::ColdWarmOverBudget)
-            }
+            Some(prepared) => (prepared, retained::SummaryPlan::ColdWarmOverBudget),
             None => {
                 // The quoted history fills what admission's calibrated charge
                 // admits.
