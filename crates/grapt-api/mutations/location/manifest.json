@@ -121,8 +121,8 @@
       "file": "fixtures/rust-reconstruction/r4-host-auth-foundation/manifest.json",
       "test": "location_acceptance_corpus::the_corpus_is_structurally_valid_and_every_scenario_is_executably_owned",
       "test_target": "integration",
-      "old": "\"test\": \"a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\"",
-      "new": "\"test\": \"repo_root\""
+      "old": "\"test\": \"location_listener_contract::a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\"",
+      "new": "\"test\": \"location_listener_contract::repo_root\""
     },
     {
       "id": "QL13",
@@ -131,8 +131,8 @@
       "file": "fixtures/rust-reconstruction/r4-host-auth-foundation/manifest.json",
       "test": "location_acceptance_corpus::the_corpus_is_structurally_valid_and_every_scenario_is_executably_owned",
       "test_target": "integration",
-      "old": "\"test_target\": \"location_listener_contract\",\n        \"test\": \"a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\"",
-      "new": "\"test_target\": \"fabricated_target_that_does_not_exist\",\n        \"test\": \"a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\""
+      "old": "\"test_target\": \"integration\",\n        \"test\": \"location_listener_contract::a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\"",
+      "new": "\"test_target\": \"fabricated_target_that_does_not_exist\",\n        \"test\": \"location_listener_contract::a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for\""
     },
     {
       "id": "QL14",

@@ -242,13 +242,18 @@ pub(super) fn check_owners(scenarios: &[Scenario], target_source: &str) -> Resul
                 support::CORPUS_TEST_TARGET_PATH
             ));
         }
-        if scenario.test != admitted.owner {
+        if scenario.test != support::qualified_owner(admitted.owner) {
             return Err(format!(
                 "scenario {:?} names owner {:?}, but its admitted executable owner is {:?}",
-                scenario.id, scenario.test, admitted.owner
+                scenario.id,
+                scenario.test,
+                support::qualified_owner(admitted.owner)
             ));
         }
-        if !tests.iter().any(|name| name == &scenario.test) {
+        if !tests
+            .iter()
+            .any(|name| support::qualified_owner(name) == scenario.test)
+        {
             return Err(format!(
                 "scenario {:?} names owner {:?}, which is not a test in target {:?}; a helper or an absent function cannot own a scenario",
                 scenario.id, scenario.test, scenario.test_target

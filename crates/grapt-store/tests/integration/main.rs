@@ -21,8 +21,6 @@ mod mailbox_row_progress;
 mod mailbox_supersession_history;
 #[path = "../mailbox_text_integrity.rs"]
 mod mailbox_text_integrity;
-#[path = "../open_memory.rs"]
-mod open_memory;
 #[path = "../owned_open.rs"]
 mod owned_open;
 #[path = "../posix_lock_retention.rs"]

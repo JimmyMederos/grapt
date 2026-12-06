@@ -263,8 +263,8 @@
       "package": "grapt-api",
       "file": "crates/grapt-api/tests/acceptance_corpus.rs",
       "test": "acceptance_corpus::a_scenario_owned_by_nothing_real_is_refused",
-      "old": "        if !test_functions(source).contains(&scenario.test) {",
-      "new": "        if !source.contains(scenario.test.as_str()) {",
+      "old": "        let owned = test_functions(source).into_iter().any(|name| {",
+      "new": "        let owned = source.contains(scenario.test.as_str()) || test_functions(source).into_iter().any(|name| {",
       "test_target": "integration"
     },
     {

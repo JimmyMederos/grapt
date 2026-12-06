@@ -18,6 +18,11 @@ path = "tests/compile_fail.rs"
 name = "write_chokepoint"
 path = "tests/write_chokepoint.rs"
 
+# It changes the process working directory, so it needs a process of its own.
+[[test]]
+name = "open_memory"
+path = "tests/open_memory.rs"
+
 [dependencies]
 sha2 = { workspace = true }
 grapt-types = { path = "../grapt-types" }
