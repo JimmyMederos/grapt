@@ -6,27 +6,32 @@ use grapt_schema::{
     Optional, Required,
 };
 use grapt_types::SessionId;
-use serde::de::{Error as DeError, MapAccess, Visitor};
+use serde::de::{DeserializeOwned, Error as DeError, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn limits() -> DecodeLimits {
     DecodeLimits::new(4_096, 16).unwrap_or_else(|error| panic!("test limits: {error}"))
 }
 
-fn require_rejection<T: std::fmt::Debug>(
-    result: Result<T, DecodeError>,
-    witness: &str,
-) -> DecodeError {
-    match result {
+#[track_caller]
+fn reject<T: DeserializeOwned + Debug>(input: &[u8]) -> DecodeError {
+    reject_with::<T>(input, limits())
+}
+
+#[track_caller]
+fn reject_with<T: DeserializeOwned + Debug>(input: &[u8], limits: DecodeLimits) -> DecodeError {
+    match decode_json::<T>(input, limits) {
         Err(error) => error,
-        Ok(value) => panic!("{witness}; decoded {value:?}"),
+        Ok(value) => panic!("unexpectedly decoded {value:?}"),
     }
 }
 
-fn require_decode<T>(result: Result<T, DecodeError>, witness: &str) -> T {
-    result.unwrap_or_else(|error| panic!("{witness}: {error}"))
+#[track_caller]
+fn decode<T: DeserializeOwned>(input: &[u8]) -> T {
+    decode_json(input, limits()).unwrap_or_else(|error| panic!("unexpected rejection: {error}"))
 }
 
 fn require_serialize_rejection(
@@ -105,23 +110,14 @@ fn document(fragment: &str) -> Vec<u8> {
 
 #[test]
 fn required_rejects_both_missing_and_explicit_null() {
-    let valid = require_decode(
-        decode_json::<CategoryDocument>(&document(""), limits()),
-        "a present required value decodes",
-    );
+    let valid = decode::<CategoryDocument>(&document(""));
     assert_eq!(valid.required.get(), "r");
 
-    let missing = require_rejection(
-        decode_json::<CategoryDocument>(br#"{"nullable":"n"}"#, limits()),
-        "a missing required field must reject",
-    );
+    let missing = reject::<CategoryDocument>(br#"{"nullable":"n"}"#);
     assert_eq!(missing.kind(), &DecodeErrorKind::Data);
     assert_eq!(missing.path(), "$.required");
 
-    let null = require_rejection(
-        decode_json::<CategoryDocument>(br#"{"required":null,"nullable":"n"}"#, limits()),
-        "an explicit null required field must reject",
-    );
+    let null = reject::<CategoryDocument>(br#"{"required":null,"nullable":"n"}"#);
     assert_eq!(null.kind(), &DecodeErrorKind::Data);
     // The key came from the document, so the default policy redacts it. The
     // MISSING case above keeps its name because an absent field cannot have
@@ -131,76 +127,43 @@ fn required_rejects_both_missing_and_explicit_null() {
 
 #[test]
 fn optional_maps_only_missing_to_absent_and_rejects_explicit_null() {
-    let absent = require_decode(
-        decode_json::<CategoryDocument>(&document(""), limits()),
-        "an omitted optional field decodes",
-    );
+    let absent = decode::<CategoryDocument>(&document(""));
     assert!(absent.optional.is_absent());
 
-    let present = require_decode(
-        decode_json::<CategoryDocument>(&document(r#","optional":"o""#), limits()),
-        "a present optional field decodes",
-    );
+    let present = decode::<CategoryDocument>(&document(r#","optional":"o""#));
     assert_eq!(present.optional.as_present().map(String::as_str), Some("o"));
 
-    let null = require_rejection(
-        decode_json::<CategoryDocument>(&document(r#","optional":null"#), limits()),
-        "an explicit null optional field must reject",
-    );
+    let null = reject::<CategoryDocument>(&document(r#","optional":null"#));
     assert_eq!(null.kind(), &DecodeErrorKind::Data);
     assert_eq!(null.path(), "$.<redacted>");
 }
 
 #[test]
 fn nullable_requires_presence_and_maps_null_to_null() {
-    let value = require_decode(
-        decode_json::<CategoryDocument>(&document(""), limits()),
-        "a present nullable field decodes",
-    );
+    let value = decode::<CategoryDocument>(&document(""));
     assert_eq!(value.nullable.as_value().map(String::as_str), Some("n"));
 
-    let null = require_decode(
-        decode_json::<CategoryDocument>(br#"{"required":"r","nullable":null}"#, limits()),
-        "an explicit null nullable field decodes",
-    );
+    let null = decode::<CategoryDocument>(br#"{"required":"r","nullable":null}"#);
     assert!(null.nullable.is_null());
 
-    let missing = require_rejection(
-        decode_json::<CategoryDocument>(br#"{"required":"r"}"#, limits()),
-        "a missing nullable field must reject",
-    );
+    let missing = reject::<CategoryDocument>(br#"{"required":"r"}"#);
     assert_eq!(missing.kind(), &DecodeErrorKind::Data);
     assert_eq!(missing.path(), "$.nullable");
 }
 
 #[test]
 fn canonical_serialization_omits_only_absent_and_emits_null_only_for_nullable_categories() {
-    const ABSENT: &[u8] = br#"{"required":"r","nullable":"n"}"#;
-    let decoded = require_decode(
-        decode_json::<CategoryDocument>(ABSENT, limits()),
-        "absent-state document decodes",
-    );
-    let encoded = serde_json::to_vec(&decoded)
-        .unwrap_or_else(|error| panic!("absent-state document encodes: {error}"));
-    assert_eq!(encoded, ABSENT, "absent categories are omitted, never null");
-
-    const NULLS: &[u8] = br#"{"required":"r","nullable":null}"#;
-    let decoded = require_decode(
-        decode_json::<CategoryDocument>(NULLS, limits()),
-        "null-state document decodes",
-    );
-    let encoded = serde_json::to_vec(&decoded)
-        .unwrap_or_else(|error| panic!("null-state document encodes: {error}"));
-    assert_eq!(encoded, NULLS, "nullable categories emit their null");
-
-    const VALUES: &[u8] = br#"{"required":"r","optional":"o","nullable":"n"}"#;
-    let decoded = require_decode(
-        decode_json::<CategoryDocument>(VALUES, limits()),
-        "value-state document decodes",
-    );
-    let encoded = serde_json::to_vec(&decoded)
-        .unwrap_or_else(|error| panic!("value-state document encodes: {error}"));
-    assert_eq!(encoded, VALUES);
+    let cases: &[&[u8]] = &[
+        br#"{"required":"r","nullable":"n"}"#,
+        br#"{"required":"r","nullable":null}"#,
+        br#"{"required":"r","optional":"o","nullable":"n"}"#,
+    ];
+    for &input in cases {
+        let decoded = decode::<CategoryDocument>(input);
+        let encoded = serde_json::to_vec(&decoded)
+            .unwrap_or_else(|error| panic!("category document should encode: {error}"));
+        assert_eq!(encoded, input, "serialization must preserve {decoded:?}");
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -221,22 +184,6 @@ fn serializing_an_absent_field_fails_loudly_instead_of_emitting_null() {
     assert!(error.to_string().contains("must be omitted"));
 }
 
-#[test]
-fn explicit_null_resurrection_mutant_stays_dead_for_both_null_rejecting_categories() {
-    // Mutation: replacing `Required<T>`/`Optional<T>` with `Option<T>` plus
-    // `serde(default)` makes each of these decode successfully.
-    let required = require_rejection(
-        decode_json::<CategoryDocument>(br#"{"required":null,"nullable":"n"}"#, limits()),
-        "required null resurrection mutant must remain dead",
-    );
-    assert_eq!(required.path(), "$.<redacted>");
-    let optional = require_rejection(
-        decode_json::<CategoryDocument>(&document(r#","optional":null"#), limits()),
-        "optional null resurrection mutant must remain dead",
-    );
-    assert_eq!(optional.path(), "$.<redacted>");
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UndefaultedOptionalDocument {
@@ -249,17 +196,11 @@ fn a_derived_container_cannot_represent_absence_at_all() {
     // implements `Default`, so a derived container has no way to spell
     // omission. It must reject rather than guess, which is what forces a
     // container with an absent-capable field to observe presence explicitly.
-    let error = require_rejection(
-        decode_json::<UndefaultedOptionalDocument>(br#"{}"#, limits()),
-        "an omitted field without serde(default) must reject",
-    );
+    let error = reject::<UndefaultedOptionalDocument>(br#"{}"#);
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
     assert_eq!(error.path(), "$.optional");
 
-    let present = require_decode(
-        decode_json::<UndefaultedOptionalDocument>(br#"{"optional":"o"}"#, limits()),
-        "a present value still decodes",
-    );
+    let present = decode::<UndefaultedOptionalDocument>(br#"{"optional":"o"}"#);
     assert_eq!(present.optional.as_present().map(String::as_str), Some("o"));
 }
 
@@ -272,16 +213,10 @@ struct IdentityDocument {
 
 #[test]
 fn invalid_opaque_newtype_uses_the_reusable_strict_boundary() {
-    let valid = require_decode(
-        decode_json::<IdentityDocument>(br#"{"session_id":"ses_valid"}"#, limits()),
-        "valid identity should decode",
-    );
+    let valid = decode::<IdentityDocument>(br#"{"session_id":"ses_valid"}"#);
     assert_eq!(valid.session_id.as_str(), "ses_valid");
 
-    let error = require_rejection(
-        decode_json::<IdentityDocument>(br#"{"session_id":"msg_wrong"}"#, limits()),
-        "wrong identity kind must reject",
-    );
+    let error = reject::<IdentityDocument>(br#"{"session_id":"msg_wrong"}"#);
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
     assert_eq!(error.path(), "$.<redacted>");
 }
@@ -300,19 +235,13 @@ struct LifecycleDocument {
 
 #[test]
 fn unknown_lifecycle_enum_is_rejected_without_echoing_the_value() {
-    let valid = require_decode(
-        decode_json::<LifecycleDocument>(br#"{"lifecycle":"pending"}"#, limits()),
-        "known lifecycle should decode",
-    );
+    let valid = decode::<LifecycleDocument>(br#"{"lifecycle":"pending"}"#);
     assert!(matches!(valid.lifecycle, Lifecycle::Pending));
     let _ = Lifecycle::Settled;
 
     const SENTINEL: &str = "SECRET_UNKNOWN_LIFECYCLE";
     let input = format!(r#"{{"lifecycle":"{SENTINEL}"}}"#);
-    let error = require_rejection(
-        decode_json::<LifecycleDocument>(input.as_bytes(), limits()),
-        "unknown lifecycle must reject",
-    );
+    let error = reject::<LifecycleDocument>(input.as_bytes());
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
     assert_eq!(error.path(), "$.<redacted>");
     assert!(!format!("{error}").contains(SENTINEL));
@@ -337,17 +266,10 @@ struct Nested {
 
 #[test]
 fn malformed_nested_array_object_reports_the_exact_path() {
-    let valid = require_decode(
-        decode_json::<CollectionDocument>(br#"{"outer":{"items":[{"enabled":true}]}}"#, limits()),
-        "nested collection should decode",
-    );
+    let valid = decode::<CollectionDocument>(br#"{"outer":{"items":[{"enabled":true}]}}"#);
     assert!(valid.outer.items[0].enabled);
-    let error = require_rejection(
-        decode_json::<CollectionDocument>(
-            br#"{"outer":{"items":[{"enabled":true},{"enabled":"yes"}]}}"#,
-            limits(),
-        ),
-        "wrong nested type must reject",
+    let error = reject::<CollectionDocument>(
+        br#"{"outer":{"items":[{"enabled":true},{"enabled":"yes"}]}}"#,
     );
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
     // Depth, ordering and the sequence INDEX survive: they come from the
@@ -374,20 +296,13 @@ struct FrozenNested {
 fn frozen_representative_json_round_trips_without_coercion() {
     const FROZEN: &[u8] =
         br#"{"enabled":true,"count":2,"labels":["alpha","beta"],"nested":{"mode":"strict"}}"#;
-    let decoded = require_decode(
-        decode_json::<FrozenRepresentative>(FROZEN, limits()),
-        "frozen example should decode",
-    );
+    let decoded = decode::<FrozenRepresentative>(FROZEN);
     let encoded = serde_json::to_vec(&decoded)
         .unwrap_or_else(|error| panic!("frozen example should encode: {error}"));
     assert_eq!(encoded, FROZEN);
 
-    let error = require_rejection(
-        decode_json::<FrozenRepresentative>(
-            br#"{"enabled":"true","count":2,"labels":[],"nested":{"mode":"strict"}}"#,
-            limits(),
-        ),
-        "string boolean must not coerce",
+    let error = reject::<FrozenRepresentative>(
+        br#"{"enabled":"true","count":2,"labels":[],"nested":{"mode":"strict"}}"#,
     );
     assert_eq!(error.path(), "$.<redacted>");
 }
@@ -396,10 +311,7 @@ fn frozen_representative_json_round_trips_without_coercion() {
 fn secret_value_is_absent_from_display_debug_and_error_state() {
     const SENTINEL: &str = "SECRET_SENTINEL_DO_NOT_ECHO";
     let input = format!(r#"{{"outer":{{"items":[{{"enabled":"{SENTINEL}"}}]}}}}"#);
-    let error = require_rejection(
-        decode_json::<CollectionDocument>(input.as_bytes(), limits()),
-        "secret string is not a boolean",
-    );
+    let error = reject::<CollectionDocument>(input.as_bytes());
     assert!(!error.path().contains(SENTINEL));
     assert!(!format!("{error}").contains(SENTINEL));
     assert!(!format!("{error:?}").contains(SENTINEL));
@@ -427,20 +339,14 @@ struct DynamicPathDocument {
 /// must be bounded at CONSTRUCTION rather than at `Display`.
 #[test]
 fn the_default_boundary_never_echoes_a_document_derived_key() {
-    let valid = require_decode(
-        decode_json::<DynamicPathDocument>(br#"{"values":{"short":true}}"#, limits()),
-        "valid dynamic path should decode",
-    );
+    let valid = decode::<DynamicPathDocument>(br#"{"values":{"short":true}}"#);
     assert_eq!(valid.values.get("short"), Some(&true));
 
     let key = "k".repeat(512);
     let input = format!(r#"{{"values":{{"{key}":"not-a-boolean"}}}}"#);
     let roomy_limits =
         DecodeLimits::new(2_048, 8).unwrap_or_else(|error| panic!("test render limits: {error}"));
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), roomy_limits),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), roomy_limits);
 
     // Not merely "the WHOLE key is absent" — a 64-character prefix would satisfy
     // that and is what the old assertion required. The exact rendered path is
@@ -476,16 +382,10 @@ fn the_default_boundary_never_echoes_a_document_derived_enum_variant() {
         tagged: Tagged,
     }
 
-    let valid = require_decode(
-        decode_json::<TaggedDocument>(br#"{"tagged":{"known":{"inner":true}}}"#, limits()),
-        "a known variant decodes",
-    );
+    let valid = decode::<TaggedDocument>(br#"{"tagged":{"known":{"inner":true}}}"#);
     assert!(matches!(valid.tagged, Tagged::Known { inner: true }));
 
-    let error = require_rejection(
-        decode_json::<TaggedDocument>(br#"{"tagged":{"known":{"inner":"yes"}}}"#, limits()),
-        "a wrongly typed variant field must reject",
-    );
+    let error = reject::<TaggedDocument>(br#"{"tagged":{"known":{"inner":"yes"}}}"#);
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
     assert!(
         !error.path().contains("known"),
@@ -508,10 +408,7 @@ fn revealing_a_named_segment_requires_an_explicit_opt_in() {
 
     let default = DecodeLimits::new(2_048, 8)
         .unwrap_or_else(|error| panic!("test redaction limits: {error}"));
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), default),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), default);
     assert_eq!(error.path(), "$.<redacted>.<redacted>");
     assert!(!format!("{error}").contains(SENTINEL));
     assert!(!format!("{error:?}").contains(SENTINEL));
@@ -522,10 +419,7 @@ fn revealing_a_named_segment_requires_an_explicit_opt_in() {
     let opted_in = DecodeLimits::new(2_048, 8)
         .unwrap_or_else(|error| panic!("test reveal limits: {error}"))
         .revealing_named_path_segments(64);
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), opted_in),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), opted_in);
     assert_eq!(error.path(), format!("$.values.{SENTINEL}"));
 }
 
@@ -542,10 +436,7 @@ fn a_zero_reveal_budget_resolves_to_redaction() {
     let zero = DecodeLimits::new(2_048, 8)
         .unwrap_or_else(|error| panic!("test zero limits: {error}"))
         .revealing_named_path_segments(0);
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), zero),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), zero);
     assert_eq!(error.path(), "$.<redacted>.<redacted>");
     assert!(!format!("{error:?}").contains(SENTINEL));
 }
@@ -563,10 +454,7 @@ fn an_opted_in_segment_is_truncated_to_its_advertised_budget() {
     let opted_in = DecodeLimits::new(2_048, 8)
         .unwrap_or_else(|error| panic!("test reveal limits: {error}"))
         .revealing_named_path_segments(20);
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), opted_in),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), opted_in);
     // Exactly 20 characters INCLUDING the marker, so the budget the caller
     // advertised is the budget rendered.
     let expected = format!("$.values.{}...", "k".repeat(17));
@@ -587,14 +475,8 @@ fn no_public_surface_reports_a_position_in_the_rejected_input() {
     let short = br#"{"outer":{"items":[{"enabled":true},{"enabled":"a"}]}}"#.to_vec();
     let long = br#"{"outer":{"items":[{"enabled":true},{"enabled":"aaaaaaaaaaaaaaaa"}]}}"#.to_vec();
 
-    let short = require_rejection(
-        decode_json::<CollectionDocument>(&short, limits()),
-        "short document must reject",
-    );
-    let long = require_rejection(
-        decode_json::<CollectionDocument>(&long, limits()),
-        "long document must reject",
-    );
+    let short = reject::<CollectionDocument>(&short);
+    let long = reject::<CollectionDocument>(&long);
 
     // Identical renderings for inputs of different length: nothing observable
     // varies with how much content preceded the failure.
@@ -627,23 +509,14 @@ fn a_derived_container_reports_a_missing_required_field_at_its_own_path() {
     // fails with serde's own missing-field error and its exact path. A
     // category that asked for an option directly would instead surface its own
     // null-rejection at the containing object, naming no field.
-    let missing = require_rejection(
-        decode_json::<DerivedRequiredDocument>(br#"{}"#, limits()),
-        "a missing required field must reject in a derived container",
-    );
+    let missing = reject::<DerivedRequiredDocument>(br#"{}"#);
     assert_eq!(missing.kind(), &DecodeErrorKind::Data);
     assert_eq!(missing.path(), "$.required");
 
-    let null = require_rejection(
-        decode_json::<DerivedRequiredDocument>(br#"{"required":null}"#, limits()),
-        "an explicit null required field must reject",
-    );
+    let null = reject::<DerivedRequiredDocument>(br#"{"required":null}"#);
     assert_eq!(null.path(), "$.<redacted>");
 
-    let present = require_decode(
-        decode_json::<DerivedRequiredDocument>(br#"{"required":"r"}"#, limits()),
-        "a present required value still decodes",
-    );
+    let present = decode::<DerivedRequiredDocument>(br#"{"required":"r"}"#);
     assert_eq!(present.required.get(), "r");
 }
 
@@ -655,17 +528,11 @@ fn a_derived_container_still_separates_a_missing_nullable_from_an_explicit_null(
     // answers only `deserialize_option` with `visit_none` — the very same call
     // an explicit `null` makes. A category that asked for an option directly
     // would decode this omission as `Null`.
-    let missing = require_rejection(
-        decode_json::<DerivedNullableDocument>(br#"{}"#, limits()),
-        "a missing nullable field must reject in a derived container",
-    );
+    let missing = reject::<DerivedNullableDocument>(br#"{}"#);
     assert_eq!(missing.kind(), &DecodeErrorKind::Data);
     assert_eq!(missing.path(), "$.nullable");
 
-    let null = require_decode(
-        decode_json::<DerivedNullableDocument>(br#"{"nullable":null}"#, limits()),
-        "an explicit null still decodes",
-    );
+    let null = decode::<DerivedNullableDocument>(br#"{"nullable":null}"#);
     assert!(null.nullable.is_null());
 }
 
@@ -673,13 +540,8 @@ fn a_derived_container_still_separates_a_missing_nullable_from_an_explicit_null(
 fn a_repeated_wire_key_is_refused_rather_than_silently_last_wins() {
     // Observing presence by walking the map means a key seen twice is a real
     // ambiguity about what the sender meant, not a last-write-wins default.
-    let error = require_rejection(
-        decode_json::<CategoryDocument>(
-            br#"{"required":"first","required":"second","nullable":"n"}"#,
-            limits(),
-        ),
-        "a repeated key must reject",
-    );
+    let error =
+        reject::<CategoryDocument>(br#"{"required":"first","required":"second","nullable":"n"}"#);
     assert_eq!(error.kind(), &DecodeErrorKind::Data);
 }
 
@@ -692,10 +554,7 @@ fn a_rendered_path_stays_within_its_advertised_total_bound() {
     let roomy = DecodeLimits::new(8_192, 8)
         .unwrap_or_else(|error| panic!("test render limits: {error}"))
         .revealing_named_path_segments(400);
-    let error = require_rejection(
-        decode_json::<DynamicPathDocument>(input.as_bytes(), roomy),
-        "dynamic value type must reject",
-    );
+    let error = reject_with::<DynamicPathDocument>(input.as_bytes(), roomy);
     let rendered = error.path().chars().count();
     assert!(
         rendered <= 256,
@@ -724,10 +583,7 @@ fn input_size_and_depth_are_rejected_by_preflight_bounds() {
     DESERIALIZE_CALLS.store(0, Ordering::SeqCst);
     let size_limits =
         DecodeLimits::new(8, 16).unwrap_or_else(|error| panic!("test size limits: {error}"));
-    let error = require_rejection(
-        decode_json::<CountedValue>(br#"{"long":true}"#, size_limits),
-        "oversized input must reject before serde",
-    );
+    let error = reject_with::<CountedValue>(br#"{"long":true}"#, size_limits);
     // S3, and the second inversion of a previously green assertion. This read
     // `InputTooLarge { limit: 8, actual: 13 }` and thereby REQUIRED the decoder
     // to report the exact byte length of the rejected input. The configured
@@ -739,10 +595,7 @@ fn input_size_and_depth_are_rejected_by_preflight_bounds() {
 
     let depth_limits =
         DecodeLimits::new(128, 2).unwrap_or_else(|error| panic!("test depth limits: {error}"));
-    let error = require_rejection(
-        decode_json::<CountedValue>(br#"{"a":[{"b":true}]}"#, depth_limits),
-        "overly nested input must reject before serde",
-    );
+    let error = reject_with::<CountedValue>(br#"{"a":[{"b":true}]}"#, depth_limits);
     assert_eq!(error.kind(), &DecodeErrorKind::NestingTooDeep { limit: 2 });
     assert_eq!(DESERIALIZE_CALLS.load(Ordering::SeqCst), 0);
 }
@@ -757,14 +610,9 @@ fn input_size_and_depth_are_rejected_by_preflight_bounds() {
 fn an_oversized_input_does_not_report_its_own_length() {
     let size_limits =
         DecodeLimits::new(8, 16).unwrap_or_else(|error| panic!("test size limits: {error}"));
-    let short = require_rejection(
-        decode_json::<CountedValue>(br#"{"a":true}"#, size_limits),
-        "oversized input must reject",
-    );
-    let long = require_rejection(
-        decode_json::<CountedValue>(br#"{"aaaaaaaaaaaaaaaaaaaaaaaaaaaa":true}"#, size_limits),
-        "oversized input must reject",
-    );
+    let short = reject_with::<CountedValue>(br#"{"a":true}"#, size_limits);
+    let long =
+        reject_with::<CountedValue>(br#"{"aaaaaaaaaaaaaaaaaaaaaaaaaaaa":true}"#, size_limits);
     assert_eq!(
         short, long,
         "the length of the rejected input must not vary"
@@ -779,17 +627,11 @@ fn an_oversized_input_does_not_report_its_own_length() {
 
 #[test]
 fn syntax_and_trailing_data_are_closed_failures() {
-    let syntax = require_rejection(
-        decode_json::<serde_json::Value>(br#"{"open":]"#, limits()),
-        "malformed JSON must reject",
-    );
+    let syntax = reject::<serde_json::Value>(br#"{"open":]"#);
     assert_eq!(syntax.kind(), &DecodeErrorKind::Syntax);
     assert_eq!(syntax.path(), "$.<redacted>");
 
-    let trailing = require_rejection(
-        decode_json::<serde_json::Value>(br#"{} {}"#, limits()),
-        "a second JSON value must reject",
-    );
+    let trailing = reject::<serde_json::Value>(br#"{} {}"#);
     assert_eq!(trailing.kind(), &DecodeErrorKind::TrailingData);
     assert_eq!(trailing.path(), "$");
 }

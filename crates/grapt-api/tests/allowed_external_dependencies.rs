@@ -132,7 +132,7 @@ fn violations(manifest: &Value) -> Vec<String> {
 }
 
 fn parse(src: &str) -> Value {
-    match src.parse::<Value>() {
+    match toml::from_str::<Value>(src) {
         Ok(value) => value,
         Err(error) => panic!("manifest parse: {error}"),
     }

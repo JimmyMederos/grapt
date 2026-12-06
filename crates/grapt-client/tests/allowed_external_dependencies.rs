@@ -83,7 +83,7 @@ fn manifest() -> Value {
         Ok(text) => text,
         Err(error) => panic!("{} must be readable: {error}", path.display()),
     };
-    match text.parse::<Value>() {
+    match toml::from_str::<Value>(&text) {
         Ok(value) => value,
         Err(error) => panic!("{} must be valid TOML: {error}", path.display()),
     }
@@ -269,7 +269,7 @@ fn crossterm_is_confined_to_the_admitted_terminal_crates() {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(value) = text.parse::<Value>() else {
+        let Ok(value) = toml::from_str::<Value>(&text) else {
             continue;
         };
         let names = external_names(&value);

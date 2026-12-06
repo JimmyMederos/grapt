@@ -66,7 +66,7 @@ pub(super) fn workspace_root(start: &Path) -> PathBuf {
         let Ok(text) = fs::read_to_string(&candidate) else {
             continue;
         };
-        let Ok(value) = text.parse::<Value>() else {
+        let Ok(value) = toml::from_str::<Value>(&text) else {
             continue;
         };
         if value.get("workspace").and_then(Value::as_table).is_some() {
@@ -104,7 +104,7 @@ fn manifest_paths(workspace: &Value, key: &str) -> Vec<String> {
 /// being declared, or its files go unattributed below.
 pub(super) fn declared_roots(root: &Path) -> Vec<PathBuf> {
     let manifest = read_to_string(&root.join("Cargo.toml"));
-    let Ok(workspace) = manifest.parse::<Value>() else {
+    let Ok(workspace) = toml::from_str::<Value>(&manifest) else {
         panic!("the root manifest at {} does not parse", root.display());
     };
     let mut roots: Vec<PathBuf> = Vec::new();
