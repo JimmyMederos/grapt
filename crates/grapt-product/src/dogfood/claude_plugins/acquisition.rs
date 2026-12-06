@@ -92,26 +92,51 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
 const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused";
 
 /// Resolve the host once, refuse any non-public answer, and pin Git's
-/// connections to exactly those addresses so a later DNS answer cannot
-/// redirect the fetch to an internal service.
-async fn public_resolution(source: &GitSource) -> Result<String, String> {
+/// connections to those addresses so a later DNS answer cannot redirect the
+/// fetch to an internal service. Each pin names ONE address: older libcurl
+/// silently skips a multi-address entry, which would leave the host unpinned.
+async fn public_resolution(source: &GitSource) -> Result<Vec<String>, String> {
     let url = grapt_web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
     let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
-    Ok(resolve_pin(url.host(), url.port(), &addresses))
+    Ok(addresses
+        .iter()
+        .take(MAX_PINNED_ATTEMPTS)
+        .map(|address| resolve_pin(url.host(), url.port(), address))
+        .collect())
 }
 
-/// One `http.curloptResolve` entry: `host:port:addr[,addr...]`.
-pub(super) fn resolve_pin(host: &str, port: u16, addresses: &[std::net::SocketAddr]) -> String {
+const MAX_PINNED_ATTEMPTS: usize = 4;
+
+/// One `http.curloptResolve` entry: `host:port:addr`.
+pub(super) fn resolve_pin(host: &str, port: u16, address: &std::net::SocketAddr) -> String {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addresses = addresses
-        .iter()
-        .map(|address| match address.ip() {
-            std::net::IpAddr::V4(ip) => ip.to_string(),
-            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("http.curloptResolve={host}:{port}:{addresses}")
+    let address = match address.ip() {
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    format!("http.curloptResolve={host}:{port}:{address}")
+}
+
+/// Run one network Git command pinned to each validated address in turn,
+/// as separate attempts, until one succeeds.
+async fn pinned(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+    pins: &[String],
+    arguments: &[&str],
+    output_bytes: usize,
+) -> Result<Vec<u8>, git_command::Error> {
+    let mut failure = git_command::Error::from(PRIVATE_HOST);
+    for pin in pins {
+        let mut pinned_arguments = vec!["-c", pin.as_str()];
+        pinned_arguments.extend_from_slice(arguments);
+        match git_command::run(program, scratch, &pinned_arguments, output_bytes).await {
+            Ok(output) => return Ok(output),
+            Err(error) if error.unreaped => return Err(error),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }
 
 pub(super) fn scratch(config: &Path) -> Result<PathBuf, String> {
@@ -148,15 +173,13 @@ async fn acquire(
     literal_reference(program, scratch, source).await?;
     pinning_supported(program, scratch).await?;
     // Resolve after every local refusal and before the first network command.
-    let pin = public_resolution(source).await?;
-    let pin = pin.as_str();
-    let revision = revision(program, scratch, source, pin).await?;
-    git_command::run(
+    let pins = public_resolution(source).await?;
+    let revision = revision(program, scratch, source, &pins).await?;
+    pinned(
         program,
         scratch,
+        &pins,
         &[
-            "-c",
-            pin,
             "fetch",
             "--quiet",
             "--depth=1",
@@ -288,7 +311,7 @@ async fn revision(
     program: &std::ffi::OsStr,
     scratch: &Path,
     source: &GitSource,
-    pin: &str,
+    pins: &[String],
 ) -> Result<String, git_command::Error> {
     let Some(reference) = source.git_ref.as_deref() else {
         return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
@@ -304,9 +327,9 @@ async fn revision(
             format!("refs/tags/{reference}"),
         ]
     };
-    let mut arguments = vec!["-c", pin, "ls-remote", "--refs", "--", source.url.as_str()];
+    let mut arguments = vec!["ls-remote", "--refs", "--", source.url.as_str()];
     arguments.extend(names.iter().map(String::as_str));
-    let output = git_command::run(program, scratch, &arguments, 16 * 1024).await?;
+    let output = pinned(program, scratch, pins, &arguments, 16 * 1024).await?;
     let output = std::str::from_utf8(&output).map_err(|_| "plugin Git refs are not UTF-8")?;
     let mut found = std::collections::BTreeMap::new();
     for line in output.lines() {

@@ -749,17 +749,19 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(
 }
 
 #[test]
-fn git_connections_are_pinned_to_the_validated_addresses() {
-    let addresses = [
-        std::net::SocketAddr::from(([192, 0, 2, 10], 443)),
-        std::net::SocketAddr::from((
-            std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10),
-            443,
-        )),
-    ];
+fn git_connections_are_pinned_to_one_validated_address_per_entry() {
+    let v4 = std::net::SocketAddr::from(([192, 0, 2, 10], 443));
+    let v6 = std::net::SocketAddr::from((
+        std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10),
+        443,
+    ));
     assert_eq!(
-        acquisition::resolve_pin("plugins.example.com", 443, &addresses),
-        "http.curloptResolve=plugins.example.com:443:192.0.2.10,[2001:db8::10]"
+        acquisition::resolve_pin("plugins.example.com", 443, &v4),
+        "http.curloptResolve=plugins.example.com:443:192.0.2.10"
+    );
+    assert_eq!(
+        acquisition::resolve_pin("plugins.example.com", 443, &v6),
+        "http.curloptResolve=plugins.example.com:443:[2001:db8::10]"
     );
 }
 
