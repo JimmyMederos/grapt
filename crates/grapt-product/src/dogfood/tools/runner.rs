@@ -469,18 +469,6 @@ impl PermissionToolRunner {
                     .await;
             }
         }
-        let _edit = if let EffectTarget::Edit(path) = &prepared.target {
-            match self.edits.enter(path).await {
-                Ok(permit) => Some(permit),
-                Err(error) => {
-                    return self
-                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
-                        .await;
-                }
-            }
-        } else {
-            None
-        };
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
             .await
     }
@@ -494,6 +482,18 @@ impl PermissionToolRunner {
         mut options: ToolRunOptions,
         prepared: PreparedEffect,
     ) -> ToolTerminalOutcome {
+        let _edit = if let EffectTarget::Edit(path) = &prepared.target {
+            match self.edits.enter(path).await {
+                Ok(permit) => Some(permit),
+                Err(error) => {
+                    return self
+                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
         let mut plan = match self.permission_plan(&prepared, &input, options.hook.permission) {
             Ok(plan) => plan,
             Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
