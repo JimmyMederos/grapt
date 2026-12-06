@@ -360,7 +360,7 @@ impl Dispatch {
             }
             Ok(Some(_) | None) => Err(failure),
             Err(error) => {
-                failure.detail.push_str("\n");
+                failure.detail.push('\n');
                 failure.detail.push_str(&after_hook_failure(&error));
                 Err(failure)
             }
