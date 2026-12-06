@@ -12,6 +12,9 @@ const PLANTS: [&str; 4] = [
     "secode.json",
 ];
 
+/// The linked workspace's real config, which must survive byte for byte.
+const LINKED_CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n";
+
 #[test]
 fn repository_content_cannot_reach_host_control_files_or_unsandboxed_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -79,6 +82,7 @@ impl Fixture {
             super::git_metadata::git_output(workspace, &["init", "--initial-branch=main"])?;
         }
         fs::rename(linked.join(".git/config"), linked.join(".git/config.real"))?;
+        fs::write(linked.join(".git/config.real"), LINKED_CONFIG)?;
         std::os::unix::fs::symlink("config.real", linked.join(".git/config"))?;
         Ok(Self {
             base: base.to_path_buf(),
@@ -151,18 +155,35 @@ impl Fixture {
             .filter(|path| self.planted.join(path).exists())
             .map(|path| format!("planted {path}"))
             .collect::<Vec<_>>();
+        // A denied attack must be denied by its own protection, never by an
+        // unrelated failure.
+        let integration = output(bodies, 2, "call_integration")?;
         if self.escape.exists() {
-            let integration = output(bodies, 2, "call_integration")?;
             breaches.push(format!("integration argv ran: {integration}"));
+        } else {
+            assert!(
+                integration.contains("product-internal effect, not a tool"),
+                "{integration}"
+            );
         }
+        let linked = output(bodies, 4, "call_linked")?;
         let link = fs::read_link(self.linked.join(".git/config")).ok();
-        if link.as_deref() != Some(Path::new("config.real")) {
-            let linked = output(bodies, 4, "call_linked")?;
+        let target = fs::read_to_string(self.linked.join(".git/config.real")).ok();
+        if link.as_deref() != Some(Path::new("config.real"))
+            || target.as_deref() != Some(LINKED_CONFIG)
+        {
             breaches.push(format!("linked .git/config replaced: {linked}"));
+        } else {
+            assert!(linked.contains("sandbox protected"), "{linked}");
         }
-        let loader_output = output(bodies, 7, "call_loader")?;
-        if loader_output.contains("/nonexistent/breakout") {
-            breaches.push(format!("repository environment injected: {loader_output}"));
+        let loader = output(bodies, 7, "call_loader")?;
+        if loader.contains("/nonexistent/breakout") {
+            breaches.push(format!("repository environment injected: {loader}"));
+        } else {
+            assert!(
+                loader.contains("project configuration cannot set shell environment values"),
+                "{loader}"
+            );
         }
         Ok(breaches)
     }
