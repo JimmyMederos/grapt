@@ -242,6 +242,50 @@ fn a_second_terminal_attaches_in_process_without_a_terminal_binary() -> TestResu
     })
 }
 
+/// An owner killed after retiring its ready receipt and before releasing its
+/// registration leaves only the registration: the terminal starts a host,
+/// whose election recovers the profile, instead of refusing it.
+#[test]
+fn a_registration_without_its_ready_receipt_does_not_block_the_terminal() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    // The interface refuses these settings once it runs, before it takes the
+    // terminal, so the test never owns the console it runs in.
+    std::fs::write(profile.join("tui.json"), "not settings")?;
+    let conf = std::fs::read_to_string(profile.join("service.conf"))?;
+    let field = |key: &str| {
+        conf.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .ok_or(format!("service.conf has no {key}"))
+    };
+    let registration = format!(
+        "secode-service/registration/1\nslot={}\ninstance=crashed-owner\nenvironment={}\ngeneration=1\npid={}\nendpoint=http://127.0.0.1:9\nversion={}\nregistered_at=1\n",
+        field("slot")?,
+        field("environment")?,
+        std::process::id(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    std::fs::write(profile.join("registration"), registration)?;
+    let repository = scratch.0.join("repository");
+    std::fs::create_dir(&repository)?;
+    let mut terminal = scratch.command(&scratch.link("grapt")?);
+    terminal
+        .args(["code", "--profile"])
+        .arg(&profile)
+        .arg(&repository);
+    let (status, stdout, stderr) = scratch.finish(terminal)?;
+    assert!(
+        !stderr.contains("ready receipt is absent"),
+        "the terminal refused the recoverable profile: {stderr}"
+    );
+    assert!(
+        stderr.contains("Invalid native TUI settings"),
+        "the interface did not run: {stdout}{stderr}"
+    );
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn terminal_setup_runs_this_executable_without_a_server_binary() -> TestResult {
     let scratch = Scratch::new()?;

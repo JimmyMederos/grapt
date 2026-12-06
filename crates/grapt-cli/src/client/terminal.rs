@@ -111,8 +111,14 @@ async fn run_with_binaries_inner(
     match discovery.discover().await {
         Ok(ready) => return attached::run(&command, terminal, directory, ready, host).await,
         // The product's election still decides whether a stale registration
-        // can be replaced. A client never removes or repairs it itself.
-        Err(crate::DiscoveryError::Absent | crate::DiscoveryError::Stale(_)) => {}
+        // can be replaced. A client never removes or repairs it itself. A
+        // registration without its ready receipt is an owner that stopped
+        // between retiring the two, or one still publishing; election tells.
+        Err(
+            crate::DiscoveryError::Absent
+            | crate::DiscoveryError::ReadyAbsent
+            | crate::DiscoveryError::Stale(_),
+        ) => {}
         Err(error) => return Err(error.to_string().into()),
     }
     let start = TerminalStart {
@@ -242,7 +248,7 @@ async fn spawn_product(
     crate::client::chatgpt::renew_before_start(profile).await?;
     let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
-    let mut launch = Command::new(product);
+    let mut launch = Command::new(crate::installation::server_binary(product));
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     if let Some(approval) = approval {
         launch
