@@ -197,6 +197,17 @@ impl PermissionToolRunner {
         nested: Option<grapt_runtime::NestedTools>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         // Refuse before callbacks, preparation, permissions, or external work.
+        // The integration-command effect runs only a plugin method's declared
+        // argv through `run_plugin_host_effect`; no model or CodeMode call can
+        // name it.
+        if tool == INTEGRATION_COMMAND_TOOL {
+            return self.early_failure(
+                &tool,
+                ToolFailureReason::EffectFailed,
+                "plugin_integration_command is a product-internal effect, not a tool; no command ran"
+                    .into(),
+            );
+        }
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self.early_failure(&tool, ToolFailureReason::EffectFailed, detail.into());
@@ -853,7 +864,6 @@ impl PermissionToolRunner {
     fn serves(&self, tool: &str) -> bool {
         catalog::BUILTIN_TOOL_NAMES.contains(&tool)
             || tool == EXECUTE_TOOL
-            || tool == INTEGRATION_COMMAND_TOOL
             || self.published.routes.contains_key(tool)
             || self.plugin_generation.as_deref().is_some_and(|generation| {
                 super::super::plugins::PluginRuntime::route(generation, &self.published, tool)
