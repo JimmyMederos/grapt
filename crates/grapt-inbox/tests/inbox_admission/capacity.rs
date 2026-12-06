@@ -19,7 +19,7 @@ fn prove_capacity(bytes: bool) -> TestResult {
     } else {
         (128, "queued".to_owned())
     };
-    let submit = |inbox: &mut Inbox, index, text| {
+    let submit = |inbox: &mut Inbox, index, text: &str| {
         let event = format!("evt_b_{index:02x}").parse()?;
         let input = format!("msg_b_{index:02x}").parse()?;
         Ok::<_, Box<dyn std::error::Error>>(admit(
