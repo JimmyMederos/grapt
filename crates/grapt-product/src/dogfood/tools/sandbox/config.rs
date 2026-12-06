@@ -9,7 +9,16 @@ use crate::dogfood::permission_preset::resolved_path;
 /// Git control entries host Git reads as configuration, executable hooks or a
 /// pointer to another repository's. Each is protected whether or not it exists,
 /// so a sandboxed command cannot plant one for host Git to obey later.
-const GIT_CONTROLS: [&str; 5] = ["config", "config.worktree", "hooks", "commondir", "modules"];
+/// `modules` and `worktrees` hold other repositories' controls, so each
+/// namespace is protected whole, including entries created later.
+const GIT_CONTROLS: [&str; 6] = [
+    "config",
+    "config.worktree",
+    "hooks",
+    "commondir",
+    "modules",
+    "worktrees",
+];
 
 pub(super) fn canonical_temp_dir() -> Result<PathBuf, String> {
     canonical(&std::env::temp_dir())
@@ -248,7 +257,7 @@ fn protected_roots(
             .map(|name| root.join(name)),
     );
     protected.extend(unread_config_spellings(sources, writable)?);
-    let (git, repo_root) = git_control_paths(root, writable, git_metadata_read_only)?;
+    let (git, repo_root) = git_control_paths(root, git_metadata_read_only)?;
     protected.extend(git.protected);
     let pointers = git
         .pointers
@@ -305,8 +314,12 @@ fn unread_config_spellings(
         .filter_map(|path| path.parent())
     {
         for path in crate::dogfood::legacy_names::every_config_file(directory) {
-            let resolved = PathBuf::from(resolved_path(&path)?);
-            if writable.iter().any(|root| resolved.starts_with(root)) {
+            // A link in a writable directory can be replaced even when the
+            // file it names is outside every grant.
+            if slot_and_target(&path)?
+                .iter()
+                .any(|name| writable.iter().any(|root| name.starts_with(root)))
+            {
                 spellings.push(path);
             }
         }
@@ -365,8 +378,7 @@ fn boolean(value: &ConfigValue, name: &str) -> Result<Option<bool>, String> {
 }
 
 /// The Git control paths a plan protects.
-struct GitControls<'a> {
-    writable: &'a [PathBuf],
+struct GitControls {
     metadata_read_only: bool,
     protected: Vec<PathBuf>,
     /// Each controlled Git directory's `commondir`. Host Git follows one
@@ -375,35 +387,26 @@ struct GitControls<'a> {
     pointers: Vec<PathBuf>,
 }
 
-impl GitControls<'_> {
-    /// Protect Git directory `directory`, whose session's own Git directory is
-    /// `own`: all of it when metadata is read-only, else its controls.
-    fn directory(&mut self, directory: &Path, own: &Path) -> Result<(), String> {
+impl GitControls {
+    /// Protect Git directory `directory`: all of it when metadata is
+    /// read-only, else its controls.
+    fn directory(&mut self, directory: &Path) {
         if self.metadata_read_only {
             self.protected.push(directory.to_path_buf());
-            return Ok(());
+            return;
         }
         self.protected
             .extend(GIT_CONTROLS.map(|name| directory.join(name)));
         self.pointers.push(directory.join("commondir"));
-        self.protected.extend(worktree_entries(
-            &directory.join("worktrees"),
-            own,
-            self.writable,
-        )?);
-        Ok(())
     }
 }
 
 /// Git control paths for the session's repository, the `commondir` slots
 /// among them, and the repository root when the session starts below it.
-/// `writable` decides whether a linked worktree's sibling entries can be
-/// reached at all.
-fn git_control_paths<'a>(
+fn git_control_paths(
     root: &Path,
-    writable: &'a [PathBuf],
     metadata_read_only: bool,
-) -> Result<(GitControls<'a>, Option<PathBuf>), String> {
+) -> Result<(GitControls, Option<PathBuf>), String> {
     let root = canonical(root)?;
     let mut dot_git = root.join(".git");
     let mut entry = None;
@@ -425,7 +428,6 @@ fn git_control_paths<'a>(
         }
     }
     let mut controls = GitControls {
-        writable,
         metadata_read_only,
         protected: Vec::new(),
         pointers: Vec::new(),
@@ -438,7 +440,7 @@ fn git_control_paths<'a>(
     // Nested sessions still cannot create a repository to shadow this one.
     if dot_git != root.join(".git") || !entry.as_ref().is_some_and(|metadata| metadata.is_file()) {
         let reserved = root.join(".git");
-        controls.directory(&reserved, &reserved)?;
+        controls.directory(&reserved);
     }
     let directory = match entry {
         Some(metadata) if metadata.is_symlink() => {
@@ -461,7 +463,7 @@ fn git_control_paths<'a>(
         Some(_) => return Err("sandbox Git entry is not a file or directory".into()),
         None => dot_git,
     };
-    controls.directory(&directory, &directory)?;
+    controls.directory(&directory);
     let common = directory.join("commondir");
     match std::fs::symlink_metadata(&common) {
         Ok(_) => {
@@ -469,46 +471,13 @@ fn git_control_paths<'a>(
                 &directory.join(bounded_git_path(&common)?.trim()),
                 metadata_read_only,
             )?;
-            controls.directory(&path, &directory)?;
+            controls.directory(&path);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("sandbox Git common directory unavailable: {error}")),
     }
     Ok((controls, repo_root))
 }
-/// A Git directory's linked worktree entries carry their own `commondir` and
-/// `config.worktree`. Protect the whole directory, present or absent, unless
-/// the session's own Git directory `own` lives inside it. Then protect each
-/// sibling entry a command could write, leaving its own entry's controls to
-/// [`GIT_CONTROLS`].
-fn worktree_entries(
-    worktrees: &Path,
-    own: &Path,
-    writable: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
-    let Ok(own_entry) = own.strip_prefix(worktrees) else {
-        return Ok(vec![worktrees.to_path_buf()]);
-    };
-    if !writable.iter().any(|root| worktrees.starts_with(root)) {
-        return Ok(Vec::new());
-    }
-    let own_name = own_entry.components().next();
-    let mut siblings = Vec::new();
-    let entries = std::fs::read_dir(worktrees)
-        .map_err(|error| format!("sandbox Git worktree entries unavailable: {error}"))?;
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("sandbox Git worktree entry unavailable: {error}"))?;
-        if own_name != Some(std::path::Component::Normal(&entry.file_name())) {
-            siblings.push(entry.path());
-        }
-        if siblings.len() > 128 {
-            return Err("sandbox Git worktree entries exceed 128".into());
-        }
-    }
-    Ok(siblings)
-}
-
 fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, String> {
     let path = canonical(path)?;
     if metadata_read_only {
