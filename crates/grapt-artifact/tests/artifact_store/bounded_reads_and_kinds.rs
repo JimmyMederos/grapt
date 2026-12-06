@@ -338,3 +338,21 @@ fn campaign_plan_bytes_are_stored_byte_identically() {
     };
     assert_eq!(meta.kind(), ArtifactKind::CampaignPlan);
 }
+
+#[test]
+fn an_oversized_capture_bound_does_not_inflate_the_page_size() {
+    // Chunk size follows the bytes captured, not the bound declared: a small
+    // result under a generous bound still pages under an ordinary budget.
+    let scratch = Scratch::new("bound-decoupled");
+    let store = store(&scratch, 1);
+    let body: Vec<u8> = (0..200 * 1024).map(|index| (index % 251) as u8).collect();
+    let captured = capture(&store, &body, 1024 * 1024 * 1024);
+    let (mut read, mut offset) = (Vec::new(), Some(0));
+    while let Some(at) = offset {
+        let page = store.fetch(captured.reference(), at, budget(64 * 1024));
+        let page = page.unwrap_or_else(|error| panic!("a 64 KiB page must serve: {error:?}"));
+        read.extend_from_slice(page.bytes());
+        offset = page.next_offset();
+    }
+    assert_eq!(read, body);
+}

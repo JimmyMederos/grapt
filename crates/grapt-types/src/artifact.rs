@@ -9,9 +9,40 @@
 //! F1A owns the identities and the capture-disposition vocabulary; the bounded
 //! store/fetch implementation is a later crate.
 
-crate::id::opaque_id! {
-    /// A content-addressed immutable artifact identity.
-    ArtifactId
+/// A content-addressed immutable artifact identity.
+///
+/// Every identity is 1 to [`ArtifactId::MAX_LEN`] ASCII bytes from
+/// `[A-Za-z0-9_-]`. Identities arrive from event payloads, tool results and
+/// model-chosen checkpoint names, and stores join them under a root. The
+/// charset leaves no way to spell a dot segment, separator, NUL, drive prefix
+/// or absolute path, so a constructed identity can only name one entry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArtifactId(String);
+
+impl ArtifactId {
+    /// Fits one path component on every supported filesystem.
+    pub const MAX_LEN: usize = 128;
+
+    /// `None` for an empty, overlong or non-`[A-Za-z0-9_-]` identity.
+    pub fn new(raw: impl Into<String>) -> Option<Self> {
+        let raw = raw.into();
+        let admissible = !raw.is_empty()
+            && raw.len() <= Self::MAX_LEN
+            && raw
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        admissible.then_some(Self(raw))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ArtifactId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 crate::id::opaque_id! {
@@ -79,6 +110,37 @@ mod tests {
         assert_eq!(reference.length(), 4096);
         assert_eq!(reference.digest(), &digest);
         Ok(())
+    }
+
+    #[test]
+    fn an_artifact_id_cannot_spell_a_path() {
+        for hostile in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "/etc/passwd",
+            "C:evil",
+            "nul\0byte",
+            "caf\u{e9}",
+            "with space",
+        ] {
+            assert!(
+                ArtifactId::new(hostile).is_none(),
+                "{hostile:?} must not construct"
+            );
+        }
+        assert!(ArtifactId::new("x".repeat(ArtifactId::MAX_LEN + 1)).is_none());
+        for real in [
+            "art_1",
+            "item-0",
+            &"f".repeat(64),
+            &"x".repeat(ArtifactId::MAX_LEN),
+        ] {
+            assert!(ArtifactId::new(real).is_some(), "{real:?} must construct");
+        }
     }
 
     #[test]

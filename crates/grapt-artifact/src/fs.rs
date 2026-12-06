@@ -54,7 +54,7 @@ use std::sync::Arc;
 use grapt_types::{ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ClockAuthority};
 
 use crate::capture::{drain_bounded, CaptureSink};
-use crate::digest::{chunk_size_for, digest_of, RollingDigest};
+use crate::digest::{chunk_map_of, chunk_size_for, digest_of, RollingDigest, Streamed};
 use crate::store::{
     ArtifactKind, ArtifactMetadata, ArtifactStore, CarryDigestBudget, CarryObservation, FetchError,
     ReadBudget, ReadPage, StatError, Verified,
@@ -71,6 +71,11 @@ const MAX_METADATA_BYTES: u64 = 256 * 1024;
 const METADATA_VERSION: &str = "v1";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Names tried before a temporary is refused. Another process sharing this
+/// PID (a separate PID namespace on one volume) or a dead writer's leftover
+/// can hold a name; `create_new` skips it instead of truncating it.
+const TEMP_ATTEMPTS: usize = 64;
 
 /// A content-addressed artifact store, on disk or explicitly in memory.
 pub struct FilesystemArtifactStore {
@@ -164,33 +169,136 @@ impl FilesystemArtifactStore {
     }
 }
 
+/// The on-disk name of a filesystem artifact: exactly 64 lowercase hex bytes,
+/// the only shape this store's identities take.
+///
+/// Path joins accept only this type. An [`ArtifactId`] another store minted,
+/// or a reference that names nothing here, has no `ObjectName` and is absent
+/// without a filesystem call; no id can reach a reserved device name either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ObjectName<'a>(&'a str);
+
+impl<'a> ObjectName<'a> {
+    fn of(id: &'a ArtifactId) -> Option<Self> {
+        let name = id.as_str();
+        (name.len() == 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+        .then_some(Self(name))
+    }
+}
+
 impl Filesystem {
-    fn shard(&self, area: &str, id: &str) -> PathBuf {
-        let prefix = id.get(..2).unwrap_or("__");
+    fn shard(&self, area: &str, name: ObjectName<'_>) -> PathBuf {
+        // Hex is ASCII, so the first two bytes are a char boundary.
+        let prefix = name.0.get(..2).unwrap_or("__");
         self.root.join(area).join(prefix)
     }
 
-    fn object_path(&self, id: &str) -> PathBuf {
-        self.shard("objects", id).join(id)
+    fn object_path(&self, name: ObjectName<'_>) -> PathBuf {
+        self.shard("objects", name).join(name.0)
     }
 
-    fn meta_path(&self, id: &str) -> PathBuf {
-        self.shard("meta", id).join(id)
+    fn meta_path(&self, name: ObjectName<'_>) -> PathBuf {
+        self.shard("meta", name).join(name.0)
     }
 
-    fn temp_path(&self) -> PathBuf {
-        let ordinal = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        self.root
-            .join("tmp")
-            .join(format!("{}-{ordinal}", std::process::id()))
+    fn temporary(&self) -> Result<Temporary, std::io::Error> {
+        let (path, file) = create_temporary(&self.root, "capture")?;
+        Ok(Temporary {
+            path: Some(path),
+            file: Some(file),
+        })
     }
 
     /// Write-or-nothing: fill a temp file, fsync it, then rename into place. A
     /// crash mid-write leaves an unreferenced temp file, never a half-written
     /// object that would verify as real.
-    fn commit_file(&self, from: &Path, to: &Path) -> Result<(), std::io::Error> {
-        commit::publish(from, to, commit::sync_directory)
+    fn commit_file(&self, mut from: Temporary, to: &Path) -> Result<(), std::io::Error> {
+        drop(from.file.take());
+        let path = from
+            .path
+            .take()
+            .ok_or_else(|| std::io::Error::other("artifact temporary was already published"))?;
+        let published = commit::publish(&path, to, commit::sync_directory);
+        if published.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        published
     }
+}
+
+/// A capture's private temporary. Every path that does not publish it
+/// removes it, so a refused or failed capture leaves nothing in `tmp`.
+struct Temporary {
+    path: Option<PathBuf>,
+    file: Option<std::fs::File>,
+}
+
+impl Temporary {
+    fn file(&mut self) -> Result<&mut std::fs::File, std::io::Error> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("artifact temporary is closed"))
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Create a fresh temporary under `root/tmp` that no other writer holds.
+fn create_temporary(root: &Path, prefix: &str) -> Result<(PathBuf, std::fs::File), std::io::Error> {
+    for _ in 0..TEMP_ATTEMPTS {
+        let ordinal = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = root
+            .join("tmp")
+            .join(format!("{prefix}-{}-{ordinal}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "artifact temporary names are occupied",
+    ))
+}
+
+/// Open `path` for reading only if it is a regular file.
+///
+/// A FIFO or device planted where an object or record belongs would block a
+/// plain `open` forever, or stream without end. `O_NONBLOCK` makes the open
+/// itself return, `O_NOFOLLOW` refuses a symlinked final component, and the
+/// opened handle's own type is checked, so a swap after any earlier `stat`
+/// cannot substitute a non-file.
+pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File, std::io::Error> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "artifact path is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 impl FilesystemArtifactStore {
@@ -263,8 +371,9 @@ fn disk_structure(
     disk: &Filesystem,
     reference: &ArtifactRef,
 ) -> Result<(PathBuf, ArtifactMetadata), CarryObservation> {
-    let meta_path = disk.meta_path(reference.id().as_str());
-    let meta_status = match std::fs::metadata(&meta_path) {
+    let name = ObjectName::of(reference.id()).ok_or(CarryObservation::Absent)?;
+    let meta_path = disk.meta_path(name);
+    let meta_status = match std::fs::symlink_metadata(&meta_path) {
         Ok(status) => status,
         Err(error) => {
             return if error.kind() == std::io::ErrorKind::NotFound {
@@ -306,8 +415,8 @@ fn disk_structure(
     if reference.length() != meta.length || reference.digest() != &meta.digest {
         return Err(CarryObservation::Corrupt);
     }
-    let object_path = disk.object_path(meta.id.as_str());
-    let object_status = match std::fs::metadata(&object_path) {
+    let object_path = disk.object_path(name);
+    let object_status = match std::fs::symlink_metadata(&object_path) {
         Ok(status) => status,
         Err(error) => {
             return if error.kind() == std::io::ErrorKind::NotFound {
@@ -498,46 +607,52 @@ impl ArtifactStore for FilesystemArtifactStore {
             }
             Backend::Filesystem(disk) => disk,
         };
-        // Chunk size is derived from the BOUND, not from the finished length, so
-        // it is known before the first byte and the map is capped for any
-        // artifact the bound admits.
-        let chunk_size = chunk_size_for(bound.max_bytes());
+        // Chunk size follows the finished length; see `RollingDigest`.
         let key = sensitivity.is_secret_bearing().then(|| self.key.clone());
-        let mut rolling = RollingDigest::new(chunk_size, key);
+        let mut rolling = RollingDigest::new(key.clone());
 
-        let temp = disk.temp_path();
-        let mut file = std::fs::File::create(&temp).map_err(CaptureError::Store)?;
-
-        let drained = {
+        let mut temp = disk.temporary().map_err(CaptureError::Store)?;
+        let (length, disposition) = {
             let mut sink = FileSink {
-                file: &mut file,
+                file: temp.file().map_err(CaptureError::Store)?,
                 rolling: &mut rolling,
             };
-            drain_bounded(&mut source, &mut sink, bound).map_err(CaptureError::Source)
-        };
-        let (length, disposition) = match drained {
-            Ok(result) => result,
-            Err(error) => {
-                let _ = std::fs::remove_file(&temp);
-                return Err(error);
-            }
+            drain_bounded(&mut source, &mut sink, bound).map_err(CaptureError::Source)?
         };
         {
             let _sync = self
                 .timing
                 .as_ref()
                 .map(|context| context.span(grapt_types::timing::TimingStage::ArtifactObjectSync));
-            file.sync_all().map_err(CaptureError::Store)?;
+            temp.file()
+                .and_then(|file| file.sync_all())
+                .map_err(CaptureError::Store)?;
         }
-        drop(file);
 
-        let (bytes_digest, chunk_digests) = rolling.finish();
+        let Streamed {
+            whole: bytes_digest,
+            chunks,
+        } = rolling.finish();
+        let chunk_size = chunk_size_for(length);
+        let chunk_digests = match chunks {
+            Some(chunks) => chunks,
+            None => {
+                let path = temp.path.as_deref().ok_or(CaptureError::UnusableIdentity)?;
+                chunk_map_of(
+                    open_regular(path).map_err(CaptureError::Store)?,
+                    length,
+                    key,
+                )
+                .map_err(CaptureError::Store)?
+            }
+        };
         let identity = identity_of(kind, disposition, length, &bytes_digest);
 
-        let id = ArtifactId::new(identity.clone()).ok_or(CaptureError::UnusableIdentity)?;
+        let id = ArtifactId::new(identity).ok_or(CaptureError::UnusableIdentity)?;
+        let name = ObjectName::of(&id).ok_or(CaptureError::UnusableIdentity)?;
         let digest = ArtifactDigest::new(bytes_digest).ok_or(CaptureError::UnusableIdentity)?;
 
-        disk.commit_file(&temp, &disk.object_path(&identity))
+        disk.commit_file(temp, &disk.object_path(name))
             .map_err(CaptureError::Store)?;
 
         let meta = ArtifactMetadata {
@@ -552,10 +667,10 @@ impl ArtifactStore for FilesystemArtifactStore {
             captured_at: self.clock.now(),
         };
 
-        let meta_path = disk.meta_path(&identity);
+        let meta_path = disk.meta_path(name);
         if !meta_path.exists() {
-            let meta_temp = disk.temp_path();
-            let mut handle = std::fs::File::create(&meta_temp).map_err(CaptureError::Store)?;
+            let mut meta_temp = disk.temporary().map_err(CaptureError::Store)?;
+            let handle = meta_temp.file().map_err(CaptureError::Store)?;
             handle
                 .write_all(render_metadata(&meta).as_bytes())
                 .map_err(CaptureError::Store)?;
@@ -565,8 +680,7 @@ impl ArtifactStore for FilesystemArtifactStore {
                 });
                 handle.sync_all().map_err(CaptureError::Store)?;
             }
-            drop(handle);
-            disk.commit_file(&meta_temp, &meta_path)
+            disk.commit_file(meta_temp, &meta_path)
                 .map_err(CaptureError::Store)?;
         } else {
             // An existing metadata file can belong to a concurrent publisher
@@ -590,7 +704,8 @@ impl ArtifactStore for FilesystemArtifactStore {
         let meta = match &self.backend {
             Backend::Memory(memory) => memory.metadata(id).map_err(|_| StatError::Unavailable)?,
             Backend::Filesystem(disk) => {
-                let text = read_text_bounded(&disk.meta_path(id.as_str()), MAX_METADATA_BYTES)
+                let name = ObjectName::of(id).ok_or(StatError::Unavailable)?;
+                let text = read_text_bounded(&disk.meta_path(name), MAX_METADATA_BYTES)
                     .map_err(|_| StatError::Unavailable)?;
                 parse_metadata(&text).ok_or(StatError::Unavailable)?
             }
@@ -680,9 +795,10 @@ impl ArtifactStore for FilesystemArtifactStore {
 
         let bytes = match &self.backend {
             Backend::Memory(memory) => memory.read_range(reference.id(), offset, take),
-            Backend::Filesystem(disk) => {
-                read_range(&disk.object_path(reference.id().as_str()), offset, take)
-            }
+            Backend::Filesystem(disk) => match ObjectName::of(reference.id()) {
+                Some(name) => read_range(&disk.object_path(name), offset, take),
+                None => Err(std::io::ErrorKind::NotFound.into()),
+            },
         }
         .map_err(|_| FetchError::Unavailable)?;
         if bytes.len() as u64 != take {
@@ -730,7 +846,7 @@ impl ArtifactStore for FilesystemArtifactStore {
 /// reads at most `limit + 1` bytes, so a file that grows between the check and
 /// the read still cannot exceed the bound.
 fn read_text_bounded(path: &Path, limit: u64) -> Result<String, std::io::Error> {
-    let file = std::fs::File::open(path)?;
+    let file = open_regular(path)?;
     let length = file.metadata()?.len();
     read_text_with_length(file, length, limit)
 }
@@ -766,7 +882,7 @@ fn read_text_with_length(
 
 fn read_range(path: &Path, offset: u64, take: u64) -> Result<Vec<u8>, std::io::Error> {
     use std::io::{Read as _, Seek as _, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
+    let mut file = open_regular(path)?;
     file.seek(SeekFrom::Start(offset))?;
     let mut buffer = vec![0_u8; usize::try_from(take).unwrap_or_default()];
     file.read_exact(&mut buffer)?;

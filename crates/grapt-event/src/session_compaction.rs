@@ -270,7 +270,7 @@ fn decode_artifact(value: &Value) -> Result<ArtifactRef, PayloadError> {
     let object = object(value, AT_ARTIFACT)?;
     known_fields_only(object, AT_ARTIFACT, &["id", "length", "digest"])?;
     let id = ArtifactId::new(string_field(object, AT_ARTIFACT, "id")?)
-        .ok_or_else(|| invalid(AT_ARTIFACT, "id", "a non-empty artifact id"))?;
+        .ok_or_else(|| invalid(AT_ARTIFACT, "id", "a valid artifact id"))?;
     let length = u64_field(object, AT_ARTIFACT, "length")?;
     let digest = ArtifactDigest::new(string_field(object, AT_ARTIFACT, "digest")?)
         .ok_or_else(|| invalid(AT_ARTIFACT, "digest", "a non-empty digest"))?;

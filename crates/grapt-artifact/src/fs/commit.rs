@@ -25,14 +25,34 @@ pub(super) fn publish(
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if to.exists() {
+    if published(to)? {
         // Another writer published identical content; its directory sync may
         // still be pending, so this path must flush the same parents too.
         let _ = std::fs::remove_file(from);
-    } else {
-        std::fs::rename(from, to)?;
+    } else if let Err(error) = std::fs::rename(from, to) {
+        // A concurrent publisher can win between the check and the rename.
+        // Windows then refuses to replace a target a reader holds open; the
+        // name is content-addressed, so the winner's bytes are these bytes.
+        if !published(to)? {
+            return Err(error);
+        }
+        let _ = std::fs::remove_file(from);
     }
     sync_parents(to, sync)
+}
+
+/// Whether `to` already names a published regular file. Anything else at a
+/// content-addressed name is not an artifact and refuses the publication.
+fn published(to: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(to) {
+        Ok(status) if status.file_type().is_file() => Ok(true),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "artifact name is occupied by a non-file",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(unix)]
@@ -91,6 +111,25 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn a_temporary_never_reuses_a_name_another_writer_holds() -> std::io::Result<()> {
+        // Another process sharing this PID, or a dead writer, may hold the
+        // next names. They are skipped, never truncated.
+        let root = Scratch::new()?;
+        std::fs::create_dir_all(root.0.join("tmp"))?;
+        let next = crate::fs::TEMP_COUNTER.load(Ordering::Relaxed);
+        let name = |n: u64| format!("tmp/capture-{}-{n}", std::process::id());
+        let held: Vec<PathBuf> = (next..next + 8).map(|n| root.0.join(name(n))).collect();
+        held.iter()
+            .try_for_each(|path| std::fs::write(path, "held"))?;
+        let (fresh, _file) = crate::fs::create_temporary(&root.0, "capture")?;
+        assert!(!held.contains(&fresh));
+        for path in &held {
+            assert_eq!(std::fs::read_to_string(path)?, "held");
+        }
+        Ok(())
+    }
+
     #[test]
     fn failed_directory_sync_refuses_acknowledgment_and_retry_flushes_again() -> std::io::Result<()>
     {

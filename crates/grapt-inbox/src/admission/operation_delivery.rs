@@ -174,7 +174,7 @@ fn completed_payload(
         ArtifactId::new(id.ok_or_else(|| {
             corrupt_delivery_authority(subagent, "completed row has no artifact id")
         })?)
-        .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact id is empty"))?;
+        .ok_or_else(|| corrupt_delivery_authority(subagent, "artifact id is invalid"))?;
     let artifact_length_raw = length.ok_or_else(|| {
         corrupt_delivery_authority(subagent, "completed row has no artifact length")
     })?;
