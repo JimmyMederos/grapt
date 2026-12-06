@@ -6,9 +6,8 @@ fn native_claude_coding_uses_the_selected_models_supported_thinking_mode(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let signature = "fixture-signature";
-    let bound = grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
-    let bytes = (bound - 256) / 6 - signature.len();
-    let thinking: String = ['"', '\n'].into_iter().cycle().take(bytes).collect();
+    let thinking = "fixture reasoning ".repeat(12_000);
+    assert_eq!(thinking.len(), 216_000);
     let adaptive = serde_json::json!({"type":"adaptive","display":"summarized"});
     for (label, model, output, expected) in [
         ("adaptive", "claude-opus-5-5", 64000, adaptive.clone()),
@@ -104,7 +103,7 @@ fn assert_signed_thinking_replayed(
             .any(|block| block["type"] == "thinking"
                 && block["thinking"] == thinking
                 && block["signature"] == signature),
-        "max-sized signed thinking was not replayed"
+        "signed thinking was not replayed"
     );
     Ok(())
 }

@@ -99,3 +99,68 @@ fn split_tool_identity_is_handled_or_explicitly_refused() {
     split_announcement("responses-split-tool", Route::Responses);
     split_announcement("anthropic-split-tool", Route::Anthropic);
 }
+
+fn compatible_chunked_tool_calls(calls: &[Value], finish: &str) -> Script {
+    let mut frames = calls
+        .iter()
+        .map(|call| value!({"choices":[{"index":0,"delta":{"tool_calls":[call]}}]}))
+        .collect::<Vec<_>>();
+    frames.push(value!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]}));
+    Script::RawChunks(
+        frames
+            .into_iter()
+            .map(|frame| format!("data: {frame}\n\n").into_bytes())
+            .collect(),
+    )
+}
+
+#[test]
+fn compatible_chunked_completion_settles_repeated_indexless_id() {
+    let route = Route::Compatible;
+    let calls = [
+        value!({"id":"call_boundary","function":{"name":"update_plan","arguments":"{\"plan\":"}}),
+        value!({"id":"call_boundary","function":{"arguments":"[]}"}}),
+    ];
+    for finish in ["tool_calls", "function_call", "stop", "eos", "end_turn"] {
+        let outcome = run(
+            &format!("compatible-indexless-{finish}"),
+            route,
+            vec![
+                compatible_chunked_tool_calls(&calls, finish),
+                route.success(),
+            ],
+        );
+        assert!(outcome.completed(), "{finish}: {}", outcome.history);
+        assert_eq!(outcome.calls, 2, "{finish}: {}", outcome.history);
+        assert_eq!(outcome.tool_terminals, 1, "{finish}: {}", outcome.history);
+        let tool = outcome.history["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .find(|item| item["type"] == "tool" && item["id"] == "call_boundary")
+            .unwrap_or_else(|| panic!("{finish}: missing tool result in {}", outcome.history));
+        assert_eq!(tool["state"]["status"], "completed", "{finish}: {tool}");
+        assert_eq!(tool["state"]["input"], value!({"plan":[]}));
+    }
+}
+
+#[test]
+fn compatible_chunked_incomplete_finish_never_admits_a_call() {
+    let route = Route::Compatible;
+    let calls = [value!({"index":0,"id":"call_boundary",
+        "function":{"name":"update_plan","arguments":"{\"plan\":[]}"}})];
+    for finish in ["provider_timeout", "abort", "length", "content_filter"] {
+        let outcome = run(
+            &format!("compatible-incomplete-{finish}"),
+            route,
+            vec![
+                compatible_chunked_tool_calls(&calls, finish),
+                route.success(),
+            ],
+        );
+        assert_eq!(outcome.calls, 1, "{finish}: {}", outcome.history);
+        outcome.assert_no_tools();
+    }
+}

@@ -181,20 +181,18 @@ impl CompatibleDecoder {
             .get("finish_reason")
             .and_then(|reason| reason.as_str())
         {
-            // The provider has said this response is complete, which is the
-            // ONLY completion signal this protocol gives a tool call. Settle
-            // them here, while the accumulations are still open.
             let native_tool_stop =
                 self.watsonx.is_some() && reason == "stop" && !self.open_tools.is_empty();
             let finish = finish_reason_for(reason);
-            if matches!(
-                finish,
-                FinishReason::Length | FinishReason::ContentFilter | FinishReason::Error
-            ) {
-                self.open_tools.clear();
-                sink.close_dangling_tool_inputs();
-            } else {
-                self.settle_tool_calls(sink);
+            match finish {
+                FinishReason::Stop | FinishReason::ToolCalls => self.settle_tool_calls(sink),
+                FinishReason::Length
+                | FinishReason::ContentFilter
+                | FinishReason::Error
+                | FinishReason::Unknown => {
+                    self.open_tools.clear();
+                    sink.close_dangling_tool_inputs();
+                }
             }
             // RETAINED, not emitted. The terminal carries the usage, and the
             // usage-only chunk has not arrived yet.
@@ -285,11 +283,14 @@ impl CompatibleDecoder {
                 call["index"].as_u64()
             } else if self.watsonx.is_some() {
                 Some(0)
-            } else if call["id"].is_string() {
-                // Each indexless opening gets its own slot, even if every
-                // chunk contains only one call.
-                (0..=self.open_tools.len() as u64)
-                    .find(|index| !self.open_tools.contains_key(index))
+            } else if let Some(id) = call["id"].as_str() {
+                self.open_tools
+                    .iter()
+                    .find_map(|(&index, open_id)| (open_id.as_str() == id).then_some(index))
+                    .or_else(|| {
+                        (0..=self.open_tools.len() as u64)
+                            .find(|index| !self.open_tools.contains_key(index))
+                    })
             } else if call["id"].is_null() && tool_calls.len() == 1 && self.open_tools.len() <= 1 {
                 self.open_tools.first_key_value().map(|(&index, _)| index)
             } else {

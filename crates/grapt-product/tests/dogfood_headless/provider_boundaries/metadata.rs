@@ -82,6 +82,8 @@ fn malformed_optional_usage_preserves_completion_across_routes() {
 fn anthropic_escaped_thinking_over_the_replay_bound_is_refused_before_commit() {
     let bound = grapt_provider::MAX_CODEX_TOOL_TEXT_BYTES;
     let thinking = format!("\"\n{}", "\0".repeat(bound / 6 + 1024));
+    assert!(thinking.len() < bound);
+    assert!(value!(thinking).to_string().len() > bound);
     let script = context_quality::anthropic_thinking(&thinking, "fixture-signature");
     let outcome = run("oversized-thinking-replay", Route::Anthropic, vec![script]);
     assert!(outcome.failed(), "oversized thinking must fail the run");

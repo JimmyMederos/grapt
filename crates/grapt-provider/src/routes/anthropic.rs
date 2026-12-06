@@ -342,8 +342,9 @@ impl AnthropicDecoder {
         }
         let text = text_of(block, "thinking");
         let signature = text_of(block, "signature");
-        if text.len().saturating_add(signature.len()) > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
-        {
+        // Raw bytes bound the open block in memory. Closing it checks the
+        // actual serialized envelope, including escaping and binding metadata.
+        if text.len().saturating_add(signature.len()) > crate::AdapterState::MAX_BYTES {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
                 "thinking exceeds its replay bound",
@@ -579,7 +580,7 @@ fn thinking_delta(
             .len()
             .saturating_add(signature.len())
             .saturating_add(delta.len())
-            > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
+            > crate::AdapterState::MAX_BYTES
         {
             sink.fail(
                 ProviderFailureClass::InvalidProviderOutput,
@@ -602,7 +603,7 @@ fn thinking_delta(
         .len()
         .saturating_add(signature.len())
         .saturating_add(delta.len())
-        > crate::replay::MAX_ANTHROPIC_THINKING_BYTES
+        > crate::AdapterState::MAX_BYTES
     {
         sink.fail(
             ProviderFailureClass::InvalidProviderOutput,
