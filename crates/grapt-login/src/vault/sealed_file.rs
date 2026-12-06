@@ -380,23 +380,6 @@ impl SealedFileVault {
         Ok(None)
     }
 
-    fn recover_before_removal(&self, key: &VaultKey) -> Result<(), VaultError> {
-        match self.recover_oauth_stage(key, None) {
-            Ok(Some(path)) => self.discard_staged(&path),
-            Ok(None) => Ok(()),
-            Err(error)
-                if unrecoverable_stage(&error)
-                    || matches!(
-                        error,
-                        VaultError::KeystoreUnavailable | VaultError::KeystoreBus(_)
-                    ) =>
-            {
-                self.discard_staged(&self.oauth_stage(key))
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     fn publish_oauth_stage(&self, key: &VaultKey, stage: &Path) -> Result<(), VaultError> {
         self.check_root()?;
         profile_security::rename_staged(stage, &self.root.join(&key.file))
@@ -598,7 +581,20 @@ impl CredentialVault for SealedFileVault {
             self.read_file(key, &self.root.join(&key.file))
                 .map(|entry| entry.map(|(document, _)| document)),
         )?;
-        self.recover_before_removal(key)?;
+        match self.recover_oauth_stage(key, None) {
+            Ok(Some(path)) => self.discard_staged(&path)?,
+            Ok(None) => {}
+            Err(error)
+                if unrecoverable_stage(&error)
+                    || matches!(
+                        error,
+                        VaultError::KeystoreUnavailable | VaultError::KeystoreBus(_)
+                    ) =>
+            {
+                self.discard_staged(&self.oauth_stage(key))?;
+            }
+            Err(error) => return Err(error),
+        }
         self.discard_staged(&self.write_stage(key))?;
         if present {
             self.check_root()?;
