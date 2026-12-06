@@ -70,14 +70,7 @@ fn fresh_profile_accepts_keys_in_the_dialog_and_existing_connections_skip_it() -
     assert!(!connected.visible());
     ui.connect = connected;
     ui.directory = Some("/work/current".into());
-    let (commands, _requests) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _wakeups) = mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, _requests, _wakeups) = crate::test_support::backend();
     crate::handle_key(
         KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
         &mut ui,
@@ -170,5 +163,26 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
             connect.poll();
         }
     }
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_on_a_busy_screen_cancels_then_quits() -> TestResult {
+    let (mut ui, (connect, _incoming, _outgoing)) = (crate::ui::Ui::new(false), controller());
+    let (backend, _received, _) = crate::test_support::backend();
+    ui.connect = connect;
+    ui.connect.open(None);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut press = |at| crate::ui_ops::quit::key(ctrl_c, &mut ui, &backend, at);
+    assert_eq!(
+        press(std::time::Duration::ZERO),
+        Some(false),
+        "the first cancels and arms"
+    );
+    assert_eq!(
+        press(std::time::Duration::from_millis(50)),
+        Some(true),
+        "the second leaves"
+    );
     Ok(())
 }

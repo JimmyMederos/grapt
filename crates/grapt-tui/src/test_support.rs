@@ -294,6 +294,19 @@ impl Drop for Peer {
     }
 }
 
+/// A backend with no protocol loop: the commands it sends, and its wakes.
+pub(crate) fn backend() -> (crate::backend::Backend, crate::Commands, mpsc::Receiver<()>) {
+    let (commands, received) = crate::command_channel();
+    let (wake, ready) = mpsc::sync_channel(1);
+    let updates = crate::backend::Handoff::default();
+    let backend = crate::backend::Backend {
+        commands,
+        updates,
+        wake,
+    };
+    (backend, received, ready)
+}
+
 pub(crate) fn until(ready: impl FnMut() -> bool) {
     assert!(settled(ready), "restart fixture did not settle");
 }

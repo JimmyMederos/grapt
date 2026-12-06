@@ -214,3 +214,26 @@ fn review_periodic_malformed_forms_leave_the_current_rows_intact() -> Result {
     assert_eq!(client.forms(), before);
     Ok(())
 }
+
+#[test]
+fn a_form_hinted_while_a_list_step_runs_stays_pending() -> Result {
+    let mut client = client()?;
+    let session = selected(&client)?;
+    let form = client
+        .peer_mut()
+        .raise_form(&session, "Earlier question")
+        .ok_or("form")?;
+    let call = client.prepare_form(
+        &crate::FormAt::Session(session),
+        &form,
+        crate::FormCall::List,
+    )?;
+    let response = client.peer_mut().call(&call.request)?;
+    client.raise_session_forms(true);
+    client.accept(call, Ok(response))?;
+    assert!(
+        client.reads.forms.session_dirty,
+        "the newer hint is not lost"
+    );
+    Ok(())
+}

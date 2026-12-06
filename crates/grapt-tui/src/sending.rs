@@ -69,6 +69,16 @@ impl Sending {
 
     pub fn observe(&mut self, selected: Option<SessionWireId>) {
         if self.selected != selected {
+            // Text typed while no Session was shown, as in a new directory
+            // before its first prompt makes one, belongs to the Session
+            // shown next; it is never held for a Session that cannot return.
+            if let (None, Some(session)) = (&self.selected, &selected) {
+                let unbound = self.waiting.iter_mut().map(|entry| &mut entry.session);
+                let in_flight = self.in_flight.iter_mut().map(|(_, session)| session);
+                for owner in unbound.chain(in_flight).filter(|owner| owner.is_none()) {
+                    *owner = Some(session.clone());
+                }
+            }
             self.selected = selected;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -184,4 +194,19 @@ impl Sending {
 
 fn one_line(text: &str) -> String {
     crate::transcript::markdown::literal(text).replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_queued_before_any_session_follows_the_first_one_shown(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut sending = super::Sending::default();
+        sending.start("makes the session".into());
+        sending.queue("typed meanwhile".into())?;
+        sending.observe(Some(grapt_client::wire::session_id("ses_made")?));
+        assert!(sending.settle("makes the session", true).is_none());
+        assert_eq!(sending.next().as_deref(), Some("typed meanwhile"));
+        Ok(())
+    }
 }

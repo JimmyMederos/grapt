@@ -8,7 +8,6 @@ use grapt_client::{
     Bounds, Client, Connection, Operation,
 };
 use ratatui::{backend::TestBackend, Terminal};
-use std::sync::mpsc;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 #[derive(Debug)]
@@ -144,17 +143,8 @@ pub(crate) fn measured() -> std::result::Result<Snapshot, Box<dyn std::error::Er
     )?))
 }
 fn backend() -> (Backend, crate::Commands) {
-    let (commands, rx) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        rx,
-    )
+    let (backend, commands, _) = crate::test_support::backend();
+    (backend, commands)
 }
 fn key(ui: &mut Ui, backend: &Backend, code: KeyCode) -> std::result::Result<(), String> {
     keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), ui, backend).map(|_| ())

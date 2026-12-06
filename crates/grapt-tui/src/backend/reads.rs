@@ -10,11 +10,13 @@
 //!
 //! The worker also carries one step of a command at a time (see
 //! `command_lane`) in its own slot. It is sent before any waiting read, and
-//! never waits behind the operator's long requests.
+//! never waits behind the operator's long requests. One family preview (see
+//! `family`) has a slot too, sent only when nothing else waits.
 use super::{catalog::CatalogRefresh, forms};
 use crate::bridge::{Bridge, ReadPeer};
 use grapt_client::{
-    Client, ClientError, PeriodicRead, PreparedRead, TransportError, WireRequest, WireResponse,
+    Client, ClientError, PeriodicRead, PreparedPreview, PreparedRead, TransportError, WireRequest,
+    WireResponse,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -50,6 +52,8 @@ struct Slots {
     answers: [Option<Answer>; 4],
     command: Option<(ReadPeer, WireRequest)>,
     command_answer: Option<Answer>,
+    preview: Option<(ReadPeer, WireRequest)>,
+    preview_answer: Option<Answer>,
     closed: bool,
 }
 
@@ -66,6 +70,7 @@ pub(super) struct Reads {
     shared: Shared,
     in_flight: [Option<Ticket>; 4],
     commanding: bool,
+    previewing: Option<(PreparedPreview, Arc<AtomicBool>)>,
 }
 
 impl std::fmt::Debug for Reads {
@@ -74,6 +79,7 @@ impl std::fmt::Debug for Reads {
         f.debug_struct("Reads")
             .field("in_flight", &in_flight)
             .field("commanding", &self.commanding)
+            .field("previewing", &self.previewing.is_some())
             .finish()
     }
 }
@@ -94,7 +100,50 @@ impl Reads {
             shared,
             in_flight: Default::default(),
             commanding: false,
+            previewing: None,
         })
+    }
+
+    /// Send one family preview on the worker, behind every other request.
+    /// Refused while another is in flight.
+    pub(super) fn preview(
+        &mut self,
+        client: &mut Client<Bridge>,
+        prepared: PreparedPreview,
+    ) -> Result<(), ClientError> {
+        if self.previewing.is_some() {
+            return Err(ClientError::NotOffered {
+                what: "Another preview is already in progress.",
+            });
+        }
+        let peer = client.peer_mut().read_peer()?;
+        let attachment = peer.attachment();
+        let mut slots = lock(&self.shared);
+        if slots.closed {
+            return Err(TransportError::Unavailable {
+                reason: "the read worker stopped".into(),
+            }
+            .into());
+        }
+        slots.preview = Some((peer, prepared.request.clone()));
+        drop(slots);
+        self.shared.1.notify_one();
+        self.previewing = Some((prepared, attachment));
+        Ok(())
+    }
+
+    /// The preview and its answer, once it has arrived; no answer when it
+    /// came from an attachment since replaced, so the preview is asked again.
+    pub(super) fn previewed(
+        &mut self,
+        client: &mut Client<Bridge>,
+    ) -> Option<(PreparedPreview, Option<Answer>)> {
+        let answer = lock(&self.shared).preview_answer.take()?;
+        let (prepared, attachment) = self.previewing.take()?;
+        let bridge = client.peer_mut();
+        bridge.read_health.call(&prepared.request, &answer);
+        let current = bridge.attachment_current(&attachment);
+        Some((prepared, current.then_some(answer)))
     }
 
     /// Send one command on the worker; the attachment it is sent on comes
@@ -248,8 +297,15 @@ impl Drop for Reads {
     }
 }
 
-/// The worker: take the command, or else the next filled request slot, send
-/// it, and leave the answer in its answer slot.
+/// Which slot a worker request came from, and so where its answer goes.
+enum Origin {
+    Command,
+    Read(usize),
+    Preview,
+}
+
+/// The worker: take the command, or else the next filled request slot, or
+/// else the preview, send it, and leave the answer in its answer slot.
 fn work(shared: &Shared, wake: &SyncSender<()>) {
     loop {
         let (index, (peer, request)) = {
@@ -258,13 +314,20 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
                 if slots.closed {
                     return;
                 }
-                let next = slots.command.take().map(|job| (None, job)).or_else(|| {
-                    slots
-                        .requests
-                        .iter_mut()
-                        .enumerate()
-                        .find_map(|(index, held)| held.take().map(|job| (Some(index), job)))
-                });
+                let next = slots
+                    .command
+                    .take()
+                    .map(|job| (Origin::Command, job))
+                    .or_else(|| {
+                        slots
+                            .requests
+                            .iter_mut()
+                            .enumerate()
+                            .find_map(|(index, held)| {
+                                held.take().map(|job| (Origin::Read(index), job))
+                            })
+                    })
+                    .or_else(|| slots.preview.take().map(|job| (Origin::Preview, job)));
                 if let Some(next) = next {
                     break next;
                 }
@@ -274,8 +337,9 @@ fn work(shared: &Shared, wake: &SyncSender<()>) {
         let answer = peer.call(&request);
         let mut slots = lock(shared);
         match index {
-            Some(index) => slots.answers[index] = Some(answer),
-            None => slots.command_answer = Some(answer),
+            Origin::Read(index) => slots.answers[index] = Some(answer),
+            Origin::Command => slots.command_answer = Some(answer),
+            Origin::Preview => slots.preview_answer = Some(answer),
         }
         drop(slots);
         let _ = wake.try_send(());

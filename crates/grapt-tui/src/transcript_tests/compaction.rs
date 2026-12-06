@@ -2,17 +2,10 @@ use crate::{backend::Backend, keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::*, Bounds, SessionView};
 use ratatui::{backend::TestBackend, Terminal};
-use std::{sync::mpsc, time::Duration};
+use std::time::Duration;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn backend() -> Backend {
-    let (commands, _) = mpsc::channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    Backend {
-        commands,
-        updates,
-        wake,
-    }
+    crate::test_support::backend().0
 }
 fn rows(status: &str, id: &str) -> Result<Vec<grapt_client::Slice>> {
     let fields = if status == "failed" {

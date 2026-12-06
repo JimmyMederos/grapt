@@ -6,10 +6,7 @@ use crate::{
 use std::{
     fs,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 struct Root(PathBuf);
@@ -37,17 +34,8 @@ fn ctrl(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
 }
 fn backend() -> (Backend, crate::Commands) {
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        received,
-    )
+    let (backend, commands, _) = crate::test_support::backend();
+    (backend, commands)
 }
 
 #[test]

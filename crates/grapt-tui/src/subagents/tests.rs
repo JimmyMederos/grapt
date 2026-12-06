@@ -177,14 +177,7 @@ fn escape_from_a_child_without_switcher_focus_only_returns_to_main(
     for agent in &mut ui.agents {
         agent.current = agent.row.parent.is_some();
     }
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = std::sync::mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _) = crate::test_support::backend();
     assert!(key(
         KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &mut ui,

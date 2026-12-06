@@ -83,10 +83,9 @@ fn saved_child_completion_retires_without_live_events_and_keeps_transcript_acces
     client.select(&main)?;
     client.refresh_sessions()?;
     let mut family = Family::default();
-    for _ in 0..client.sessions().len() {
-        if !family.refresh(&mut client) {
-            break;
-        }
+    while let Some(prepared) = family.refresh(&client) {
+        let answer = client.peer_mut().call(&prepared.request);
+        assert!(family.settle(&client, prepared, Some(answer)));
     }
     let rows: Vec<_> = client
         .sessions()

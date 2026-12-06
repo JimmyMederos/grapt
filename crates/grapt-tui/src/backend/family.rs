@@ -1,7 +1,12 @@
 //! Last-request context and durable completion for the bounded family presentation.
+//!
+//! A member's preview is read off the protocol loop: `refresh` names at most
+//! one read, the host sends it on its read worker, and `settle` applies the
+//! answer. Publishing a view never waits on the service, and a preview never
+//! touches the stream or a pending resume.
 use grapt_client::{
     wire::{SessionWireId, Spelled},
-    Client, SessionSummary,
+    Client, ClientError, PreparedPreview, SessionSummary, TransportError, WireResponse,
 };
 use std::collections::BTreeMap;
 
@@ -16,10 +21,20 @@ struct Entry {
     error: Option<String>,
 }
 
+/// The member a preview read was asked for, and its row's facts then: the
+/// entry it settles is current only while those still hold.
+struct Reading {
+    session: SessionWireId,
+    aggregate: Option<u64>,
+    updated: Option<u64>,
+    activity: Option<grapt_client::client::SessionActivity>,
+}
+
 #[derive(Default)]
 pub(super) struct Family {
     entries: BTreeMap<SessionWireId, Entry>,
     previews: Vec<Preview>,
+    reading: Option<Reading>,
 }
 
 impl Family {
@@ -27,11 +42,16 @@ impl Family {
         std::mem::take(&mut self.previews)
     }
 
-    /// One read per frame; catalog or live activity changes invalidate the cached report.
-    pub fn refresh<C: grapt_client::Connection>(&mut self, client: &mut Client<C>) -> bool {
+    /// Refresh the selected member's entry and name the next member preview
+    /// to read, unless one is already out. Catalog or live activity changes
+    /// invalidate a cached report.
+    pub fn refresh<C: grapt_client::Connection>(
+        &mut self,
+        client: &Client<C>,
+    ) -> Option<PreparedPreview> {
         let Some(selected) = client.selected().cloned() else {
             self.entries.clear();
-            return false;
+            return None;
         };
         let root = client
             .sessions()
@@ -74,41 +94,84 @@ impl Family {
                 },
             );
         }
-        let mut missing = members.iter().filter(|row| {
+        if self.reading.is_some() {
+            return None;
+        }
+        let row = members.iter().find(|row| {
             row.id != selected
                 && self
                     .entries
                     .get(&row.id)
                     .is_none_or(|entry| !entry.current(client, row))
+        })?;
+        self.reading = Some(Reading {
+            session: row.id.clone(),
+            aggregate: row.detail.context_tokens,
+            updated: row.detail.updated_ms,
+            activity: client.observed_activity(&row.id),
         });
-        let next = missing.next().cloned();
-        let more = missing.next().is_some();
-        if let Some(row) = next {
-            // An unavailable report stays unknown; aggregate input is never a fallback.
-            let (context, terminal, error) = match client.recent_session_view(&row.id) {
-                Ok(view) => {
-                    let terminal = outcome(&view);
-                    self.previews.push(Preview {
-                        session: row.id.clone(),
-                        rows: view.slices,
-                    });
-                    (view.cache.latest.context, terminal, None)
-                }
-                Err(error) => (None, None, Some(error.to_string())),
-            };
-            self.entries.insert(
-                row.id.clone(),
-                Entry {
-                    aggregate: row.detail.context_tokens,
-                    updated: row.detail.updated_ms,
-                    activity: client.observed_activity(&row.id),
-                    outcome: terminal,
-                    context,
-                    error,
-                },
-            );
+        match client.prepare_recent_view(&row.id) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => {
+                self.unsent(&error);
+                None
+            }
         }
-        more
+    }
+
+    /// The named preview was never sent: its member reports why.
+    pub fn unsent(&mut self, error: &ClientError) {
+        if let Some(reading) = self.reading.take() {
+            self.record(reading, None, Some(error.to_string()));
+        }
+    }
+
+    /// Apply a preview's answer. No answer (one from a replaced attachment)
+    /// settles nothing, so the next refresh asks again. Whether to publish.
+    pub fn settle<C: grapt_client::Connection>(
+        &mut self,
+        client: &Client<C>,
+        prepared: PreparedPreview,
+        answer: Option<Result<WireResponse, TransportError>>,
+    ) -> bool {
+        let Some(reading) = self.reading.take() else {
+            return false;
+        };
+        let Some(answer) = answer.filter(|_| &reading.session == prepared.session()) else {
+            return true;
+        };
+        // An unavailable report stays unknown; aggregate input is never a fallback.
+        match client.accept_recent_view(prepared, answer) {
+            Ok(view) => {
+                let session = reading.session.clone();
+                self.record(reading, Some(&view), None);
+                self.previews.push(Preview {
+                    session,
+                    rows: view.slices,
+                });
+            }
+            Err(error) => self.record(reading, None, Some(error.to_string())),
+        }
+        true
+    }
+
+    fn record(
+        &mut self,
+        reading: Reading,
+        view: Option<&grapt_client::SessionView>,
+        error: Option<String>,
+    ) {
+        self.entries.insert(
+            reading.session,
+            Entry {
+                aggregate: reading.aggregate,
+                updated: reading.updated,
+                activity: reading.activity,
+                outcome: view.and_then(outcome),
+                context: view.and_then(|view| view.cache.latest.context),
+                error,
+            },
+        );
     }
 
     /// Completion is a durable history fact; idle and reconnect silence are not.

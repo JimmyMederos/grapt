@@ -4,7 +4,7 @@ use crate::{
     ui::Ui,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::{path::PathBuf, sync::mpsc};
+use std::path::PathBuf;
 struct Profile(PathBuf);
 impl Profile {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
@@ -24,14 +24,7 @@ impl Drop for Profile {
     }
 }
 fn backend() -> crate::backend::Backend {
-    let (tx, _commands) = mpsc::channel();
-    let rx = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    crate::backend::Backend {
-        commands: tx,
-        updates: rx,
-        wake,
-    }
+    crate::test_support::backend().0
 }
 #[test]
 fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_save(

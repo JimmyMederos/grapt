@@ -404,13 +404,27 @@ impl HttpConnection {
     /// Make `stream` the open subscription, cancellable only by handles
     /// taken from now on.
     fn install_stream(&mut self, stream: TcpStream, framing: framing::Framing) {
+        self.retire_socket();
         self.stream = Some(stream);
         self.stream_framing = framing;
         self.stream_cancelled = cancellation::CancelSignal::default();
+        // A refusal from an earlier attempt is not this stream's.
+        self.refusal = None;
+    }
+
+    /// Drop the open subscription and end its TCP connection. A cancellation
+    /// handle holds a duplicate of the socket, so dropping ours alone would
+    /// leave the connection, and its watch on the service, open for as long
+    /// as that handle lives.
+    pub(super) fn retire_socket(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            self.stream_cancelled.cancel();
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
     }
 
     fn closed(&mut self) -> Result<FramePoll, TransportError> {
-        self.stream = None;
+        self.retire_socket();
         self.identity_pending = self.expected_product.is_some();
         // The reconnect attempt verifies the pinned product before opening a
         // new subscription. A slow health response must not block key input.
@@ -503,7 +517,7 @@ impl HttpConnection {
         // The old attachment describes the previous Session. Drop the socket so
         // the next subscribe registers the new one rather than leaving a stale
         // window on the service.
-        self.stream = None;
+        self.retire_socket();
         // A subscription already in flight was built for the Session being left,
         // so it must not complete and register a lease the caller no longer
         // holds. Dropping the attempt fences it: the next reconnect builds its

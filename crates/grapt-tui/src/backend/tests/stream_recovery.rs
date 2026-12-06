@@ -27,6 +27,8 @@ struct Service {
     feeds: Vec<Feed>,
     /// Snapshot reads are held, unanswered, while this is set.
     hold_snapshots: bool,
+    /// Message reads naming this Session are held, unanswered.
+    hold_previews: Option<String>,
     parked: Vec<tokio::sync::oneshot::Sender<Reply>>,
     /// Snapshot reads and stream connects, in the order they happened.
     log: Vec<&'static str>,
@@ -41,6 +43,7 @@ impl Service {
             subscriptions: 0,
             feeds: Vec::new(),
             hold_snapshots: false,
+            hold_previews: None,
             parked: Vec::new(),
             log: Vec::new(),
         }
@@ -105,13 +108,20 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
         }
         return held.open();
     }
+    let preview = held
+        .hold_previews
+        .as_deref()
+        .is_some_and(|session| seen.path.contains(session) && seen.path.ends_with("/message"));
+    if preview {
+        held.log.push("preview");
+    }
     if seen.path.ends_with("/snapshot") {
         held.log.push("snapshot");
-        if held.hold_snapshots {
-            let (send, later) = tokio::sync::oneshot::channel();
-            held.parked.push(send);
-            return Reply::Later(later);
-        }
+    }
+    if preview || (seen.path.ends_with("/snapshot") && held.hold_snapshots) {
+        let (send, later) = tokio::sync::oneshot::channel();
+        held.parked.push(send);
+        return Reply::Later(later);
     }
     let target = match seen.query.as_str() {
         "" => seen.path.clone(),
@@ -350,4 +360,29 @@ fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
         client.pump()?;
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn a_family_preview_left_unanswered_never_holds_the_loop_off_its_stream() -> Result {
+    let (mut double, first, _) = seeded()?;
+    let child = double
+        .create_child_session("child", &first)
+        .ok_or("child")?;
+    let mut service = Service::new(double);
+    service.hold_previews = Some(grapt_client::wire::Spelled::spelled(&child).to_owned());
+    let wire = Wire::start(service, &first)?;
+    wire.until(|update| update.prompt_ready && update.connection.connected)?;
+    wire.serving(|service| service.log.contains(&"preview"))?;
+    wire.with(|service| {
+        service.feeds.clear();
+        service.log.push("closed");
+    })?;
+    // The cut stream is replaced and proven while the preview still waits.
+    wire.serving(|service| {
+        let mut after = service.log.iter().skip_while(|entry| **entry != "closed");
+        after.any(|entry| *entry == "connected")
+    })?;
+    assert_eq!(wire.with(|service| service.parked.len())?, 1);
+    wire.until(|update| update.connection.connected && update.prompt_ready)?;
+    Ok(())
 }

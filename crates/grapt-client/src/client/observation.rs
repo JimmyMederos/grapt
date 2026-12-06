@@ -411,13 +411,27 @@ pub(super) fn derive_view(view: &mut SessionView, presented: &Presented) -> bool
         }
         Observation::Unreadable(_) | Observation::Absent => (None, historical),
     };
-    if !matches!(
-        observation,
+    // Waiting feedback lasts only while the service still waits. A failure
+    // or interruption the history reported outlives every observation but
+    // a new run: it is what the operator must still read and recover from.
+    use crate::projection::feedback::Feedback;
+    let keep = match observation {
         Observation::Known {
             kind: Kind::Waiting,
             ..
+        } => true,
+        Observation::Known {
+            kind: Kind::Running,
+            ..
+        } => false,
+        Observation::Known { .. } | Observation::Unreadable(_) | Observation::Absent => {
+            matches!(
+                view.feedback,
+                Some(Feedback::Failed { .. } | Feedback::Interrupted)
+            )
         }
-    ) {
+    };
+    if !keep {
         view.feedback = None;
     }
     if idle.is_some() {

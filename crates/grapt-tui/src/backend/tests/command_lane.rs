@@ -149,6 +149,22 @@ fn a_prompt_refused_behind_a_pending_stop_settles_its_page_request() -> Result {
     Ok(())
 }
 
+#[test]
+fn a_retry_refused_behind_a_pending_stop_still_settles_its_draft() -> Result {
+    let fixture = Fixture::ready()?;
+    fixture.gate.hold(Operation::SessionInterrupt)?;
+    fixture.command(Command::InterruptSession(fixture.session.clone()))?;
+    until(|| fixture.gate.blocked())?;
+    let retry = fixture.command(Command::Retry("refused behind the stop".into()))?;
+    fixture.take_until(|update| {
+        update.outcomes.iter().any(|settled| {
+            settled.id == retry && matches!(&settled.outcome, Outcome::Submission(_, false, true))
+        })
+    })?;
+    fixture.gate.release();
+    Ok(())
+}
+
 /// A command that reaches the service, built against a ready fixture, and
 /// the operation its first request uses.
 type LaneCommand = fn(&Fixture) -> Result<(Operation, Command)>;
