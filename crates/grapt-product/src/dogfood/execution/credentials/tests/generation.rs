@@ -201,7 +201,7 @@ fn oauth_profile(directory: String, build: &str) -> TestResult<Profile> {
     )?;
     std::fs::write(
         profile.0.join("model-catalog.json"),
-        grapt_connections::catalog::BUNDLED,
+        grapt_connections::catalog::bundled()?,
     )?;
     Ok(profile)
 }
