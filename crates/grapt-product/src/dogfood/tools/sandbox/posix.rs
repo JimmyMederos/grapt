@@ -358,10 +358,6 @@ fn send(
         .map_err(|_| "sandbox receipt was not delivered".into())
 }
 
-pub(in crate::dogfood::tools) fn cleanup(plan: &Plan) -> Result<(), String> {
-    Bwrap::cleanup_targets(&plan.protected)
-}
-
 pub(in crate::dogfood::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
     let Some(mut receipt) = super::receipt(reason) else {
         return failure(
@@ -380,11 +376,28 @@ pub(in crate::dogfood::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> 
 
 pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + super::super::terminal::STOP_SETTLE_BOUND;
+    let paths = std::sync::Arc::new(plan.protected.clone());
     loop {
-        match cleanup(plan) {
+        let protected = std::sync::Arc::clone(&paths);
+        let mut task = tokio::task::spawn_blocking(move || Bwrap::cleanup_targets(&protected));
+        let result = match tokio::time::timeout_at(deadline, &mut task).await {
+            Ok(joined) => {
+                joined.map_err(|error| format!("sandbox target cleanup task: {error}"))?
+            }
+            Err(_) => {
+                task.abort();
+                return Err("sandbox target cleanup did not finish within the settle bound".into());
+            }
+        };
+        match result {
             Ok(()) => return Ok(()),
-            Err(reason) if tokio::time::Instant::now() >= deadline => return Err(reason),
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            Err(reason) => {
+                let retry = tokio::time::Instant::now() + std::time::Duration::from_millis(10);
+                if retry >= deadline {
+                    return Err(reason);
+                }
+                tokio::time::sleep_until(retry).await;
+            }
         }
     }
 }

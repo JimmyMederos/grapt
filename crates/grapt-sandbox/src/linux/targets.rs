@@ -8,8 +8,13 @@ use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::time::Instant;
 
 mod file;
+
+const SETUP_BOUND: Duration = Duration::from_secs(3);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// One registry per user, shared by every Grapt process so leases on the same
 /// target meet. It lives under `/var/tmp`, which survives a reboot, so a
@@ -125,24 +130,20 @@ fn publish(guard: &mut File, text: &str) -> Result<(), String> {
     guard.sync_data().map_err(|e| e.to_string())
 }
 
-fn exclusive(file: &File) -> Result<(), String> {
-    // The same host target has one lease across profiles. Its state
-    // transaction includes a durable write, which can stall on a busy disk.
-    // Allow up to three seconds within the helper startup deadline.
-    for _ in 0..150 {
-        match file.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(error) => return Err(format!("sandbox target lock unavailable: {error}")),
-        }
+fn try_exclusive(file: &File) -> Result<bool, String> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(error) => Err(format!("sandbox target lock unavailable: {error}")),
     }
-    Err("sandbox target setup is busy".into())
 }
 
-fn lock_current_state(path: &Path, create: bool) -> Result<Option<File>, String> {
-    for _ in 0..4 {
+fn lock_current_state(
+    path: &Path,
+    create: bool,
+    deadline: Option<Instant>,
+) -> Result<Option<File>, String> {
+    loop {
         let guard = match open(path, create) {
             Ok(file) => file,
             Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
@@ -150,14 +151,31 @@ fn lock_current_state(path: &Path, create: bool) -> Result<Option<File>, String>
             }
             Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
         };
-        exclusive(&guard)?;
-        if current(&guard, path) {
-            return Ok(Some(guard));
+        let busy = if try_exclusive(&guard)? {
+            if current(&guard, path) {
+                return Ok(Some(guard));
+            }
+            false
+        } else {
+            true
+        };
+        drop(guard);
+        let remaining = deadline
+            .map(|end| end.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        if remaining.is_zero() {
+            return Err(if busy {
+                "sandbox target setup is busy".into()
+            } else {
+                "sandbox target registry kept changing during setup".into()
+            });
         }
-        // The last closer removed the previous state while we were waiting.
-        // Restart with the named inode; never publish through the old handle.
+        if busy {
+            std::thread::sleep(LOCK_RETRY.min(remaining));
+        }
+        // Reopen the named inode on every retry. The last closer can remove
+        // the previous state before the next successful lock.
     }
-    Err("sandbox target registry kept changing during setup".into())
 }
 
 /// Only an empty directory with this adapter's exact inode record is
@@ -223,8 +241,17 @@ impl Target {
         target: &Path,
         create: Option<Placeholder<'_>>,
     ) -> Result<Option<Self>, String> {
+        Self::acquire_within(root, target, create, Some(Instant::now() + SETUP_BOUND))
+    }
+
+    fn acquire_within(
+        root: &Path,
+        target: &Path,
+        create: Option<Placeholder<'_>>,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Self>, String> {
         let (state, lease) = paths(root, target);
-        let Some(mut guard) = lock_current_state(&state, create.is_some())? else {
+        let Some(mut guard) = lock_current_state(&state, create.is_some(), deadline)? else {
             return Ok(None);
         };
         let file = open(&lease, true).map_err(|e| e.to_string())?;
@@ -297,16 +324,18 @@ impl Target {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.to_string()),
         };
-        // Release our lease before waiting for setup/cleanup serialization.
+        // Release our lease before trying setup/cleanup serialization.
         // The last concurrent closer can then clean after earlier closers.
         self.file.unlock().map_err(|e| e.to_string())?;
-        exclusive(&guard)?;
+        if !try_exclusive(&guard)? {
+            return Err("sandbox target setup is busy".into());
+        }
         if !current(&guard, &self.state) {
             return Ok(());
         }
         // An active child retains the target. Its last owner retries cleanup;
         // never unlink a mount point another namespace still uses.
-        if self.file.try_lock().is_err() {
+        if !try_exclusive(&self.file)? {
             return Ok(());
         }
         // Bubblewrap's namespace init also holds a POSIX read lock. A killed
@@ -320,23 +349,14 @@ impl Target {
             l_len: 0,
             l_pid: 0,
         };
-        let mut locked = false;
-        for _ in 0..16 {
-            match nix::fcntl::fcntl(&self.file, nix::fcntl::FcntlArg::F_SETLK(&native)) {
-                Ok(_) => {
-                    locked = true;
-                    break;
-                }
-                Err(nix::errno::Errno::EACCES | nix::errno::Errno::EAGAIN) => {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(error) => {
-                    return Err(format!("sandbox native target lease unavailable: {error}"))
-                }
+        match nix::fcntl::fcntl(&self.file, nix::fcntl::FcntlArg::F_SETLK(&native)) {
+            Ok(_) => {}
+            Err(nix::errno::Errno::EACCES | nix::errno::Errno::EAGAIN) => {
+                return Err("sandbox namespace still holds a protected target".into());
             }
-        }
-        if !locked {
-            return Err("sandbox namespace still holds a protected target".into());
+            Err(error) => {
+                return Err(format!("sandbox native target lease unavailable: {error}"));
+            }
         }
         let mut contents = String::new();
         Read::take(&mut guard, 33000)
@@ -420,7 +440,7 @@ pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
             if depth >= 128 {
                 return Err("sandbox protected target exceeds 128 ancestors".into());
             }
-            if let Some(target) = Target::acquire(&root, ancestor, None)? {
+            if let Some(target) = Target::acquire_within(&root, ancestor, None, None)? {
                 target.clean()?;
             }
         }
@@ -451,6 +471,45 @@ mod tests {
         assert_eq!(fs::symlink_metadata(&target)?.ino(), inode);
         drop(first);
         assert!(fs::symlink_metadata(&target).is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_launches_acquire_and_drop_targets_during_registry_churn(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("grapt-target-churn-{}", std::process::id()));
+        private_directory(&root, nix::unistd::getuid().as_raw())?;
+        let registry = root.join("registry");
+        fs::create_dir(&registry)?;
+        let path = root.join("protected");
+        let placeholder = Some(Placeholder::Directory);
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            let workers = (0..3)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        for _ in 0..300 {
+                            let target = Target::acquire(&registry, &path, placeholder)?
+                                .ok_or("target lease was lost")?;
+                            assert!(path.is_dir(), "a held placeholder disappeared");
+                            drop(target);
+                        }
+                        Ok::<(), String>(())
+                    })
+                })
+                .collect::<Vec<_>>();
+            for worker in workers {
+                worker.join().map_err(|_| "target worker panicked")??;
+            }
+            Ok::<(), String>(())
+        })?;
+        // The process owner performs a sweep when a closer meets contention.
+        if let Some(stranded) = Target::acquire(&registry, &path, None)? {
+            stranded.clean()?;
+        }
+        assert!(!path.try_exists()?);
         fs::remove_dir_all(&root)?;
         Ok(())
     }
