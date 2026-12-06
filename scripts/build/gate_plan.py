@@ -1,6 +1,5 @@
 """Shared affected/full command policy for execution and landing verification."""
 from pathlib import Path
-import subprocess
 import sys
 import test_features
 import slow_tests
@@ -107,7 +106,8 @@ def composition_commands(packages):
 def law_commands():
     return [
         ["cargo", "test", "--locked", "-p", "grapt-types", "--test", "no_god_files",
-         "--test", "direct_include_format", "--test", "crate_graph", "--no-fail-fast"],
+         "--test", "direct_include_format", "--test", "crate_graph", "--test", "structural_laws",
+         "--no-fail-fast"],
         ["cargo", "test", "--locked", "-p", "grapt-store", "--test", "write_chokepoint",
          "--no-fail-fast"],
     ]
@@ -166,94 +166,3 @@ def commands(mode, packages, paths, root, python=sys.executable, base=None, *, n
     if batch and not nightly and not windows_scope.required(paths, root, base, head):
         result = [command for command in result if command[:2] != ['cargo', 'xwin']]
     return result
-
-
-ADVISORY_MAX_LINES = 700
-
-
-def physical_line_count(source):
-    """Count physical lines exactly as the no_god_files Rust law does."""
-    lines = 0
-    unterminated = False
-    index = 0
-    while index < len(source):
-        byte = source[index]
-        if byte == 0x0A:  # \n
-            lines += 1
-            index += 1
-            unterminated = False
-        elif byte == 0x0D:  # \r
-            lines += 1
-            index += 1
-            if index < len(source) and source[index] == 0x0A:
-                index += 1  # CRLF ends one line, not two
-            unterminated = False
-        else:
-            index += 1
-            unterminated = True
-    return lines + (1 if unterminated else 0)
-
-
-def _base_line_count(root, base, relpath):
-    """The file's line count in the base commit, or None when unavailable.
-
-    Zero is returned only when git proves the path absent from the base,
-    which makes the file new in this change. A timeout, an OS error, or an
-    unreadable tree or object leaves the baseline unknown, and that must
-    never be reported as a new file.
-    """
-    try:
-        listing = subprocess.run(['git', 'ls-tree', base, '--', relpath],
-                                 cwd=root, timeout=10, capture_output=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if listing.returncode != 0:
-        return None
-    if not listing.stdout.strip():
-        return 0
-    try:
-        shown = subprocess.run(['git', 'show', f'{base}:{relpath}'],
-                               cwd=root, timeout=10, capture_output=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if shown.returncode != 0:
-        return None
-    return physical_line_count(shown.stdout)
-
-
-def god_file_advisories(paths, root, base):
-    """Advisory lines for changed crates .rs files that end over ADVISORY_MAX_LINES.
-
-    The gate prints these before its commands; they never fail a gate. A git
-    timeout or a missing base silences the whole check, an unreadable or
-    deleted file silences that file only, and a file git proves absent from
-    the base is new, so its whole length belongs to this change. Only the
-    given changed paths are read; the workspace is never walked.
-    """
-    try:
-        subprocess.check_output(['git', 'rev-parse', '--verify', f'{base}^{{commit}}'],
-                                cwd=root, timeout=10, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    advisories = []
-    for relpath in sorted(p for p in paths
-                          if p.startswith('crates/') and p.endswith('.rs')):
-        try:
-            head = physical_line_count(Path(root, relpath).read_bytes())
-        except OSError:
-            continue
-        if head <= ADVISORY_MAX_LINES:
-            continue
-        before = _base_line_count(root, base, relpath)
-        if before is None:
-            continue
-        delta = head - before
-        if delta > 0:
-            note = f'(+{delta} in this change)'
-        elif delta < 0:
-            note = f'({delta} in this change)'
-        else:
-            note = '(line count unchanged in this change)'
-        advisories.append(
-            f'{relpath}: {head} lines {note}, over {ADVISORY_MAX_LINES}: plan a split')
-    return advisories

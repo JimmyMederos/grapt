@@ -94,16 +94,32 @@ filename starting with a letter and a trailing newline. Never edit
   Windows-only code.
 - A fix on one path is often missing on its twin. Check both: TUI and CLI, desktop and TUI,
   Windows and Linux, each provider, read and write. Say why if one side is exempt.
+- Encode trust and bounds in types, not flags or comments. Input from different trust
+  levels gets distinct types, so a repository-supplied value can't reach a decision only
+  user-owned config may make. New boundaries follow this shape (`UserOwnedConfig` vs
+  `RepoConfig`). A resource cap is enforced by the constructor that admits the value
+  (`admit_*`). An ID is minted only by its owner (`ArtifactId::new`). Durable writes go
+  through the store's write chokepoint.
 
 ## Craft
 
 - A plan names the crate and module for each new piece of code before coding it.
-- Wrong placement is an Important review finding even below the file size limits.
-- The affected and full gates print an advisory, never a failure, for each changed
-  `crates/**.rs` file that ends over 700 physical lines. The hard structural laws
-  are shrink-only: zero `include!()` sites in workspace Rust files, no new
-  `reason = "legacy"` `#[expect]`, no new module cycles in lib or bin crates, and
-  reviewed workspace edges in `crate-graph.json`.
+- Wrong placement is an Important review finding at any file size.
+- There is no file line cap and no bool-field cap. Counting lines or fields can be gamed by
+  splitting files or wrapping flags, so neither is a law.
+- The structural laws are shrink-only ledgers that only a human review may lower:
+  zero `include!()` sites, no new `reason = "legacy"` `#[expect]`, no new module cycles,
+  reviewed workspace edges in `crate-graph.json`, and these, in production code
+  (`grapt-types/tests/structural_laws.rs`):
+  - no new `#[allow(..)]`: a reviewed exception is `#[expect(.., reason = "..")]`;
+  - no new `super::super::`: name the item from `crate::` or move it beside its user;
+  - no new item, module or crate unreachable from a shipped binary's `fn main`: wire it
+    or delete it, and never keep code alive for tests alone;
+  - test lines never outweigh production lines in a crate or the workspace (crates
+    already above 1.0 may only fall), and no new test doubles or fixtures compiled into
+    production `src/`.
+  When you pay debt down, lower its ledger entry in the same change. A ledger can never
+  grow against the base commit.
 
 ## Working method
 
@@ -160,7 +176,12 @@ Many worktrees share one `.git`.
   `scripts/build/slow_tests.py`. Never shorten their workload or silently skip one.
 - Author test results are a development aid, not evidence.
 - A test that breaks on an unrelated change gets deleted or loosened, not re-pinned.
-- Test doubles must behave like the real thing they replace.
+- Test doubles must behave like the real thing they replace, and they live in `tests/` or
+  behind `#[cfg(test)]`, never in production `src/`.
+- A boundary is proven against an external oracle on a real wire. That means the compiled
+  `grapt` over loopback TCP, a real PTY, real GNU and BSD `tar`, and real bwrap, MXC or
+  Seatbelt sandboxes. `LocalHost`, `ContractDouble` and `LocalConnection` can add to that
+  proof but never replace it.
 
 ## Review
 
@@ -174,6 +195,9 @@ Risk sets the review, and the change sets the risk, not the author:
 | Medium | Ordinary product changes; a provider connection that only uses the existing credential store with an official SDK or approved source | One reviewer |
 | High | Tier 1 below: credentials, sandbox, migrations, installers, data deletion | Two reviewers. Native Windows runs as a standard user happen on the release candidate |
 
+- Run two passes besides correctness. Subtraction: what can this change delete, and
+  what did it add that nothing needs? Red team: how would an agent pass these checks
+  without doing the work, and how would hostile input break the change?
 - Report correctness and craft separately, and say what you did not exercise. Is it over- or
   under-built, in the right layer, easier to work in afterwards? Green with poor craft goes
   back.
@@ -181,7 +205,7 @@ Risk sets the review, and the change sets the risk, not the author:
   responsibility principle: each module has one reason to change, and code is split along
   responsibilities, never to beat a size limit. These are Important findings, not nits:
   - Rule gaming: obeying a rule's wording while defeating its purpose. That includes splitting
-    a file just to pass a limit, a file pressed against the line cap, stitching code back with
+    a file just to pass a limit, a file pressed against a limit, stitching code back with
     `include!`, silencing a check instead of fixing the cause, and weakening a test until it
     passes.
   - Boundary violations: reaching into another module's private state, several levels up with
@@ -216,8 +240,9 @@ accepted `main` commit, and target `main` in pull requests.
 A slice needs the review its risk tier requires and its required gate.
 
 - **Affected gate:** fmt and clippy `-D warnings` on touched crates, tests of those crates
-  and their direct dependents (`grapt-tui` too if an HTTP route changed), and the four
-  law checks (`no_god_files`, `direct_include_format`, `crate_graph`, `write_chokepoint`).
+  and their direct dependents (`grapt-tui` too if an HTTP route changed), and the five
+  law checks (`no_god_files`, `direct_include_format`, `crate_graph`, `structural_laws`,
+  `write_chokepoint`).
 - **Full gate before landing:** changes to `grapt-types`, `grapt-store`, `grapt-runtime`,
   `grapt-event`, `grapt-schema`, build or gate tooling, release packaging, and package
   builds. The landing batch's full gate provides it.
