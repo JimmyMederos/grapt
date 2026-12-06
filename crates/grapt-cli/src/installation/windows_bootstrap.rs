@@ -56,6 +56,69 @@ pub(super) fn installed_prefix(binary: &Path) -> Result<Option<&Path>, String> {
     Ok(None)
 }
 
+/// The fixed launcher's installation, read under its shared guard: no
+/// activation can switch builds while the guard is held.
+struct Selection<'a> {
+    prefix: &'a Path,
+    guard: PrefixGuard,
+    identity: Option<String>,
+}
+
+/// `binary`'s installation when it is the fixed launcher, contained in
+/// `local`; `None` for any other binary.
+fn select<'a>(binary: &'a Path, local: &Path) -> Result<Option<Selection<'a>>, String> {
+    let Some(prefix) = shim_prefix(binary) else {
+        return Ok(None);
+    };
+    contained(prefix, local)?;
+    io::directory(binary.parent().ok_or("fixed shim has no directory")?)?;
+    let guard = PrefixGuard::shared(prefix).map_err(|error| error.to_string())?;
+    let identity = windows_pointer::read(prefix)?;
+    Ok(Some(Selection {
+        prefix,
+        guard,
+        identity,
+    }))
+}
+
+/// The active build's server, selected by the fixed launcher, with what keeps
+/// that selection true until its child is spawned: the shared guard and a
+/// lease on the selected file. The child takes its own guard.
+#[derive(Debug)]
+pub(crate) struct ActiveServer {
+    binary: PathBuf,
+    _lease: std::fs::File,
+    _guard: PrefixGuard,
+}
+
+impl ActiveServer {
+    pub(crate) fn binary(&self) -> &Path {
+        &self.binary
+    }
+}
+
+/// The active build's `grapt.exe` when `binary` is the fixed launcher.
+pub(super) fn active_server(binary: &Path, local: &Path) -> Result<Option<ActiveServer>, String> {
+    let Some(selection) = select(binary, local)? else {
+        return Ok(None);
+    };
+    let identity = selection
+        .identity
+        .ok_or("installation has no active build; install a local package first")?;
+    let binary = selection
+        .prefix
+        .join("versions")
+        .join(identity)
+        .join("bin")
+        .join("grapt.exe");
+    let lease = io::regular(&binary)?;
+    Ok(Some(ActiveServer {
+        binary,
+        _lease: lease,
+        _guard: selection.guard,
+    }))
+}
+
 // Resolve through only real existing ancestors before creating anything. The
 // remaining suffix is bounded and contains only normal direct-disk components.
 pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, String> {
@@ -124,14 +187,17 @@ pub(super) async fn redirect(
     binary: &Path,
     local: &Path,
     arguments: &[OsString],
+    environment: super::RedirectEnvironment,
 ) -> Result<Option<i32>, String> {
-    let Some(prefix) = shim_prefix(binary) else {
+    let Some(Selection {
+        prefix,
+        guard,
+        identity,
+    }) = select(binary, local)?
+    else {
         return Ok(None);
     };
-    contained(prefix, local)?;
-    io::directory(binary.parent().ok_or("fixed shim has no directory")?)?;
-    let guard = PrefixGuard::shared(prefix).map_err(|error| error.to_string())?;
-    let identity = match windows_pointer::read(prefix)? {
+    let identity = match identity {
         Some(identity) => identity,
         None if mutation(arguments) => return Ok(None),
         None => {
@@ -150,8 +216,12 @@ pub(super) async fn redirect(
     // Keep this physical file leased through spawn. The child will take its
     // own prefix guard; handles are not used as inherited lifetime authority.
     let binary_lease = io::regular(&selected)?;
-    let mut command =
-        tokio::process::Command::from(grapt_service::launcher_environment::command(&selected));
+    let mut command = tokio::process::Command::from(match environment {
+        super::RedirectEnvironment::Scrubbed => {
+            grapt_service::launcher_environment::command(&selected)
+        }
+        super::RedirectEnvironment::Inherited => std::process::Command::new(&selected),
+    });
     let mut interrupt = tokio::signal::windows::ctrl_c()
         .map_err(|error| format!("interrupt listener cannot start: {:?}", error.kind()))?;
     let mut child = command
@@ -252,6 +322,30 @@ mod tests {
         }
     }
 
+    /// A server verb started through the fixed launcher runs the active build
+    /// directly, and no activation can switch builds until it is spawned.
+    #[test]
+    fn the_fixed_launcher_holds_its_active_build_until_spawn(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = crate::testfs::ScratchDir::new("shim-active")?;
+        let prefix = root.join("installation");
+        let identity = "2222222222222222222222222222222222222222";
+        let selected = prefix.join("versions").join(identity).join("bin");
+        std::fs::create_dir_all(&selected)?;
+        std::fs::create_dir(prefix.join("bin"))?;
+        let launcher = prefix.join("bin/grapt.exe");
+        super::io::write_new(&launcher, b"launcher")?;
+        super::io::write_new(&selected.join("grapt.exe"), b"active build")?;
+        super::windows_pointer::publish(&prefix, identity)?;
+        let active = super::active_server(&launcher, &root)?.ok_or("launcher not selected")?;
+        assert_eq!(active.binary(), selected.join("grapt.exe"));
+        assert!(grapt_service::installation::PrefixGuard::exclusive(&prefix).is_err());
+        drop(active);
+        let _activation = grapt_service::installation::PrefixGuard::exclusive(&prefix)?;
+        assert!(super::active_server(&selected.join("grapt.exe"), &root)?.is_none());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn refused_spawn_releases_the_shim_guard() -> Result<(), Box<dyn std::error::Error>> {
         let root = crate::testfs::ScratchDir::new("shim-spawn")?;
@@ -266,6 +360,7 @@ mod tests {
             &prefix.join("bin/grapt.exe"),
             &root,
             &[OsString::from("--version")],
+            crate::installation::RedirectEnvironment::Scrubbed,
         )
         .await;
         assert!(refused.is_err_and(|message| message.contains("active build cannot start")));

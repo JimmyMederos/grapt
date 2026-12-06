@@ -127,10 +127,10 @@ unused_must_use = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 # Structure limits; thresholds live in clippy.toml. Existing offenders carry an
-# item-level `#[expect]`, which fails the build once the item is fixed.
+# item-level `#[expect]`, which fails the build once the item is fixed. No bool
+# count limit: it moved flags into wrapper structs instead of naming states.
 too_many_lines = "warn"
 cognitive_complexity = "warn"
-struct_excessive_bools = "warn"
 too_many_arguments = "warn"
 
 # Keep workspace file/line backtraces without retaining full development symbols.

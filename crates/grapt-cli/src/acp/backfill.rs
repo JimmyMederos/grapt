@@ -69,7 +69,17 @@ impl AcpService {
                             .ok_or_else(|| RpcFault::internal("history text is malformed"))?;
                         let key = (message.to_owned(), kind, *ordinal);
                         *ordinal += 1;
-                        let sent = delivery.prefix(&key, text)?;
+                        let sent = match delivery.prefix(&key, text) {
+                            Ok(sent) => sent,
+                            // The retry started while the stream was rebinding,
+                            // so its restart was never seen live.
+                            Err(_) if delivery.retry_witnessed() => {
+                                delivery.restart_text(&key);
+                                self.restarted(state, kind, message).await?;
+                                0
+                            }
+                            Err(fault) => return Err(fault),
+                        };
                         for text in chunks(&text[sent..]) {
                             delivery
                                 .send_text(

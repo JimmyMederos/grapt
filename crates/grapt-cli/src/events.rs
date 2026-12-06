@@ -237,6 +237,16 @@ impl AdvisoryEvent {
     }
 }
 
+/// Whether `frame` is only SSE comment lines, such as the service's idle
+/// `: keepalive`: a liveness signal that carries no event.
+pub(crate) fn is_comment_frame(frame: &[u8]) -> bool {
+    !frame.is_empty()
+        && frame
+            .split(|byte| *byte == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+            .all(|line| line.first() == Some(&b':'))
+}
+
 fn frame_data(frame: &[u8], limits: CliLimits) -> Result<&str, AdvisoryError> {
     let maximum = limits.values().sse_frame_bytes;
     if frame.is_empty() || frame.len() > maximum {
@@ -247,7 +257,10 @@ fn frame_data(frame: &[u8], limits: CliLimits) -> Result<&str, AdvisoryError> {
     let mut data_line = None;
     for raw in text.trim_end_matches(['\r', '\n']).split('\n') {
         let line = raw.trim_end_matches('\r');
-        if let Some(value) = line.strip_prefix("event: ") {
+        if line.starts_with(':') {
+            // An SSE comment (the service's keepalive) carries no field.
+            continue;
+        } else if let Some(value) = line.strip_prefix("event: ") {
             if event_line.replace(value).is_some() {
                 return Err(AdvisoryError::FrameEnvelope);
             }
@@ -272,6 +285,9 @@ fn is_durable_kind(kind: &str) -> Result<bool, AdvisoryError> {
         | "session.text.delta"
         | "session.usage.updated"
         | "session.tool.progress"
+        // The ephemeral quiescence notice; a retry status witnesses that the
+        // service discarded an attempt.
+        | "session.status"
         | "websearch.updated" => false,
         "permission.asked"
         | "permission.replied"
