@@ -3923,7 +3923,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless.rs",
-   "line": 146,
+   "line": 148,
    "function": "wait",
    "guard": "self.state",
    "kind": "std-lock",
@@ -3940,7 +3940,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless.rs",
-   "line": 171,
+   "line": 173,
    "function": "wait",
    "guard": "self.wake",
    "kind": "channel-timeout",
