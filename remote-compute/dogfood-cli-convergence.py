@@ -28,8 +28,9 @@ def main():
         "new": "                                convergence.admit_page(page)?;",
     })
     for row in rows:
+        if "test_target" not in row:
+            row.update(test_target="integration", test="contracts::" + row["test"])
         row.update(package="grapt-cli", features=["loopback-testkit"],
-                   test_target=row.get("test_target", "contracts"),
                    red=f"test {row['test']} ... FAILED")
     RUNNER.run_rows("D5 affected convergence", revision, rows)
     for relative in {row["file"] for row in rows}:

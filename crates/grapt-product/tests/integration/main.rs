@@ -33,8 +33,6 @@ mod startup_inspection;
 mod stream_end_reasons;
 #[path = "../stream_positions.rs"]
 mod stream_positions;
-#[path = "../tool_effect_census.rs"]
-mod tool_effect_census;
 #[path = "../toolchain_activate.rs"]
 mod toolchain_activate;
 #[path = "../windows_terminal_dependencies.rs"]

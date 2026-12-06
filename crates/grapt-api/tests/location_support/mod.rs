@@ -1,10 +1,10 @@
 //! The shared, compile-time inventory binding the R4H-L acceptance corpus to
 //! the code that actually proves it.
 //!
-//! This module is compiled into BOTH `acceptance_corpus` and
+//! This module is shared by `location_acceptance_corpus` and
 //! `location_listener_contract`, which is the whole point. The corpus validator checks
-//! the manifest against these constants; the declared target proves the named
-//! owners are real functions in itself. Neither binary can drift from the other
+//! the manifest against these constants; the owning module proves the named
+//! owners are real functions in itself. Neither can drift from the other
 //! without one of them failing, and renaming an owner test breaks compilation
 //! rather than quietly passing.
 //!
@@ -25,10 +25,16 @@ pub const CORPUS_OWNING_CRATE: &str = "grapt-api";
 pub const CORPUS_ACTIONS_PATH: &str = "actions.jsonl";
 
 /// The one integration-test target allowed to own a scenario in this corpus.
-pub const CORPUS_TEST_TARGET: &str = "location_listener_contract";
-/// The source file that target is compiled from. `tests/NAME.rs` is a cargo
-/// integration-test target named NAME, so these two constants must agree.
+pub const CORPUS_TEST_TARGET: &str = "integration";
+/// The module of that target the owners live in; libtest names them `MODULE::case`.
+pub const CORPUS_TEST_MODULE: &str = "location_listener_contract";
+/// The source file that module is compiled from.
 pub const CORPUS_TEST_TARGET_PATH: &str = "crates/grapt-api/tests/location_listener_contract.rs";
+
+/// The libtest name of `owner` in the owning target.
+pub fn qualified_owner(owner: &str) -> String {
+    format!("{CORPUS_TEST_MODULE}::{owner}")
+}
 
 /// Exactly the keys a v1 manifest may carry. Closed: an unknown key is a
 /// refusal, so a later hand can neither smuggle a field past this owner nor

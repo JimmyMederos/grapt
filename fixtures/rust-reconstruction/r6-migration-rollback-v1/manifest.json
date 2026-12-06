@@ -57,7 +57,6 @@
     {"path":"crates/grapt-release/src/rehearsal.rs","test":"rehearsal::tests::candidate_identity_is_revalidated_at_the_write_boundary","claim":"Replaces the candidate with a source hard link after initial checks and proves retained identity revalidation refuses at the write boundary."},
     {"path":"crates/grapt-release/tests/r6_migration.rs","test":"former_cutover_cli_is_refused_before_fabricated_retirement_can_write","claim":"Invokes the removed cutover command with fabricated retirement data and proves fixed refusal without registration mutation."},
     {"path":"crates/grapt-release/tests/r6_migration.rs","test":"eligibility_handoff_contains_only_database_evidence","claim":"Proves the typed handoff contains database eligibility evidence and no retirement, election, registration, or commit authority fields."},
-    {"path":"crates/grapt-release/tests/migration_corpus.rs","test":"corpus_pins_the_complete_ordered_current_law_pack","claim":"Compares revision, ordered sources, supersession matrix, and release receipt exactly against the staged current law pack."},
-    {"path":"crates/grapt-release/tests/frozen_clone_rehearsal.rs","test":"frozen_clone_completes_migration_and_rollback_without_source_mutation","claim":"Ignored evidence-machine witness migrates and restores the sanitized 406 MiB clone while proving source bytes unchanged."}
+    {"path":"crates/grapt-release/tests/migration_corpus.rs","test":"corpus_pins_the_complete_ordered_current_law_pack","claim":"Compares revision, ordered sources, supersession matrix, and release receipt exactly against the staged current law pack."}
   ]
 }

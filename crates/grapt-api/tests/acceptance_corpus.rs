@@ -92,10 +92,16 @@ const KINDS: [&str; 12] = [
 /// `lib` is `src/witness.rs`, which is `#[cfg(test)]` and therefore compiles
 /// into the library's own test binary. That is where the sealed-path witnesses
 /// must live: the mint they exercise is crate-private, so an integration test —
-/// a separate crate — cannot reach it.
-const TARGET_SOURCES: [(&str, &str); 2] = [
-    ("lib", include_str!("../src/witness.rs")),
-    ("router_contract", include_str!("router_contract.rs")),
+/// a separate crate — cannot reach it. The middle field is the module an
+/// `integration` source is linked as: libtest names its tests `module::case`,
+/// so ownership is checked by that full name.
+const TARGET_SOURCES: [(&str, &str, &str); 2] = [
+    ("lib", "", include_str!("../src/witness.rs")),
+    (
+        "integration",
+        "router_contract",
+        include_str!("router_contract.rs"),
+    ),
 ];
 
 fn corpus_dir() -> PathBuf {
@@ -264,9 +270,9 @@ fn test_functions(source: &str) -> BTreeSet<String> {
 fn ownership_problems(scenarios: &[Scenario]) -> Vec<String> {
     let mut problems = Vec::new();
     for scenario in scenarios {
-        let Some((_, source)) = TARGET_SOURCES
+        let Some((_, module, source)) = TARGET_SOURCES
             .iter()
-            .find(|(name, _)| *name == scenario.test_target)
+            .find(|(name, _, _)| *name == scenario.test_target)
         else {
             problems.push(format!(
                 "scenario {:?} names target {:?}, which this owner does not embed; \
@@ -275,7 +281,14 @@ fn ownership_problems(scenarios: &[Scenario]) -> Vec<String> {
             ));
             continue;
         };
-        if !test_functions(source).contains(&scenario.test) {
+        let owned = test_functions(source).into_iter().any(|name| {
+            if module.is_empty() {
+                name == scenario.test
+            } else {
+                format!("{module}::{name}") == scenario.test
+            }
+        });
+        if !owned {
             problems.push(format!(
                 "scenario {:?} names test {:?} in target {:?}, which is not a \
                  #[test] function there",
@@ -551,11 +564,29 @@ fn a_scenario_owned_by_nothing_real_is_refused() {
     // A real function in the WRONG target.
     assert!(
         !ownership_problems(&owned(
-            "router_contract",
-            "a_verified_subject_resolves_server_side_and_mints_the_sealed_principal"
+            "integration",
+            "router_contract::a_verified_subject_resolves_server_side_and_mints_the_sealed_principal"
         ))
         .is_empty(),
         "a scenario naming a real test in the wrong target was admitted"
+    );
+
+    // An integration owner is named by its module path, and only by its own.
+    assert!(
+        ownership_problems(&owned(
+            "integration",
+            "router_contract::a_conflicting_route_registration_is_refused"
+        ))
+        .is_empty(),
+        "a real integration owner named by its module path was refused"
+    );
+    assert!(
+        !ownership_problems(&owned(
+            "integration",
+            "a_conflicting_route_registration_is_refused"
+        ))
+        .is_empty(),
+        "an integration owner without its module path was admitted"
     );
 
     // A PREFIX of a real function name. This is the case a substring search

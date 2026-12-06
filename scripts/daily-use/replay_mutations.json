@@ -115,13 +115,14 @@
         "-p",
         "grapt-api",
         "--test",
-        "observed_usage",
+        "integration",
+        "observed_usage::",
         "--no-fail-fast",
         "-j",
         "2"
       ],
       "cwd": ".",
-      "failure_pattern": "test\\ observed_counts_preserve_absence_zero_and_safe_integer_bounds\\ \\.\\.\\.\\ FAILED"
+      "failure_pattern": "test\\ observed_usage::observed_counts_preserve_absence_zero_and_safe_integer_bounds\\ \\.\\.\\.\\ FAILED"
     },
     {
       "id": "DUB-OU07",
@@ -316,13 +317,14 @@
         "-p",
         "grapt-api",
         "--test",
-        "basic_ingress",
+        "integration",
+        "basic_ingress::",
         "--no-fail-fast",
         "-j",
         "2"
       ],
       "cwd": ".",
-      "failure_pattern": "test\\ repeated_admitted_desktop_preflight_values_are_all_validated\\ \\.\\.\\.\\ FAILED"
+      "failure_pattern": "test\\ basic_ingress::repeated_admitted_desktop_preflight_values_are_all_validated\\ \\.\\.\\.\\ FAILED"
     },
     {
       "id": "DUB-HS01",

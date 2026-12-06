@@ -3,6 +3,10 @@
 
 #[path = "../bypass_preset.rs"]
 mod bypass_preset;
+#[path = "../contracts.rs"]
+mod contracts;
+#[path = "../ephemeral.rs"]
+mod ephemeral;
 #[path = "../executable_preparation.rs"]
 mod executable_preparation;
 #[path = "../first_run_command.rs"]
@@ -13,5 +17,7 @@ mod import_commands;
 mod import_files;
 #[path = "../login_chatgpt.rs"]
 mod login_chatgpt;
+#[path = "../mcp_commands.rs"]
+mod mcp_commands;
 #[path = "../server_logs.rs"]
 mod server_logs;

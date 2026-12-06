@@ -48,8 +48,8 @@
       "claim": "When a plan names a fixed port, the acquired listener is bound to that exact port and the receipt reports the requested host, the requested port and the observed address together. A receipt that reported only one of the two would be useless at the moment it is consulted.",
       "evidence": {
         "path": "crates/grapt-api/tests/location_listener_contract.rs",
-        "test_target": "location_listener_contract",
-        "test": "a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for"
+        "test_target": "integration",
+        "test": "location_listener_contract::a_fixed_loopback_bind_receives_exactly_the_port_it_asked_for"
       }
     },
     {
@@ -58,8 +58,8 @@
       "claim": "An ephemeral plan asks the operating system for port zero and the receipt records the non-zero port the system assigned, while the requested port remains ephemeral. The requested and observed fields are separate facts and the receipt never echoes the request in place of the observation.",
       "evidence": {
         "path": "crates/grapt-api/tests/location_listener_contract.rs",
-        "test_target": "location_listener_contract",
-        "test": "an_ephemeral_bind_observes_a_real_port_and_keeps_the_ephemeral_intent"
+        "test_target": "integration",
+        "test": "location_listener_contract::an_ephemeral_bind_observes_a_real_port_and_keeps_the_ephemeral_intent"
       }
     },
     {
@@ -68,8 +68,8 @@
       "claim": "Binding an address that another listener already holds is refused as a typed address-in-use classification naming that exact address, derived from the error kind rather than from operating-system message text. The holding listener survives the refused attempt, proved by completing a TCP connection to it rather than by re-reading its cached receipt.",
       "evidence": {
         "path": "crates/grapt-api/tests/location_listener_contract.rs",
-        "test_target": "location_listener_contract",
-        "test": "a_held_port_is_refused_as_address_in_use_and_its_owner_is_undamaged"
+        "test_target": "integration",
+        "test": "location_listener_contract::a_held_port_is_refused_as_address_in_use_and_its_owner_is_undamaged"
       }
     },
     {
@@ -78,8 +78,8 @@
       "claim": "When resolution produces more addresses than the plan's declared resolution bound allows, the attempt is refused with a typed too-many-addresses outcome carrying the produced count and the limit. The refusal names the resolution bound rather than any bind outcome, which is what proves nothing was attempted: every candidate in this scenario is loopback, so a single attempted bind would have succeeded and returned a listener instead.",
       "evidence": {
         "path": "crates/grapt-api/tests/location_listener_contract.rs",
-        "test_target": "location_listener_contract",
-        "test": "a_resolution_over_its_bound_is_refused_before_any_bind_is_attempted"
+        "test_target": "integration",
+        "test": "location_listener_contract::a_resolution_over_its_bound_is_refused_before_any_bind_is_attempted"
       }
     }
   ]

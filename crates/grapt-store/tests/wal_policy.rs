@@ -64,7 +64,7 @@ fn a_killed_wal_writer_preserves_commit_and_rolls_back_incomplete_write() -> Tes
     let path = root.join("events.db");
     let marker = root.join("uncommitted.marker");
     let mut child = Command::new(std::env::current_exe()?)
-        .args(["--exact", "wal_crash_writer"])
+        .args(["--exact", &crate::exact(module_path!(), "wal_crash_writer")])
         .env("SC_WAL_CRASH_DB", &path)
         .env("SC_WAL_CRASH_MARKER", &marker)
         .stdin(Stdio::null())
