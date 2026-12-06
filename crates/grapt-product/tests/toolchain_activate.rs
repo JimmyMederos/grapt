@@ -4,8 +4,8 @@
 //! Every test runs the real binary against a fresh scene on this host: the
 //! native triple activates through the boundary, a foreign triple refuses at
 //! the seam, a malformed line refuses with usage, and a missing pin refuses
-//! naming the fact. The archive bytes are written by this test's own minimal
-//! ustar writer, so nothing is owed beyond the committed pin.
+//! naming the fact. The archive bytes are written by the host's own
+//! `tar --format=ustar`, so nothing is owed beyond the committed pin.
 
 use std::{
     fs,
@@ -23,36 +23,23 @@ fn native_triple() -> String {
     format!("{}-pc-{os}", std::env::consts::ARCH)
 }
 
-/// One minimal ustar stream: a single file entry plus the two-block
-/// terminator. The header checksum is computed the way the decoder verifies
-/// it: the field read as spaces.
+/// One ustar stream written by the host's own `tar --format=ustar`: the
+/// external oracle for the decoder. A missing `tar` fails the test.
 fn ustar(name: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut header = [0u8; 512];
-    header[..name.len()].copy_from_slice(name.as_bytes());
-    let size = format!("{:07o}", bytes.len());
-    header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-    header[124 + size.len()] = 0;
-    header[148] = b'0';
-    header[257..263].copy_from_slice(b"ustar\0");
-    header[263..265].copy_from_slice(b"00");
-    let mut sum = 0u64;
-    for (index, byte) in header.iter().enumerate() {
-        sum += if (140..148).contains(&index) {
-            0x20
-        } else {
-            u64::from(*byte)
-        };
-    }
-    let checksum = format!("{:07o}", sum);
-    header[140..140 + checksum.len()].copy_from_slice(checksum.as_bytes());
-    header[140 + checksum.len()] = 0;
-    let padded = bytes.len().div_ceil(512) * 512;
-    let mut data = bytes.to_vec();
-    data.resize(padded, 0);
-    let mut out = header.to_vec();
-    out.extend_from_slice(&data);
-    out.extend_from_slice(&[0u8; 1024]);
-    out
+    let scratch = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+    fs::write(scratch.path().join(name), bytes).unwrap_or_else(|error| panic!("entry: {error}"));
+    let out = scratch.path().join("out.tar");
+    let status = Command::new("tar")
+        .arg("--format=ustar")
+        .arg("-cf")
+        .arg(&out)
+        .arg("-C")
+        .arg(scratch.path())
+        .arg(name)
+        .status()
+        .unwrap_or_else(|error| panic!("the system tar must run: {error}"));
+    assert!(status.success(), "system tar failed: {status}");
+    fs::read(&out).unwrap_or_else(|error| panic!("archive: {error}"))
 }
 
 fn pin_text(version: &str, target: &str, digest: &str) -> Vec<u8> {

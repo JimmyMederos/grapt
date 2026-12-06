@@ -51,8 +51,21 @@ fn display_path(path: &std::path::Path) -> String {
     }
 }
 
+/// How a redirected invocation's environment reaches the active build.
 #[cfg(windows)]
-pub async fn windows_redirect(arguments: &[std::ffi::OsString]) -> Result<Option<i32>, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedirectEnvironment {
+    /// Without the launching seat's identity: a command line invocation.
+    Scrubbed,
+    /// Unchanged: the active build's server applies its own launch checks.
+    Inherited,
+}
+
+#[cfg(windows)]
+pub async fn windows_redirect(
+    arguments: &[std::ffi::OsString],
+    environment: RedirectEnvironment,
+) -> Result<Option<i32>, String> {
     let binary = std::env::current_exe()
         .map_err(|error| format!("installation binary cannot be located: {:?}", error.kind()))?;
     if windows_bootstrap::installed_prefix(&binary)?.is_none() {
@@ -61,7 +74,44 @@ pub async fn windows_redirect(arguments: &[std::ffi::OsString]) -> Result<Option
     let local = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .ok_or("LOCALAPPDATA is unknown; the installed launcher cannot select a build")?;
-    windows_bootstrap::redirect(&binary, &local, arguments).await
+    windows_bootstrap::redirect(&binary, &local, arguments, environment).await
+}
+
+/// The binary a server verb is started from. For the fixed Windows launcher
+/// that is the active build, so the started process is the server whose
+/// readiness its parent waits on, not a launcher forwarding to it; that
+/// selection holds until this value is dropped, after the spawn.
+#[derive(Debug)]
+pub(crate) struct ServerLaunch {
+    binary: std::path::PathBuf,
+    #[cfg(windows)]
+    _active: Option<windows_bootstrap::ActiveServer>,
+}
+
+impl ServerLaunch {
+    pub(crate) fn binary(&self) -> &std::path::Path {
+        &self.binary
+    }
+}
+
+pub(crate) fn server_launch(product: &std::path::Path) -> Result<ServerLaunch, String> {
+    #[cfg(windows)]
+    if windows_bootstrap::installed_prefix(product)?.is_some() {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .ok_or("LOCALAPPDATA is unknown; the installed launcher cannot select a build")?;
+        if let Some(active) = windows_bootstrap::active_server(product, &local)? {
+            return Ok(ServerLaunch {
+                binary: active.binary().to_path_buf(),
+                _active: Some(active),
+            });
+        }
+    }
+    Ok(ServerLaunch {
+        binary: product.to_path_buf(),
+        #[cfg(windows)]
+        _active: None,
+    })
 }
 
 pub async fn run(arguments: &[String]) -> Result<String, String> {

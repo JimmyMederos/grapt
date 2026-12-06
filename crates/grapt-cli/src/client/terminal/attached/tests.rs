@@ -191,17 +191,15 @@ async fn prove_reuse(selected: bool) -> TestResult {
 
 #[tokio::test]
 async fn incomplete_or_malformed_service_is_refused_before_launching_any_process() -> TestResult {
-    for case in ["registration", "ready-absent", "ready-mismatch"] {
+    // A registration without its ready receipt is not refused here: the
+    // product's election decides it.
+    for case in ["registration", "ready-mismatch"] {
         let profile = Profile::new()?;
         publish(&profile.0, "http://127.0.0.1:9")?;
         let expected = match case {
             "registration" => {
                 std::fs::write(profile.0.join("registration"), b"malformed")?;
                 "registration is malformed"
-            }
-            "ready-absent" => {
-                std::fs::remove_file(profile.0.join("serve-ready.json"))?;
-                "ready receipt is absent"
             }
             _ => {
                 std::fs::write(profile.0.join("serve-ready.json"), b"{}")?;

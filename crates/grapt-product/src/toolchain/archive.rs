@@ -27,6 +27,15 @@ pub const TAR_MAX_NAME_BYTES: usize = 256;
 
 const BLOCK: usize = 512;
 
+/// POSIX ustar header field offsets (IEEE Std 1003.1, `pax` ustar format).
+const SIZE: std::ops::Range<usize> = 124..136;
+const CHKSUM: std::ops::Range<usize> = 148..156;
+const TYPEFLAG: usize = 156;
+const MAGIC: std::ops::Range<usize> = 257..263;
+const VERSION: std::ops::Range<usize> = 263..265;
+const NAME: std::ops::Range<usize> = 0..100;
+const PREFIX: std::ops::Range<usize> = 345..500;
+
 /// One decoded entry: a regular file, or a directory (no bytes).
 #[derive(Debug)]
 pub struct DecodedEntry {
@@ -84,13 +93,14 @@ pub fn decode_tar(bytes: &[u8]) -> Result<DecodedArchive, Refusal> {
     while block < blocks {
         let header = &bytes[block * BLOCK..(block + 1) * BLOCK];
         if header.iter().all(|b| *b == 0) {
-            // The terminator is exactly the final two zero blocks.
+            // The terminator is two zero blocks. Writers pad the stream to
+            // their record size with more zero blocks, never with data.
             if block + 1 == blocks {
                 return Err(truncated(
                     "the stream ends in a single zero block: the terminator is missing",
                 ));
             }
-            if block + 2 != blocks {
+            if bytes[(block + 1) * BLOCK..].iter().any(|b| *b != 0) {
                 return Err(truncated("data follows the terminator"));
             }
             terminated = true;
@@ -158,19 +168,19 @@ struct TarHeader {
 fn decode_header(header: &[u8]) -> Result<TarHeader, Refusal> {
     let malformed = |what: &'static str| Refusal::new(RefusalReason::ArchiveMalformed, what);
     let unsafe_entry = |what: &'static str| Refusal::new(RefusalReason::ArchiveUnsafeEntry, what);
-    let name = c_string(header, 0, 100)
-        .ok_or_else(|| malformed("the entry name is not NUL-terminated"))?;
-    let prefix = c_string(header, 345, 155).unwrap_or_default();
-    let size =
-        octal_field(header, 124, 8).ok_or_else(|| malformed("the entry size is not octal"))?;
+    let name = text_field(&header[NAME]).ok_or_else(|| malformed("the entry name is not UTF-8"))?;
+    let prefix =
+        text_field(&header[PREFIX]).ok_or_else(|| malformed("the entry prefix is not UTF-8"))?;
+    let size = octal_field(header, SIZE.start, SIZE.len())
+        .ok_or_else(|| malformed("the entry size is not octal"))?;
     let size = usize::try_from(size)
         .map_err(|_| malformed("the entry size overflows the address space"))?;
-    let declared_checksum =
-        octal_field(header, 140, 8).ok_or_else(|| malformed("the header checksum is not octal"))?;
+    let declared_checksum = octal_field(header, CHKSUM.start, CHKSUM.len())
+        .ok_or_else(|| malformed("the header checksum is not octal"))?;
     let mut sum = 0u64;
     for (index, byte) in header.iter().enumerate() {
         // The declared checksum is spelled with the field read as spaces.
-        sum += if (140..148).contains(&index) {
+        sum += if CHKSUM.contains(&index) {
             0x20
         } else {
             u64::from(*byte)
@@ -179,13 +189,19 @@ fn decode_header(header: &[u8]) -> Result<TarHeader, Refusal> {
     if declared_checksum != sum {
         return Err(malformed("the header checksum does not verify"));
     }
-    if &header[257..263] != b"ustar\0" {
+    if &header[MAGIC] != b"ustar\0" {
         return Err(malformed("the header is not ustar"));
     }
-    if &header[263..265] != b"00" {
+    if &header[VERSION] != b"00" {
         return Err(malformed("the ustar version is not 00"));
     }
-    let typeflag = header[148];
+    let typeflag = header[TYPEFLAG];
+    // A directory entry is spelled with one trailing '/'.
+    let name = if typeflag == b'5' {
+        name.strip_suffix('/').unwrap_or(name)
+    } else {
+        name
+    };
     let full_name = if prefix.is_empty() {
         name.to_owned()
     } else if name.is_empty() {
@@ -225,11 +241,10 @@ fn validate_name(name: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// A NUL-terminated ASCII field; an all-NUL field decodes to the empty
-/// string, a field without its terminator decodes to nothing.
-fn c_string(block: &[u8], start: usize, len: usize) -> Option<&str> {
-    let field = &block[start..start + len];
-    let end = field.iter().position(|b| *b == 0)?;
+/// A ustar text field: up to its first NUL, or the whole field when it is
+/// full, as a 100-byte name or a 155-byte prefix may be.
+fn text_field(field: &[u8]) -> Option<&str> {
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
     std::str::from_utf8(&field[..end]).ok()
 }
 
@@ -255,25 +270,22 @@ mod tests {
         field[text.len()] = 0;
     }
 
-    fn header_block(name: &str, prefix: &str, size: u64, typeflag: u8) -> Vec<u8> {
+    fn header_block(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
         let mut block = [0u8; 512];
         block[..name.len()].copy_from_slice(name.as_bytes());
-        if !prefix.is_empty() {
-            block[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
-        }
-        write_octal(&mut block[124..132], size);
-        block[148] = typeflag;
-        block[257..263].copy_from_slice(b"ustar\0");
-        block[263..265].copy_from_slice(b"00");
+        write_octal(&mut block[SIZE], size);
+        block[TYPEFLAG] = typeflag;
+        block[MAGIC].copy_from_slice(b"ustar\0");
+        block[VERSION].copy_from_slice(b"00");
         let mut sum = 0u64;
         for (index, byte) in block.iter().enumerate() {
-            sum += if (140..148).contains(&index) {
+            sum += if CHKSUM.contains(&index) {
                 0x20
             } else {
                 u64::from(*byte)
             };
         }
-        write_octal(&mut block[140..148], sum);
+        write_octal(&mut block[CHKSUM], sum);
         block.to_vec()
     }
 
@@ -294,7 +306,7 @@ mod tests {
     }
 
     fn file_entry(name: &str, bytes: &[u8]) -> Vec<u8> {
-        let mut out = header_block(name, "", u64::try_from(bytes.len()).unwrap_or(u64::MAX), 0);
+        let mut out = header_block(name, u64::try_from(bytes.len()).unwrap_or(u64::MAX), 0);
         out.extend(data_blocks(bytes));
         out
     }
@@ -307,54 +319,9 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_stream_decodes_its_entries() {
-        let stream = archive(&[
-            file_entry("rg.exe", b"binary-bytes"),
-            file_entry("dir/inner", b"inner-bytes"),
-        ]);
-        let decoded =
-            decode_tar(&stream).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        assert_eq!(decoded.entry_count(), 2);
-        let rg = EntryName::new("rg.exe").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&rg), Some(b"binary-bytes".as_slice()));
-        let inner = EntryName::new("dir/inner").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&inner), Some(b"inner-bytes".as_slice()));
-        let missing = EntryName::new("absent").unwrap_or_else(|| panic!("fixture"));
-        assert!(decoded.entry(&missing).is_none());
-    }
-
-    #[test]
-    fn a_directory_is_decoded_but_never_returned_as_a_binary() {
-        let mut stream = header_block("sub", "", 0, b'5');
-        stream.extend(file_entry("sub/tool.bin", b"bin"));
-        let terminator = [0u8; BLOCK * 2];
-        stream.extend_from_slice(&terminator);
-        let decoded =
-            decode_tar(&stream).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        assert_eq!(decoded.entry_count(), 2);
-        let sub = EntryName::new("sub").unwrap_or_else(|| panic!("fixture"));
-        assert!(decoded.entry(&sub).is_none(), "a directory is not a binary");
-        let tool = EntryName::new("sub/tool.bin").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&tool), Some(b"bin".as_slice()));
-    }
-
-    #[test]
-    fn a_prefix_field_completes_the_entry_path() {
-        let mut out = header_block("tool.bin", "sub", 3, 0);
-        out.extend(data_blocks(b"bin"));
-        let terminator = [0u8; BLOCK * 2];
-        out.extend_from_slice(&terminator);
-        let decoded = decode_tar(&out).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        let tool = EntryName::new("sub/tool.bin").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&tool), Some(b"bin".as_slice()));
-    }
-
-    #[test]
     fn a_symlink_or_hardlink_refuses_unsafe() {
         for typeflag in *b"12" {
-            let mut out = header_block("link", "", 0, typeflag);
-            let terminator = [0u8; BLOCK * 2];
-            out.extend_from_slice(&terminator);
+            let out = archive(&[header_block("link", 0, typeflag)]);
             assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveUnsafeEntry);
         }
     }
@@ -386,10 +353,9 @@ mod tests {
 
     #[test]
     fn a_seventeenth_entry_refuses_unsafe() {
-        let mut parts = Vec::new();
-        for index in 0..17usize {
-            parts.push(file_entry(&format!("e{index}"), b"x"));
-        }
+        let parts: Vec<_> = (0..17)
+            .map(|index| file_entry(&format!("e{index}"), b"x"))
+            .collect();
         assert_eq!(
             refusal_of(&archive(&parts)).reason,
             RefusalReason::ArchiveUnsafeEntry
@@ -426,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_nonzero_padding_or_missing_terminator_refuses_truncated() {
-        let mut out = header_block("rg", "", 1, 0);
+        let mut out = header_block("rg", 1, 0);
         let mut data = [0u8; BLOCK];
         data[0] = b'x';
         data[BLOCK - 1] = 0xff; // non-zero padding byte
@@ -434,17 +400,81 @@ mod tests {
         out.extend([0u8; BLOCK * 2]);
         assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveTruncated);
 
-        let mut single = header_block("rg", "", 0, 0);
+        let mut single = header_block("rg", 0, 0);
         single.extend([0u8; BLOCK]); // exactly one zero block: no terminator
         assert_eq!(refusal_of(&single).reason, RefusalReason::ArchiveTruncated);
     }
 
     #[test]
     fn a_size_overrun_refuses_truncated() {
-        let mut out = header_block("rg", "", 1024, 0); // declares 1024 bytes, carries none
-        let terminator = [0u8; BLOCK * 2];
-        out.extend_from_slice(&terminator);
+        let out = archive(&[header_block("rg", 1024, 0)]); // declares 1024 bytes, carries none
         assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveTruncated);
+    }
+
+    /// The external oracle: `files` written under a scratch root, archived by
+    /// the host's own `tar --format=ustar` with `args`. A missing `tar` fails.
+    fn system_tar(files: &[(&str, &[u8])], args: &[&str]) -> Vec<u8> {
+        let scene = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let root = scene.path().join("in");
+        for (rel, bytes) in files {
+            let path = root.join(rel);
+            let parent = path.parent().unwrap_or(&root);
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir: {e}"));
+            std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("write: {e}"));
+        }
+        let out = scene.path().join("out.tar");
+        let status = std::process::Command::new("tar")
+            .args(["--format=ustar", "-cf"])
+            .arg(&out)
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .status()
+            .unwrap_or_else(|e| panic!("the system tar must run: {e}"));
+        assert!(status.success(), "system tar failed: {status}");
+        std::fs::read(&out).unwrap_or_else(|e| panic!("read: {e}"))
+    }
+
+    fn named(name: &str) -> EntryName {
+        EntryName::new(name).unwrap_or_else(|| panic!("fixture name {name}"))
+    }
+
+    /// Record padding, a directory entry and a path long enough to need the
+    /// prefix field; a directory is never returned as a binary.
+    #[test]
+    fn a_system_tar_ustar_stream_decodes() {
+        let deep = format!("{}/{}", "d".repeat(60), "e".repeat(60));
+        let tool = format!("{deep}/tool");
+        let bytes = system_tar(
+            &[("rg", &[0x7f; 1500]), (&tool, b"deep-bytes")],
+            &["rg", &deep[..60]],
+        );
+        let decoded =
+            decode_tar(&bytes).unwrap_or_else(|r| panic!("system tar ustar must decode: {r}"));
+        assert_eq!(decoded.entry(&named("rg")), Some([0x7f; 1500].as_slice()));
+        assert_eq!(decoded.entry(&named(&tool)), Some(b"deep-bytes".as_slice()));
+        assert!(
+            decoded.entry(&named(&deep)).is_none(),
+            "a directory is not a binary"
+        );
+        assert!(decoded.entry(&named("absent")).is_none());
+        assert_eq!(decoded.entry_count(), 4, "two files and two directories");
+    }
+
+    /// A full 100-byte name under a full 155-byte prefix: both fields carry
+    /// no NUL, as the host's `tar --format=ustar` writes them.
+    #[test]
+    fn a_system_tar_full_width_name_and_prefix_decode() {
+        let entry = format!("{}/{}/{}", "p".repeat(77), "q".repeat(77), "n".repeat(100));
+        let bytes = system_tar(&[(&entry, b"full-width")], &["--no-recursion", &entry]);
+        assert_ne!(bytes[99], 0, "the name field must be full");
+        assert_ne!(bytes[499], 0, "the prefix field must be full");
+        let decoded =
+            decode_tar(&bytes).unwrap_or_else(|r| panic!("system tar ustar must decode: {r}"));
+        assert_eq!(
+            decoded.entry(&named(&entry)),
+            Some(b"full-width".as_slice())
+        );
     }
 
     #[test]
