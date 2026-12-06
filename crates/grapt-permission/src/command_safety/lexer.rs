@@ -472,24 +472,7 @@ impl Lexer {
                 }
             }
             ('$', Dialect::Posix) if self.peek(0) == Some('\'') => {
-                self.at += 1;
-                pending.started = true;
-                pending.quoted_or_escaped = true;
-                while let Some(next) = self.peek(0) {
-                    self.at += 1;
-                    if next == '\'' {
-                        break;
-                    }
-                    pending.push(next);
-                    if next == '\\' {
-                        pending.command.uncertain = true;
-                        pending.word.dynamic = true;
-                        if let Some(escaped) = self.peek(0) {
-                            self.at += 1;
-                            pending.push(escaped);
-                        }
-                    }
-                }
+                self.ansi_quoted(pending);
             }
             ('{', Dialect::Posix) if self.peek(0) != Some('}') => {
                 pending.word.dynamic = true;
@@ -519,6 +502,99 @@ impl Lexer {
             _ => pending.push(ch),
         }
         Ok(())
+    }
+
+    fn ansi_quoted(&mut self, pending: &mut Pending) {
+        self.at += 1;
+        pending.started = true;
+        pending.quoted_or_escaped = true;
+        let mut bytes = Vec::new();
+        let mut closed = false;
+        while let Some(ch) = self.peek(0) {
+            self.at += 1;
+            match ch {
+                '\'' => {
+                    closed = true;
+                    break;
+                }
+                '\\' => {
+                    // Escape semantics can depend on the shell and locale.
+                    // Capture concrete bytes for restrictions only.
+                    pending.command.uncertain = true;
+                    self.ansi_escape(&mut bytes);
+                }
+                _ => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+            }
+        }
+        pending.command.uncertain |= !closed;
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        match std::str::from_utf8(&bytes[..end]) {
+            Ok(text) => pending.word.text.push_str(text),
+            Err(_) => pending.word.dynamic = true,
+        }
+    }
+
+    fn ansi_escape(&mut self, bytes: &mut Vec<u8>) {
+        let Some(escape) = self.peek(0) else { return };
+        self.at += 1;
+        let byte = match escape {
+            'a' => Some(7),
+            'b' => Some(8),
+            'e' | 'E' => Some(27),
+            'f' => Some(12),
+            'n' => Some(b'\n'),
+            'r' => Some(b'\r'),
+            't' => Some(b'\t'),
+            'v' => Some(11),
+            '\\' | '\'' | '"' | '?' => Some(escape as u8),
+            'c' => match self.peek(0) {
+                Some(control) if control.is_ascii() => {
+                    self.at += 1;
+                    Some(if control == '?' {
+                        127
+                    } else {
+                        (control as u8) & 0x1f
+                    })
+                }
+                _ => None,
+            },
+            'x' => self.escape_digits(16, 2).map(|value| value as u8),
+            '0'..='7' => {
+                self.at -= 1;
+                self.escape_digits(8, 3).map(|value| value as u8)
+            }
+            'u' | 'U' => {
+                let width = if escape == 'u' { 4 } else { 8 };
+                if let Some(ch) = self.escape_digits(16, width).and_then(char::from_u32) {
+                    bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    return;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(byte) = byte {
+            bytes.push(byte);
+        } else {
+            bytes.push(b'\\');
+            bytes.extend_from_slice(escape.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+
+    fn escape_digits(&mut self, radix: u32, limit: usize) -> Option<u32> {
+        let mut value = self.peek(0)?.to_digit(radix)?;
+        self.at += 1;
+        for _ in 1..limit {
+            let Some(digit) = self.peek(0).and_then(|ch| ch.to_digit(radix)) else {
+                break;
+            };
+            self.at += 1;
+            value = value * radix + digit;
+        }
+        Some(value)
     }
 
     fn double_quoted(&mut self, pending: &mut Pending, depth: usize) -> Result<(), TooDeep> {
