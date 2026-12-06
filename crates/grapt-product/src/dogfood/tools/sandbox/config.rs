@@ -119,7 +119,6 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         root,
         sources,
         &canonical_temp,
-        &writable,
         writable_overlaps_temp,
         git_metadata_read_only,
     )?;
@@ -233,7 +232,6 @@ fn protected_roots(
     root: &Path,
     sources: &CatalogSources,
     canonical_temp: &Path,
-    writable: &[PathBuf],
     writable_overlaps_temp: bool,
     git_metadata_read_only: bool,
 ) -> Result<Protected, String> {
@@ -256,7 +254,7 @@ fn protected_roots(
             .iter()
             .map(|name| root.join(name)),
     );
-    protected.extend(unread_config_spellings(sources, writable)?);
+    protected.extend(unread_config_spellings(sources));
     let (git, repo_root) = git_control_paths(root, git_metadata_read_only)?;
     protected.extend(git.protected);
     let pointers = git
@@ -301,30 +299,16 @@ fn slot_and_target(path: &Path) -> Result<[PathBuf; 2], String> {
 }
 
 /// Each configuration directory is read under one spelling, and creating the
-/// other spelling's file can change which one is read. Protect every unread
-/// spelling a command could write, present or absent.
-fn unread_config_spellings(
-    sources: &CatalogSources,
-    writable: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
-    let mut spellings = Vec::new();
-    for directory in sources
+/// other spelling's file can change which one is read. Every unread spelling
+/// is protected, present or absent: a later scoped grant can make any of them
+/// writable, and a carveout outside every writable root costs nothing.
+fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
+    sources
         .document_paths
         .iter()
         .filter_map(|path| path.parent())
-    {
-        for path in crate::dogfood::legacy_names::every_config_file(directory) {
-            // A link in a writable directory can be replaced even when the
-            // file it names is outside every grant.
-            if slot_and_target(&path)?
-                .iter()
-                .any(|name| writable.iter().any(|root| name.starts_with(root)))
-            {
-                spellings.push(path);
-            }
-        }
-    }
-    Ok(spellings)
+        .flat_map(crate::dogfood::legacy_names::every_config_file)
+        .collect()
 }
 
 /// This write-only policy permits normal toolchains to read their installed
