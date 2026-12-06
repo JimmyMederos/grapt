@@ -43,40 +43,6 @@ pub(super) fn start(
     Ok((launch(command, &actions)?, File::from(read)))
 }
 
-/// Read only stderr already available after startup failed. A surviving
-/// descendant holding the descriptor open cannot stall the refusal.
-pub(super) fn startup_stderr(pipe: &mut File) -> String {
-    use nix::poll::{poll, PollFd, PollFlags};
-    use std::{io::Read, os::fd::AsFd};
-
-    let mut bytes = Vec::new();
-    for _ in 0..8 {
-        let mut descriptors = [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)];
-        match poll(&mut descriptors, 0_u8) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(error) => return format!("; bubblewrap stderr could not be polled: {error}"),
-        }
-        let mut chunk = [0; 128];
-        match pipe.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-            Err(error) => return format!("; bubblewrap stderr could not be read: {error}"),
-        }
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    if bytes.len() == 1024 {
-        format!(
-            "; bubblewrap stderr: {} [output bound reached]",
-            text.trim()
-        )
-    } else if !text.trim().is_empty() {
-        format!("; bubblewrap stderr: {}", text.trim())
-    } else {
-        String::new()
-    }
-}
-
 pub(super) fn inherited(command: &Command) -> io::Result<Process> {
     launch(command, &PosixSpawnFileActions::init()?)
 }

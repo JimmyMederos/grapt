@@ -170,7 +170,7 @@ impl ContainedShellSpawner for Bwrap {
                 // Keep the startup pipe open until the launcher is stopped.
                 // Closing it early could release bubblewrap's startup block.
                 let cleanup = process.kill().and_then(|()| process.wait());
-                let diagnostic = spawn::startup_stderr(&mut pipe);
+                let diagnostic = startup_stderr(&mut pipe);
                 let mut detail = format!("Linux sandbox startup failed: {error}{diagnostic}");
                 if let Err(error) = &cleanup {
                     detail.push_str(&format!("; launcher cleanup failed: {error}"));
@@ -274,6 +274,39 @@ impl Bwrap {
                     }),
             );
         command
+    }
+}
+
+/// Read only stderr already available after startup failed. A surviving
+/// descendant holding the descriptor open cannot stall the refusal.
+fn startup_stderr(pipe: &mut std::fs::File) -> String {
+    use nix::poll::{poll, PollFd, PollFlags};
+
+    let mut bytes = Vec::new();
+    for _ in 0..8 {
+        let mut descriptors = [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut descriptors, 0_u8) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => return format!("; bubblewrap stderr could not be polled: {error}"),
+        }
+        let mut chunk = [0; 128];
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            Err(error) => return format!("; bubblewrap stderr could not be read: {error}"),
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if bytes.len() == 1024 {
+        format!(
+            "; bubblewrap stderr: {} [output bound reached]",
+            text.trim()
+        )
+    } else if !text.trim().is_empty() {
+        format!("; bubblewrap stderr: {}", text.trim())
+    } else {
+        String::new()
     }
 }
 
