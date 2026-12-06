@@ -106,9 +106,16 @@ mod tests {
                 super::windows_comparison_key(verbatim)
             );
         }
-        #[cfg(not(windows))]
+        // Only ASCII case folds on macOS; separators and prefixes are kept.
         for path in ["/Repo/Case", r"C:\Repo\Case", r"\\?\UNC\Host\Share"] {
-            assert_eq!(super::comparison_key(path), path);
+            let expected = if cfg!(windows) {
+                super::windows_comparison_key(path)
+            } else if super::FOLDS_ASCII_CASE {
+                path.to_ascii_lowercase()
+            } else {
+                path.to_owned()
+            };
+            assert_eq!(super::comparison_key(path), expected);
         }
     }
 }
