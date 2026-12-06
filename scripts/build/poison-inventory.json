@@ -1897,7 +1897,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 190,
+   "line": 198,
    "function": "session_list",
    "guard": null,
    "kind": "unresolved",
@@ -1915,7 +1915,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 199,
+   "line": 207,
    "function": "get",
    "guard": null,
    "kind": "unresolved",
@@ -1933,7 +1933,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 200,
+   "line": 208,
    "function": "get",
    "guard": null,
    "kind": "unresolved",
@@ -1951,7 +1951,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 226,
+   "line": 234,
    "function": "reply",
    "guard": null,
    "kind": "unresolved",
@@ -1969,7 +1969,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 227,
+   "line": 235,
    "function": "reply",
    "guard": null,
    "kind": "unresolved",
@@ -1987,7 +1987,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission.rs",
-   "line": 349,
+   "line": 357,
    "function": "lock_permissions",
    "guard": "self.permissions",
    "kind": "std-lock",

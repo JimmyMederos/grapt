@@ -15,18 +15,22 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         let root = base.join("service");
         prepare(&root, 200_000);
         let install = base.join("install");
-        let home = base.join("home");
+        let home = base.join("account-fixture");
         let config = base.join("global-config");
         let workspace = base.join("workspace");
         for directory in [&install, &home, &config, &workspace] {
             fs::create_dir(directory)?;
         }
+        fs::create_dir(home.join(".aws"))?;
+        fs::write(home.join(".aws/credentials"), "fake cloud credentials\n")?;
+        fs::write(workspace.join("CLAUDE.md"), "fixture instruction\n")?;
+        assert!(root.join("database.sqlite3").is_file());
         let binary = install.join("grapt-server");
         fs::copy(shipped_cli::product_binary(), &binary)?;
         fs::write(
             config.join("grapt.json"),
             serde_json::to_vec(&serde_json::json!({
-                "sandbox":{"enabled":true,"network":false,"writable_roots":[workspace]}
+                "sandbox":{"enabled":true,"network":false,"writable_roots":[base]}
             }))?,
         )?;
         unattended(&base);
@@ -34,7 +38,24 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
             Script::ToolInput {
                 call: "call_contained_start",
                 tool: "exec_command",
-                arguments: serde_json::json!({"cmd":"trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60",
+                arguments: serde_json::json!({"cmd": r#"set -e
+test ! -r ../service/database.sqlite3
+test ! -r ../account-fixture/.aws/credentials
+test -r CLAUDE.md
+if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
+python3 -c 'import errno, socket
+for flags in (0, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+    try:
+        socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | flags)
+    except OSError as error:
+        assert error.errno == errno.EPERM, error
+    else:
+        raise AssertionError("datagram socket pair admitted")
+left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+left.close()
+right.close()'
+printf POLICY_CHECKS_PASSED
+trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60"#,
                     "tty":tty,"yield_time_ms":1000,"timeout_ms":10_000}),
             },
             Script::Success,
@@ -79,6 +100,10 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         permission_residuals::wait_session_idle(address, &session);
         assert_contained_command_started(&provider)?;
         assert_contained_command_interrupt_result(&provider, address, session)?;
+        assert_eq!(
+            fs::read_to_string(workspace.join("CLAUDE.md"))?,
+            "fixture instruction\n"
+        );
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&base);
@@ -110,6 +135,12 @@ fn assert_contained_command_started(
                 && initial["enforcement"]["kind"] == "platform_sandbox"
                 && initial["enforcement"]["backend"] == "bwrap",
             "Contained command refused before interruption: {raw}"
+        );
+        assert!(
+            initial["output"]
+                .as_str()
+                .is_some_and(|output| output.contains("POLICY_CHECKS_PASSED")),
+            "{initial}"
         );
     }
     Ok(())

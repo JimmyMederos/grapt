@@ -142,6 +142,14 @@ fn create_now(
         .map(|value| json_strings(Some(value)))
         .transpose()
         .map_err(invalid_request)?;
+    if save
+        .as_ref()
+        .is_some_and(|entries| entries.iter().any(|entry| !resources.contains(entry)))
+    {
+        return Err(invalid_request(
+            "saved approval must name an exact requested resource",
+        ));
+    }
     let source = permission_source(value.get("source")).map_err(invalid_request)?;
     let event = application.mint_event().map_err(invalid_request)?;
     let owner = permission_owner(principal);

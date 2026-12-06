@@ -369,6 +369,7 @@ pub use http::{
     PermissionHttpSnapshot, PermissionHttpSource, PermissionHttpState, PermissionOwner,
     PermissionReplyCommand, PermissionReplyEffect, PermissionRevokeRuleCommand,
     PermissionRuleWithdrawal, SavedPermissionRule, SessionPermissionRule,
+    MAX_HTTP_SAVE_RESOURCE_BYTES,
 };
 
 #[cfg(test)]

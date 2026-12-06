@@ -115,8 +115,6 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         paths: protected,
         git_pointers,
         scratch_anchor: protected_scratch_anchor,
-        #[cfg(unix)]
-        profile_scope,
     } = protected_roots(
         root,
         sources,
@@ -124,12 +122,19 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         writable_overlaps_temp,
         git_metadata_read_only,
     )?;
-    let mut denied = vec![PathBuf::from(resolved_path(
-        &sources.environment.home.join(".ssh"),
-    )?)];
+    let [profile_slot, profile_target] = slot_and_target(sources.environment.service_root())?;
+    if profile_target.parent().is_none() {
+        return Err("sandbox service root cannot be a filesystem root".into());
+    }
+    #[cfg(unix)]
+    let profile_scope = profile_scope(&profile_target);
+    let mut denied = vec![profile_slot, profile_target];
+    for name in [".aws", ".kube", ".gnupg", ".ssh"] {
+        denied.extend(slot_and_target(&sources.environment.home.join(name))?);
+    }
     denied.sort();
     denied.dedup();
-    let readable = readable_roots(&writable, &protected)?;
+    let readable = readable_roots(&writable, &protected, &denied)?;
     check_path_budget(
         readable.len() + writable.len() + protected.len() + denied.len(),
         private_temp_parent.is_some(),
@@ -284,20 +289,12 @@ fn protected_roots(
         .map(|path| slot_and_target(path))
         .collect::<Result<Vec<_>, _>>()?
         .concat();
-    // The protection resolver also handles a profile that does not exist
-    // yet. Reuse its identity for IPC and scratch without another lookup.
-    let [profile_slot, profile_target] = slot_and_target(sources.environment.service_root())?;
-    #[cfg(unix)]
-    let profile_scope = profile_scope(&profile_target);
-    protected.extend([profile_slot, profile_target]);
     protected.sort();
     protected.dedup();
     Ok(Protected {
         paths: protected,
         git_pointers: pointers,
         scratch_anchor: protected_scratch_anchor,
-        #[cfg(unix)]
-        profile_scope,
     })
 }
 
@@ -307,8 +304,6 @@ struct Protected {
     paths: Vec<PathBuf>,
     git_pointers: Vec<PathBuf>,
     scratch_anchor: Option<PathBuf>,
-    #[cfg(unix)]
-    profile_scope: [u8; 16],
 }
 
 /// `path` as its literal slot below a resolved parent, and as the object that
@@ -337,10 +332,15 @@ fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
 
 /// This write-only policy permits normal toolchains to read their installed
 /// libraries. Read authority is explicit for every drive touched by the plan.
-fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn readable_roots(
+    writable: &[PathBuf],
+    protected: &[PathBuf],
+    denied: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
     let mut readable = writable
         .iter()
         .chain(protected)
+        .chain(denied)
         .filter_map(|path| path.ancestors().last().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     #[cfg(windows)]

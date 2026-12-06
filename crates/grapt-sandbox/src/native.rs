@@ -10,6 +10,9 @@ use mxc_sdk::mxc_common::{
     sandbox_process::{SandboxBackend, SandboxProcess, StdioMode},
 };
 use mxc_sdk::process_container_common::base_container_runner::BaseContainerRunner;
+use std::fs::{self, OpenOptions};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 pub(super) struct Child(Box<dyn SandboxProcess>);
 
@@ -136,6 +139,82 @@ fn denied_path(path: &std::path::Path) -> Result<String, SpawnFailure> {
     ))
 }
 
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+fn check_carveouts(policy: &crate::Policy) -> Result<(), SpawnFailure> {
+    let paths = policy.protected_paths.iter().chain(&policy.denied_paths);
+    let result = (|| -> Result<(), String> {
+        let mut pending = Vec::new();
+        let mut remaining = 65_536_usize;
+        for path in paths {
+            for ancestor in path.ancestors().take(65) {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or("MXC path check exceeds its entry budget")?;
+                checked_metadata(ancestor)?;
+            }
+            if path.ancestors().count() > 64 {
+                return Err("MXC protected path exceeds 64 ancestors".into());
+            }
+            pending.push(path.clone());
+        }
+        while let Some(path) = pending.pop() {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or("MXC path check exceeds its entry budget")?;
+            let Some(metadata) = checked_metadata(&path)? else {
+                continue;
+            };
+            if metadata.is_file() {
+                const FILE_READ_ATTRIBUTES: u32 = 0x80;
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                let file = OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(&path)
+                    .map_err(|e| format!("MXC protected file is unavailable: {e}"))?;
+                let info = winapi_util::file::information(&file)
+                    .map_err(|e| format!("MXC protected file identity is unavailable: {e}"))?;
+                if info.file_attributes() & u64::from(FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                    || info.number_of_links() != 1
+                {
+                    return Err(format!(
+                        "MXC protected file has an alias: {}",
+                        path.display()
+                    ));
+                }
+            } else if metadata.is_dir() {
+                let entries = fs::read_dir(&path)
+                    .map_err(|e| format!("MXC protected directory is unavailable: {e}"))?;
+                for entry in entries {
+                    if pending.len() >= remaining || pending.len() >= 4096 {
+                        return Err("MXC path check exceeds its entry budget".into());
+                    }
+                    let entry =
+                        entry.map_err(|e| format!("MXC protected entry is unavailable: {e}"))?;
+                    pending.push(entry.path());
+                }
+            }
+        }
+        Ok(())
+    })();
+    result.map_err(|reason| SpawnFailure::refused(reason, false))
+}
+
+fn checked_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {
+            Ok(Some(metadata))
+        }
+        Ok(_) => Err(format!(
+            "MXC protected path crosses a reparse point: {}",
+            path.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("MXC protected path is unavailable: {error}")),
+    }
+}
+
 pub(super) fn spawn(request: &ShellRequest) -> Result<Child, SpawnFailure> {
     spawn_stdio(request, StdioMode::Inherit)
 }
@@ -146,6 +225,7 @@ pub(super) fn spawn_piped(request: &ShellRequest) -> Result<Child, SpawnFailure>
 
 fn spawn_stdio(request: &ShellRequest, stdio: StdioMode) -> Result<Child, SpawnFailure> {
     supported_host()?;
+    check_carveouts(&request.policy)?;
     let mut readonly_paths = paths(&request.policy.readable_roots);
     let mut denied_paths = request
         .policy

@@ -229,14 +229,18 @@ impl Analyzer {
         }
         // Redirected writes are consequences beyond an argv prefix. Known
         // prefix restrictions still apply; a prefix alone cannot grant them.
-        if !command.writes.is_empty() {
+        if !command.writes.is_empty() || command.redirected_input || command.uncertain {
             self.incomplete();
         }
-        let danger = self.words(&command.words, command.piped, depth);
+        let danger = self.words(
+            &command.words,
+            command.piped || command.redirected_input,
+            depth,
+        );
         if outside {
             Some(Danger::OutsideWorkspace)
         } else {
-            danger
+            danger.or(command.uncertain.then_some(Danger::Opaque))
         }
     }
 
@@ -276,6 +280,9 @@ impl Analyzer {
         self.check_completeness(&name, args, wrapped);
         let transparent = wrapped.is_some() || is_transparent_wrapper(&name);
         self.record_command_reading(first, words, &name, transparent);
+        if name == "git" {
+            self.record_git_subcommand(first, args);
+        }
         let before = self.reading.as_ref().map(CommandReading::len);
         let result = self.dispatch_command(&name, args, wrapped, piped, depth);
         if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
@@ -289,9 +296,6 @@ impl Analyzer {
     }
 
     fn check_completeness(&mut self, name: &str, args: &[Word], wrapped: Option<Option<&[Word]>>) {
-        if name == "git" && git::arguments(args).is_err() {
-            self.incomplete();
-        }
         // These forms execute script text or control flow whose complete
         // runtime argv this classifier does not promise to enumerate.
         if is_script_or_control_flow(name) {
@@ -319,7 +323,30 @@ impl Analyzer {
             // not an implicit grant for a different literal program name.
             if !transparent || first.text != name {
                 reading.record(words);
+            } else if matches!(name, "env" | "setsid" | "chroot" | "wsl") {
+                reading.restrict(words);
             }
+        }
+    }
+
+    fn record_git_subcommand(&mut self, first: &Word, args: &[Word]) {
+        let Some(reading) = &mut self.reading else {
+            return;
+        };
+        match git::arguments(args) {
+            Ok(rest) if rest.len() < args.len() && !rest.is_empty() => {
+                // The invocation and the effective Git subcommand both carry
+                // restrictions. A resource-changing global option needs its
+                // own decision before it can act on a different repository.
+                if !git::prefix_globals_safe(&args[..args.len() - rest.len()]) {
+                    reading.incomplete();
+                }
+                let mut command = vec![first.clone()];
+                command.extend_from_slice(rest);
+                reading.restrict(&command);
+            }
+            Ok(_) => {}
+            Err(_) => reading.incomplete(),
         }
     }
 
@@ -465,8 +492,9 @@ impl Analyzer {
                         let Some(value) = value else {
                             return Some(Danger::Opaque);
                         };
-                        if name == "chdir" && self.outside(value) {
-                            self.outside_cwd = true;
+                        if name == "chdir" {
+                            self.incomplete();
+                            self.outside_cwd |= self.outside(value);
                         }
                     }
                     _ => return Some(Danger::Opaque),
@@ -494,8 +522,9 @@ impl Analyzer {
                         if letter == 'S' {
                             return self.text(value, depth + 1);
                         }
-                        if letter == 'C' && self.outside(value) {
-                            self.outside_cwd = true;
+                        if letter == 'C' {
+                            self.incomplete();
+                            self.outside_cwd |= self.outside(value);
                         }
                     }
                     _ => return Some(Danger::Opaque),

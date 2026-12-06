@@ -28,6 +28,7 @@ pub use snapshot::PermissionHttpSnapshot;
 pub const MAX_HTTP_PERMISSION_ROWS: usize = 128;
 pub const MAX_HTTP_SESSION_APPROVALS: usize = 128;
 pub const MAX_HTTP_PERMISSION_RESOURCES: usize = 128;
+pub const MAX_HTTP_SAVE_RESOURCE_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionHttpSource {
@@ -328,6 +329,7 @@ impl PermissionHttpState {
         source: Option<&PermissionHttpSource>,
         created_ms: i64,
     ) -> Result<PermissionCreateEffect, PermissionHttpError> {
+        validate_save(save)?;
         let effect =
             self.evaluate_create(store, session, layers, project, action, resources, save)?;
         if effect == PermissionCreateEffect::Ask {
@@ -493,6 +495,14 @@ impl PermissionHttpState {
         consequences: Option<&[PermissionConsequence]>,
         approver_attached: bool,
     ) -> Result<crate::tool_authority::PendingToolEffect, PermissionHttpError> {
+        validate_save(save)?;
+        if save.is_some_and(|patterns| patterns.iter().any(|pattern| !resources.contains(pattern)))
+        {
+            return Err(PermissionError::InvalidAction {
+                action: "saved tool approval must name an exact requested resource".into(),
+            }
+            .into());
+        }
         let (effect, policy_metadata) = self.evaluate_tool_consequences(
             store,
             session,
@@ -525,6 +535,17 @@ impl PermissionHttpState {
             return Err(PermissionHttpError::ApprovalUnavailable);
         }
         let reservation = authority.reserve(id.clone(), session.clone(), capability)?;
+        let patch_save = if action == "patch" {
+            save.zip(consequences)
+                .map(|(save, items)| consequences::patch_save(save, items))
+        } else {
+            None
+        };
+        let save = if action == "patch" {
+            patch_save.as_deref()
+        } else {
+            save
+        };
         Self::commit_ask(
             store,
             owner,
@@ -816,6 +837,20 @@ impl PermissionHttpState {
         }
         Ok(())
     }
+}
+
+fn validate_save(save: Option<&[String]>) -> Result<(), PermissionHttpError> {
+    if save.is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry.is_empty() || entry.len() > MAX_HTTP_SAVE_RESOURCE_BYTES || entry.contains('\0')
+        })
+    }) {
+        return Err(PermissionError::InvalidAction {
+            action: "saved permission resources must contain 1..8192 bytes without NUL".into(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

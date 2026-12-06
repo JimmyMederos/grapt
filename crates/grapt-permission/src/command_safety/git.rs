@@ -27,6 +27,15 @@ pub(super) fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
     Ok(rest)
 }
 
+pub(super) fn prefix_globals_safe(options: &[Word]) -> bool {
+    options.iter().all(|word| {
+        matches!(
+            word.text.as_str(),
+            "-p" | "-P" | "--paginate" | "--no-pager"
+        )
+    })
+}
+
 fn skip_global_options(args: &[Word]) -> Result<&[Word], Danger> {
     let mut index = 0;
     while let Some(word) = args.get(index) {

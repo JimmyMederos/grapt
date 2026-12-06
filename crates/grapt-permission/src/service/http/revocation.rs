@@ -158,7 +158,10 @@ impl PermissionHttpState {
             event,
             created_ms,
         } = command;
-        if rule.action.is_empty() || rule.action.len() > 1024 || rule.resource.len() > 8192 {
+        if rule.action.is_empty()
+            || rule.action.len() > 1024
+            || rule.resource.len() > MAX_HTTP_SAVE_RESOURCE_BYTES
+        {
             return Err(PermissionHttpError::Replay(
                 "Saved rule coordinates exceed their bounds".into(),
             ));

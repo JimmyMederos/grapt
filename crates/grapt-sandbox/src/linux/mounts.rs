@@ -25,7 +25,7 @@ pub(super) struct Mounts {
     registry: PathBuf,
 }
 
-fn normalized(path: &Path) -> Result<PathBuf, String> {
+fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, String> {
     if path.components().count() >= 128 {
         return Err("sandbox protected target exceeds 128 ancestors".into());
     }
@@ -33,7 +33,25 @@ fn normalized(path: &Path) -> Result<PathBuf, String> {
     for component in path.components() {
         match component {
             Component::RootDir => result.push("/"),
-            Component::Normal(name) => result.push(name),
+            Component::Normal(name) => {
+                result.push(name);
+                match fs::symlink_metadata(&result) {
+                    Ok(metadata) if metadata.is_symlink() => {
+                        if writable.iter().any(|root| result.starts_with(root)) {
+                            return Err(format!(
+                                "sandbox protected path crosses a writable symlink: {}; replace it with the file or directory it names",
+                                result.display()
+                            ));
+                        }
+                        result = canonical(&result)?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("sandbox protected path unavailable: {error}"))
+                    }
+                }
+            }
             Component::CurDir => {}
             Component::ParentDir if result != Path::new("/") => {
                 result.pop();
@@ -94,15 +112,6 @@ impl Mounts {
             .collect::<Result<Vec<_>, _>>()?;
         readable.sort_by_key(|p| p.components().count());
         writable.sort_by_key(|p| p.components().count());
-        // A read-only bind covers names, while an existing writable hard-link
-        // alias can still change the same inode through another mount.
-        let carveouts = policy
-            .protected_paths
-            .iter()
-            .chain(&policy.denied_paths)
-            .cloned()
-            .collect::<Vec<_>>();
-        crate::aliases::check(&carveouts, &writable, shell_helper)?;
         let private_tmp = shell_helper.is_some();
         let host_root = readable.iter().any(|p| p == Path::new("/"));
         if host_root {
@@ -147,7 +156,7 @@ impl Mounts {
                 mounts.bind("--ro-bind", helper, helper);
             }
         }
-        mounts.bind_carveouts(policy, &writable)?;
+        mounts.bind_carveouts(policy, &writable, shell_helper)?;
         // Commands may have temp write authority, but cannot forge target
         // ownership or unlink leases belonging to another active namespace.
         let registry = mounts.registry.clone();
@@ -155,21 +164,37 @@ impl Mounts {
         Ok(mounts)
     }
 
-    fn bind_carveouts(&mut self, policy: &Policy, writable: &[PathBuf]) -> Result<(), String> {
+    fn bind_carveouts(
+        &mut self,
+        policy: &Policy,
+        writable: &[PathBuf],
+        helper: Option<&Path>,
+    ) -> Result<(), String> {
         let mut protected = policy
             .protected_paths
             .iter()
-            .map(|p| normalized(p))
+            .map(|p| resolved_carveout(p, writable))
             .collect::<Result<Vec<_>, _>>()?;
-        let denied = policy
+        let mut denied = policy
             .denied_paths
             .iter()
-            .map(|p| normalized(p))
+            .map(|p| resolved_carveout(p, writable))
             .collect::<Result<Vec<_>, _>>()?;
+        denied.sort();
+        denied.dedup();
+        protected.retain(|path| !denied.iter().any(|root| path.starts_with(root)));
+        // Count denied links separately: a read-only bind can still expose data.
+        crate::aliases::check_denied(&denied)?;
+        crate::aliases::check(&protected, writable, helper)?;
         let files = policy
             .file_placeholders
             .iter()
-            .map(|file| Ok((normalized(&file.path)?, file.contents.as_slice())))
+            .map(|file| {
+                Ok((
+                    resolved_carveout(&file.path, writable)?,
+                    file.contents.as_slice(),
+                ))
+            })
             .collect::<Result<Vec<_>, String>>()?;
         self.pin_parents(protected.iter().chain(&denied), writable)?;
         protected.sort_by_key(|p| p.components().count());
@@ -185,8 +210,12 @@ impl Mounts {
             self.mask(&path, writable, Carveout::Protected { file })?;
             covered.push(path);
         }
-        for path in &denied {
-            self.mask(path, writable, Carveout::Denied)?;
+        let mut hidden = Vec::<PathBuf>::new();
+        for path in denied {
+            if !hidden.iter().any(|ancestor| path.starts_with(ancestor)) {
+                self.mask(&path, writable, Carveout::Denied)?;
+                hidden.push(path);
+            }
         }
         Ok(())
     }

@@ -49,6 +49,35 @@ impl Profile {
         self.parameters.push((key.clone(), path));
         Ok(format!("(param \"{key}\")"))
     }
+
+    fn absent_name_filter(&mut self, path: &Path) -> Result<String, String> {
+        let parent = path.parent().ok_or("Seatbelt absent path has no parent")?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("Seatbelt absent path has no Unicode name")?;
+        let mut pattern = String::new();
+        for ch in name.chars() {
+            if ch.is_ascii_alphabetic() {
+                pattern.push('[');
+                pattern.push(ch.to_ascii_lowercase());
+                pattern.push(ch.to_ascii_uppercase());
+                pattern.push(']');
+            } else {
+                if ".\\+*?[^]$(){}|".contains(ch) {
+                    pattern.push('\\');
+                }
+                pattern.push(ch);
+            }
+        }
+        // The kernel has no existing vnode to canonicalize at creation time.
+        // Keep the existing parent exact and apply the name filter to the slot.
+        let parent = self.parameter(parent.to_path_buf())?;
+        let pattern = self.parameter(PathBuf::from(format!("/{pattern}(/|$)")))?;
+        Ok(format!(
+            "(regex (string-append \"^\" (regex-quote {parent}) {pattern}))"
+        ))
+    }
 }
 
 /// Resolve missing names from their nearest existing parent without creating
@@ -114,6 +143,11 @@ fn roots(paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, bool>, String> {
 
 pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
     let writable = roots(&policy.writable_roots)?;
+    let denied = policy
+        .denied_paths
+        .iter()
+        .map(|path| resolved(path))
+        .collect::<Result<Vec<_>, _>>()?;
     let carveouts = policy
         .protected_paths
         .iter()
@@ -121,12 +155,24 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         .cloned()
         .collect::<Vec<_>>();
     #[cfg(unix)]
-    crate::aliases::check(
-        &carveouts,
-        &writable.keys().cloned().collect::<Vec<_>>(),
-        None,
-    )?;
-    let protected = protected_paths(&carveouts, &writable, &policy.writable_roots)?;
+    {
+        crate::aliases::check_denied(&denied)?;
+        let ordinary = policy
+            .protected_paths
+            .iter()
+            .filter(|path| !denied.iter().any(|root| path.starts_with(root)))
+            .cloned()
+            .collect::<Vec<_>>();
+        crate::aliases::check(
+            &ordinary,
+            &writable.keys().cloned().collect::<Vec<_>>(),
+            None,
+        )?;
+    }
+    let Protected {
+        paths: protected,
+        absent,
+    } = protected_paths(&carveouts, &writable, &policy.writable_roots)?;
     let mut result = Profile {
         text: BASE.into(),
         parameters: Vec::new(),
@@ -161,10 +207,16 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
                 " (require-not (literal {parameter})) (require-not (subpath {parameter}))"
             ));
         }
+        for path in absent {
+            if writable.keys().any(|root| path.starts_with(root)) {
+                let filter = result.absent_name_filter(&path)?;
+                result.text.push_str(&format!(" (require-not {filter})"));
+            }
+        }
         result.text.push_str("))\n");
     }
-    for path in &policy.denied_paths {
-        let parameter = result.parameter(resolved(path)?)?;
+    for path in denied {
+        let parameter = result.parameter(path)?;
         result.text.push_str(&format!(
             "(deny file-read* (literal {parameter}) (subpath {parameter}))\n"
         ));
@@ -187,7 +239,6 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         .text
         .push_str("(deny system-fcntl (fcntl-command 80 110))\n");
     if policy.network == NetworkAccess::On {
-        result.text.push_str("(allow network*)\n");
         result.text.push_str(NETWORK);
     } else {
         result.text.push_str("(deny network*)\n");
@@ -196,12 +247,18 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
     Ok(result)
 }
 
+struct Protected {
+    paths: BTreeSet<PathBuf>,
+    absent: BTreeSet<PathBuf>,
+}
+
 fn protected_paths(
     carveouts: &[PathBuf],
     writable: &BTreeMap<PathBuf, bool>,
     requested_writable: &[PathBuf],
-) -> Result<BTreeSet<PathBuf>, String> {
+) -> Result<Protected, String> {
     let mut protected = BTreeSet::new();
+    let mut absent = BTreeSet::new();
     for path in carveouts {
         protected.insert(path.clone());
         protected.insert(resolved(path)?);
@@ -230,7 +287,9 @@ fn protected_paths(
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     protected.insert(ancestor.to_path_buf());
-                    protected.insert(resolved(ancestor)?);
+                    let canonical = resolved(ancestor)?;
+                    protected.insert(canonical.clone());
+                    absent.insert(canonical);
                     break;
                 }
                 Err(error) => {
@@ -239,5 +298,8 @@ fn protected_paths(
             }
         }
     }
-    Ok(protected)
+    Ok(Protected {
+        paths: protected,
+        absent,
+    })
 }

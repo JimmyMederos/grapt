@@ -8,6 +8,43 @@ fn contains(reading: &CommandReading, words: &[&str]) -> bool {
 }
 
 #[test]
+fn adapted_command_boundaries_keep_visible_argv_and_limit_grants() {
+    for text in [
+        "env -C sub git status",
+        "setsid -w git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+    ] {
+        assert!(
+            contains(&simple_commands(text), &["git", "status"]),
+            "{text}"
+        );
+    }
+    for text in ["git -P status", "git -C sub status"] {
+        let reading = simple_commands(text);
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "status"]),
+            "{text}"
+        );
+    }
+    for text in [
+        "git -C sub status",
+        "env -C sub git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+        "printf ok >&1file",
+        "printf %s $'literal\\ttext'",
+        "sh <<< 'printf ok'",
+        "printf %s {a,b}",
+    ] {
+        assert!(!simple_commands(text).is_complete(), "{text}");
+    }
+}
+
+#[test]
 fn sec03_reading_preserves_program_and_arguments_across_wrappers() {
     let reading = simple_commands("env nice -n 1 git status && cargo test");
     assert!(reading.is_complete());
