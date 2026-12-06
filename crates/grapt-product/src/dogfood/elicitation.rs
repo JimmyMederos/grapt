@@ -198,7 +198,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             }
             if empty_form {
                 fields =
-                    json!([{"key":"confirmed","label":"Confirm","type":"boolean","required":true}]);
+                    json!([{"key":"confirmed","title":"Confirm","type":"boolean","required":true}]);
             }
             let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
                 .parse()
