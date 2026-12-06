@@ -694,7 +694,7 @@
     "smoke": {
       "steps": [
         {
-          "id": "evidence-root",
+          "id": "fixture-root",
           "argv": [
             "cargo",
             "+1.97.1",
@@ -702,7 +702,7 @@
             "-p",
             "grapt-event",
             "--test",
-            "evidence_root"
+            "fixture_root"
           ],
           "timeout_ms": 600000
         }

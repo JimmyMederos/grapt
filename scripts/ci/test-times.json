@@ -147,9 +147,6 @@
     "grapt-event::compile_fail": {
       "total": 29.878
     },
-    "grapt-event::evidence_root": {
-      "total": 0.027999999999999997
-    },
     "grapt-event::fixture_root": {
       "total": 0.041
     },
@@ -2230,9 +2227,6 @@
     },
     "grapt-store::campaign_plan": {
       "total": 0.054
-    },
-    "grapt-store::clone_migrate": {
-      "total": 0.006
     },
     "grapt-store::compaction_fact": {
       "total": 0.26400000000000007
