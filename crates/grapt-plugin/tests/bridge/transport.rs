@@ -98,7 +98,7 @@ fn an_unterminated_oversized_frame_is_refused_before_it_can_grow() -> Result<(),
     let bridge = custom_bridge(
         &root,
         "unterminated",
-        "process.stdin.once('data',()=>{const chunk='x'.repeat(65536);setInterval(()=>process.stdout.write(chunk),1)})\n",
+        "process.stdin.once('data',()=>{const chunk='x'.repeat(65536);send(chunk);setInterval(()=>process.stdout.write(chunk),1)})\n",
     )?;
     let (runtime, _root_cleanup) = runtime_for(&bridge)?;
     let supervisor = PluginSupervisor::new(

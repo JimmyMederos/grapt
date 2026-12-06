@@ -211,41 +211,67 @@ impl Channel {
     }
 }
 
-/// Read one newline-terminated frame without letting `line` exceed `limit`.
-pub(super) fn read_frame<R: BufRead>(
+/// What one line of bridge output turned out to be.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Line {
+    /// A complete frame carrying this launch's prefix; `line` holds it without the prefix.
+    Frame,
+    /// Bytes that did not come from the bridge protocol writer; discarded.
+    Stray,
+    /// The stream closed between frames.
+    End,
+}
+
+/// Read one newline-terminated line. A line that starts with `prefix` is a
+/// frame and is refused before `line` grows past `limit`; any other line is
+/// stray guest output, read through to its terminator and never retained.
+pub(super) fn read_line<R: BufRead>(
     reader: &mut R,
     limit: usize,
+    prefix: &[u8],
     line: &mut Vec<u8>,
-) -> Result<bool, String> {
+) -> Result<Line, String> {
     line.clear();
+    let mut stray = false;
     loop {
         let available = reader.fill_buf().map_err(|error| error.to_string())?;
         if available.is_empty() {
-            return if line.is_empty() {
-                Ok(false)
-            } else {
+            return if !stray && !line.is_empty() && line.starts_with(prefix) {
                 Err("plugin bridge closed its output inside a frame".to_owned())
+            } else {
+                Ok(Line::End)
             };
         }
-        match available.iter().position(|byte| *byte == b'\n') {
-            Some(index) => {
-                if line.len().saturating_add(index).saturating_add(1) > limit {
-                    return Err("bridge frame exceeds the frame bound".to_owned());
-                }
-                line.extend_from_slice(&available[..index]);
-                reader.consume(index + 1);
-                return Ok(true);
+        let (length, terminated) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(index) => (index, true),
+            None => (available.len(), false),
+        };
+        if !stray {
+            let room = limit.saturating_add(1).saturating_sub(line.len());
+            line.extend_from_slice(&available[..length.min(room)]);
+            let possible = if line.len() < prefix.len() {
+                prefix.starts_with(line)
+            } else {
+                line.starts_with(prefix)
+            };
+            if !possible {
+                stray = true;
+                line.clear();
+            } else if line.len().saturating_add(1) > limit {
+                return Err(if terminated {
+                    "bridge frame exceeds the frame bound".to_owned()
+                } else {
+                    "bridge frame exceeds the frame bound before its terminator".to_owned()
+                });
             }
-            None => {
-                let length = available.len();
-                if line.len().saturating_add(length) >= limit {
-                    return Err(
-                        "bridge frame exceeds the frame bound before its terminator".to_owned()
-                    );
-                }
-                line.extend_from_slice(available);
-                reader.consume(length);
+        }
+        reader.consume(length + usize::from(terminated));
+        if terminated {
+            if stray || line.len() < prefix.len() || (prefix.is_empty() && line.is_empty()) {
+                return Ok(Line::Stray);
             }
+            line.drain(..prefix.len());
+            return Ok(Line::Frame);
         }
     }
 }
@@ -310,16 +336,35 @@ impl HostQueues {
 }
 
 /// Own one bridge output stream until it closes or corrupts the transport.
+/// The first line names the channel prefix; only prefixed lines are frames.
 pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
+    let prefix = match read_line(&mut reader, process.frame_bytes(), b"", &mut line) {
+        Ok(Line::Frame) => match crate::protocol::BridgeHello::frame_prefix(&line) {
+            Ok(prefix) => prefix,
+            Err(reason) => {
+                process.corrupt(reason);
+                return;
+            }
+        },
+        Ok(Line::Stray | Line::End) => {
+            process.settle_stream_end(None);
+            return;
+        }
+        Err(error) => {
+            process.settle_stream_end(Some(error));
+            return;
+        }
+    };
     loop {
-        let frame = match read_frame(&mut reader, process.frame_bytes(), &mut line) {
-            Ok(false) => {
+        let frame = match read_line(&mut reader, process.frame_bytes(), &prefix, &mut line) {
+            Ok(Line::End) => {
                 process.settle_stream_end(None);
                 return;
             }
-            Ok(true) => serde_json::from_slice::<BridgeFrame>(&line)
+            Ok(Line::Stray) => continue,
+            Ok(Line::Frame) => serde_json::from_slice::<BridgeFrame>(&line)
                 .map_err(|error| format!("bridge frame is malformed: {error}")),
             Err(error) => {
                 process.settle_stream_end(Some(error));
@@ -359,5 +404,51 @@ impl PluginProcess {
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::{read_line, Line};
+
+    fn lines(input: &[u8], limit: usize, prefix: &[u8]) -> Vec<Result<(Line, Vec<u8>), String>> {
+        let mut reader = std::io::BufReader::with_capacity(4, input);
+        let mut line = Vec::new();
+        let mut seen = Vec::new();
+        loop {
+            match read_line(&mut reader, limit, prefix, &mut line) {
+                Ok(Line::End) => return seen,
+                Ok(kind) => seen.push(Ok((kind, line.clone()))),
+                Err(error) => {
+                    seen.push(Err(error));
+                    return seen;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stray_output_is_discarded_and_prefixed_frames_survive() {
+        let mut stream = b"guest junk without newline\nKEY {\"a\":1}\nKE\nKEY{}\n".to_vec();
+        stream.extend_from_slice(&[b'x'; 200]);
+        stream.extend_from_slice(b"\nKEY {}\n");
+        let seen = lines(&stream, 32, b"KEY ");
+        let frames: Vec<Vec<u8>> = seen
+            .iter()
+            .filter_map(|item| match item {
+                Ok((Line::Frame, bytes)) => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames, [b"{\"a\":1}".to_vec(), b"{}".to_vec()]);
+        assert!(seen.iter().all(Result::is_ok), "{seen:?}");
+    }
+
+    #[test]
+    fn oversized_or_truncated_prefixed_frames_still_fail() {
+        let long = [b"KEY ".as_slice(), &[b'x'; 64], b"\n"].concat();
+        assert!(matches!(lines(&long, 32, b"KEY ").last(), Some(Err(_))));
+        assert!(matches!(lines(b"KEY {", 32, b"KEY ").last(), Some(Err(_))));
+        assert!(lines(b"stray tail", 32, b"KEY ").is_empty());
     }
 }

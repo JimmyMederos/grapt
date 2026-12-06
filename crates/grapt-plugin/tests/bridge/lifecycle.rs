@@ -635,8 +635,8 @@ for await (const line of lines) {
     version:2,generation:request.generation,correlation:request.correlation,outcome:"ok",
     payload:payloads[request.operation] ?? null
   }
-  process.stdout.write(JSON.stringify(response)+"\n")
-  if (request.operation === "invoke-tool") process.stdout.write(JSON.stringify(response)+"\n")
+  send(JSON.stringify(response)+"\n")
+  if (request.operation === "invoke-tool") send(JSON.stringify(response)+"\n")
 }
 "#;
 
@@ -700,21 +700,21 @@ fn malformed_oversized_crashed_late_and_duplicate_bridge_frames_fail_closed(
         ),
         (
             "malformed",
-            "process.stdin.once('data',()=>process.stdout.write('{bad-json}\\n'))\n",
+            "process.stdin.once('data',()=>send('{bad-json}\\n'))\n",
             "line 1",
             1024,
             DEFAULT_BRIDGE_LIMITS.startup_millis,
         ),
         (
             "oversized",
-            "process.stdin.once('data',()=>process.stdout.write('x'.repeat(2048)+'\\n'))\n",
+            "process.stdin.once('data',()=>send('x'.repeat(2048)+'\\n'))\n",
             "frame bound",
             1024,
             DEFAULT_BRIDGE_LIMITS.startup_millis,
         ),
         (
             "late",
-            "process.stdin.once('data',()=>setTimeout(()=>process.stdout.write('{}\\n'),250))\n",
+            "process.stdin.once('data',()=>setTimeout(()=>send('{}\\n'),250))\n",
             "timed out",
             1024,
             50,

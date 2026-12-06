@@ -569,7 +569,7 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
         .ok_or("fixture path is not UTF-8")?;
     let request = serde_json::from_value::<ClaudePluginRequestDto>(json!({
         "action":"marketplace-add",
-        "source":"https://127.0.0.1:1/plugins#HEAD:refs/heads/other"
+        "source":"https://plugins.example.com:1/plugins#HEAD:refs/heads/other"
     }))
     .map_err(|_| "fixture remote request is invalid")?;
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
@@ -713,4 +713,52 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
         assert_eq!(loaded(&fixture.sources()?)?.len(), 1);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let directory = fixture
+        .workspace
+        .to_str()
+        .ok_or("fixture path is not UTF-8")?;
+    for source in [
+        "https://127.0.0.1:1/plugins",
+        "https://169.254.169.254/latest",
+        "https://10.0.0.7/plugins",
+        "https://[::1]/plugins",
+        "https://[fd00::1]/plugins",
+        "https://localhost/plugins",
+        "https://git.internal/plugins",
+    ] {
+        let request = serde_json::from_value::<ClaudePluginRequestDto>(
+            json!({"action":"marketplace-add","source":source}),
+        )
+        .map_err(|_| "fixture remote request is invalid")?;
+        let refusal = remote::preflight(fixture.environment.clone(), directory, &request)
+            .err()
+            .ok_or_else(|| format!("internal plugin source {source} was admitted"))?;
+        assert!(
+            refusal.contains("public HTTPS host")
+                || refusal.contains("not supported on this platform"),
+            "{source}: {refusal}"
+        );
+    }
+    assert!(loaded(&fixture.sources()?)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn git_connections_are_pinned_to_the_validated_addresses() {
+    let addresses = [
+        std::net::SocketAddr::from(([192, 0, 2, 10], 443)),
+        std::net::SocketAddr::from((
+            std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10),
+            443,
+        )),
+    ];
+    assert_eq!(
+        acquisition::resolve_pin("plugins.example.com", 443, &addresses),
+        "http.curloptResolve=plugins.example.com:443:192.0.2.10,[2001:db8::10]"
+    );
 }

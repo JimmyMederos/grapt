@@ -116,20 +116,50 @@ pub(super) fn parse(text: &str) -> Result<Markdown, String> {
     })
 }
 
-pub(super) fn scan(root: &Path, skills: bool) -> Result<Vec<PathBuf>, String> {
-    scan_tree(root, skills, &mut |_| Ok(()))
+/// Catalog Markdown under `root`. With a `containment`, every directory and
+/// file must resolve inside it: a repository link to a host file or directory
+/// outside the repository refuses the scan instead of being read.
+pub(super) fn scan(
+    root: &Path,
+    skills: bool,
+    containment: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    let containment = match containment.map(std::fs::canonicalize).transpose() {
+        Ok(containment) => containment,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(root) {
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Vec::new())
+                }
+                _ => return Err(format!("catalog containment cannot be resolved: {error}")),
+            }
+        }
+        Err(error) => return Err(format!("catalog containment cannot be resolved: {error}")),
+    };
+    scan_tree(root, skills, containment.as_deref(), &mut |_| Ok(()))
 }
 
 pub(super) fn watch_directories(
     root: &Path,
     before_scan: &mut impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    scan_tree(root, true, before_scan).map(|_| ())
+    scan_tree(root, true, None, before_scan).map(|_| ())
+}
+
+fn contained(path: &Path, canonical: &Path, containment: Option<&Path>) -> Result<(), String> {
+    match containment {
+        Some(root) if !canonical.starts_with(root) => Err(format!(
+            "catalog entry {} resolves outside its repository; remove the link or copy the file into the repository",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn scan_tree(
     root: &Path,
     skills: bool,
+    containment: Option<&Path>,
     before_scan: &mut impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<Vec<PathBuf>, String> {
     let mut pending = vec![(root.to_path_buf(), 0)];
@@ -142,6 +172,7 @@ fn scan_tree(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && depth == 0 => continue,
             Err(error) => return Err(format!("catalog directory resolution failed: {error}")),
         };
+        contained(&path, &canonical, containment)?;
         if !visited.insert(canonical.clone()) {
             continue;
         }
@@ -174,6 +205,11 @@ fn scan_tree(
                     || depth == 0
                     || child.file_name().is_some_and(|name| name == "SKILL.md"))
             {
+                if containment.is_some() {
+                    let canonical = std::fs::canonicalize(&child)
+                        .map_err(|error| format!("catalog entry resolution failed: {error}"))?;
+                    contained(&child, &canonical, containment)?;
+                }
                 files.push(child);
             }
         }

@@ -15,9 +15,12 @@ pub(super) fn config_inputs(
 ) -> Result<(grapt_config::DiscoveryPlan, ConfigBounds, SourceBounds), ConfigPublicationError> {
     let document_bytes = MaxDocumentBytes::try_new(64 * 1_024)
         .map_err(|error| ConfigPublicationError::Bounds(error.to_string()))?;
-    let ancestor_depth = MaxAncestorDepth::try_new(8)
+    // The profile's own directory only. Its approved bytes are frozen; a
+    // document in any directory above it is unapproved and could otherwise
+    // redirect provider endpoints and the credentials sent to them.
+    let ancestor_depth = MaxAncestorDepth::try_new(1)
         .map_err(|error| ConfigPublicationError::Bounds(error.to_string()))?;
-    let documents = MaxDocuments::try_new(9)
+    let documents = MaxDocuments::try_new(2)
         .map_err(|error| ConfigPublicationError::Bounds(error.to_string()))?;
     let value_depth = MaxValueDepth::try_new(16)
         .map_err(|error| ConfigPublicationError::Bounds(error.to_string()))?;

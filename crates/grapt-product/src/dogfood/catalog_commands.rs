@@ -110,9 +110,22 @@ pub(in crate::dogfood) fn commands_with_source(
                 }
             }
             CommandSource::Directory(directory) => {
+                // A project command directory may not read through links that
+                // leave its repository (or, outside one, its own project).
+                let containment = if directory == &sources.environment.config {
+                    None
+                } else {
+                    crate::dogfood::locations::repository_root(&sources.directory)?
+                        .filter(|root| directory.starts_with(root))
+                        .or_else(|| directory.parent())
+                };
                 let mut files = Vec::new();
                 for name in ["command", "commands"] {
-                    files.extend(catalog_markdown::scan(&directory.join(name), false)?);
+                    files.extend(catalog_markdown::scan(
+                        &directory.join(name),
+                        false,
+                        containment,
+                    )?);
                 }
                 files.sort();
                 for file in files {

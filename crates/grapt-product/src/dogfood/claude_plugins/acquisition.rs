@@ -64,6 +64,7 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     {
         return Err("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment".into());
     }
+    grapt_web::validate_public_host(&url, false).map_err(|_| PRIVATE_HOST)?;
     if let Some(revision) = &source.git_ref {
         if revision.is_empty()
             || revision.len() > 4096
@@ -88,6 +89,31 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     grapt_plugin::claude::relative(&format!("./{subdir}"))?;
     Ok(())
 }
+const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused";
+
+/// Resolve the host once, refuse any non-public answer, and pin Git's
+/// connections to exactly those addresses so a later DNS answer cannot
+/// redirect the fetch to an internal service.
+async fn public_resolution(source: &GitSource) -> Result<String, String> {
+    let url = grapt_web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
+    let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
+    Ok(resolve_pin(url.host(), url.port(), &addresses))
+}
+
+/// One `http.curloptResolve` entry: `host:port:addr[,addr...]`.
+pub(super) fn resolve_pin(host: &str, port: u16, addresses: &[std::net::SocketAddr]) -> String {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let addresses = addresses
+        .iter()
+        .map(|address| match address.ip() {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("http.curloptResolve={host}:{port}:{addresses}")
+}
+
 pub(super) fn scratch(config: &Path) -> Result<PathBuf, String> {
     let staging = config.join("claude-plugins/acquisition");
     Parent::open(&staging.join(".probe"), true).map_err(io)?;
@@ -119,11 +145,17 @@ async fn acquire(
         init.push("--object-format=sha256");
     }
     git_command::run(program, scratch, &init, 4096).await?;
-    let revision = revision(program, scratch, source).await?;
+    literal_reference(program, scratch, source).await?;
+    // Resolve after every local refusal and before the first network command.
+    let pin = public_resolution(source).await?;
+    let pin = pin.as_str();
+    let revision = revision(program, scratch, source, pin).await?;
     git_command::run(
         program,
         scratch,
         &[
+            "-c",
+            pin,
             "fetch",
             "--quiet",
             "--depth=1",
@@ -194,15 +226,14 @@ async fn acquire(
     })
 }
 
-/// A manifest ref is a literal branch/tag, never a fetch refspec. Resolve it
-/// first, then fetch only that object; a moved branch cannot change the selection.
-async fn revision(
+/// Refuse a fetch refspec locally, before any name resolution or network use.
+async fn literal_reference(
     program: &std::ffi::OsStr,
     scratch: &Path,
     source: &GitSource,
-) -> Result<String, git_command::Error> {
+) -> Result<(), git_command::Error> {
     let Some(reference) = source.git_ref.as_deref() else {
-        return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
+        return Ok(());
     };
     git_command::run(
         program,
@@ -218,6 +249,20 @@ async fn revision(
         }
         error
     })?;
+    Ok(())
+}
+
+/// A manifest ref is a literal branch/tag, never a fetch refspec. Resolve it
+/// first, then fetch only that object; a moved branch cannot change the selection.
+async fn revision(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+    source: &GitSource,
+    pin: &str,
+) -> Result<String, git_command::Error> {
+    let Some(reference) = source.git_ref.as_deref() else {
+        return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
+    };
     if reference == "HEAD" {
         return Ok("HEAD".into());
     }
@@ -229,7 +274,7 @@ async fn revision(
             format!("refs/tags/{reference}"),
         ]
     };
-    let mut arguments = vec!["ls-remote", "--refs", "--", source.url.as_str()];
+    let mut arguments = vec!["-c", pin, "ls-remote", "--refs", "--", source.url.as_str()];
     arguments.extend(names.iter().map(String::as_str));
     let output = git_command::run(program, scratch, &arguments, 16 * 1024).await?;
     let output = std::str::from_utf8(&output).map_err(|_| "plugin Git refs are not UTF-8")?;

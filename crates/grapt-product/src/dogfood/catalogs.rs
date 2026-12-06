@@ -199,24 +199,33 @@ pub(super) fn skill_sources(
         sources.environment.config.join("skill"),
         sources.environment.config.join("skills"),
     ];
-    let mut values = sources
-        .skill_directories
-        .iter()
-        .filter(|path| {
-            repository.is_none_or(|root| path.starts_with(root)) || pinned.contains(*path)
-        })
-        .map(|path| {
-            path.to_str()
-                .map(|path| json!({"type":"directory","path":path}))
-                .ok_or_else(|| "skill source path is not UTF-8".to_owned())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    // Repository bytes may only name skills inside the repository (or, outside
+    // any repository, inside the directory that holds the skill family). The
+    // scan refuses every entry that resolves outside that containment.
+    let workspace = repository.unwrap_or(directory);
+    let mut values = Vec::new();
+    for path in sources.skill_directories.iter().filter(|path| {
+        repository.is_none_or(|root| path.starts_with(root)) || pinned.contains(*path)
+    }) {
+        let text = path
+            .to_str()
+            .ok_or_else(|| "skill source path is not UTF-8".to_owned())?;
+        let containment = if pinned.contains(path) {
+            None
+        } else if repository.is_some() {
+            Some(workspace)
+        } else {
+            path.parent().and_then(Path::parent)
+        };
+        values.push(directory_source(text, containment)?);
+    }
     for doc in &sources.documents {
         if let Some(value) = doc.value.get("skills") {
             let paths = value
                 .value()
                 .as_array()
                 .ok_or_else(|| "configured skills must be an array".to_owned())?;
+            let user = super::catalog_config::user_owned(doc.origin);
             for path in paths {
                 let path = path
                     .value()
@@ -224,12 +233,18 @@ pub(super) fn skill_sources(
                     .ok_or_else(|| "configured skill source is not a string".to_owned())?;
                 if path.starts_with("http://") || path.starts_with("https://") {
                     values.push(json!({"type":"url","url":path}));
+                    continue;
+                }
+                let path = expand_path(directory, &sources.environment.home, path)?;
+                let text = path
+                    .to_str()
+                    .ok_or_else(|| "skill source path is not UTF-8".to_owned())?;
+                if user {
+                    values.push(directory_source(text, None)?);
+                } else if super::catalog_origin::written(&path).starts_with(workspace) {
+                    values.push(directory_source(text, Some(workspace))?);
                 } else {
-                    let path = expand_path(directory, &sources.environment.home, path)?;
-                    values.push(json!({
-                        "type":"directory",
-                        "path":path.to_str().ok_or_else(|| "skill source path is not UTF-8".to_owned())?,
-                    }));
+                    values.push(json!({"type":"refused","path":text}));
                 }
             }
         }
@@ -239,6 +254,17 @@ pub(super) fn skill_sources(
         return Err("skill source census exceeds 512 directories".to_owned());
     }
     Ok(values)
+}
+
+/// A directory skill source; `containment` bounds where its entries may resolve.
+fn directory_source(path: &str, containment: Option<&Path>) -> Result<Value, String> {
+    let mut value = json!({"type":"directory","path":path});
+    if let Some(root) = containment {
+        value["containment"] = json!(root
+            .to_str()
+            .ok_or_else(|| "skill containment path is not UTF-8".to_owned())?);
+    }
+    Ok(value)
 }
 
 fn skills(sources: &CatalogSources, directory: &Path) -> Result<Vec<Value>, String> {
@@ -252,8 +278,11 @@ pub(crate) struct SkillCatalog {
 }
 
 pub(super) fn skill_source_warnings(sources: &[Value]) -> Result<Vec<String>, String> {
-    sources.iter().enumerate().filter(|(_, source)| source["type"] == "url")
+    sources.iter().enumerate().filter(|(_, source)| matches!(source["type"].as_str(), Some("url" | "refused")))
         .map(|(index, source)| {
+            if source["type"] == "refused" {
+                return Ok(format!("Skill source {} was ignored: project configuration may only name skill directories inside this workspace. Move the skills into the repository, or list the directory in your user configuration.", index + 1));
+            }
             let url = source.get("url").and_then(Value::as_str)
                 .and_then(|value| url::Url::parse(value).ok())
                 .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
@@ -281,7 +310,7 @@ fn skills_from_sources(
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| "skill source type is absent".to_owned())?;
-        if kind == "url" {
+        if kind == "url" || kind == "refused" {
             continue;
         }
         if kind == "embedded" {
@@ -299,11 +328,21 @@ fn skills_from_sources(
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or_else(|| "skill directory source must be an absolute path".to_owned())?;
+        let containment = match source.get("containment") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .ok_or_else(|| "skill containment must be an absolute path".to_owned())?,
+            ),
+        };
         let identity = root.to_string_lossy().into_owned();
         if !seen.insert(identity) {
             continue;
         }
-        for file in catalog_markdown::scan(&root, true)? {
+        for file in catalog_markdown::scan(&root, true, containment.as_deref())? {
             let (id, info) = skill_from_file(&root, &file, command_presentation)?;
             entries.insert(id, info);
             check_catalog(&entries)?;

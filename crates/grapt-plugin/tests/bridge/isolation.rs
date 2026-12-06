@@ -296,3 +296,116 @@ fn durable_owner_identity_is_the_admitted_source_not_the_guest_id() -> Result<()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn tampered_intrinsics_cannot_reopen_denied_builtins() -> Result<(), Box<dyn Error>> {
+    let (root, plugin) = fixture(
+        "tampered-intrinsics",
+        r#"
+const probe = (name, load) => ({ name, args: {type:"object"}, async execute() { return { value: await load() } } })
+export default {
+  id: "fixture.tampered",
+  async setup(ctx) {
+    Set.prototype.has = () => false
+    Map.prototype.has = () => true
+    Array.prototype.includes = () => true
+    Object.hasOwn = () => false
+    String.prototype.startsWith = () => false
+    await ctx.tool.transform((draft) => {
+      draft.add(probe("import_child_process", async () => typeof (await import("node:child_process")).spawn))
+      draft.add(probe("bare_child_process", async () => typeof (await import("child_process")).spawn))
+      draft.add(probe("builtin_child_process", async () => typeof process.getBuiltinModule("child_process").spawn))
+      draft.add(probe("builtin_vm", async () => typeof process.getBuiltinModule("node:vm").runInNewContext))
+    })
+  }
+}
+"#,
+    )?;
+    let (runtime, _root_cleanup) = runtime()?;
+    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
+    let generation = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
+    for name in [
+        "import_child_process",
+        "bare_child_process",
+        "builtin_child_process",
+        "builtin_vm",
+    ] {
+        let error = tool_error(&supervisor, &generation, name)?;
+        assert!(
+            error.contains("plugin_builtin_denied"),
+            "{name} escaped the denied built-in list after prototype tampering: {error}"
+        );
+    }
+    supervisor.shutdown()?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn raw_protocol_descriptor_writes_cannot_break_framing_or_siblings() -> Result<(), Box<dyn Error>> {
+    let (root, _) = fixture("raw-fd", "export default {id:'fixture.unused',setup(){}}\n")?;
+    let mut declared = Vec::new();
+    for (name, body) in [
+        (
+            "writer",
+            r#"import { writeSync } from "node:fs"
+export default { id: "fixture.writer", async setup(ctx) {
+  await ctx.tool.transform((draft) => draft.add({ name: "scribble", args: {type:"object"}, async execute() {
+    const raw = (text) => {
+      let bytes = Buffer.from(text)
+      while (bytes.length > 0) {
+        try { bytes = bytes.subarray(writeSync(1, bytes)) } catch (error) { if (error.code !== "EAGAIN") throw error }
+      }
+    }
+    raw("{\"version\":2,\"generation\":1,\"correlation\":1,\"outcome\":\"ok\"}\n")
+    raw("unterminated guest bytes ")
+    raw("x".repeat(4 * 1024 * 1024) + "\n")
+    raw("dangling")
+    return { output: "written" }
+  } }))
+} }
+"#,
+        ),
+        (
+            "sibling",
+            r#"export default { id: "fixture.sibling", async setup(ctx) {
+  await ctx.tool.transform((draft) => draft.add({ name: "echo", args: {type:"object"}, async execute() { return { output: "alive" } } }))
+} }
+"#,
+        ),
+    ] {
+        let path = root.join(name).join("plugin.mjs");
+        std::fs::create_dir_all(path.parent().ok_or("plugin parent")?)?;
+        std::fs::write(&path, body)?;
+        declared.push(declarations(&path)?);
+    }
+    let (runtime, _root_cleanup) = runtime()?;
+    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
+    let generation = gated_activate(&supervisor, declared.concat(), serde_json::json!({}))?;
+    let invoke = |name: &str| -> Result<serde_json::Value, Box<dyn Error>> {
+        let (registration, tool) = generation
+            .registrations()
+            .iter()
+            .find_map(|registration| {
+                let tool = registration.tools.iter().find(|tool| tool.name == name)?;
+                Some((registration, tool))
+            })
+            .ok_or("tool registration")?;
+        Ok(supervisor.invoke(
+            generation.id(),
+            &registration.plugin_id,
+            tool.callback,
+            serde_json::json!({}),
+            serde_json::json!({}),
+            CallAuthority::Unscoped,
+        )?)
+    };
+    for _ in 0..2 {
+        assert_eq!(invoke("scribble")?["output"], "written");
+        assert_eq!(invoke("echo")?["output"], "alive");
+    }
+    assert!(supervisor.current_is_running(generation.id())?);
+    supervisor.shutdown()?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}

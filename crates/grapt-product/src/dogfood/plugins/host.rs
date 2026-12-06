@@ -245,10 +245,8 @@ impl ProductPluginHost {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| "event.subscribe requires an action".to_owned())?;
-        let owned = |subscription: &PluginEventSubscription| {
-            subscription.generation == context.generation()
-                && subscription.process == authorized.process
-        };
+        let owned =
+            |subscription: &PluginEventSubscription| owns(subscription, context, authorized);
         match action {
             "open" => {
                 let session = authorized.call()?.scope.session.clone();
@@ -599,6 +597,21 @@ impl PluginHost for ProductPluginHost {
             }
         }
     }
+}
+
+/// A plugin process serves many sessions; a subscription belongs to the one
+/// session whose call opened it, and every later use must come from a call in
+/// that same session, process and generation.
+fn owns(
+    subscription: &PluginEventSubscription,
+    context: &PluginHostContext,
+    authorized: &Authorized<'_>,
+) -> bool {
+    subscription.generation == context.generation()
+        && subscription.process == authorized.process
+        && authorized
+            .call()
+            .is_ok_and(|call| call.scope.session == subscription.session)
 }
 
 #[cfg(test)]

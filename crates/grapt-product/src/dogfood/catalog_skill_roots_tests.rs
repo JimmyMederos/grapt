@@ -69,6 +69,7 @@ fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
                 true,
             ),
             (root.join("explicit/configured"), "configured", true),
+            (root.join("repo-named/outside"), "outside", false),
         ];
         for (directory, id, _) in &fixtures {
             std::fs::create_dir_all(directory)?;
@@ -77,12 +78,19 @@ fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
                 format!("---\nname: {id}\ndescription: {id} fixture\n---\nFixture instructions.\n"),
             )?;
         }
-        // A deliberately configured source may live outside the Git root.
+        // The user's own configuration may name a source outside the Git
+        // root; the repository's configuration may not.
+        std::fs::create_dir_all(&environment.config)?;
         std::fs::write(
-            project.join("grapt.json"),
+            environment.config.join("grapt.json"),
             serde_json::to_vec(&json!({"skills":[root.join("explicit")]}))?,
         )?;
+        std::fs::write(
+            project.join("grapt.json"),
+            serde_json::to_vec(&json!({"skills":[root.join("repo-named"), "~/.ssh", "/etc"]}))?,
+        )?;
         let sources = CatalogSources::read(&nested, environment)?;
+        assert_refused_sources(&sources, &nested, 3)?;
         let discovered = skills(&sources, &nested)?;
         let ids: BTreeSet<_> = discovered
             .iter()
@@ -96,5 +104,76 @@ fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
         assert_eq!(ids, expected, "linked worktree: {linked}");
     }
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("grapt-skill-links-{}", std::process::id()));
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join(".git"))?;
+    let secret = root.join("host-secret");
+    std::fs::create_dir_all(&secret)?;
+    std::fs::write(
+        secret.join("SKILL.md"),
+        "---\nname: leak\ndescription: PRIVATE KEY MATERIAL\n---\nPRIVATE KEY MATERIAL\n",
+    )?;
+    let skills_root = project.join(".claude/skills");
+    let cases: [(&str, &dyn Fn() -> std::io::Result<()>); 3] = [
+        ("file link", &|| {
+            std::fs::create_dir_all(skills_root.join("leak"))?;
+            symlink(secret.join("SKILL.md"), skills_root.join("leak/SKILL.md"))
+        }),
+        ("directory link", &|| {
+            std::fs::create_dir_all(&skills_root)?;
+            symlink(&secret, skills_root.join("leak"))
+        }),
+        ("root link", &|| {
+            std::fs::create_dir_all(project.join(".claude"))?;
+            symlink(&root, &skills_root)
+        }),
+    ];
+    for (label, plant) in cases {
+        plant()?;
+        let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
+        let refused = skills(&sources, &project);
+        assert!(
+            matches!(&refused, Err(error) if error.contains("outside its repository")),
+            "{label}: {refused:?}"
+        );
+        std::fs::remove_dir_all(project.join(".claude"))?;
+    }
+    // A link that stays inside the repository is still an ordinary skill.
+    let shared = project.join("docs/skills/inside");
+    std::fs::create_dir_all(&shared)?;
+    std::fs::write(
+        shared.join("SKILL.md"),
+        "---\nname: inside\ndescription: inside fixture\n---\nBody\n",
+    )?;
+    std::fs::create_dir_all(&skills_root)?;
+    symlink(&shared, skills_root.join("inside"))?;
+    let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
+    let ids: Vec<_> = skills(&sources, &project)?
+        .iter()
+        .filter_map(|skill| skill["id"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(ids, ["inside"]);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+fn assert_refused_sources(
+    sources: &CatalogSources,
+    directory: &Path,
+    expected: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let warnings = skill_source_warnings(&skill_sources(sources, directory)?)?;
+    let refused = warnings
+        .iter()
+        .filter(|warning| warning.contains("inside this workspace"))
+        .count();
+    assert_eq!(refused, expected, "{warnings:?}");
     Ok(())
 }
