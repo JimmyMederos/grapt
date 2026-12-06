@@ -1,9 +1,12 @@
 //! Explicit AWS credential-chain selection and Bedrock request signing.
-use aws_credential_types::provider::ProvideCredentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use grapt_types::{ClockAuthority, Timestamp};
+use grapt_types::ClockAuthority;
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+
+mod profile;
+mod sigv4;
+mod source;
+mod time;
 
 /// Persist the selection, never the rotating credentials resolved from it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,8 +54,8 @@ impl Selection {
             })
     }
 
-    /// A fresh chain per request observes rotated environment, file and SSO credentials.
-    /// The SDK also owns web identity, containers and instance roles.
+    /// A fresh resolution per request observes rotated environment, file and SSO
+    /// credentials. Web identity, containers and instance roles are resolved too.
     /// Profiles requiring credential_process refuse without starting a helper.
     pub async fn sign(
         &self,
@@ -62,51 +65,36 @@ impl Selection {
         if !self.valid() {
             return Err(AwsError::Invalid);
         }
-        let http = aws_smithy_http_client::Builder::new()
-            .tls_provider(aws_smithy_http_client::tls::Provider::Rustls(
-                aws_smithy_http_client::tls::rustls_provider::CryptoMode::Ring,
-            ))
-            .build_https();
-        let region = aws_types::region::Region::new(self.region.clone());
-        let config = aws_config::provider_config::ProviderConfig::without_region()
-            .with_http_client(http)
-            .with_region(Some(region.clone()));
-        let credentials = tokio::time::timeout(Duration::from_secs(15), async {
-            if let Some(profile) = &self.profile {
-                // Explicit selection must not fall back to an ambient account.
-                aws_config::profile::ProfileFileCredentialsProvider::builder()
-                    .configure(&config)
-                    .profile_name(profile)
-                    .build()
-                    .provide_credentials()
-                    .await
-            } else {
-                aws_config::default_provider::credentials::DefaultCredentialsChain::builder()
-                    .configure(config)
-                    .region(region)
-                    .build()
-                    .await
-                    .provide_credentials()
-                    .await
-            }
-        })
+        let now_millis = clock.now().as_millis();
+        let env = source::Env::from_process();
+        let context = source::Context {
+            env: &env,
+            region: &self.region,
+            now_millis,
+            https: crate::https_client::bounded(true).map_err(|_| AwsError::Unavailable)?,
+            local: source::local_client().map_err(|_| AwsError::Unavailable)?,
+        };
+        let credentials = tokio::time::timeout(
+            Duration::from_secs(15),
+            source::resolve(&context, self.profile.as_deref()),
+        )
         .await
         .map_err(|_| AwsError::Unavailable)?
-        .map_err(|error| match error {
-            aws_credential_types::provider::error::CredentialsError::InvalidConfiguration(_) => {
-                AwsError::ProfileConfiguration
-            }
-            _ => AwsError::Unavailable,
+        .map_err(|failure| match failure {
+            source::Failure::Configuration => AwsError::ProfileConfiguration,
+            source::Failure::NotLoaded | source::Failure::Unavailable => AwsError::Unavailable,
         })?;
-        sign_request(request, credentials, &self.region, clock.now())
+        sign_request(request, &credentials, &self.region, "bedrock", now_millis)
     }
 }
 
-fn sign_request(
+/// Sign a buffered request in place for `service`, replacing any stale signature.
+pub(crate) fn sign_request(
     mut request: reqwest::Request,
-    credentials: aws_credential_types::Credentials,
+    credentials: &source::Credentials,
     region: &str,
-    now: Timestamp,
+    service: &str,
+    now_millis: i64,
 ) -> Result<reqwest::Request, AwsError> {
     for name in [
         "authorization",
@@ -118,22 +106,8 @@ fn sign_request(
     }
     let body = request
         .body()
-        .and_then(reqwest::Body::as_bytes)
+        .map_or(Some(&[][..]), reqwest::Body::as_bytes)
         .ok_or(AwsError::Signing)?;
-    let identity = credentials.into();
-    let milliseconds = u64::try_from(now.as_millis()).map_err(|_| AwsError::Signing)?;
-    let time = SystemTime::UNIX_EPOCH
-        .checked_add(Duration::from_millis(milliseconds))
-        .ok_or(AwsError::Signing)?;
-    let params = aws_sigv4::sign::v4::SigningParams::builder()
-        .identity(&identity)
-        .region(region)
-        .name("bedrock")
-        .time(time)
-        .settings(SigningSettings::default())
-        .build()
-        .map_err(|_| AwsError::Signing)?
-        .into();
     let headers = request
         .headers()
         .iter()
@@ -144,25 +118,35 @@ fn sign_request(
                 .map_err(|_| AwsError::Signing)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let signable = SignableRequest::new(
-        request.method().as_str(),
-        request.url().as_str(),
-        headers.into_iter(),
-        SignableBody::Bytes(body),
-    )
-    .map_err(|_| AwsError::Signing)?;
-    let (instructions, _) = sign(signable, &params)
-        .map_err(|_| AwsError::Signing)?
-        .into_parts();
-    let (headers, query) = instructions.into_parts();
-    if !query.is_empty() {
-        return Err(AwsError::Signing);
-    }
-    for header in headers {
-        let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())
-            .map_err(|_| AwsError::Signing)?;
-        let mut value = reqwest::header::HeaderValue::from_str(header.value())
-            .map_err(|_| AwsError::Signing)?;
+    let url = request.url();
+    let host = url.host_str().ok_or(AwsError::Signing)?;
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let signature = sigv4::sign(
+        credentials.key(),
+        sigv4::Scope {
+            region,
+            service,
+            unix_seconds: now_millis.div_euclid(1_000),
+        },
+        sigv4::Message {
+            method: request.method().as_str(),
+            authority: &authority,
+            path: url.path(),
+            query: url.query(),
+            headers: &headers,
+            body,
+        },
+        sigv4::Options {
+            normalize_path: true,
+            content_sha256_header: false,
+        },
+    );
+    for (name, value) in signature {
+        let mut value =
+            reqwest::header::HeaderValue::from_str(&value).map_err(|_| AwsError::Signing)?;
         value.set_sensitive(true);
         request.headers_mut().insert(name, value);
     }

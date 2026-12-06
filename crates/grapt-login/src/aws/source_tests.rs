@@ -1,0 +1,232 @@
+use super::{
+    container_endpoint_allowed, resolve, role_credentials, sso_token, sts_credentials, Context,
+    Env, Failure,
+};
+use crate::aws::profile::Sso;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn env(pairs: &[(&'static str, &str)]) -> Env {
+    Env {
+        values: pairs
+            .iter()
+            .map(|(name, value)| (*name, Some((*value).to_owned())))
+            .collect(),
+    }
+}
+
+fn context<'a>(env: &'a Env, now_millis: i64) -> Result<Context<'a>, Box<dyn std::error::Error>> {
+    Ok(Context {
+        env,
+        region: "us-east-1",
+        now_millis,
+        https: crate::https_client::bounded(true).map_err(|_| "https client")?,
+        local: super::local_client().map_err(|_| "local client")?,
+    })
+}
+
+/// Answers each connection with the next canned body and records request heads.
+async fn serve(
+    bodies: Vec<&'static str>,
+) -> Result<(String, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let seen = heads.clone();
+    tokio::spawn(async move {
+        for body in bodies {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte).await {
+                    Ok(1) => head.push(byte[0]),
+                    _ => return,
+                }
+            }
+            if let Ok(mut heads) = seen.lock() {
+                heads.push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    Ok((base, heads))
+}
+
+const DOCUMENT: &str = r#"{"Code":"Success","AccessKeyId":"ASIAEXAMPLE","SecretAccessKey":"synthetic-secret","Token":"synthetic-token","Expiration":"2030-01-01T00:00:00Z"}"#;
+
+#[tokio::test]
+async fn container_credentials_carry_the_authorization_token() -> TestResult {
+    let (base, heads) = serve(vec![DOCUMENT]).await?;
+    let env = env(&[
+        (
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            &format!("{base}/credentials"),
+        ),
+        (
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+            "synthetic-container-auth",
+        ),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ]);
+    let credentials = resolve(&context(&env, 0)?, None)
+        .await
+        .map_err(|f| format!("{f:?}"))?;
+    assert_eq!(credentials.access_key_id, "ASIAEXAMPLE");
+    assert_eq!(
+        credentials.session_token.as_deref().map(String::as_str),
+        Some("synthetic-token")
+    );
+    let heads = heads.lock().map_err(|_| "heads")?;
+    assert!(heads[0].starts_with("get /credentials "));
+    assert!(heads[0].contains("authorization: synthetic-container-auth"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn instance_metadata_uses_a_session_token_for_every_read() -> TestResult {
+    let (base, heads) = serve(vec!["synthetic-imds-token", "fixture-role\n", DOCUMENT]).await?;
+    let env = env(&[("AWS_EC2_METADATA_SERVICE_ENDPOINT", &base)]);
+    let credentials = resolve(&context(&env, 0)?, None)
+        .await
+        .map_err(|f| format!("{f:?}"))?;
+    assert_eq!(credentials.access_key_id, "ASIAEXAMPLE");
+    let heads = heads.lock().map_err(|_| "heads")?;
+    assert!(heads[0].starts_with("put /latest/api/token "));
+    assert!(heads[0].contains("x-aws-ec2-metadata-token-ttl-seconds: 21600"));
+    assert!(heads[1].starts_with("get /latest/meta-data/iam/security-credentials/ "));
+    assert!(heads[2].starts_with("get /latest/meta-data/iam/security-credentials/fixture-role "));
+    assert!(heads[1..]
+        .iter()
+        .all(|head| head.contains("x-aws-ec2-metadata-token: synthetic-imds-token")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_configured_is_unavailable_and_an_explicit_profile_never_falls_back() -> TestResult
+{
+    let none = env(&[("AWS_EC2_METADATA_DISABLED", "true")]);
+    assert_eq!(
+        resolve(&context(&none, 0)?, None).await.err(),
+        Some(Failure::Unavailable)
+    );
+    let ambient = env(&[
+        ("AWS_ACCESS_KEY_ID", "AKIAEXAMPLEAMBIENT"),
+        ("AWS_SECRET_ACCESS_KEY", "synthetic"),
+        ("AWS_CONFIG_FILE", "/nonexistent/grapt/config"),
+        (
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "/nonexistent/grapt/credentials",
+        ),
+    ]);
+    assert_eq!(
+        resolve(&context(&ambient, 0)?, Some("named")).await.err(),
+        Some(Failure::Unavailable)
+    );
+    Ok(())
+}
+
+#[test]
+fn plaintext_container_endpoints_are_limited_to_local_agents() -> TestResult {
+    for allowed in [
+        "http://127.0.0.1:9/c",
+        "http://[::1]/c",
+        "http://localhost/c",
+        "http://169.254.170.2/c",
+        "http://169.254.170.23/c",
+        "http://[fd00:ec2::23]/c",
+        "https://credentials.example/c",
+    ] {
+        assert!(container_endpoint_allowed(&allowed.parse()?), "{allowed}");
+    }
+    for refused in [
+        "http://credentials.example/c",
+        "http://10.0.0.1/c",
+        "file:///c",
+    ] {
+        assert!(!container_endpoint_allowed(&refused.parse()?), "{refused}");
+    }
+    Ok(())
+}
+
+#[test]
+fn sts_and_sso_replies_yield_complete_credentials_only() -> TestResult {
+    let reply = "<AssumeRoleResponse><AssumeRoleResult><Credentials>\
+        <AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>a&amp;b&lt;c</SecretAccessKey>\
+        <SessionToken>tok/en+=</SessionToken><Expiration>2030-01-01T00:00:00Z</Expiration>\
+        </Credentials></AssumeRoleResult></AssumeRoleResponse>";
+    let credentials = sts_credentials(reply).map_err(|f| format!("{f:?}"))?;
+    assert_eq!(credentials.secret_access_key.as_str(), "a&b<c");
+    assert_eq!(
+        credentials.session_token.as_deref().map(String::as_str),
+        Some("tok/en+=")
+    );
+    let partial = "<Credentials><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey></Credentials>";
+    assert_eq!(sts_credentials(partial).err(), Some(Failure::Unavailable));
+
+    let sso = r#"{"roleCredentials":{"accessKeyId":"ASIASSO","secretAccessKey":"s","sessionToken":"t","expiration":1}}"#;
+    assert_eq!(
+        role_credentials(sso)
+            .map_err(|f| format!("{f:?}"))?
+            .access_key_id,
+        "ASIASSO"
+    );
+    assert_eq!(
+        role_credentials(r#"{"roleCredentials":{}}"#).err(),
+        Some(Failure::Unavailable)
+    );
+    Ok(())
+}
+
+struct Home(PathBuf);
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn sso_tokens_are_read_from_the_cache_and_expired_ones_refuse() -> TestResult {
+    let home = Home(std::env::temp_dir().join(format!("grapt-aws-sso-{}", std::process::id())));
+    let cache = home.0.join(".aws/sso/cache");
+    std::fs::create_dir_all(&cache)?;
+    // SHA-1 of the start URL names a legacy profile's cache file.
+    let start_url = "https://example.awsapps.com/start";
+    let name = crate::aws::sigv4::hex(
+        ring::digest::digest(
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            start_url.as_bytes(),
+        )
+        .as_ref(),
+    );
+    std::fs::write(
+        cache.join(format!("{name}.json")),
+        r#"{"accessToken":"synthetic-sso-token","expiresAt":"2030-01-01T00:00:00Z"}"#,
+    )?;
+    let sso = Sso {
+        session_name: None,
+        region: "us-east-1".into(),
+        start_url: start_url.into(),
+        account_id: "000000000000".into(),
+        role_name: "Reader".into(),
+    };
+    let env = env(&[]);
+    let home_dir = Some(home.0.clone());
+    let fresh = sso_token(&context(&env, 1_800_000_000_000)?, &home_dir, &sso).await;
+    assert_eq!(
+        fresh.map(|token| token.to_string()),
+        Ok("synthetic-sso-token".to_owned())
+    );
+    let expired = sso_token(&context(&env, 1_900_000_000_000)?, &home_dir, &sso).await;
+    assert_eq!(expired.err(), Some(Failure::Unavailable));
+    Ok(())
+}
