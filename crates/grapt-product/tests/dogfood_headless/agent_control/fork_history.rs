@@ -227,11 +227,17 @@ fn connect_vertex(address: SocketAddr, model: &str) {
         "token_uri":"https://oauth2.googleapis.com/token"});
     let payload = serde_json::json!({"key":key.to_string(),
         "vertex":{"project":"fixture-project","location":"global","model":model}});
-    json(
+    let (status, body) = request(
         address,
         "POST",
         "/api/integration/google-vertex-anthropic/connect/key",
         &payload.to_string(),
+    );
+    assert_eq!(
+        status,
+        204,
+        "Vertex connection: {}",
+        String::from_utf8_lossy(&body)
     );
 }
 
