@@ -140,23 +140,29 @@ async fn an_explicit_turn_state_refusal_clears_the_sent_token() -> Result<(), cr
         )
     };
     let rejected = attempt("att_rejected_turn");
-    turn.capture(rejected.lease.account(), "TS_STALE_TOKEN");
+    turn.capture(rejected.lease.account(), "TS_STALE_TOKEN")
+        .await;
     assert!(matches!(
         adapter.open(rejected).await?,
         ProviderOpen::Failed(_)
     ));
-    let head = || {
+    let sent = || {
         fixture
             .head
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .map(|head| {
+                (
+                    head.contains("x-codex-turn-state: ts_stale_token"),
+                    head.contains("x-codex-turn-state:"),
+                )
+            })
+            .ok()
     };
-    assert!(head().contains("x-codex-turn-state: ts_stale_token"));
+    assert_eq!(sent(), Some((true, true)));
     assert!(matches!(
         adapter.open(attempt("att_reset_turn")).await?,
         ProviderOpen::Failed(_)
     ));
-    assert!(!head().contains("x-codex-turn-state:"));
+    assert_eq!(sent(), Some((false, false)));
     Ok(())
 }

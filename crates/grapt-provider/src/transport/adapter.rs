@@ -847,7 +847,7 @@ impl StagedAttempt {
                 .get(TURN_STATE_HEADER)
                 .and_then(|value| value.to_str().ok()),
         ) {
-            turn.handle.capture(&turn.account, token);
+            turn.handle.capture(&turn.account, token).await;
         }
         if !status.is_success() {
             return ResponseRefusal {
@@ -946,7 +946,7 @@ impl ResponseRefusal<'_> {
                 .turn
                 .and_then(|turn| turn.sent.as_deref().map(|sent| (turn, sent)))
             {
-                turn.handle.reject(&turn.account, sent);
+                turn.handle.reject(&turn.account, sent).await;
             }
         }
         let class = classify_error(status.as_u16(), retry_after, &details);

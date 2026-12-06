@@ -257,7 +257,7 @@ pub struct ChatGptCodexRequest {
 /// never displayed.
 #[derive(Clone, Default)]
 pub struct CodexTurn {
-    state: std::sync::Arc<std::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
+    state: std::sync::Arc<tokio::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
     thread: Option<SessionId>,
 }
 
@@ -279,10 +279,7 @@ impl CodexTurn {
 
     /// The token to send for `account`, once this turn received one for it.
     pub(crate) fn header_for(&self, account: &grapt_types::AccountId) -> Option<String> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.try_lock().ok()?;
         state
             .as_ref()
             .filter(|(owner, _)| owner == account)
@@ -290,17 +287,14 @@ impl CodexTurn {
     }
 
     /// Update routing from a response carrying a bounded, visible-ASCII token.
-    pub(crate) fn capture(&self, account: &grapt_types::AccountId, token: &str) {
+    pub(crate) async fn capture(&self, account: &grapt_types::AccountId, token: &str) {
         if token.is_empty()
             || token.len() > MAX_TURN_STATE_BYTES
             || !token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return;
         }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state.lock().await;
         if state
             .as_ref()
             .is_none_or(|(owner, held)| owner != account || held != token)
@@ -311,11 +305,8 @@ impl CodexTurn {
 
     /// Clear only the token the backend rejected. A concurrent response may
     /// already have rotated it.
-    pub(crate) fn reject(&self, account: &grapt_types::AccountId, sent: &str) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) async fn reject(&self, account: &grapt_types::AccountId, sent: &str) {
+        let mut state = self.state.lock().await;
         if state
             .as_ref()
             .is_some_and(|(owner, held)| owner == account && held == sent)
