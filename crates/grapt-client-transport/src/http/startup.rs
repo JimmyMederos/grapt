@@ -61,6 +61,7 @@ impl HttpConnection {
             reader: SseReader::new(bounds),
             expected_product: None,
             subscription_attempt: None,
+            stream_framing: framing::Framing::Close(false),
             pending_read: None,
             pending_catalog: None,
             pending_tools: None,

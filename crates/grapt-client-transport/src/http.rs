@@ -90,6 +90,7 @@ mod cancellation;
 mod chunked;
 mod connection;
 mod exchange;
+mod framing;
 pub use crate::watched::WatchedSessions;
 pub use cancellation::StreamCancellation;
 pub use exchange::{Endpoint, ReplyHead, ReplyReader};
@@ -280,6 +281,9 @@ pub struct HttpConnection {
     /// reconnect inside the grace keeps its attachment.
     watched: WatchedSessions,
     reader: SseReader,
+    /// How the open subscription's body is delimited, carried across reads
+    /// so a chunk split anywhere still decodes. Replaced with each stream.
+    stream_framing: framing::Framing,
     expected_product: Option<grapt_api::ProductHealth>,
     subscription_attempt: Option<recovery::SubscriptionAttempt>,
     pending_read: Option<pending::PendingHttp>,
@@ -397,8 +401,9 @@ impl HttpConnection {
 
     /// Make `stream` the open subscription, cancellable only by handles
     /// taken from now on.
-    fn install_stream(&mut self, stream: TcpStream) {
+    fn install_stream(&mut self, stream: TcpStream, framing: framing::Framing) {
         self.stream = Some(stream);
+        self.stream_framing = framing;
         self.stream_cancelled = cancellation::CancelSignal::default();
     }
 
@@ -410,7 +415,18 @@ impl HttpConnection {
         Ok(FramePoll::Closed)
     }
 
-    fn push_stream_bytes(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+    /// Decode bytes the open subscription's socket delivered and push the
+    /// body they carry. `None` when its framing cannot be decoded.
+    fn decode_stream_bytes(&mut self, bytes: &[u8]) -> Result<Option<()>, TransportError> {
+        let mut body = Vec::with_capacity(bytes.len());
+        if self.stream_framing.decode(bytes, &mut body).is_err() {
+            return Ok(None);
+        }
+        self.push_stream_body(&body).map(Some)
+    }
+
+    /// Push decoded subscription body bytes to the event reader.
+    fn push_stream_body(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
         match self.reader.push_bytes(bytes) {
             Ok(_) | Err(TransportError::FrameTooLarge { .. }) => Ok(()),
             Err(error) => Err(error),
@@ -663,7 +679,7 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         })?;
     let mut content_length = None;
     let mut content_type = None;
-    let mut chunked = false;
+    let mut codings: Vec<String> = Vec::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -674,11 +690,15 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         } else if name.eq_ignore_ascii_case("content-type") {
             content_type = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            chunked = value
-                .split(',')
-                .any(|coding| coding.trim().eq_ignore_ascii_case("chunked"));
+            codings.extend(
+                value
+                    .split(',')
+                    .map(|coding| coding.trim_matches([' ', '\t']).to_ascii_lowercase())
+                    .filter(|coding| !coding.is_empty()),
+            );
         }
     }
+    let chunked = transfer_chunked(&codings, content_length)?;
     Ok(HeadRead {
         status,
         content_length,
@@ -686,6 +706,33 @@ fn parse_head(buffer: &[u8], at: usize) -> Result<HeadRead, TransportError> {
         chunked,
         body_prefix: buffer[at + 4..].to_vec(),
     })
+}
+
+/// Whether the body is chunked, from every `Transfer-Encoding` coding in
+/// order. This client asks for no coding, so only `chunked` alone is
+/// decodable; anything else, or a `Content-Length` beside it, leaves the
+/// body's end in doubt and the reply is refused.
+fn transfer_chunked(
+    codings: &[String],
+    content_length: Option<usize>,
+) -> Result<bool, TransportError> {
+    let refuse = |reason: &str| {
+        Err(HttpError::HeadMalformed {
+            reason: reason.to_owned(),
+        }
+        .into_transport())
+    };
+    match codings {
+        [] => Ok(false),
+        [only] if only == "chunked" => match content_length {
+            None => Ok(true),
+            Some(_) => refuse("both Transfer-Encoding and Content-Length were declared"),
+        },
+        _ => refuse(&format!(
+            "a transfer coding this client cannot decode: {}",
+            codings.join(", ")
+        )),
+    }
 }
 
 /// One `Content-Length` field, against any length an earlier one declared.
@@ -752,16 +799,18 @@ impl HttpConnection {
         if head.content_length.is_some_and(|length| length > bound) {
             return Err(TransportError::ResponseTooLarge { bound });
         }
-        if head.body_prefix.len() > bound {
+        let mut framing = framing::Framing::for_head(&head);
+        let mut body = Vec::new();
+        let body_failed = |reason: String| TransportError::Io { reason };
+        framing
+            .decode(&head.body_prefix, &mut body)
+            .map_err(body_failed)?;
+        if body.len() > bound {
             return Err(TransportError::ResponseTooLarge { bound });
         }
-
-        let mut body = head.body_prefix;
-        let target = head.content_length;
         let mut chunk = [0u8; 8_192];
-        let mut closed = false;
         for _ in 0..MAX_READS {
-            if target.is_some_and(|length| body.len() >= length) {
+            if framing.ended() {
                 break;
             }
             let count = stream
@@ -770,24 +819,23 @@ impl HttpConnection {
                     reason: format!("read body: {error}"),
                 })?;
             if count == 0 {
-                closed = true;
+                framing.close().map_err(body_failed)?;
                 break;
             }
-            // Refuse at bound + 1: enough to KNOW the body overflowed, never
+            framing
+                .decode(&chunk[..count], &mut body)
+                .map_err(body_failed)?;
+            // Refuse past the bound: enough to KNOW the body overflowed, never
             // enough to be exhausted by it. A reader that accepted the whole
             // body in order to report its size would be the defect.
-            if body.len() + count > bound {
+            if body.len() > bound {
                 return Err(TransportError::ResponseTooLarge { bound });
             }
-            body.extend_from_slice(&chunk[..count]);
         }
-        if target.is_some_and(|length| body.len() < length) || (target.is_none() && !closed) {
+        if !framing.ended() {
             return Err(TransportError::Io {
                 reason: "response ended before its declared body or acquisition bound".into(),
             });
-        }
-        if let Some(length) = target {
-            body.truncate(length);
         }
         Ok(WireResponse {
             status: head.status,
@@ -1016,11 +1064,15 @@ Content-Type: text/event-stream
 
     #[test]
     fn a_malformed_or_conflicting_length_is_refused_not_read_to_close() {
-        let refused: [&[u8]; 4] = [
+        let refused: [&[u8]; 7] = [
             b"HTTP/1.1 200 OK\r\nContent-Length: 5x\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\n",
+            // A body framed two ways, or in a coding this client cannot undo.
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
         ];
         for raw in refused {
             let at = find_terminator(raw);

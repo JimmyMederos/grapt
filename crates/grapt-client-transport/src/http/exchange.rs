@@ -8,7 +8,7 @@
 //! request the way [`HttpConnection`] does, and turns the bytes the caller
 //! read back into a head and a body, with the same head bound and parser.
 
-use super::chunked::Chunked;
+use super::framing::Framing;
 use super::*;
 
 /// One loopback endpoint and the credential every request to it carries.
@@ -80,16 +80,6 @@ pub struct ReplyHead {
     pub content_type: Option<String>,
 }
 
-/// How the rest of a body is delimited.
-#[derive(Debug)]
-enum Framing {
-    /// This many bytes are still to come.
-    Length(usize),
-    Chunked(Chunked),
-    /// The body ends when the server closes the connection.
-    Close,
-}
-
 /// One reply, decoded from the bytes its socket delivered. Every failure
 /// here comes after the request was sent, so the server may have acted.
 #[derive(Debug, Default)]
@@ -145,15 +135,8 @@ impl ReplyReader {
             )));
         }
         self.head = Vec::new();
-        // These statuses carry no body, whatever the head declares.
-        let framing = if matches!(head.status, 204 | 304) {
-            Framing::Length(0)
-        } else if head.chunked {
-            Framing::Chunked(Chunked::new())
-        } else {
-            head.content_length.map_or(Framing::Close, Framing::Length)
-        };
-        self.ended = matches!(framing, Framing::Length(0));
+        let framing = Framing::for_head(&head);
+        self.ended = framing.ended();
         self.framing = Some(framing);
         self.parsed = Some(ReplyHead {
             status: head.status,
@@ -168,12 +151,12 @@ impl ReplyReader {
         if self.ended {
             return Ok(());
         }
-        match self.framing {
-            Some(Framing::Close) => {
+        match &mut self.framing {
+            Some(framing) => {
+                framing.close().map_err(|reason| after_send(&reason))?;
                 self.ended = true;
                 Ok(())
             }
-            Some(_) => Err(after_send("the reply ended before its declared body")),
             None => Err(after_send("the reply ended before its head")),
         }
     }
@@ -182,21 +165,11 @@ impl ReplyReader {
         if self.ended {
             return Ok(());
         }
-        match &mut self.framing {
-            Some(Framing::Length(left)) => {
-                let take = (*left).min(bytes.len());
-                self.body.extend_from_slice(&bytes[..take]);
-                *left -= take;
-                self.ended = *left == 0;
-            }
-            Some(Framing::Chunked(chunked)) => {
-                chunked
-                    .push(bytes, &mut self.body)
-                    .map_err(|reason| after_send(&reason))?;
-                self.ended = chunked.done();
-            }
-            Some(Framing::Close) => self.body.extend_from_slice(bytes),
-            None => {}
+        if let Some(framing) = &mut self.framing {
+            framing
+                .decode(bytes, &mut self.body)
+                .map_err(|reason| after_send(&reason))?;
+            self.ended = framing.ended();
         }
         Ok(())
     }

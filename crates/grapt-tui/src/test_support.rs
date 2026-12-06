@@ -4,6 +4,8 @@
 //! profile directory, a local HTTP peer that can rotate its credential or flood
 //! its event stream, and the poll loops that settle a reconnect. Keeping one copy
 //! here gives those tests one interface instead of three near-copies.
+pub(crate) mod hyper_peer;
+
 use crate::bridge::Bridge;
 use crate::config::Config;
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
@@ -49,16 +51,25 @@ impl Profile {
         })
     }
     pub(crate) fn publish(&self, peer: &Peer, foreign: bool) -> Result {
+        self.publish_at(peer.address, peer.secret, foreign)
+    }
+    /// Publish a service at `address` whose credential and instance are `secret`.
+    pub(crate) fn publish_at(
+        &self,
+        address: std::net::SocketAddr,
+        secret: &str,
+        foreign: bool,
+    ) -> Result {
         fs::write(
             self.0.join("basic.credential"),
-            format!("fixture:{}\n", peer.secret),
+            format!("fixture:{secret}\n"),
         )?;
         fs::write(
             self.0.join("serve-ready.json"),
             serde_json::to_vec(&serde_json::json!({
                 "schema":"secode.product.ready.v2", "operation":"serve", "pid":12345,
-                "build":"r-restart", "environment":"fixture", "service_instance":if foreign { "foreign" } else { peer.secret },
-                "observed_endpoint":format!("http://{}", peer.address)
+                "build":"r-restart", "environment":"fixture", "service_instance":if foreign { "foreign" } else { secret },
+                "observed_endpoint":format!("http://{address}")
             }))?,
         )?;
         Ok(())
