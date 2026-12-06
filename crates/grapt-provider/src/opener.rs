@@ -629,6 +629,18 @@ impl AttemptOpener {
         request: ProviderRequest,
         capacity: AttemptCapacity,
     ) -> Result<OpenedAttempt, AttemptOpenRefusal> {
+        self.open_reserved_for_session(attempt, authority, request, capacity, None)
+    }
+
+    /// Stage an attempt with routing affinity for its actual Session.
+    pub fn open_reserved_for_session(
+        &self,
+        attempt: PhysicalAttemptId,
+        authority: PhysicalAttemptAuthoritySnapshot,
+        request: ProviderRequest,
+        capacity: AttemptCapacity,
+        session: Option<&grapt_types::SessionId>,
+    ) -> Result<OpenedAttempt, AttemptOpenRefusal> {
         let attempt_bytes = attempt.as_str().len();
         if attempt_bytes > MAX_PHYSICAL_ATTEMPT_ID_BYTES {
             return Err(AttemptOpenRefusal::AttemptIdentityTooLarge {
@@ -659,7 +671,7 @@ impl AttemptOpener {
         // Custody exists from here on. Every failure below returns it inside
         // its refusal rather than destroying it.
         let reader = match &self.transport {
-            Transport::Real(adapter) => match adapter.stage_reserved(input, capacity.0) {
+            Transport::Real(adapter) => match adapter.stage_reserved(input, capacity.0, session) {
                 Ok(staged) => AttemptReader {
                     error_detail: None,
                     state: ReaderState::Staged(Box::new(staged)),

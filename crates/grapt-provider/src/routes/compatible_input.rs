@@ -38,7 +38,9 @@ pub(super) fn project_with_reasoning(
             CodexInputItem::EffortUpdate(_) => {
                 return Err("effort updates require a native protocol")
             }
-            CodexInputItem::AssistantResponseStart => assistant = None,
+            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => {
+                assistant = None
+            }
             CodexInputItem::ProviderReplay(_) => {
                 return Err("signed replay requires its original protocol")
             }

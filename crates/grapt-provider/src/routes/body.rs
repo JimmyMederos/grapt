@@ -62,7 +62,7 @@ fn codex_input_array(
         .collect::<std::collections::BTreeSet<_>>();
     input
         .iter()
-        .filter(|item| !matches!(item, CodexInputItem::AssistantResponseStart))
+        .filter(|item| !matches!(item, CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart))
         .filter(|item| match item {
             CodexInputItem::ProviderReplay(replay) if replay.is_responses_compaction() => {
                 // Explicit compaction retires the visible override history.
@@ -83,7 +83,7 @@ fn codex_input_array(
                 CodexInputItem::CompatibleReasoning(_) => {
                     return Err("compatible reasoning requires its declared protocol")
                 }
-                CodexInputItem::AssistantResponseStart => {
+                CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => {
                     return Err("unexpected response boundary")
                 }
                 // A reasoning item goes back exactly as the route produced it.
@@ -407,7 +407,11 @@ fn anthropic_parts(
         );
     }
     let cached = request.prompt_cache == AnthropicPromptCache::StablePrefix;
-    let (system, mut messages) = super::anthropic_input::project_with_effort(
+    let super::anthropic_input::ProjectedInput {
+        system,
+        mut messages,
+        cache_prefix_end,
+    } = super::anthropic_input::project_with_effort(
         &request.messages,
         crate::supports_anthropic_system_updates(&request.model),
         &effort,
@@ -427,7 +431,16 @@ fn anthropic_parts(
         if !blocks.is_empty() {
             body.insert("system".into(), serde_json::Value::Array(blocks));
         }
-        mark_conversation_breakpoints(&mut messages);
+        // A fresh branch or summary extends a prior request. Reuse the
+        // complete cached prefix at that boundary before marking newer replies.
+        let end = cache_prefix_end
+            .filter(|end| {
+                !messages[*end..]
+                    .iter()
+                    .any(|message| message["role"] == "assistant")
+            })
+            .unwrap_or(messages.len());
+        mark_conversation_breakpoints(&mut messages[..end]);
     } else {
         let mut system = system;
         system.extend(suffix);

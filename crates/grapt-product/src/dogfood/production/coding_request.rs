@@ -106,8 +106,6 @@ impl ProductPlan {
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
             && (!self.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
-        let mut input = self.instruction_prefix(instructions.as_ref(), epochs);
-        let instruction_prefix_len = input.len();
         let native_epoch_candidate = epochs && self.family.is_anthropic();
         self.admit_structurally()?;
         let (mut history, context, protected_from) = self.planned_history(
@@ -117,33 +115,42 @@ impl ProductPlan {
             &mut epochs,
             native_epoch_candidate,
         )?;
-        if native_epoch_candidate && !epochs {
-            // Legacy replay uses the current instruction prefix.
-            input.splice(
-                ..instruction_prefix_len,
-                legacy_prefix(instructions.as_ref()),
-            );
-        }
-        // Current-prefix Messages requires the leading history instructions
-        // before the continuity User item. Native updates keep their positions.
-        let leading_system = if self.continuity_resume.is_some()
-            && self.family.is_anthropic()
-            && !grapt_provider::supports_anthropic_system_updates(target.model_ref())
-        {
-            super::context_hook::system_prefix_len(&history)
+        let legacy = native_epoch_candidate && !epochs;
+        let mut input = self.instruction_prefix(instructions.as_ref(), epochs);
+        let notices = self.instruction_notices.get_or_insert_with(|| {
+            instructions
+                .as_ref()
+                .map_or_else(Vec::new, |prepared| prepared.notices.clone())
+        });
+        let mut turn_context = if epochs {
+            notices.clone()
         } else {
-            0
+            // Current-prefix routes and legacy signatures use leading
+            // System instructions, including the notices that accompanied them.
+            input.extend(notices.iter().cloned());
+            Vec::new()
         };
-        input.extend(history.drain(..leading_system));
-        self.continuity_input(&mut input)?;
+        let continuity = self.continuity_input()?;
+        if legacy {
+            input.extend(continuity);
+        } else {
+            turn_context.extend(continuity);
+        }
+        // Anchor annotations after the promoted user item and before any
+        // response or tool exchange. An effort update may precede the prompt.
+        let turn_end = protected_from
+            + 1
+            + usize::from(matches!(
+                history.get(protected_from),
+                Some(grapt_provider::CodexInputItem::EffortUpdate(_))
+            ));
         let mut boundary = RequestBoundary {
             history_start: input.len(),
-            protected_from: input.len() + protected_from.saturating_sub(leading_system),
+            protected_from: input.len() + protected_from,
+            turn_end: input.len() + turn_end + turn_context.len(),
         };
+        history.splice(turn_end..turn_end, turn_context);
         input.extend(history);
-        if epochs {
-            input.extend(instructions.iter().flat_map(|value| value.notices.clone()));
-        }
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
@@ -158,9 +165,10 @@ impl ProductPlan {
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
         if let Some(hooks) = &self.lifecycle {
-            hooks
-                .apply(&mut input)
+            let note = hooks
+                .request_context()
                 .map_err(|detail| PlanRefusal::new(detail, None))?;
+            input.splice(boundary.turn_end..boundary.turn_end, note);
         }
         let operation_mail = self.operation_mail(step, &mut input)?;
         image_input::normalise(
@@ -319,18 +327,16 @@ impl ProductPlan {
     }
 
     /// One-shot continuity input is consumed only after reader admission.
-    fn continuity_input(
-        &mut self,
-        input: &mut Vec<grapt_provider::CodexInputItem>,
-    ) -> Result<(), PlanRefusal> {
-        if let Some(resume) = &mut self.continuity_resume {
-            input.extend(
+    fn continuity_input(&mut self) -> Result<Option<grapt_provider::CodexInputItem>, PlanRefusal> {
+        self.continuity_resume
+            .as_mut()
+            .map(|resume| {
                 resume
                     .take_input()
-                    .map_err(|error| PlanRefusal::new(error.to_string(), None))?,
-            );
-        }
-        Ok(())
+                    .map_err(|error| PlanRefusal::new(error.to_string(), None))
+            })
+            .transpose()
+            .map(Option::flatten)
     }
 
     /// Native web search, where the family carries it and the permissions
@@ -352,23 +358,14 @@ impl ProductPlan {
         }
     }
 
-    /// The instruction prefix: epoch-scoped when epochs carry the updates,
-    /// otherwise the current prefix followed by its notices.
+    /// The durable policy prefix, with instruction deltas projected separately.
     fn instruction_prefix(
         &self,
         instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| {
-                if epochs {
-                    instructions.prefix(true, !self.family.is_anthropic())
-                } else {
-                    let mut current = instructions.prefix(false, !self.family.is_anthropic());
-                    current.extend(instructions.notices.clone());
-                    current
-                }
-            })
+            .map(|instructions| instructions.prefix(epochs, !self.family.is_anthropic()))
             .unwrap_or_default()
     }
 
@@ -520,101 +517,4 @@ fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
     matches!(item,
         grapt_provider::CodexInputItem::ProviderReplay(replay)
             if replay.requires_legacy_anthropic_prefix())
-}
-
-/// The current instruction prefix and its notices, which legacy replay
-/// signatures were produced against.
-fn legacy_prefix(
-    instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
-) -> Vec<grapt_provider::CodexInputItem> {
-    let mut current = instructions
-        .map(|value| value.prefix(false, false))
-        .unwrap_or_default();
-    current.extend(
-        instructions
-            .into_iter()
-            .flat_map(|value| value.notices.clone()),
-    );
-    current
-}
-
-/// What a structural window probe observed, in its own unit.
-fn structural_window(
-    trigger: grapt_types::CompactionTrigger,
-    estimate: u64,
-    budget: u64,
-) -> crate::dogfood::continuation::admission::AdmissionDiagnosis {
-    crate::dogfood::continuation::admission::AdmissionDiagnosis {
-        trigger,
-        estimate_basis: crate::dogfood::continuation::admission::EstimateBasis::StructuralWindow,
-        estimate,
-        budget,
-    }
-}
-
-/// Capacity is a selection rule, never a refusal: the request keeps its
-/// built-ins and loses the definitions furthest from them. Each loss is named
-/// like every other exclusion, so the recorded set is the set that was really
-/// left out rather than a count that cannot identify it.
-fn within_capacity(
-    tools: &mut Vec<grapt_provider::ToolDefinition>,
-    native_reserved: usize,
-    excluded: &mut Vec<(String, &'static str)>,
-) {
-    use grapt_provider::tool_eligibility::MAX_REQUEST_TOOLS;
-    if tools.len().saturating_add(native_reserved) > MAX_REQUEST_TOOLS {
-        let keep = MAX_REQUEST_TOOLS.saturating_sub(native_reserved);
-        for tool in tools.drain(keep..) {
-            excluded.push((tool.name, "the request reached its tool capacity"));
-        }
-    }
-}
-
-/// The attempt authority's tool visibility: every definition sent, plus native
-/// web search when the request carries it.
-fn tool_authority(
-    tools: &[grapt_provider::ToolDefinition],
-    web_search: bool,
-) -> Result<grapt_policy::SnapshotBuilder, PlanRefusal> {
-    let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-    for visibility in tool_visibilities(tools).map_err(|detail| PlanRefusal::new(detail, None))? {
-        builder
-            .tool(visibility)
-            .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
-    }
-    if web_search {
-        builder
-            .tool(tool_visibility("web_search").map_err(|detail| PlanRefusal::new(detail, None))?)
-            .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
-    }
-    Ok(builder)
-}
-
-fn record_tool_exclusions(
-    instructions: &super::super::instructions::EffectiveInstructions,
-    excluded: Vec<grapt_session::notice::ExcludedTool>,
-) {
-    let ids = instructions.ids.clone();
-    let clock = instructions.clock.clone();
-    let session = instructions.session.clone();
-    let recorded = crate::dogfood::read_projection::blocking(|| {
-        instructions.gateway.exclusive_blocking(move |inbox| {
-            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
-            grapt_session::notice::record_tool_excluded(
-                inbox.store_mut(),
-                &authorities,
-                &session,
-                excluded,
-            )
-        })
-    });
-    if let Err(error) = recorded
-        .map_err(|error| error.to_string())
-        .and_then(|result| result.map_err(|error| error.to_string()))
-    {
-        crate::diagnostics::report(format!(
-            "tool exclusion notice for {} failed: {error}",
-            instructions.session
-        ));
-    }
 }

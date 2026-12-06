@@ -9,7 +9,7 @@ const CAPTURE: &str = "GRAPT_PROMPT_CACHE_CAPTURE";
 /// `later` repeats `earlier`: every field but `input` is equal, and the
 /// earlier body's bytes up to the end of its last input item are a byte
 /// prefix of the later body.
-fn assert_extends(earlier: &str, later: &str, label: &str) {
+pub(super) fn assert_extends(earlier: &str, later: &str, label: &str) {
     let parse = |body: &str| -> serde_json::Value {
         serde_json::from_str(body)
             .unwrap_or_else(|error| panic!("{label}: body is not JSON: {error}"))
@@ -30,14 +30,12 @@ fn assert_extends(earlier: &str, later: &str, label: &str) {
             "{label}: input item {index} changed between consecutive requests"
         );
     }
-    let open = earlier
-        .find("\"input\":[")
-        .unwrap_or_else(|| panic!("{label}: no input array in the bytes"));
-    let close = earlier[open..]
-        .find("],")
-        .or_else(|| earlier[open..].rfind(']'))
-        .map(|end| open + end)
-        .unwrap_or_else(|| panic!("{label}: input array is not closed"));
+    let serialized = serde_json::to_string(&before)
+        .unwrap_or_else(|error| panic!("{label}: input is not serializable: {error}"));
+    let start = earlier
+        .find(&format!("\"input\":{serialized}"))
+        .unwrap_or_else(|| panic!("{label}: no exact serialized input array"));
+    let close = start + "\"input\":".len() + serialized.len() - 1;
     assert!(
         later.as_bytes().starts_with(&earlier.as_bytes()[..close]),
         "{label}: the later body does not start with the earlier body's bytes"
@@ -344,15 +342,19 @@ fn a_summary_model_carries_its_reasoning_into_the_next_request() {
     );
 }
 
-/// Codex's sticky routing (x-codex-turn-state) through the product: the
-/// first response of an execution carries the token, the same execution's
-/// continuation sends it back, and the next prompt's execution starts
-/// without it.
+/// Routing survives both tool continuation and a separately submitted turn.
 #[test]
-fn an_execution_sends_back_its_turn_state_and_the_next_does_not() {
+fn turn_state_is_carried_between_user_turns_in_one_session() {
+    turn_state("chatgpt-codex");
+    turn_state("openai-responses");
+}
+
+fn turn_state(family: &str) {
     let _journey = process_journey_custody();
-    let root = root("prompt-cache-turn-state");
+    let root = root(&format!("prompt-cache-turn-state-{family}"));
     prepare(&root, 120_000);
+    image_view::configure_responses(&root, family, true)
+        .unwrap_or_else(|error| panic!("response route fixture: {error}"));
     fs::write(root.join("a.txt"), "contents of a.txt\n")
         .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
     let arguments = serde_json::json!({"path": "a.txt"}).to_string();
@@ -371,10 +373,12 @@ fn an_execution_sends_back_its_turn_state_and_the_next_does_not() {
         },
         Script::SuccessText("read a"),
         Script::SuccessText("answered"),
+        Script::SuccessText("different session"),
     ]);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
+    let other = create(address);
     for (id, text, call) in [
         ("msg_ts_one", "read a.txt", Some("call_turn_state")),
         ("msg_ts_two", "now answer", None),
@@ -391,30 +395,35 @@ fn an_execution_sends_back_its_turn_state_and_the_next_does_not() {
         }
         permission_residuals::wait_session_idle(address, &session);
     }
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{other}/prompt"),
+        r#"{"text":"another session","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &other);
     child.stop_after_witness(&root);
     drop(child);
     let heads = locked(&provider.heads).clone();
     process_fixture::cleanup(&root);
+    let tokens = heads
+        .iter()
+        .map(|head| {
+            head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("x-codex-turn-state")
+                    .then(|| value.trim())
+            })
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        heads.len(),
-        3,
-        "a tool call, its continuation, the next prompt"
-    );
-    let sends = |head: &String| {
-        head.to_ascii_lowercase()
-            .contains("x-codex-turn-state: ts_product_token")
-    };
-    assert!(
-        !sends(&heads[0]),
-        "the first request of an execution has no token"
-    );
-    assert!(
-        sends(&heads[1]),
-        "the continuation sends the execution's token back"
-    );
-    assert!(
-        !sends(&heads[2]),
-        "the next prompt's execution starts without it"
+        tokens,
+        [
+            None,
+            Some("TS_PRODUCT_TOKEN"),
+            Some("TS_PRODUCT_TOKEN"),
+            None
+        ]
     );
 }
 

@@ -85,7 +85,7 @@ fn validate_items(request: &ProviderRequest, items: &[CodexInputItem]) -> Result
     let mut image_count = 0usize;
     for item in items {
         match item {
-            CodexInputItem::AssistantResponseStart => {}
+            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => {}
             CodexInputItem::CompatibleReasoning(_) => {
                 if !matches!(request, ProviderRequest::OpenAiCompatible(r)
                     if r.reasoning_replay == crate::CompatibleReasoningReplay::ReasoningContent)

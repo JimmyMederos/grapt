@@ -20,7 +20,7 @@ fn restart_retained_reader(root: &Path, provider: SocketAddr) -> process_fixture
 }
 
 #[test]
-fn a_text_only_warm_summary_keeps_its_retained_context_after_restart(
+fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("summary-plan-restart");
@@ -74,11 +74,14 @@ fn a_text_only_warm_summary_keeps_its_retained_context_after_restart(
     let bodies = locked(&provider.bodies).clone();
     let coding: serde_json::Value = serde_json::from_str(&bodies[0])?;
     let summary: serde_json::Value = serde_json::from_str(&bodies[1])?;
-    assert!(
-        !coding["thinking"].is_null(),
-        "coding did not enable thinking"
-    );
-    assert!(summary["thinking"].is_null(), "summary retained thinking");
+    assert_eq!(coding["thinking"]["type"], "adaptive");
+    assert_eq!(summary["thinking"], coding["thinking"]);
+    assert_eq!(summary["system"], coding["system"]);
+    assert_eq!(summary["tools"], coding["tools"]);
+    assert!(summary["messages"]
+        .as_array()
+        .ok_or("summary messages")?
+        .starts_with(coding["messages"].as_array().ok_or("coding messages")?));
     assert!(
         bodies[1].contains(SUMMARY_REQUEST),
         "no warm summary was sent"

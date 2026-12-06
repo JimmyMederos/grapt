@@ -112,6 +112,8 @@ pub enum CodexInputItem {
     /// Request-local boundary of one durable assistant response. Never emitted
     /// as a vendor item; keeps adjacent responses distinct during projection.
     AssistantResponseStart,
+    /// Start a new User message after a complete prefix (a fork or summary).
+    UserTurnStart,
     /// Trusted, request-local generation selection before its originating input.
     EffortUpdate(crate::ReasoningEffort),
     ProviderReplay(crate::replay::ProviderReplay),

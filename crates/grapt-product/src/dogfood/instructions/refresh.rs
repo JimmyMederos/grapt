@@ -103,19 +103,6 @@ impl InstructionRefresh {
         warn_skipped(&history.skipped);
         let mut prepared = epoch::prepare(history, notices)?;
         prepared.tools.epoch = BuiltinEpoch::from_recorded(&refreshed.1);
-        if let Some(child) = grapt_subagent::SubagentService::child_context_on(store, &session)
-            .map_err(|error| error.to_string())?
-        {
-            // Keep the live child
-            // role in native Claude's trusted, uncached System context too.
-            let identity = prepared
-                .session_context()
-                .ok_or("child Session identity is absent")?;
-            prepared.subagent_context = Some(format!(
-                "{identity}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your own work and report the result to your parent.",
-                child.parent.as_str(),
-            ));
-        }
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,

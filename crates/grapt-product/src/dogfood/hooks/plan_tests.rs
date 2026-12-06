@@ -105,10 +105,7 @@ impl Drop for Fixture {
 }
 
 fn context(plan: &LifecyclePlan) -> Result<Vec<String>, String> {
-    let mut input = Vec::new();
-    plan.apply(&mut input)?;
-    assert_eq!(input.len(), 1, "hook context should be one appended item");
-    let Some(grapt_provider::CodexInputItem::Message(message)) = input.first() else {
+    let Some(grapt_provider::CodexInputItem::Message(message)) = plan.request_context()? else {
         return Err("hook context was not a provider message".into());
     };
     assert_eq!(message.role, grapt_provider::MessageRole::User);
@@ -180,14 +177,7 @@ async fn startup_and_prompt_refusals_latch_and_never_apply_partial_context() -> 
             _ => vec!["SessionStart".to_owned(), "UserPromptSubmit".to_owned()],
         };
         assert_eq!(fixture.events()?, expected);
-        let original = grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
-            role: grapt_provider::MessageRole::User,
-            content: "original provider input".to_owned(),
-        });
-        let mut input = vec![original];
-        let before = input.clone();
-        assert_eq!(plan.apply(&mut input), Err(reason.clone()));
-        assert_eq!(input, before, "failed preparation appended partial context");
+        assert_eq!(plan.request_context(), Err(reason.clone()));
         for _ in 0..2 {
             // Even a redundant promotion must not resurrect an already refused
             // response chain and run a side-effecting hook a second time.
@@ -227,7 +217,7 @@ async fn interrupted_configured_hook_cannot_be_skipped_by_preparation_retry() ->
     );
     plan.prepare().await;
     assert_eq!(plan.check(), Err(reason.clone()));
-    assert_eq!(plan.apply(&mut Vec::new()), Err(reason));
+    assert_eq!(plan.request_context(), Err(reason));
     Ok(())
 }
 
