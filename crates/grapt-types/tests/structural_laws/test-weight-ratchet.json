@@ -38,7 +38,7 @@
       "test lines per 1000 production lines": 1411
     },
     "grapt-service": {
-      "test lines per 1000 production lines": 1798
+      "test lines per 1000 production lines": 1781
     },
     "grapt-session": {
       "test lines per 1000 production lines": 1210
