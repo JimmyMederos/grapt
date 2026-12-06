@@ -168,7 +168,10 @@ impl ClassSet {
                 }
                 let mut retained_alternatives = ClassSetAlternativeStrings::new();
                 for alternative in &self.alternatives.0 {
-                    if alternative.len() == 1 && class.codepoints.contains(alternative[0]) {
+                    if alternative.len() == 1
+                        && class.codepoints.contains(alternative[0])
+                        && !class.alternatives.0.contains(alternative)
+                    {
                         retained_alternatives.0.push(alternative.clone());
                     }
                 }
@@ -398,6 +401,9 @@ where
 
     /// Reserve before building additional alternation and class-set nodes.
     nodes_remaining: usize,
+
+    /// Bound static Unicode strings materialized within intermediate sets.
+    property_nodes_remaining: usize,
 
     /// Number of loops.
     loop_count: u32,
@@ -1291,6 +1297,9 @@ where
                             }
                             PropertyEscapeKind::StringSet(_) if negate_set => error("Invalid character escape"),
                             PropertyEscapeKind::StringSet(strings) => {
+                                self.property_nodes_remaining = self.property_nodes_remaining
+                                    .checked_sub(property_string_nodes(strings))
+                                    .ok_or_else(Error::node_limit)?;
                                 Ok(ClassStringDisjunction(ClassSetAlternativeStrings(strings.iter().map(|s| s.to_vec()).collect())))
                             }
                         }
@@ -1641,21 +1650,24 @@ where
                         }))
                     }
                     PropertyEscapeKind::StringSet(_) if negate => error("Invalid character escape"),
-                    PropertyEscapeKind::StringSet(strings) => Ok(make_alt(
-                        strings
-                            .iter()
-                            .map(|s| {
-                                ir::Node::Cat(
-                                    s.iter()
-                                        .map(|c| ir::Node::Char {
-                                            c: *c,
-                                            icase: self.flags.icase,
-                                        })
-                                        .collect(),
-                                )
-                            })
-                            .collect(),
-                    )),
+                    PropertyEscapeKind::StringSet(strings) => {
+                        self.charge_nodes(property_string_nodes(strings))?;
+                        Ok(make_alt(
+                            strings
+                                .iter()
+                                .map(|s| {
+                                    ir::Node::Cat(
+                                        s.iter()
+                                            .map(|c| ir::Node::Char {
+                                                c: *c,
+                                                icase: self.flags.icase,
+                                            })
+                                            .collect(),
+                                    )
+                                })
+                                .collect(),
+                        ))
+                    }
                 }
             }
 
@@ -1980,6 +1992,13 @@ where
     }
 }
 
+fn property_string_nodes(strings: &[&[u32]]) -> usize {
+    // A concatenation per string, plus the alternation tree.
+    strings.iter().fold(0_usize, |count, string| {
+        count.saturating_add(string.len().saturating_add(2))
+    })
+}
+
 /// Try parsing a given pattern.
 /// Return the resulting IR regex, or an error.
 pub fn try_parse<I>(pattern: I, flags: api::Flags) -> Result<ir::Regex, Error>
@@ -1995,6 +2014,7 @@ where
         flags,
         depth: 0,
         nodes_remaining: ir::MAX_IR_NODES - 2, // Root concatenation and Goal.
+        property_nodes_remaining: ir::MAX_IR_NODES,
 
         loop_count: 0,
         group_count: 0,

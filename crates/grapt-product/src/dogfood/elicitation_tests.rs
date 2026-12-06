@@ -170,13 +170,32 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
         ),
     ] {
         let producer = producer()?;
-        let _ui = form_approver(&producer.hub).await?;
-        let mut live = producer.connect("/elicitation-witness", "greeter")?;
+        let (host, socket) = form_approver(&producer.hub).await?;
+        let directory = "/elicitation-witness";
+        let mut live = producer.connect(directory, "greeter")?;
         let empty = reply
             .as_ref()
             .is_some_and(|value| value.get("confirmed").is_some());
         let request = form_request(empty)?;
-        let wait = pending_wait(&mut live, &request).await;
+        let mut wait = pending_wait(&mut live, &request).await;
+        let _ui = if reply
+            .as_ref()
+            .is_some_and(|value| value.get("name").is_some())
+        {
+            drop(socket);
+            host.stop().await;
+            assert!(!producer
+                .hub
+                .has_global_form_recipient(&LocationRef::new(directory, None)?)?);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(75), &mut wait)
+                    .await
+                    .is_err()
+            );
+            form_approver(&producer.hub).await?
+        } else {
+            (host, socket)
+        };
         let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];

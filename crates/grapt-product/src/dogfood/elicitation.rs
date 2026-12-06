@@ -348,9 +348,8 @@ impl LiveForms {
                 FormState::Suspended(_) => return Err("elicitation lost its live owner".into()),
                 FormState::Pending => {}
             }
-            if !self.has_recipient()? {
-                return Err("elicitation has no live location-wide UI recipient".into());
-            }
+            // The admitted form is durable. Its channel owns the wait bound
+            // while authenticated renderers may disconnect and reconnect.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }

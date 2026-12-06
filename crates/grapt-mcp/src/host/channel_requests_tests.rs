@@ -85,22 +85,43 @@ async fn human_wait_outlives_the_active_budget_and_remains_cancellable(
     let mut handler = NeverAnswers;
     let mut exchange = Box::pin(channel.exchange_with(
         request,
-        Duration::from_millis(10),
+        Duration::from_millis(250),
         Some(&mut handler),
         None,
     ));
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut exchange)
+        tokio::time::timeout(Duration::from_millis(350), &mut exchange)
             .await
             .is_err()
     );
     tokio::time::pause();
-    let result = tokio::time::timeout(Duration::from_secs(605), &mut exchange).await?;
-    assert!(matches!(
-        result,
-        Err(ChannelError::Protocol(McpProtocolError::Malformed(reason)))
-            if reason == "elicitation human wait expired"
-    ));
+    let peer = async {
+        let mut reader = BufReader::new(server);
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        let request: Value = serde_json::from_str(&line)?;
+        line.clear();
+        reader.read_line(&mut line).await?;
+        let cancelled: Value = serde_json::from_str(&line)?;
+        assert_eq!(
+            cancelled,
+            json!({"jsonrpc":"2.0","id":"form-one","result":{"action":"cancel"}})
+        );
+        let response =
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}}).to_string() + "\n";
+        tokio::time::resume();
+        reader.get_mut().write_all(response.as_bytes()).await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, result) = tokio::time::timeout(Duration::from_secs(605), async {
+        tokio::join!(peer, &mut exchange)
+    })
+    .await?;
+    served?;
+    assert_eq!(
+        result.map_err(|error| format!("{error:?}"))?,
+        json!({"tools":[]})
+    );
     Ok(())
 }
 

@@ -358,6 +358,23 @@ impl SealedFileVault {
         Ok(())
     }
 
+    fn recover_before_replacement(&self, key: &VaultKey) -> Result<(), VaultError> {
+        match self.recover_oauth_stage(key, None) {
+            Err(error)
+                if incomplete_stage(&error)
+                    || matches!(
+                        error,
+                        VaultError::KeyMissing
+                            | VaultError::KeystoreUnavailable
+                            | VaultError::KeystoreBus(_)
+                    ) =>
+            {
+                self.discard_staged(&self.oauth_stage(key))
+            }
+            result => result,
+        }
+    }
+
     fn publish_oauth_stage(&self, key: &VaultKey, stage: &Path) -> Result<(), VaultError> {
         self.check_root()?;
         profile_security::rename_staged(stage, &self.root.join(&key.file))
@@ -456,13 +473,13 @@ impl SealedFileVault {
         // erase corrupt/legacy storage while trying to reconnect. An entry
         // whose sealing key is gone can only be replaced, so replacing it is
         // the way back.
-        self.recover_oauth_stage(key, None)?;
         replaceable(
             self.read_file(key, &self.root.join(&key.file))
                 .map(|entry| entry.map(|(document, _)| document)),
         )?;
-        self.discard_staged(&self.write_stage(key))?;
         let stored = self.seal_entry(key, predecessors, binding, secret, updated)?;
+        self.recover_before_replacement(key)?;
+        self.discard_staged(&self.write_stage(key))?;
         self.check_root()?;
         profile_security::replace_private_file(&self.root, &key.file, &stored)
             .map_err(unavailable(StorageOperation::WriteEntry))?;
@@ -492,10 +509,14 @@ impl SealedFileVault {
         if plaintext.len() > BYTE_CAP {
             return Err(VaultError::InvalidInput);
         }
-        let paths: Vec<PathBuf> = std::iter::once(key)
+        let mut paths: Vec<PathBuf> = std::iter::once(key)
             .chain(predecessors)
             .map(|entry| self.root.join(&entry.file))
             .collect();
+        if key.file.ends_with(".oauth.json") {
+            // Superseding a protected rotation must also preserve its protection.
+            paths.extend([self.oauth_stage(key), self.write_stage(key)]);
+        }
         let targets: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
         profile_security::seal_replacing(&plaintext, &targets)
             .map(Zeroizing::new)
@@ -531,13 +552,13 @@ impl CredentialVault for SealedFileVault {
     fn remove(&mut self, key: &VaultKey) -> Result<bool, VaultError> {
         let _lock = self.lock()?;
         let rotation = self.lock_rotation(key)?;
-        self.recover_oauth_stage(key, None)?;
         // An entry whose sealing key is gone cannot be read; removing the file
         // this key names is how it is cleared.
         let present = removable(
             self.read_file(key, &self.root.join(&key.file))
                 .map(|entry| entry.map(|(document, _)| document)),
         )?;
+        self.recover_before_replacement(key)?;
         self.discard_staged(&self.write_stage(key))?;
         if present {
             self.check_root()?;
@@ -720,9 +741,27 @@ mod tests {
         assert!(!partial.exists());
         drop(writer);
 
-        profile_security::stage_private_file(&profile.0, &partial, truncated)?;
         let mut vault = SealedFileVault::open(&profile.0)?;
+        let damaged = vault.oauth_stage(&key);
+        profile_security::stage_private_file(&profile.0, &damaged, truncated)?;
+        assert!(vault.get(&key, &binding).is_err());
+        let replacement = Tokens {
+            access: "new-sign-in".into(),
+            refresh: "new-refresh".into(),
+            account: "account".into(),
+            expires_at: Timestamp::from_millis(200),
+        };
+        vault.put(
+            &key,
+            &binding,
+            VaultSecret::oauth(replacement)?,
+            Timestamp::from_millis(3),
+        )?;
+        assert!(!damaged.exists());
+        profile_security::stage_private_file(&profile.0, &damaged, truncated)?;
+        profile_security::stage_private_file(&profile.0, &partial, truncated)?;
         assert!(vault.remove(&key)?);
+        assert!(!damaged.exists());
         assert!(!partial.exists());
         assert!(vault.get(&key, &binding)?.is_none());
         Ok(())

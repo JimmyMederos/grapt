@@ -9,6 +9,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 /// When unrolling a loop, the largest minimum count we will unroll.
 const LOOP_UNROLL_THRESHOLD: usize = 5;
+const MAX_UNROLLED_IR_NODES: usize = 16_384;
 
 /// Things that a Pass may do.
 pub enum PassAction {
@@ -529,7 +530,8 @@ fn simplify_brackets(n: &mut Node, _walk: &Walk) -> PassAction {
 pub fn optimize(r: &mut Regex) -> Result<(), crate::parse::Error> {
     let mut remaining = r
         .remaining_nodes()
-        .ok_or_else(crate::parse::Error::node_limit)?;
+        .ok_or_else(crate::parse::Error::node_limit)?
+        .saturating_sub(crate::ir::MAX_IR_NODES - MAX_UNROLLED_IR_NODES);
     run_pass(r, &mut simplify_brackets);
     loop {
         let mut changed = false;
@@ -592,7 +594,7 @@ mod tests {
             "the optimizer must keep a compact loop for this pattern"
         );
         assert!(
-            count <= crate::ir::MAX_IR_NODES,
+            count <= MAX_UNROLLED_IR_NODES,
             "the optimized IR has {count} nodes"
         );
         Ok(())

@@ -6,7 +6,9 @@ use crate::types::{BracketContents, CaptureGroupID, CaptureGroupName};
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::fmt;
 
-pub const MAX_IR_NODES: usize = 16_384;
+// Unicode sets can materialize thousands of multi-codepoint alternatives
+// from one bounded property escape.
+pub const MAX_IR_NODES: usize = 32_768;
 
 #[derive(Debug, Copy, Clone)]
 pub enum AnchorType {

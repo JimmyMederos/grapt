@@ -158,7 +158,8 @@ impl Session {
                 validate_root(&profile, &root_identity)?;
                 let access = zeroize::Zeroizing::new(renewed.access.clone());
                 if let Some(writer) = writer {
-                    files.check_generation(&profile)?;
+                    // Admission checked the generation under this same sign-in
+                    // lock. Installation needs that lock to advance the fence.
                     writer
                         .finish(renewed, updated)
                         .map_err(|error| SignInError::Store(error.to_string()))?;
