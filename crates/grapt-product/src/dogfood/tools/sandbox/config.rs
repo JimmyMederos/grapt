@@ -134,7 +134,7 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     }
     denied.sort();
     denied.dedup();
-    let readable = readable_roots(&writable, &protected, &denied)?;
+    let readable = readable_roots(&writable, &protected)?;
     check_path_budget(
         readable.len() + writable.len() + protected.len() + denied.len(),
         private_temp_parent.is_some(),
@@ -332,15 +332,10 @@ fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
 
 /// This write-only policy permits normal toolchains to read their installed
 /// libraries. Read authority is explicit for every drive touched by the plan.
-fn readable_roots(
-    writable: &[PathBuf],
-    protected: &[PathBuf],
-    denied: &[PathBuf],
-) -> Result<Vec<PathBuf>, String> {
+fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut readable = writable
         .iter()
         .chain(protected)
-        .chain(denied)
         .filter_map(|path| path.ancestors().last().map(Path::to_path_buf))
         .collect::<Vec<_>>();
     #[cfg(windows)]
