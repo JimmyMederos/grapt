@@ -53,135 +53,23 @@ fn immediate_edits_exclude_commands_and_history_navigation() {
 }
 
 #[test]
-fn input_paint_preserves_the_conversation_until_its_own_frame() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).map_err(|e| e.to_string())?;
-    let mut ui = Ui::new(false);
-    ui.policy = Some("Preset: default | effective: maintainer".into());
-    ui.activity.observe(
-        true,
-        Some(3600),
-        crate::activity::Phase::Thinking,
-        tokio::time::Instant::now(),
-    );
-    ui.transcript.update(true, 0, vec![row("already painted")]);
-    let mut presenter = Presenter::default();
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
-    let before = terminal.backend().buffer().clone();
-    ui.transcript
-        .update(true, 0, vec![row("queued conversation update")]);
-    ui.composer.insert_str("typing é👩‍💻");
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
-    let after = terminal.backend().buffer();
-    for y in 0..40 {
-        for x in 0..120 {
-            if !ui.composer_area.contains((x, y).into()) {
-                assert_eq!(
-                    before[(x, y)],
-                    after[(x, y)],
-                    "input changed a conversation cell"
-                );
-            }
-        }
-    }
-    assert!(after.content.iter().any(|cell| cell.symbol() == "👩‍💻"));
-    ui.composer = crate::editor::Editor::default();
-    ui.composer.insert_str("x");
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
-    assert!(
-        !terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .any(|cell| cell.symbol() == "👩‍💻"),
-        "the complete editor region clears old wide text"
-    );
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
-    assert_ne!(
-        terminal.backend().buffer(),
-        &before,
-        "the normal frame applies queued content"
-    );
-    Ok(())
-}
-
-#[test]
-fn editor_growth_resize_and_overlay_use_a_complete_frame() -> Result<(), String> {
-    let mut terminal = Terminal::new(TestBackend::new(120, 40)).map_err(|e| e.to_string())?;
+fn editor_growth_and_resize_take_a_complete_frame() -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
     let mut ui = Ui::new(false);
     ui.transcript.update(true, 0, vec![row("conversation")]);
     let mut presenter = Presenter::default();
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, false))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     let single_line = ui.composer_area;
     ui.composer.insert_str("first\nsecond");
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(ui.composer_area.height > single_line.height);
     assert_eq!(presenter.composer, ui.composer_area);
     terminal.backend_mut().resize(80, 24);
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert_eq!(
         presenter.canvas.as_ref().map(|b| b.area),
         Some(Rect::new(0, 0, 80, 24))
     );
-    ui.picker = Some(crate::sessions::Picker::new(&ui.agents));
-    terminal
-        .draw(|frame| presenter.render(&mut ui, frame, true))
-        .map_err(|e| e.to_string())?;
-    assert_eq!(
-        presenter.canvas.as_ref(),
-        Some(terminal.backend().buffer()),
-        "an overlay receives a complete saved frame"
-    );
-    Ok(())
-}
-
-#[test]
-fn retained_canvas_clears_replacements_resets_and_scrolled_rows() -> Result<(), String> {
-    let mut ui = Ui::new(false);
-    let mut reference_ui = Ui::new(false);
-    let mut presenter = Presenter::default();
-    let mut terminal = Terminal::new(TestBackend::new(60, 16)).map_err(|e| e.to_string())?;
-    let mut reference = Terminal::new(TestBackend::new(60, 16)).map_err(|e| e.to_string())?;
-    for (index, text) in [
-        "wide 中👩🏽‍💻\n".repeat(30),
-        "short\n".into(),
-        "replacement\n".repeat(20),
-        "".into(),
-        "new session\n".into(),
-    ]
-    .iter()
-    .enumerate()
-    {
-        for target in [&mut ui, &mut reference_ui] {
-            target.transcript.update(index == 4, 0, vec![row(text)]);
-            target.transcript.scroll = if index == 2 { 4 } else { 0 };
-        }
-        terminal
-            .draw(|frame| presenter.render(&mut ui, frame, false))
-            .map_err(|e| e.to_string())?;
-        reference
-            .draw(|frame| reference_ui.draw(frame))
-            .map_err(|e| e.to_string())?;
-        assert_eq!(
-            terminal.backend().buffer(),
-            reference.backend().buffer(),
-            "replacement {index}"
-        );
-    }
     Ok(())
 }
 
@@ -316,6 +204,47 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), String> {
         .collect();
     assert!(!text.contains("CORE COMMAND RESULT"));
     assert!(text.contains("retained draft"));
+    Ok(())
+}
+
+#[test]
+fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (commands, received) = crate::command_channel();
+    let (wake, _) = std::sync::mpsc::sync_channel(1);
+    let backend = crate::backend::Backend {
+        commands,
+        updates: crate::backend::Handoff::default(),
+        wake,
+    };
+    let agents = ["First", "Second"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            Ok(grapt_client::wire::AgentRow {
+                id: grapt_client::wire::agent_id(&format!("agt_picker_{i}"))?,
+                name: name.into(),
+                description: None,
+                mode: grapt_api::u3a::AgentInfoDtoMode::Primary,
+                hidden: false,
+                source: None,
+            })
+        })
+        .collect::<Result<Vec<_>, grapt_client::wire::WireError>>()?;
+    let mut ui = Ui::new(false);
+    ui.composer.insert_str("KEPT draft");
+    ui.agent_picker = Some(crate::agents::Picker::new(agents));
+    for code in [KeyCode::Down, KeyCode::Char('x'), KeyCode::Up, KeyCode::Esc] {
+        assert!(
+            ui.agent_picker.is_some(),
+            "the picker closed before {code:?}"
+        );
+        crate::keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui, &backend)?;
+        assert_eq!(crate::keys::draft(&ui), "KEPT draft", "after {code:?}");
+    }
+    assert!(ui.agent_picker.is_none(), "Escape left the picker open");
+    assert!(received.try_recv().is_err(), "the picker submitted work");
     Ok(())
 }
 

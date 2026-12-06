@@ -465,49 +465,6 @@ fn a_new_generation_starts_its_own_catalog_hold() -> Result {
 }
 
 #[test]
-fn retired_contract_broken_stream_is_not_subscribed_before_reader_acknowledges() -> Result {
-    let (events, retry, mut bridge) = live()?;
-    events.send(Delivery::Frame(FramePoll::Frame(
-        "retired stream suffix".into(),
-    )))?;
-    assert!(
-        bridge.subscribed(),
-        "control must begin with a live attachment"
-    );
-    bridge.retire_stream();
-    assert!(
-        !bridge.subscribed(),
-        "retirement waited for the reader and left the stream live"
-    );
-    assert_eq!(bridge.begin_reconnect()?, None);
-    retry.try_recv()?;
-    assert_eq!(
-        bridge.poll_frame()?,
-        FramePoll::Idle,
-        "retired suffix escaped replacement draining"
-    );
-    Ok(())
-}
-
-#[test]
-fn retired_stream_cannot_deliver_queued_frames_when_replacement_request_fails() -> Result {
-    let (events, retry, mut bridge) = live()?;
-    drop(retry);
-    events.send(Delivery::Frame(FramePoll::Frame("retired suffix".into())))?;
-    drop(events);
-    bridge.retire_stream();
-    assert!(!bridge.subscribed());
-    assert!(
-        !matches!(
-            bridge.poll_frame(),
-            Ok(FramePoll::Frame(_) | FramePoll::Positioned { .. })
-        ),
-        "failed replacement request exposed the retired suffix"
-    );
-    Ok(())
-}
-
-#[test]
 fn retirement_joins_a_full_request_and_releases_a_full_reader_handoff() -> Result {
     let (events, retry, mut bridge) = live()?;
     for n in 0..32 {

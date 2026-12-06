@@ -13,14 +13,18 @@ const SECRET: &str = "not-a-real-secret";
 const CONNECTED: &str =
     "id: fixture-1\nevent: message\ndata: {\"id\":\"evt_connected\",\"type\":\"server.connected\",\"data\":{}}\n\n";
 
-/// A service whose first two subscriptions are each larger than any frame
-/// bound, so the transport reports a gap, and whose later ones open with a
-/// positioned connect and stay open. The second is parked until `release`.
-fn service(release: mpsc::Receiver<()>) -> Result<(HyperPeer, Arc<AtomicUsize>, Profile)> {
+/// A service whose first `overflowing` subscriptions are each larger than
+/// any frame bound, so the transport reports a gap, and whose later ones open
+/// with a positioned connect and stay open. A `release` parks the second
+/// subscription until the test sends on it.
+fn service(
+    overflowing: usize,
+    release: Option<mpsc::Receiver<()>>,
+) -> Result<(HyperPeer, Arc<AtomicUsize>, Profile)> {
     let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
     let subscriptions = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&subscriptions);
-    let hold = Mutex::new(Some(release));
+    let hold = Mutex::new(release);
     let open = Mutex::new(Vec::new());
     let peer = HyperPeer::start(move |seen| {
         if seen.path == PRODUCT_HEALTH_PATH {
@@ -38,7 +42,7 @@ fn service(release: mpsc::Receiver<()>) -> Result<(HyperPeer, Arc<AtomicUsize>, 
         {
             let _ = release.recv_timeout(Duration::from_secs(5));
         }
-        if ordinal <= 2 {
+        if ordinal <= overflowing {
             let body = format!("data: {}\n\n", "x".repeat(300 * 1024));
             Reply::Body(200, body.into_bytes())
         } else {
@@ -82,9 +86,24 @@ fn no_loss(bridge: &mut Bridge) -> Result {
 }
 
 #[test]
+fn a_loss_on_a_stream_already_left_is_not_reported_against_its_replacement() -> Result {
+    let (_peer, subscriptions, profile) = service(1, None)?;
+    let mut bridge = opened(&profile)?;
+    assert!(
+        settled(|| bridge.frames_waiting()),
+        "the first stream never overflowed"
+    );
+    // Replaced before the loss was taken, as a client retiring the stream does.
+    assert_eq!(bridge.begin_reconnect()?, None);
+    installed(&mut bridge)?;
+    assert_eq!(subscriptions.load(Ordering::Acquire), 2);
+    no_loss(&mut bridge)
+}
+
+#[test]
 fn a_refused_replacement_that_overflows_too_still_recovers_without_a_stale_loss() -> Result {
     let (release, parked) = mpsc::channel();
-    let (_peer, subscriptions, profile) = service(parked)?;
+    let (_peer, subscriptions, profile) = service(2, Some(parked))?;
     let mut bridge = opened(&profile)?;
     assert!(
         settled(|| bridge.frames_waiting()),
