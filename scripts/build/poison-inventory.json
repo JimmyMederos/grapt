@@ -4298,23 +4298,6 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-provider/src/transport/adapter.rs",
-   "line": 151,
-   "function": "for_session",
-   "guard": "self.0",
-   "kind": "std-lock",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "certain",
-   "suggested_exempt": null,
-   "test": false,
-   "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
-   "note": ""
-  },
-  {
    "file": "crates/grapt-provider/src/transport/client_pool.rs",
    "line": 84,
    "function": "invalidate",

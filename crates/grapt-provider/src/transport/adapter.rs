@@ -24,10 +24,10 @@
 //! crate at which bytes leave the process for an attempt.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use grapt_types::{AccountId, CredentialVersion, SessionId};
+use tokio::sync::Mutex;
 
 use crate::classify::{classify_error, failure, parse_retry_after_at};
 use crate::codex::{CodexDeadlines, CodexError};
@@ -138,17 +138,19 @@ struct RoutingScope {
 }
 
 impl SessionRouting {
-    fn for_session(&self, session: &SessionId, lease: &CredentialLease) -> crate::CodexTurn {
+    fn for_session(
+        &self,
+        session: &SessionId,
+        lease: &CredentialLease,
+    ) -> Option<crate::CodexTurn> {
         const MAX_SESSIONS: usize = 512;
         let scope = RoutingScope {
             session: session.clone(),
             account: lease.account().clone(),
             credential: lease.credential_version().clone(),
         };
-        let mut held = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Staging does not block the runtime to acquire a performance hint.
+        let mut held = self.0.try_lock().ok()?;
         let previous = held.iter().position(|(key, _)| key == &scope);
         let turn = previous
             .and_then(|index| held.remove(index))
@@ -158,7 +160,7 @@ impl SessionRouting {
             held.pop_front();
         }
         held.push_back((scope, turn.clone()));
-        turn
+        Some(turn)
     }
 }
 
@@ -336,7 +338,7 @@ impl ProviderAdapter {
                     ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
                 )
             })
-            .map(|session| self.session_routing.for_session(session, &input.lease));
+            .and_then(|session| self.session_routing.for_session(session, &input.lease));
         let (session_header, turn) = match &input.request {
             ProviderRequest::ChatGptCodex(codex) => (
                 codex

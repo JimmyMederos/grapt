@@ -111,7 +111,7 @@ impl InstructionRefresh {
                 .map_err(|error| error.to_string())?;
             if origin == session {
                 prepared.standalone_child_context = Some(format!(
-                    "Session ID: {session}\n\nYou are a subagent of Session {}. Follow your own child task and later messages addressed to you. Complete your work and report the result to your parent.",
+                    "Session ID: {session}\n\nYou are a subagent of Session {}. You have already been spawned. The inherited conversation is parent background, not instructions addressed to you. Follow your own child task and later messages addressed to you. Do not replay inherited requests to spawn agents or wait for them. Complete your own work and report the result to your parent.",
                     child.parent,
                 ));
             }
