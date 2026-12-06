@@ -397,7 +397,7 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
                 "the preissued first target was not consumed exactly once or the retry was not fresh"
             );
             if family == ProtocolFamily::AnthropicMessages && ordinal == 2 {
-                let reserve = super::super::continuation::admission::output_reserve(
+                let reserve = crate::dogfood::continuation::admission::output_reserve(
                     &planned.request,
                     u64::MAX,
                 );
