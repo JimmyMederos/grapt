@@ -2,6 +2,61 @@
 use super::*;
 use crate::{CodexInputItem, CodexToolText, ProviderReplay, ProviderRequest, ToolName};
 
+fn gemini_fixture_base(fixture: &Fixture, family: ProtocolFamily) -> String {
+    if family == ProtocolFamily::VertexGemini {
+        format!(
+            "{}/v1/projects/project-a/locations/global/publishers/google",
+            fixture.base
+        )
+    } else {
+        fixture.base.clone()
+    }
+}
+
+#[tokio::test]
+async fn gemini_and_vertex_input_refusals_carry_context_overflow(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
+        let fixture = serve(400, &[], vec![
+            br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The input token count (140000) exceeds the maximum number of tokens allowed (128000)."}} "#.to_vec(),
+        ]).await;
+        let native = crate::GoogleGeminiRequest {
+            model: model("google", "gemini-fixture"),
+            messages: vec![user("Hello").into()],
+            max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+        };
+        let request = if family == ProtocolFamily::VertexGemini {
+            ProviderRequest::VertexGemini(native)
+        } else {
+            ProviderRequest::GoogleGemini(native)
+        };
+        let refused = drain(
+            adapter(1)
+                .open(input(
+                    "gemini-overflow",
+                    &gemini_fixture_base(&fixture, family),
+                    family,
+                    request,
+                ))
+                .await?,
+        )
+        .await;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [AttemptFragment::ProviderFailure {
+                    classification: Some(crate::FailureClassification::ContextOverflow),
+                    ..
+                }]
+            ),
+            "{family:?}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -12,17 +67,7 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
     );
     for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
         let fixture = serve(200, &[], vec![sse(&[&frame])]).await;
-        let endpoint = |fixture: &Fixture| {
-            if family == ProtocolFamily::VertexGemini {
-                format!(
-                    "{}/v1/projects/project-a/locations/global/publishers/google",
-                    fixture.base
-                )
-            } else {
-                fixture.base.clone()
-            }
-        };
-        let base = endpoint(&fixture);
+        let base = gemini_fixture_base(&fixture, family);
         let provider = adapter(1);
         let selected = model(
             if family == ProtocolFamily::VertexGemini {
@@ -78,30 +123,6 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
             CodexInputItem::ProviderReplay(replay),
             user("Continue").into(),
         ]);
-        let refusal = serve(400, &[], vec![
-            br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The input token count (140000) exceeds the maximum number of tokens allowed (128000)."}} "#.to_vec(),
-        ]).await;
-        let refused = drain(
-            adapter(1)
-                .open(input(
-                    "gemini-overflow",
-                    &endpoint(&refusal),
-                    family,
-                    request(native.clone()),
-                ))
-                .await?,
-        )
-        .await;
-        assert!(
-            matches!(
-                refused.as_slice(),
-                [AttemptFragment::ProviderFailure {
-                    classification: Some(crate::FailureClassification::ContextOverflow),
-                    ..
-                }]
-            ),
-            "{family:?}: {refused:?}"
-        );
         let second = provider
             .open(input("gemini-second", &base, family, request(native)))
             .await?;
