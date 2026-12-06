@@ -134,6 +134,9 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     let _journey = process_journey_custody();
     let root = root("terminal-cache-restart");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    let workspace = root.with_extension("workspace");
+    let _workspace = terminal_coordination::RootCleanup(workspace.clone());
+    fs::create_dir_all(&workspace)?;
     prepare(&root, 240_000);
     context_quality::configure_anthropic(&root, 240_000);
     unattended(&root);
@@ -152,9 +155,10 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     ]);
     let mut service = spawn(&root, provider.address);
     let address = await_ready(&root, &mut service);
-    let session = create_in(address, &root);
+    let session = create_in(address, &workspace);
+    context_quality::select_anthropic(address, &session);
     run_prompt(&root, address, &session, "msg_terminal_cache_before");
-    await_file(&root.join("ready.flag"), "ready")?;
+    await_file(&workspace.join("ready.flag"), "ready")?;
     service.stop_after_witness(&root);
     drop(service);
     let mut recovered = spawn(&root, provider.address);
@@ -179,7 +183,7 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     );
     let last = messages.last().ok_or("recovered user message absent")?;
     assert_eq!(last["role"], "user");
-    assert!(last["content"].to_string().contains("status unknown"));
+    assert!(last["content"].to_string().contains("status is unknown"));
     Ok(())
 }
 
