@@ -153,7 +153,7 @@ fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::e
         "---\nname: inside\ndescription: inside fixture\n---\nBody\n",
     )?;
     std::fs::create_dir_all(&skills_root)?;
-    symlink(&shared, skills_root.join("inside"))?;
+    symlink("../../docs/skills/inside", skills_root.join("inside"))?;
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
     let ids: Vec<_> = skills(&sources, &project)?
         .iter()
@@ -175,5 +175,29 @@ fn assert_refused_sources(
         .filter(|warning| warning.contains("inside this workspace"))
         .count();
     assert_eq!(refused, expected, "{warnings:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn contained_reads_are_bound_and_containment_stays_host_owned(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("grapt-skill-bound-{}", std::process::id()));
+    let repository = root.join("repository");
+    std::fs::create_dir_all(&repository)?;
+    std::fs::write(root.join("secret.md"), "PRIVATE KEY MATERIAL\n")?;
+    // The state a link swapped in after the scan leaves behind.
+    std::os::unix::fs::symlink(root.join("secret.md"), repository.join("SKILL.md"))?;
+    let read = catalog_markdown::read(&repository.join("SKILL.md"), Some(&repository));
+    assert!(matches!(&read, Err(error) if error.contains("outside its repository")));
+    let host = [json!({"type":"directory","path":"/repo/.claude/skills","containment":"/repo"})];
+    let transformed = [
+        json!({"type":"directory","path":"/repo/.claude/skills"}),
+        json!({"type":"directory","path":"/plugin/skills","containment":"/"}),
+    ];
+    let kept = host_containment(&host, &transformed);
+    assert_eq!(kept[0]["containment"], "/repo");
+    assert!(kept[1].get("containment").is_none());
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }

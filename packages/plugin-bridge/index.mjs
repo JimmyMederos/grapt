@@ -23,6 +23,12 @@ const sliceText = uncurry(String.prototype.slice)
 const lowerText = uncurry(String.prototype.toLowerCase)
 const mapGet = uncurry(Map.prototype.get)
 const mapHas = uncurry(Map.prototype.has)
+const hashPrototype = Object.getPrototypeOf(createHash("sha256"))
+const hashUpdate = uncurry(hashPrototype.update)
+const hashDigest = uncurry(hashPrototype.digest)
+const sha256 = (bytes) => hashDigest(hashUpdate(createHash("sha256"), bytes), "hex")
+const storeOf = uncurry(AsyncLocalStorage.prototype.getStore)
+const runWith = uncurry(AsyncLocalStorage.prototype.run)
 const pathRelative = path.relative
 const pathIsAbsolute = path.isAbsolute
 const WINDOWS = process.platform === "win32"
@@ -97,7 +103,7 @@ function hostCall(operation, payload = {}) {
     correlation,
     operation,
     payload,
-    authority: authority.getStore()?.authority ?? null,
+    authority: storeOf(authority)?.authority ?? null,
   })
   if (frame === undefined) return Promise.reject(new Error("plugin host request exceeds the frame bound"))
   return new Promise((resolve, reject) => {
@@ -273,7 +279,7 @@ function readPinned(relative) {
   if (key === undefined) throw new Error(`plugin module ${relative} is not part of the admitted snapshot`)
   const pin = mapGet(pins, key)
   const bytes = readFileSync(path.join(root, ...key.split("/")))
-  const actual = createHash("sha256").update(bytes).digest("hex")
+  const actual = sha256(bytes)
   if (bytes.length !== pin.bytes || actual !== pin.sha256) {
     throw new Error(`plugin module ${key} changed after trust validation`)
   }
@@ -865,7 +871,7 @@ function withCall(request, run) {
   const controller = new AbortController()
   if (call !== undefined) aborts.set(call, controller)
   const store = { authority: Number.isSafeInteger(request.payload?.authority) ? request.payload.authority : null }
-  return authority.run(store, () => run(controller.signal)).finally(() => {
+  return runWith(authority, store, () => run(controller.signal)).finally(() => {
     if (call !== undefined && aborts.get(call) === controller) aborts.delete(call)
   })
 }

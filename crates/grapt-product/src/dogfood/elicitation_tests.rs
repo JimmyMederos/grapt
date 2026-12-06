@@ -267,39 +267,18 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
 }
 
 #[tokio::test]
-async fn empty_schema_waits_for_an_explicit_decision_instead_of_accepting() -> TestResult {
+async fn empty_schema_without_a_live_recipient_declines_instead_of_accepting() -> TestResult {
     let bounds = grapt_mcp::McpBounds::conservative()?;
     let frame = br#"{"jsonrpc":"2.0","id":"rpc-e","method":"elicitation/create","params":{"message":"Proceed?","requestedSchema":{"type":"object","properties":{}}}}"#;
     let request = grapt_mcp::incoming::server_request(bounds, frame)?.ok_or("request")?;
-    for decision in ["accept", "decline", "cancel"] {
-        let producer = producer()?;
-        let mut live = producer.connect("/elicitation-witness", "greeter")?;
-        let mut wait = live.answer(&request, None);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-                .await
-                .is_err(),
-            "an empty schema must not settle without the user"
-        );
-        let row = producer
-            .pending()?
-            .into_iter()
-            .next()
-            .ok_or("pending confirmation form")?;
-        assert_eq!(row.info["fields"][0]["key"], "decision");
-        let event = producer.event()?;
-        if decision == "cancel" {
-            producer.cancel(event, &row, 1)?;
-        } else {
-            producer.answer(event, &row, json!({"decision":decision}), 1)?;
-        }
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
-        let expected = match decision {
-            "accept" => json!({"action":"accept","content":{}}),
-            other => json!({"action":other}),
-        };
-        assert_eq!(answer, expected);
-        drop(live);
-    }
+    let producer = producer()?;
+    let mut live = producer.connect("/elicitation-witness", "greeter")?;
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        live.answer(&request, None),
+    )
+    .await??;
+    assert_eq!(answer, json!({"action":"decline"}));
+    assert!(producer.pending()?.is_empty());
     Ok(())
 }

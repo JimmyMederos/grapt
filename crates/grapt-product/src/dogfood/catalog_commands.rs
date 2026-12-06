@@ -129,7 +129,7 @@ pub(in crate::dogfood) fn commands_with_source(
                 }
                 files.sort();
                 for file in files {
-                    let doc = catalog_markdown::read(&file)?;
+                    let doc = catalog_markdown::read(&file, containment)?;
                     let relative = file
                         .strip_prefix(directory)
                         .map_err(|_| "command escaped its source directory".to_owned())?;

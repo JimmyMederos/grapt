@@ -18,9 +18,16 @@ pub(super) struct Markdown {
     pub content: String,
 }
 
-pub(super) fn read(path: &Path) -> Result<Markdown, String> {
-    let file =
-        File::open(path).map_err(|error| format!("catalog Markdown open failed: {error}"))?;
+/// Read one catalog Markdown file. With a `containment`, the file is opened
+/// so that the bytes read are bound to a location inside it, whatever links
+/// the path holds or gains between the scan and this read.
+pub(super) fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, String> {
+    let file = match containment {
+        Some(root) => open_contained(path, root)?,
+        None => {
+            File::open(path).map_err(|error| format!("catalog Markdown open failed: {error}"))?
+        }
+    };
     let mut bytes = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
@@ -31,6 +38,77 @@ pub(super) fn read(path: &Path) -> Result<Markdown, String> {
     let text =
         std::str::from_utf8(&bytes).map_err(|_| "catalog Markdown is not UTF-8".to_owned())?;
     parse(text)
+}
+
+fn escaped(path: &Path) -> String {
+    format!(
+        "catalog entry {} resolves outside its repository; remove the link or copy the file into the repository",
+        path.display()
+    )
+}
+
+/// Linux resolves the whole path beneath the containment directory in the
+/// kernel, links included; nothing outside it can be opened.
+#[cfg(target_os = "linux")]
+fn open_contained(path: &Path, root: &Path) -> Result<File, String> {
+    use nix::errno::Errno;
+    use nix::fcntl::{open, openat2, OFlag, OpenHow, ResolveFlag};
+    use nix::sys::stat::Mode;
+    let relative = path.strip_prefix(root).map_err(|_| escaped(path))?;
+    let directory = open(
+        root,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| format!("catalog containment cannot be opened: {error}"))?;
+    let how = OpenHow::new()
+        .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK)
+        .resolve(ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_MAGICLINKS);
+    let file = match openat2(&directory, relative, how) {
+        Ok(file) => File::from(file),
+        Err(Errno::EXDEV | Errno::ELOOP) => return Err(escaped(path)),
+        // Kernels before 5.6 have no openat2; keep the identity-checked open.
+        Err(Errno::ENOSYS) => return open_identified(path, root),
+        Err(error) => return Err(format!("catalog Markdown open failed: {error}")),
+    };
+    regular(file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_contained(path: &Path, root: &Path) -> Result<File, String> {
+    open_identified(path, root)
+}
+
+/// Open, then prove the opened handle is the file a contained resolution
+/// names now; a link swapped in between makes the two differ.
+fn open_identified(path: &Path, root: &Path) -> Result<File, String> {
+    let file =
+        File::open(path).map_err(|error| format!("catalog Markdown open failed: {error}"))?;
+    let root = std::fs::canonicalize(root)
+        .map_err(|error| format!("catalog containment cannot be resolved: {error}"))?;
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|error| format!("catalog entry resolution failed: {error}"))?;
+    if !canonical.starts_with(&root) {
+        return Err(escaped(path));
+    }
+    let identity = |error: std::io::Error| format!("catalog entry identity failed: {error}");
+    let opened =
+        same_file::Handle::from_file(file.try_clone().map_err(identity)?).map_err(identity)?;
+    if opened != same_file::Handle::from_path(&canonical).map_err(identity)? {
+        return Err(escaped(path));
+    }
+    regular(file)
+}
+
+fn regular(file: File) -> Result<File, String> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("catalog entry probe failed: {error}"))?;
+    if metadata.is_file() {
+        Ok(file)
+    } else {
+        Err("catalog entry is not a regular file".to_owned())
+    }
 }
 
 pub(super) fn parse(text: &str) -> Result<Markdown, String> {
@@ -148,10 +226,7 @@ pub(super) fn watch_directories(
 
 fn contained(path: &Path, canonical: &Path, containment: Option<&Path>) -> Result<(), String> {
     match containment {
-        Some(root) if !canonical.starts_with(root) => Err(format!(
-            "catalog entry {} resolves outside its repository; remove the link or copy the file into the repository",
-            path.display()
-        )),
+        Some(root) if !canonical.starts_with(root) => Err(escaped(path)),
         _ => Ok(()),
     }
 }

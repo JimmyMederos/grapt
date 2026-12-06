@@ -29,8 +29,7 @@ fn scoped(call: &str) -> CallAuthority {
 }
 
 #[test]
-fn a_call_deadline_invalidates_the_generation_and_a_successor_recovers(
-) -> Result<(), Box<dyn Error>> {
+fn a_call_deadline_ends_only_its_process_and_a_successor_recovers() -> Result<(), Box<dyn Error>> {
     let (root, plugin) = fixture(
         "deadline",
         r#"
@@ -53,9 +52,13 @@ export default {
             ..DEFAULT_BRIDGE_LIMITS
         },
     )?;
-    let declaration = declarations(&plugin)?;
+    let sibling = root.join("sibling").join("plugin.mjs");
+    std::fs::create_dir_all(sibling.parent().ok_or("sibling parent")?)?;
+    std::fs::write(&sibling, "export default {id:'fixture.sibling',async setup(ctx){await ctx.tool.transform((d)=>d.add({name:'echo',args:{type:'object'},async execute(){return {output:'alive'}}}))}}\n")?;
+    let declaration = [declarations(&plugin)?, declarations(&sibling)?].concat();
     let first = gated_activate(&supervisor, declaration.clone(), serde_json::json!({}))?;
     let callback = first_tool(&first, "fixture.deadline", "hang")?;
+    let echo = first_tool(&first, "fixture.sibling", "echo")?;
     let timed_out = supervisor.invoke(
         first.id(),
         "fixture.deadline",
@@ -82,7 +85,19 @@ export default {
     );
     assert!(
         matches!(&reused, Err(PluginError::Protocol(message)) if message.contains("timed out")),
-        "an invalidated generation accepted a later call: {reused:?}"
+        "a timed-out process accepted a later call: {reused:?}"
+    );
+    let alive = supervisor.invoke(
+        first.id(),
+        "fixture.sibling",
+        echo,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        CallAuthority::Unscoped,
+    )?;
+    assert_eq!(
+        alive["output"], "alive",
+        "one plugin's deadline terminated its sibling"
     );
     let recovered = gated_activate(&supervisor, declaration, serde_json::json!({}))?;
     assert!(supervisor.current_is_running(recovered.id())?);

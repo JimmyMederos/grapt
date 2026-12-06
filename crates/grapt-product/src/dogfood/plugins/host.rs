@@ -296,7 +296,7 @@ impl ProductPluginHost {
                         .get(&id)
                         .filter(|subscription| owned(subscription))
                         .ok_or_else(|| {
-                            "plugin event subscription is absent or belongs to another plugin"
+                            "plugin event subscription is absent or belongs to another plugin or Session"
                                 .to_owned()
                         })?;
                     (
@@ -326,7 +326,7 @@ impl ProductPluginHost {
                     .map_err(|_| "plugin event subscriptions are poisoned".to_owned())?;
                 if !subscriptions.get(&id).is_some_and(owned) {
                     return Err(
-                        "plugin event subscription is absent or belongs to another plugin"
+                        "plugin event subscription is absent or belongs to another plugin or Session"
                             .to_owned(),
                     );
                 }

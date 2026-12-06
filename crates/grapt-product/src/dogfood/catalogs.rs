@@ -130,10 +130,34 @@ pub(crate) async fn current_skills(
     let transformed = plugins
         .transform_current("skill", json!({"sources":source_values}))
         .await?;
-    let source_values = transformed["sources"]
+    let transformed = transformed["sources"]
         .as_array()
         .ok_or_else(|| "plugin skill transform removed the source list".to_owned())?;
-    skills_from_sources(source_values, false)
+    skills_from_sources(&host_containment(&source_values, transformed), false)
+}
+
+/// Containment is host metadata: a transformed list keeps exactly the
+/// containment the host assigned to each path, and a transform can neither
+/// remove it from a repository path nor attach one of its own.
+fn host_containment(original: &[Value], transformed: &[Value]) -> Vec<Value> {
+    let assigned: BTreeMap<&str, &Value> = original
+        .iter()
+        .filter_map(|source| Some((source["path"].as_str()?, source.get("containment")?)))
+        .collect();
+    transformed
+        .iter()
+        .map(|source| {
+            let mut source = source.clone();
+            if let Some(object) = source.as_object_mut() {
+                object.remove("containment");
+                let path = object.get("path").and_then(Value::as_str);
+                if let Some(containment) = path.and_then(|path| assigned.get(path)) {
+                    object.insert("containment".to_owned(), (*containment).clone());
+                }
+            }
+            source
+        })
+        .collect()
 }
 
 /// What the model is told about a skill before it activates one.
@@ -343,7 +367,8 @@ fn skills_from_sources(
             continue;
         }
         for file in catalog_markdown::scan(&root, true, containment.as_deref())? {
-            let (id, info) = skill_from_file(&root, &file, command_presentation)?;
+            let (id, info) =
+                skill_from_file(&root, &file, containment.as_deref(), command_presentation)?;
             entries.insert(id, info);
             check_catalog(&entries)?;
         }
@@ -359,9 +384,10 @@ fn skills_from_sources(
 fn skill_from_file(
     root: &Path,
     file: &Path,
+    containment: Option<&Path>,
     command_presentation: bool,
 ) -> Result<(String, Value), String> {
-    let doc = catalog_markdown::read(file)?;
+    let doc = catalog_markdown::read(file, containment)?;
     let id = if file.parent() == Some(root) {
         file.file_stem()
     } else {

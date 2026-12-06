@@ -193,6 +193,9 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             // only an explicit human decision may produce `accept`.
             let confirm_only = url.is_none() && fields.as_array().is_some_and(Vec::is_empty);
             if confirm_only {
+                if !self.has_recipient()? {
+                    return Ok(json!({"action":"decline"}));
+                }
                 fields = confirmation_fields();
             }
             let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
@@ -332,6 +335,15 @@ impl LiveForms {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// With no live location-wide UI nobody can confirm, so a confirmation
+    /// declines at once rather than inventing consent or waiting out the call.
+    fn has_recipient(&self) -> Result<bool, String> {
+        self.producer
+            .hub
+            .has_global_form_recipient(&self.location)
+            .map_err(|error| error.to_string())
     }
 
     fn check_recipient(&self) -> Result<(), String> {

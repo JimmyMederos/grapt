@@ -24,6 +24,8 @@ mod mcp_configuration;
 #[path = "dogfood_headless/mcp_configuration_list.rs"]
 mod mcp_configuration_list;
 
+#[path = "dogfood_headless/mcp_elicitation.rs"]
+mod mcp_elicitation;
 #[path = "dogfood_headless/mcp_roots.rs"]
 mod mcp_roots;
 

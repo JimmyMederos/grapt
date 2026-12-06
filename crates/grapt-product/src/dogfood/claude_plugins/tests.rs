@@ -762,3 +762,17 @@ fn git_connections_are_pinned_to_the_validated_addresses() {
         "http.curloptResolve=plugins.example.com:443:192.0.2.10,[2001:db8::10]"
     );
 }
+
+#[test]
+fn unpinnable_git_versions_are_refused() {
+    for (version, pins) in [
+        ("git version 2.53.0\n", true),
+        ("git version 2.37.0.windows.1\n", true),
+        ("git version 3.0\n", true),
+        ("git version 2.36.6\n", false),
+        ("git version 1.99.9\n", false),
+        ("not git\n", false),
+    ] {
+        assert_eq!(acquisition::pins_addresses(version), pins, "{version}");
+    }
+}

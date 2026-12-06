@@ -146,6 +146,7 @@ async fn acquire(
     }
     git_command::run(program, scratch, &init, 4096).await?;
     literal_reference(program, scratch, source).await?;
+    pinning_supported(program, scratch).await?;
     // Resolve after every local refusal and before the first network command.
     let pin = public_resolution(source).await?;
     let pin = pin.as_str();
@@ -224,6 +225,35 @@ async fn acquire(
         snapshot: inventory.finish(contents)?,
         commit,
     })
+}
+
+/// `http.curloptResolve` is ignored by Git before 2.37, which would leave the
+/// fetch free to re-resolve the host; refuse rather than fetch unpinned.
+async fn pinning_supported(
+    program: &std::ffi::OsStr,
+    scratch: &Path,
+) -> Result<(), git_command::Error> {
+    let output = git_command::run(program, scratch, &["--version"], 256).await?;
+    let text = std::str::from_utf8(&output).map_err(|_| "plugin Git version is not UTF-8")?;
+    if pins_addresses(text) {
+        Ok(())
+    } else {
+        Err("plugin Git acquisition requires Git 2.37 or newer to pin the resolved address; upgrade Git and retry".into())
+    }
+}
+
+/// Whether `git --version` output names Git 2.37 or newer.
+pub(super) fn pins_addresses(version: &str) -> bool {
+    let mut numbers = version
+        .trim()
+        .strip_prefix("git version ")
+        .unwrap_or_default()
+        .split(|ch: char| !ch.is_ascii_digit())
+        .map(str::parse::<u32>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (2, 37),
+        _ => false,
+    }
 }
 
 /// Refuse a fetch refspec locally, before any name resolution or network use.
