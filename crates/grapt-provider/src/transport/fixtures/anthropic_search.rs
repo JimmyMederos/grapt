@@ -178,8 +178,7 @@ async fn verify_search_replay(
 async fn an_escaped_thinking_block_round_trips_above_the_old_frame_and_replay_caps(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let signature = "fixture-signature";
-    let bytes = crate::replay::MAX_ANTHROPIC_THINKING_BYTES - signature.len() - 2;
-    let text = format!("\"\n{}", "\0".repeat(bytes));
+    let text = format!("\"\n{}", "\0".repeat(174_700));
     let frames = [
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":text}}),
@@ -211,7 +210,8 @@ async fn an_escaped_thinking_block_round_trips_above_the_old_frame_and_replay_ca
             _ => None,
         })
         .ok_or("signed thinking replay missing")?;
-    assert!(state.len() > 300 * 1024);
+    let bound = crate::AdapterState::MAX_BYTES;
+    assert!((bound - 512..=bound).contains(&state.len()));
     let replay = ProviderReplay::restore(
         model.provider().clone(),
         model.model().clone(),

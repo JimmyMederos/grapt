@@ -723,14 +723,26 @@ async fn compatible_wire_classifies_numeric_failures_for_retry(
 #[tokio::test]
 async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for reason in ["length", "content_filter", "tool_calls", "eos", "end_turn"] {
+    use FinishReason::{ContentFilter, Error, Length, Stop, ToolCalls, Unknown};
+    for (reason, expected_finish) in [
+        ("length", Length),
+        ("content_filter", ContentFilter),
+        ("provider_timeout", Unknown),
+        ("abort", Error),
+        ("tool_calls", ToolCalls),
+        ("function_call", ToolCalls),
+        ("stop", Stop),
+        ("eos", Stop),
+        ("end_turn", Stop),
+    ] {
         let first = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_fixture","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
-        let last = serde_json::json!({"choices":[{"delta":{"tool_calls":[
-            {"function":{"arguments":"\"fixture\"}"}}]}}]})
-        .to_string();
-        let second = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"name":"lookup","arguments":"{\"query\":\"other\"}"}}]}}]}"#;
+        let last =
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"fixture\"}"}}]}}]}"#;
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
+        let repeated = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"arguments":"\"other\"}"}}]}}]}"#;
         let finish = serde_json::json!({"choices":[{"finish_reason":reason}]}).to_string();
-        let fixture = serve(200, &[], vec![sse(&[first, &last, second, &finish])]).await;
+        let chunks = [first, last, second, repeated, &finish].map(|frame| sse(&[frame]));
+        let fixture = serve(200, &[], Vec::from(chunks)).await;
         let fragments = drain(
             adapter(1)
                 .open(input(
@@ -751,28 +763,15 @@ async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
                 _ => None,
             })
             .collect();
-        let expected_finish = match reason {
-            "length" => FinishReason::Length,
-            "content_filter" => FinishReason::ContentFilter,
-            "tool_calls" => FinishReason::ToolCalls,
-            _ => FinishReason::Stop,
+        assert_eq!(finish_of(&fragments), Some(expected_finish), "{reason}");
+        let expected_calls: &[(&str, &str)] = match expected_finish {
+            Stop | ToolCalls => &[
+                ("call_fixture", r#"{"query":"fixture"}"#),
+                ("call_followup", r#"{"query":"other"}"#),
+            ],
+            Length | ContentFilter | Unknown | Error => &[],
         };
-        assert_eq!(finish_of(&fragments), Some(expected_finish));
-        if matches!(
-            expected_finish,
-            FinishReason::Length | FinishReason::ContentFilter
-        ) {
-            assert!(called.is_empty(), "{reason}: {called:?}");
-        } else {
-            assert_eq!(
-                called,
-                [
-                    ("call_fixture", r#"{"query":"fixture"}"#),
-                    ("call_followup", r#"{"query":"other"}"#),
-                ],
-                "{reason}"
-            );
-        }
+        assert_eq!(called, expected_calls, "{reason}");
     }
     Ok(())
 }
