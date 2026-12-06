@@ -86,56 +86,42 @@ async fn pending_wait<'a>(
 }
 
 #[tokio::test]
-async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait() -> TestResult {
-    let producer = producer()?;
-    let id = orphan_form(&producer).await?;
-    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
-    producer.recover()?;
-    assert_eq!(
-        producer.form(&id)?.ok_or("form")?.state,
-        FormState::Suspended(FormSuspensionReason::ProcessLoss)
-    );
-    let next = producer.connect("/elicitation-witness", "greeter")?;
-    assert!(next.pending.is_none());
-    Ok(())
-}
-
-async fn orphan_form(producer: &Fixture) -> Result<FormId, Box<dyn std::error::Error>> {
-    let _ui = form_approver(&producer.hub).await?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    drop(pending_wait(&mut live, &request).await);
-    // Discard volatile ownership without a finalizer, leaving the durable
-    // input the startup reconciler must consume.
-    let id = live.pending.take().ok_or("no pending form to orphan")?;
-    drop(live);
-    Ok(id)
-}
-
-/// The database failing under a form's settlement fails startup instead of
-/// leaving the form unsettled behind a warning.
-#[tokio::test]
-async fn a_database_failure_settling_a_lost_form_fails_startup() -> TestResult {
-    let path = std::env::temp_dir().join(format!(
-        "grapt-form-storage-failure-{}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    let producer = producer_on(grapt_store::EventStore::open(&path, "form-storage")?)?;
-    let id = orphan_form(&producer).await?;
-    // An engine error on the settling UPDATE, from outside the store.
-    rusqlite::Connection::open(&path)?.execute_batch(
-        "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
-         BEGIN SELECT * FROM absent_table; END;",
-    )?;
-    let result = producer.recover();
-    assert!(
-        result.is_err(),
-        "startup passed over a database failure: {result:?}"
-    );
-    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
-    drop(producer);
-    std::fs::remove_file(&path)?;
+async fn startup_settles_orphaned_forms_and_surfaces_storage_failures() -> TestResult {
+    for fail_storage in [false, true] {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("forms.sqlite");
+        let producer = producer_on(grapt_store::EventStore::open(&path, "form-storage")?)?;
+        let _ui = form_approver(&producer.hub).await?;
+        let mut live = producer.connect("/elicitation-witness", "greeter")?;
+        let request = form_request(false)?;
+        drop(pending_wait(&mut live, &request).await);
+        // Lose volatile ownership without running its normal finalizer.
+        let id = live.pending.take().ok_or("no pending form to orphan")?;
+        drop(live);
+        assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
+        if fail_storage {
+            rusqlite::Connection::open(&path)?.execute_batch(
+                "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
+                 BEGIN SELECT * FROM absent_table; END;",
+            )?;
+        }
+        let recovery = producer.recover();
+        let state = if fail_storage {
+            assert!(
+                recovery.is_err(),
+                "startup passed over a database failure: {recovery:?}"
+            );
+            FormState::Pending
+        } else {
+            recovery?;
+            assert!(producer
+                .connect("/elicitation-witness", "greeter")?
+                .pending
+                .is_none());
+            FormState::Suspended(FormSuspensionReason::ProcessLoss)
+        };
+        assert_eq!(producer.form(&id)?.ok_or("form")?.state, state);
+    }
     Ok(())
 }
 
@@ -156,12 +142,18 @@ fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn st
     Ok(Fixture { producer, inbox })
 }
 
-fn request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
-    server_request(br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#)
-}
-
-fn empty_request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
-    server_request(br#"{"jsonrpc":"2.0","id":"confirm","method":"elicitation/create","params":{"message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}"#)
+fn form_request(
+    empty: bool,
+) -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
+    let properties = if empty {
+        json!({})
+    } else {
+        json!({"name":{"type":"string"}})
+    };
+    let required = if empty { json!([]) } else { json!(["name"]) };
+    server_request(&serde_json::to_vec(
+        &json!({"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":properties,"required":required}}}),
+    )?)
 }
 
 fn server_request(
@@ -191,14 +183,10 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
         let producer = producer()?;
         let _ui = form_approver(&producer.hub).await?;
         let mut live = producer.connect("/elicitation-witness", "greeter")?;
-        let request = if reply
+        let empty = reply
             .as_ref()
-            .is_some_and(|value| value.get("confirmed").is_some())
-        {
-            empty_request()?
-        } else {
-            request()?
-        };
+            .is_some_and(|value| value.get("confirmed").is_some());
+        let request = form_request(empty)?;
         let wait = pending_wait(&mut live, &request).await;
         let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
@@ -219,7 +207,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
     let producer = producer()?;
     let _ui = form_approver(&producer.hub).await?;
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
+    let request = form_request(false)?;
     drop(pending_wait(&mut live, &request).await);
     drop(live);
     let rows = producer.pending()?;
@@ -274,7 +262,7 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
     assert!(live.answer(&request, None).await.is_err());
     let mut startup = producer.connect_startup("/elicitation-witness", "greeter")?;
     assert!(startup.answer(&request, None).await.is_err());
-    let empty = empty_request()?;
+    let empty = form_request(true)?;
     assert_eq!(startup.answer(&empty, None).await?["action"], "decline");
     assert!(producer.pending()?.is_empty());
     Ok(())

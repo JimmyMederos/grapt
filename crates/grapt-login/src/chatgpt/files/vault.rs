@@ -45,7 +45,7 @@ impl VaultState {
     pub(super) fn load(&self, profile: &Path) -> Result<Option<Tokens>, SignInError> {
         let Some(secret) = SealedFileVault::open(profile)
             .map_err(refused)?
-            .get(&self.key, &self.binding)
+            .read_credential(&self.key, &self.binding)
             .map_err(refused)?
         else {
             return Ok(None);

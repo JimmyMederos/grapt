@@ -86,6 +86,20 @@ impl SealedFileVault {
         Ok(Self { root, identity })
     }
 
+    pub(crate) fn read_credential(
+        &self,
+        key: &VaultKey,
+        binding: &DestinationBinding,
+    ) -> Result<Option<VaultSecret>, VaultError> {
+        let Some((document, _)) = self.read_stored(key, binding)? else {
+            return Ok(None);
+        };
+        if &document.binding != binding {
+            return Err(VaultError::BindingMismatch);
+        }
+        Ok(Some(VaultSecret(Secret::new(document.material))))
+    }
+
     fn check_root(&self) -> Result<(), VaultError> {
         profile_security::verify_directory(&self.root)
             .map_err(unavailable(StorageOperation::VerifyDirectory))?;
@@ -424,13 +438,7 @@ impl CredentialVault for SealedFileVault {
         key: &VaultKey,
         binding: &DestinationBinding,
     ) -> Result<Option<VaultSecret>, VaultError> {
-        let Some((document, _)) = self.read_stored(key, binding)? else {
-            return Ok(None);
-        };
-        if &document.binding != binding {
-            return Err(VaultError::BindingMismatch);
-        }
-        Ok(Some(VaultSecret(Secret::new(document.material))))
+        self.read_credential(key, binding)
     }
 
     fn remove(&mut self, key: &VaultKey) -> Result<bool, VaultError> {
