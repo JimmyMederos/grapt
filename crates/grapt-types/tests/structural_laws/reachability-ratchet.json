@@ -89,6 +89,7 @@
     },
     "crates/grapt-api/src/window_lease.rs": {
       "impl CloseRegistry::fn detach_for_handover": 1,
+      "impl CloseRegistry::fn grace": 1,
       "impl WindowWatch::fn unwatched": 1
     },
     "crates/grapt-cli/src/acp/transport.rs": {
@@ -296,6 +297,9 @@
     "crates/grapt-client/src/client/undo.rs": {
       "impl Client < C >::fn visible_file_undo": 1
     },
+    "crates/grapt-client/src/composer_history.rs": {
+      "impl History::fn omitted": 1
+    },
     "crates/grapt-client/src/cursor.rs": {
       "impl DurableCursor::fn watermark": 1
     },
@@ -485,6 +489,9 @@
       "impl SourceReader for DeterministicSourceReader": 1,
       "struct DeterministicSourceReader": 1
     },
+    "crates/grapt-config/src/source_bounds.rs": {
+      "impl SourceBounds::fn slots": 1
+    },
     "crates/grapt-connections/src/store.rs": {
       "impl Store::fn migrate": 1
     },
@@ -618,7 +625,8 @@
       "impl PermissionService::fn waiter": 1
     },
     "crates/grapt-platform/src/config.rs": {
-      "impl PublishedReload::fn retired_target": 1
+      "impl PublishedReload::fn retired_target": 1,
+      "impl PublishedReload::fn to": 1
     },
     "crates/grapt-platform/src/lib.rs": {
       "impl PlatformOwner::fn first_contact": 1,
@@ -632,7 +640,11 @@
       "impl PluginAccess::fn allow_loopback_origin_for_tests": 1
     },
     "crates/grapt-plugin/src/supervisor.rs": {
+      "enum ContainmentKind": 1,
+      "impl ContainmentKind::const PLATFORM": 4,
+      "impl ContainmentKind::fn description": 1,
       "impl PluginSupervisor::fn cancel_generation": 1,
+      "impl PluginSupervisor::fn containment": 1,
       "impl PluginSupervisor::fn live_processes": 1
     },
     "crates/grapt-plugin/src/supervisor/validation.rs": {
@@ -657,6 +669,7 @@
       "impl CacheScorecard::fn billed_costs": 1,
       "impl CacheScorecard::fn estimated_costs": 1,
       "impl CacheScorecard::fn misses": 1,
+      "impl CacheScorecard::fn profile": 1,
       "impl CacheScorecard::fn unattributed_positive_reads": 1,
       "impl CacheScorecard::fn unavailable_costs": 1,
       "impl CacheScorecard::fn unavailable_reads": 1,
@@ -669,6 +682,9 @@
       "impl CheckpointEngine::fn negotiate": 1
     },
     "crates/grapt-product/src/checkpoint/journal.rs": {
+      "fn read_hard_limited": 1,
+      "fn validate_observed_length": 1,
+      "impl FileRestoreJournal::fn raw": 1,
       "impl RestoreJournal for FileRestoreJournal": 1,
       "trait RestoreJournal": 1
     },
@@ -746,7 +762,8 @@
     },
     "crates/grapt-product/src/session_cleanup.rs": {
       "impl CleanupCommand::fn applies": 1,
-      "impl CleanupCommand::fn current_session": 1
+      "impl CleanupCommand::fn current_session": 1,
+      "impl CleanupCommand::fn cutoff": 1
     },
     "crates/grapt-product/src/toolchain/archive.rs": {
       "impl DecodedArchive::fn entry_count": 1
@@ -852,6 +869,7 @@
     },
     "crates/grapt-runtime/src/durable_owner/resume.rs": {
       "impl ProcessLossReconciliation::fn lost_attempt": 1,
+      "impl ProcessLossReconciliation::fn prior": 1,
       "impl ResumedMessage::fn reconciliation": 1
     },
     "crates/grapt-runtime/src/mailbox.rs": {
@@ -1476,6 +1494,7 @@
       "impl HistoryRows::fn select": 1,
       "impl RemoteMailboxRecord::fn actionable": 1,
       "impl RemoteMailboxRecord::fn delivery_pending": 1,
+      "impl RemoteMailboxRecord::fn refs": 1,
       "impl RemoteMailboxRecord::fn repair_pending": 1,
       "impl RemoteMailboxScope::fn for_origin": 1,
       "impl ScopeSelection::fn matches": 1,
@@ -1498,6 +1517,7 @@
       "fn remote_mail_progress_acks": 1,
       "fn remote_mail_progress_page": 1,
       "fn require_v1_mail_context": 1,
+      "fn stream": 1,
       "fn validate_mail_progress_context": 1,
       "fn validate_references": 1,
       "struct MailProgressPage": 1,
@@ -1539,7 +1559,8 @@
       "fn validate_delete_integration_credential": 1
     },
     "crates/grapt-store/src/projection.rs": {
-      "impl ProjectionStatus::fn is_caught_up": 1
+      "impl ProjectionStatus::fn is_caught_up": 1,
+      "impl ProjectionStatus::fn watermark": 1
     },
     "crates/grapt-store/src/replay.rs": {
       "fn verify_against_projections": 1,

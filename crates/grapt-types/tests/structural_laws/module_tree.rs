@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::TokenStream;
+use quote::ToTokens;
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Item, Meta, Token};
 
@@ -182,34 +183,43 @@ fn collect_mods(
         };
         let name = module.ident.to_string();
         let name = name.trim_start_matches("r#");
-        let (plain, conditional) = path_attributes(&module.attrs)?;
+        let paths = path_attributes(&module.attrs)?;
         if child_role != Role::Test {
-            upward.extend(
-                plain
-                    .iter()
-                    .chain(&conditional)
-                    .filter(|p| climbs(p))
-                    .cloned(),
-            );
+            let all = paths
+                .plain
+                .iter()
+                .chain(paths.conditional.iter().map(|(_, p)| p));
+            upward.extend(all.filter(|p| climbs(p)).cloned());
         }
-        match &module.content {
-            Some((_, inner)) => {
-                let path = plain.or_else(|| conditional.into_iter().next());
-                collect_mods(inner, child_role, &dir.inline(name, path), out, upward)?;
-            }
-            None => {
-                // Every path some configuration compiles must exist; the
-                // default lookup may be absent only when a `cfg_attr` path
-                // stands in for it.
-                for path in &conditional {
-                    let (file, child_dir) = dir.resolve(name, Some(path.clone()))?;
-                    out.push((file, child_role, child_dir));
+        // Every directory or file some configuration compiles must resolve.
+        // The default (no `cfg_attr` path) may be absent only when the
+        // `cfg_attr` predicates cover every configuration (`p` and `not(p)`).
+        let mut candidates: Vec<(Option<String>, bool)> = paths
+            .conditional
+            .iter()
+            .map(|(_, path)| (Some(path.clone()), true))
+            .collect();
+        candidates.push((paths.plain.clone(), !paths.exhaustive()));
+        for (path, required) in candidates {
+            let found = match &module.content {
+                Some((_, inner)) => {
+                    let mut found = Vec::new();
+                    let mut climbing = Vec::new();
+                    let child_dir = dir.inline(name, path);
+                    collect_mods(inner, child_role, &child_dir, &mut found, &mut climbing)
+                        .map(|()| (found, climbing))
                 }
-                match dir.resolve(name, plain) {
-                    Ok((file, child_dir)) => out.push((file, child_role, child_dir)),
-                    Err(_) if !conditional.is_empty() => {}
-                    Err(error) => return Err(error),
+                None => dir
+                    .resolve(name, path)
+                    .map(|(file, child_dir)| (vec![(file, child_role, child_dir)], Vec::new())),
+            };
+            match found {
+                Ok((found, climbing)) => {
+                    out.extend(found);
+                    upward.extend(climbing);
                 }
+                Err(error) if required => return Err(error),
+                Err(_) => {}
             }
         }
     }
@@ -222,24 +232,51 @@ fn climbs(path: &str) -> bool {
         .any(|c| c == Component::ParentDir)
 }
 
-/// The plain `#[path = ".."]`, and every `path = ".."` inside a
-/// `#[cfg_attr(pred, ..)]`.
-fn path_attributes(attrs: &[Attribute]) -> Result<(Option<String>, Vec<String>), String> {
-    let mut plain = None;
-    let mut conditional = Vec::new();
+/// A module's `#[path]` attributes: the plain one, and each `path = ".."`
+/// inside a `#[cfg_attr(pred, ..)]` with its predicate.
+#[derive(Default)]
+struct PathAttributes {
+    plain: Option<String>,
+    conditional: Vec<(String, String)>,
+}
+
+impl PathAttributes {
+    /// Whether the `cfg_attr` predicates cover every configuration.
+    fn exhaustive(&self) -> bool {
+        self.conditional.iter().any(|(predicate, _)| {
+            let negated = format!("not({predicate})");
+            self.conditional.iter().any(|(other, _)| *other == negated)
+        })
+    }
+}
+
+fn path_attributes(attrs: &[Attribute]) -> Result<PathAttributes, String> {
+    let mut out = PathAttributes::default();
     for attr in attrs {
         if attr.path().is_ident("path") {
-            plain = Some(path_value(&attr.meta)?);
+            out.plain = Some(path_value(&attr.meta)?);
         } else if attr.path().is_ident("cfg_attr") {
             let args = attr
                 .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
                 .map_err(|error| format!("unreadable cfg_attr: {error}"))?;
+            let predicate = args
+                .first()
+                .map(|p| compact(&p.to_token_stream()))
+                .unwrap_or_default();
             for meta in args.iter().skip(1).filter(|m| m.path().is_ident("path")) {
-                conditional.push(path_value(meta)?);
+                out.conditional.push((predicate.clone(), path_value(meta)?));
             }
         }
     }
-    Ok((plain, conditional))
+    Ok(out)
+}
+
+fn compact(tokens: &TokenStream) -> String {
+    tokens
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
 }
 
 fn path_value(meta: &Meta) -> Result<String, String> {

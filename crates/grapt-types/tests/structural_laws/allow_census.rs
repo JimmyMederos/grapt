@@ -86,17 +86,27 @@ impl<'ast> Visit<'ast> for Census {
 }
 
 /// What one attribute's meta suppresses: each lint an `allow(..)` names, each
-/// lint of an `expect(..)` without `reason = ".."`, and a lint level taken
-/// from a macro variable (`#[$level(..)]`), which can expand to `allow`.
-/// `cfg_attr(pred, ..)` is searched too.
+/// lint of an `expect(..)` without a non-empty `reason = ".."`, and an
+/// attribute or lint level a macro variable supplies (`#[$m]`,
+/// `#[$level(..)]`), which can expand to `allow`. `cfg_attr(pred, ..)` is
+/// searched too.
 fn suppressions(meta: &[TokenTree]) -> Vec<String> {
-    if let [TokenTree::Punct(dollar), TokenTree::Ident(_), TokenTree::Group(args), ..] = meta {
-        if dollar.as_char() == '$' && args.delimiter() == Delimiter::Parenthesis {
+    match meta {
+        [TokenTree::Punct(dollar), TokenTree::Ident(_)] if dollar.as_char() == '$' => {
+            return vec![format!(
+                "attribute from a macro variable: {}",
+                compact(meta)
+            )];
+        }
+        [TokenTree::Punct(dollar), TokenTree::Ident(_), TokenTree::Group(args), ..]
+            if dollar.as_char() == '$' && args.delimiter() == Delimiter::Parenthesis =>
+        {
             return vec![format!(
                 "lint level from a macro variable: {}",
                 compact(meta)
             )];
         }
+        _ => {}
     }
     let (Some(TokenTree::Ident(head)), Some(TokenTree::Group(args))) = (meta.first(), meta.get(1))
     else {
@@ -113,8 +123,14 @@ fn suppressions(meta: &[TokenTree]) -> Vec<String> {
             .map(|part| compact(part))
             .filter(|l| !l.is_empty() && !l.contains('='))
     };
-    let reasoned = parts.iter().any(|part| {
-        matches!(part.as_slice(), [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if key == "reason" && eq.as_char() == '=')
+    let reasoned = parts.iter().any(|part| match part.as_slice() {
+        [TokenTree::Ident(key), TokenTree::Punct(eq), TokenTree::Literal(text)]
+            if key == "reason" && eq.as_char() == '=' =>
+        {
+            syn::parse2::<syn::LitStr>(TokenTree::Literal(text.clone()).into())
+                .is_ok_and(|reason| !reason.value().trim().is_empty())
+        }
+        _ => false,
     });
     if head == "allow" {
         lints().collect()

@@ -85,32 +85,90 @@ impl Node {
     }
 }
 
-/// Names that are only local bindings or field names in an item: a local
-/// `parse` or a field `len` names no function. A binding still counts when
-/// the item also calls the name (`parse(..)`, `x.parse()`, `a::parse`); a
-/// field name still counts when the item also uses it as a value
-/// (`.and_then(parse)`).
+/// Names an item uses only locally: a binding resolved in its lexical scope
+/// (a `let`, a parameter, a closure or match binding, so calling a local
+/// closure `parse()` names no function `parse`), or a field name. A name
+/// the item also uses outside any scope that binds it (a call, a method, a
+/// path, a value such as `.and_then(parse)`) still counts as a reference.
 #[derive(Default)]
 struct Locals {
-    bindings: BTreeSet<String>,
-    fields: BTreeSet<String>,
-    values: BTreeSet<String>,
-    called: BTreeSet<String>,
+    scopes: Vec<BTreeSet<String>>,
+    local: BTreeSet<String>,
+    nonlocal: BTreeSet<String>,
 }
 
 fn locals(visit: impl FnOnce(&mut Locals)) -> BTreeSet<String> {
-    let mut found = Locals::default();
+    let mut found = Locals {
+        scopes: vec![BTreeSet::new()],
+        ..Locals::default()
+    };
     visit(&mut found);
     let Locals {
-        mut bindings,
-        mut fields,
-        values,
-        called,
+        mut local,
+        nonlocal,
+        ..
     } = found;
-    bindings.retain(|name| !called.contains(name));
-    fields.retain(|name| !called.contains(name) && !values.contains(name));
-    bindings.extend(fields);
-    bindings
+    local.retain(|name| !nonlocal.contains(name));
+    local
+}
+
+impl Locals {
+    fn bound(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.contains(name))
+    }
+
+    fn use_name(&mut self, name: String) {
+        if self.bound(&name) {
+            self.local.insert(name);
+        } else {
+            self.nonlocal.insert(name);
+        }
+    }
+
+    /// Binds every snake_case identifier `pat` introduces in the innermost
+    /// scope. `MAX => ..` and `Empty => ..` parse as bindings but name a
+    /// const or a variant.
+    fn bind(&mut self, pat: &syn::Pat) {
+        let mut names = Bindings::default();
+        names.visit_pat(pat);
+        for name in names.0 {
+            self.local.insert(name.clone());
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.insert(name);
+            }
+        }
+        // Paths inside patterns (`Some(x)`, `Kind::A`) name items.
+        let mut paths = PatPaths(&mut self.nonlocal);
+        paths.visit_pat(pat);
+    }
+
+    fn scoped(&mut self, body: impl FnOnce(&mut Self)) {
+        self.scopes.push(BTreeSet::new());
+        body(self);
+        self.scopes.pop();
+    }
+}
+
+#[derive(Default)]
+struct Bindings(Vec<String>);
+
+impl<'ast> Visit<'ast> for Bindings {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        let name = unraw(&pat.ident.to_string());
+        if name.starts_with(|c: char| c.is_lowercase() || c == '_') {
+            self.0.push(name);
+        }
+        visit::visit_pat_ident(self, pat);
+    }
+}
+
+struct PatPaths<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for PatPaths<'_> {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.0.extend(segment_names(path));
+        visit::visit_path(self, path);
+    }
 }
 
 fn segment_names(path: &syn::Path) -> impl Iterator<Item = String> + '_ {
@@ -118,58 +176,117 @@ fn segment_names(path: &syn::Path) -> impl Iterator<Item = String> + '_ {
 }
 
 impl<'ast> Visit<'ast> for Locals {
-    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
-        // `MAX => ..` and `Empty => ..` parse as bindings but name a const
-        // or a variant; only a snake_case name is a fresh binding.
-        let name = unraw(&pat.ident.to_string());
-        if name.starts_with(|c: char| c.is_lowercase() || c == '_') {
-            self.bindings.insert(name);
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.scoped(|this| visit::visit_block(this, block));
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        // `let x = x;`: the initializer sees the outer `x`.
+        if let Some(init) = &local.init {
+            self.visit_expr(&init.expr);
+            if let Some((_, diverge)) = &init.diverge {
+                self.visit_expr(diverge);
+            }
         }
-        visit::visit_pat_ident(self, pat);
+        self.bind(&local.pat);
+    }
+
+    fn visit_signature(&mut self, sig: &'ast syn::Signature) {
+        for input in &sig.inputs {
+            match input {
+                syn::FnArg::Typed(typed) => {
+                    self.bind(&typed.pat);
+                    self.visit_type(&typed.ty);
+                }
+                syn::FnArg::Receiver(receiver) => self.visit_receiver(receiver),
+            }
+        }
+        self.visit_return_type(&sig.output);
+        self.visit_generics(&sig.generics);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.scoped(|this| visit::visit_item_fn(this, item));
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.scoped(|this| visit::visit_impl_item_fn(this, item));
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.scoped(|this| visit::visit_trait_item_fn(this, item));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
+        self.scoped(|this| {
+            for input in &closure.inputs {
+                this.bind(input);
+            }
+            this.visit_expr(&closure.body);
+        });
+    }
+
+    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
+        self.scoped(|this| {
+            this.bind(&arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                this.visit_expr(guard);
+            }
+            this.visit_expr(&arm.body);
+        });
+    }
+
+    fn visit_expr_let(&mut self, expr: &'ast syn::ExprLet) {
+        // `if let` / `while let`: the binding is visible in what follows.
+        self.visit_expr(&expr.expr);
+        self.bind(&expr.pat);
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.visit_expr(&expr.expr);
+        self.scoped(|this| {
+            this.bind(&expr.pat);
+            this.visit_block(&expr.body);
+        });
     }
 
     fn visit_field(&mut self, field: &'ast syn::Field) {
         if let Some(ident) = &field.ident {
-            self.fields.insert(unraw(&ident.to_string()));
+            self.local.insert(unraw(&ident.to_string()));
         }
         visit::visit_field(self, field);
     }
 
     fn visit_member(&mut self, member: &'ast syn::Member) {
         if let syn::Member::Named(ident) = member {
-            self.fields.insert(unraw(&ident.to_string()));
+            self.local.insert(unraw(&ident.to_string()));
         }
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        self.values.extend(segment_names(&path.path));
-        visit::visit_expr_path(self, path);
-    }
-
-    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(path) = &*call.func {
-            self.called.extend(segment_names(&path.path));
+        match path.path.segments.len() {
+            1 => self.use_name(unraw(&path.path.segments[0].ident.to_string())),
+            _ => self.nonlocal.extend(segment_names(&path.path)),
         }
-        visit::visit_expr_call(self, call);
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        self.called.insert(unraw(&call.method.to_string()));
+        self.nonlocal.insert(unraw(&call.method.to_string()));
         visit::visit_expr_method_call(self, call);
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
-        if path.segments.len() > 1 {
-            self.called.extend(segment_names(path));
-        }
+        self.nonlocal.extend(segment_names(path));
         visit::visit_path(self, path);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        // Macro arguments may call anything; keep every name they mention.
+        // Macro arguments resolve in the scope of the invocation.
         let mut refs = Refs::default();
         identifiers(mac.tokens.clone(), false, &mut refs);
-        self.called.extend(refs.idents);
+        for name in refs.idents {
+            self.use_name(name);
+        }
         visit::visit_macro(self, mac);
     }
 }

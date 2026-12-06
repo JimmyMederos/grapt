@@ -371,11 +371,23 @@ fn evasion_workspace() -> Result<Scratch, String> {
                 "#[cfg_attr(windows, path = \"plat_win.rs\")]\n#[cfg_attr(not(windows), path = \"plat_unix.rs\")]\npub mod plat;\n",
                 "macro_rules! level { ($l:ident) => { #[$l(dead_code)] fn hidden() {} }; }\nlevel!(allow);\n",
                 "#[expect(dead_code)]\nfn unexplained() {}\n",
-                "pub struct MockClock;\npub fn shadowed() {}\n",
-                "pub fn live() {\n    let shadowed = 1;\n    let _ = shadowed;\n    deep::inner::helper();\n}\n",
+                "pub struct MockClock;\npub struct HTTPMock;\npub fn shadowed() {}\n",
+                "pub fn ptr_target() {}\npub fn closure_twin() {}\n",
+                "#[expect(unused, reason = \"  \")]\nfn blank() {}\n",
+                "macro_rules! wrap { ($m:meta) => { #[$m] fn wrapped() {} }; }\n",
+                "#[cfg_attr(windows, path = \"win\")]\n#[cfg_attr(not(windows), path = \"nix\")]\nmod alt {\n    pub mod imp;\n}\n",
+                "pub fn live() {\n    let shadowed = 1;\n    let _ = shadowed;\n    deep::inner::helper();\n",
+                "    {\n        let ptr_target = 1;\n        let _ = ptr_target;\n    }\n    let _f: fn() = ptr_target;\n",
+                "    let closure_twin = || ();\n    closure_twin();\n}\n",
             ),
         ),
-        ("crates/lib-b/src/deep.rs", "pub mod inner;\n"),
+        ("crates/lib-b/src/deep.rs", "pub mod inner;\npub mod nested;\n"),
+        (
+            "crates/lib-b/src/deep/nested.rs",
+            "macro_rules! up2 { () => { use super::{inner, super::{live, live as again}}; }; }\n",
+        ),
+        ("crates/lib-b/src/win/imp.rs", ""),
+        ("crates/lib-b/src/nix/imp.rs", ""),
         (
             "crates/lib-b/src/deep/inner.rs",
             "macro_rules! up { () => { use super::{super::live as again}; }; }\npub fn helper() {}\n",
@@ -404,6 +416,11 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
     let allows = allow_census::inventory(&workspace);
     assert!(has(&allows, lib, "lint level from a macro variable"));
     assert!(has(&allows, lib, "expect without reason: dead_code"));
+    assert!(
+        has(&allows, lib, "expect without reason: unused"),
+        "a blank reason passed"
+    );
+    assert!(has(&allows, lib, "attribute from a macro variable"));
     let climbs = super_census::inventory(&workspace);
     assert!(has(
         &climbs,
@@ -411,6 +428,10 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
         "super::super"
     ));
     assert!(has(&climbs, lib, "upward #[path"));
+    assert!(
+        has(&climbs, "crates/lib-b/src/deep/nested.rs", "super::super"),
+        "nested macro use group"
+    );
     let dead = reachability::inventory(&workspace, &[("grapt-app", "grapt-app")])?;
     assert!(
         has(&dead, lib, "fn shadowed"),
@@ -420,8 +441,25 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
         !dead.contains_key("crates/lib-b/src/plat_win.rs"),
         "a cfg_attr path was orphaned"
     );
+    assert!(
+        has(&dead, lib, "fn closure_twin"),
+        "a local closure call kept a dead fn alive"
+    );
+    assert!(
+        !has(&dead, lib, "fn ptr_target"),
+        "an out-of-scope binding hid a fn pointer use"
+    );
+    assert!(
+        !dead.contains_key("crates/lib-b/src/win/imp.rs"),
+        "an inline cfg_attr alternative was orphaned"
+    );
+    assert!(!dead.contains_key("crates/lib-b/src/nix/imp.rs"));
     let doubles = test_doubles::inventory(&workspace);
     assert!(has(&doubles, lib, "inline struct MockClock"));
+    assert!(
+        has(&doubles, lib, "inline struct HTTPMock"),
+        "an acronym hid a double"
+    );
     let failures = test_weight::evaluate(&test_weight::weights(&workspace), &Inventory::new());
     assert!(
         failures
@@ -429,5 +467,25 @@ fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
             .any(|f| f.starts_with("docs: ") && f.contains("trim")),
         "tilde doctests weighed nothing: {failures:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_one_sided_conditional_module_path_needs_its_default() -> Result<(), Box<dyn Error>> {
+    let lib = format!("[package]\nname = \"lone\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let scratch = Scratch::new(
+        "one-sided",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"crates/lone\"]\n"),
+            ("crates/lone/Cargo.toml", &lib),
+            (
+                "crates/lone/src/lib.rs",
+                "#[cfg_attr(unix, path = \"only_unix.rs\")]\nmod lonely;\n",
+            ),
+            ("crates/lone/src/only_unix.rs", ""),
+        ],
+    )?;
+    let refused = source_tree::load(&scratch.0).err().unwrap_or_default();
+    assert!(refused.contains("module lonely has no file"), "{refused}");
     Ok(())
 }
