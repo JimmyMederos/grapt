@@ -42,6 +42,7 @@ fn replacement_at(generation: u64) -> Result<Delivery> {
             rpc: rpc()?,
             cancel: None,
             valid: Arc::new(AtomicBool::new(true)),
+            lost: Arc::new(AtomicBool::new(false)),
         })),
         generation,
     ))
@@ -52,8 +53,7 @@ fn loss_bypasses_a_catalog_gate_before_reconnect_can_discard_it() -> Result {
     let (_events, frames) = mpsc::sync_channel(32);
     let (reconnect, _retry) = mpsc::sync_channel(1);
     let mut bridge = fixture(frames, reconnect)?;
-    let (gap, gaps) = mpsc::sync_channel(1);
-    bridge.gaps = gaps;
+    let gap = Arc::clone(&bridge.lost);
     bridge.state = State::Live;
     // A gap loses live events, not the attachment.
     bridge.fence.store(true, Ordering::Release);
@@ -61,7 +61,7 @@ fn loss_bypasses_a_catalog_gate_before_reconnect_can_discard_it() -> Result {
     bridge
         .gate
         .hold(FramePoll::Frame("catalog-gated event".into()));
-    gap.send(())?;
+    gap.store(true, Ordering::Release);
     assert!(bridge.subscribed());
     assert_eq!(bridge.poll_frame()?, FramePoll::Gap);
     assert!(!bridge.subscribed());
@@ -462,10 +462,9 @@ fn a_new_generation_starts_its_own_catalog_hold() -> Result {
             .admit(Some(FramePoll::Frame("old".into())), true);
         std::thread::sleep(Duration::from_millis(20));
     };
-    let (gap, gaps) = mpsc::sync_channel(1);
-    bridge.gaps = gaps;
+    let gap = Arc::clone(&bridge.lost);
     stale(&mut bridge);
-    gap.send(())?;
+    gap.store(true, Ordering::Release);
     assert_eq!(bridge.poll_frame()?, FramePoll::Gap);
     assert_eq!(bridge.gate.holding_since(), None);
     stale(&mut bridge);

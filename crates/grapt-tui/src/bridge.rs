@@ -31,6 +31,8 @@ struct Attachment {
     rpc: Box<dyn Commands>,
     cancel: Option<Cancel>,
     valid: Arc<AtomicBool>,
+    /// Raised by the reader when this attachment's stream lost live events.
+    lost: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -48,7 +50,11 @@ enum Delivery {
 pub struct Bridge {
     rpc: Box<dyn Commands>,
     frames: Receiver<Delivery>,
-    gaps: Receiver<()>,
+    /// Raised by the reader when the installed stream lost live events. It
+    /// belongs to one stream: installing a replacement adopts that stream's
+    /// own flag, so a loss on a stream already left can never be reported
+    /// against the next one, and raising it never blocks the reader.
+    lost: Arc<AtomicBool>,
     reconnect: SyncSender<()>,
     /// A replacement was requested and its barrier is still ahead in the
     /// handoff. Queue bookkeeping only; the connection's state is `state`.
@@ -85,9 +91,9 @@ pub struct Bridge {
     last_event: Option<Instant>,
     /// Frames waiting behind a session-catalog refresh.
     gate: CatalogGate,
-    /// Frames and gaps the reader has queued, counted before each is sent,
-    /// and how many this side has taken: a command answer can wait for
-    /// everything queued before it arrived.
+    /// Frames the reader has queued, counted before each is sent, and how
+    /// many this side has taken: a command answer can wait for everything
+    /// queued before it arrived, and for a raised loss.
     queued: Arc<AtomicU64>,
     taken: u64,
     /// Counts each loss of live events and each stream replacement asked for:
@@ -221,7 +227,7 @@ impl Bridge {
         let reader_generation = Arc::clone(&selection);
         let stream_cancel = stream.cancellation().map_err(|e| e.to_string())?;
         let (tx, frames) = mpsc::sync_channel(HANDOFF_FRAMES);
-        let (gap, gaps) = mpsc::sync_channel(1);
+        let lost = Arc::new(AtomicBool::new(false));
         let (reconnect, retry) = mpsc::sync_channel(1);
         let attached = stream.subscribed();
         let fence = Arc::new(AtomicBool::new(attached));
@@ -244,7 +250,7 @@ impl Bridge {
             custody: Arc::clone(&custody),
             suppress: Suppress::default(),
             retry,
-            gap,
+            lost: Arc::clone(&lost),
             authority,
             sessions,
             queued: Arc::clone(&queued),
@@ -254,7 +260,7 @@ impl Bridge {
             .spawn(move || read_events(reader))
             .map_err(|e| e.to_string())?;
         let mut bridge = Self::assembled(rpc, frames, reconnect);
-        bridge.gaps = gaps;
+        bridge.lost = lost;
         bridge.stream_cancel = stream_cancel;
         bridge.session = session;
         bridge.generation = selection;
@@ -281,7 +287,7 @@ impl Bridge {
         Self {
             rpc,
             frames,
-            gaps: mpsc::sync_channel(1).1,
+            lost: Arc::new(AtomicBool::new(false)),
             reconnect,
             replacement_requested: false,
             retired: false,
@@ -307,7 +313,7 @@ impl Bridge {
 }
 
 impl Bridge {
-    /// How many live frames and gaps the reader has queued so far.
+    /// How many live frames the reader has queued so far.
     pub(crate) fn frames_queued(&self) -> u64 {
         self.queued.load(Ordering::Acquire)
     }
@@ -316,7 +322,9 @@ impl Bridge {
     /// with nothing waiting behind the catalog gate. A stream being replaced
     /// delivers nothing more, so it waits for nothing.
     pub(crate) fn frames_delivered_through(&self, mark: u64) -> bool {
-        self.replacement_requested || self.retired || (self.taken >= mark && !self.gate.holding())
+        self.replacement_requested
+            || self.retired
+            || (self.taken >= mark && !self.gate.holding() && !self.lost.load(Ordering::Acquire))
     }
 
     /// How many times live events were lost or the stream replaced.
@@ -324,14 +332,15 @@ impl Bridge {
         self.interruptions
     }
 
-    /// How many frames and gaps this side has taken.
+    /// How many frames this side has taken.
     pub(crate) fn frames_taken(&self) -> u64 {
         self.taken
     }
 
     /// Whether frames are queued that a pump could take now.
     pub(crate) fn frames_waiting(&self) -> bool {
-        self.taken < self.queued.load(Ordering::Acquire) && !self.gate.holding()
+        (self.taken < self.queued.load(Ordering::Acquire) && !self.gate.holding())
+            || self.lost.load(Ordering::Acquire)
     }
 }
 
@@ -540,7 +549,12 @@ impl Connection for Bridge {
             self.replacement_requested = true;
             return Ok(None);
         }
-        let Attachment { rpc, cancel, valid } = match result {
+        let Attachment {
+            rpc,
+            cancel,
+            valid,
+            lost,
+        } = match result {
             Ok(attachment) => *attachment,
             Err(refusal) => {
                 // No verified replacement: the service may have restarted as a
@@ -576,6 +590,7 @@ impl Connection for Bridge {
         self.fence.store(false, Ordering::Release);
         self.rpc = rpc;
         self.fence = valid;
+        self.lost = lost;
         self.stream_cancel = cancel;
         // A new generation starts its own catalog hold.
         self.gate.reset();
@@ -674,9 +689,8 @@ impl Connection for Bridge {
         self.observe_fence();
         // Loss bypasses catalog gating and any queued live prefix. Stay live
         // until the common client sees it, so reconnect cannot discard the gap.
-        if self.gaps.try_recv().is_ok() {
+        if self.lost.swap(false, Ordering::AcqRel) {
             self.gate.reset();
-            self.taken = self.taken.wrapping_add(1);
             self.interruptions = self.interruptions.wrapping_add(1);
             self.observe(Event::Lost);
             return Ok(FramePoll::Gap);
@@ -814,3 +828,5 @@ mod read_peer_tests;
 
 #[cfg(test)]
 mod service_tests;
+#[cfg(test)]
+mod stream_recovery_tests;
