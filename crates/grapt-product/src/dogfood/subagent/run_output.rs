@@ -110,7 +110,7 @@ pub(super) fn capacity_failure_after_admission(
         .rev()
         .filter(|row| row.position.seq > admitted_seq)
         .filter_map(|row| row.failure)
-        .find(|failure| failure.name == "ProviderCapacity")
+        .find(|failure| matches!(failure.name.as_str(), "ProviderCapacity" | "ContextLimit"))
         .map(|failure| failure.message))
 }
 

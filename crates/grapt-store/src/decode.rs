@@ -61,6 +61,13 @@ pub enum DecodeError {
     MailProgress(String),
 }
 
+impl DecodeError {
+    /// Whether a payload exceeded the store's bound before decoding.
+    pub fn is_oversized_data(&self) -> bool {
+        matches!(self, Self::Legacy(LegacyDecodeError::OversizedData { .. }))
+    }
+}
+
 /// One decoded durable event with its derived identity hash.
 ///
 /// `kind` is the accepted CLOSED [`grapt_event::EventKind`]. There is no

@@ -509,9 +509,8 @@ impl AttemptFragment {
     /// ACP refusal); the product pins the relationship in a test.
     pub const MAX_COALESCED_DELTA_BYTES: usize = 32 * 1024;
 
-    /// The tool call this fragment names, for the attempt owner to give a
-    /// provider-reused id a durable identity of its own.
-    pub fn call_mut(&mut self) -> Option<&mut ToolCallId> {
+    /// The tool call this fragment names.
+    pub fn call(&self) -> Option<&ToolCallId> {
         match self {
             Self::ToolInputOpened { call, .. }
             | Self::ToolInputDelta { call, .. }

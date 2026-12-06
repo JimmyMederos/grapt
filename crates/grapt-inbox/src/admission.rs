@@ -33,6 +33,9 @@ use grapt_types::{
 use rusqlite::Transaction;
 use serde_json::{json, Value};
 
+// JSON can expand an 8 MiB admitted prompt sixfold, plus its envelope.
+const MAX_ADMISSION_EVENT_BYTES: i64 = 64 * 1024 * 1024;
+
 mod acceptance;
 mod compaction;
 mod coordinates;
@@ -55,6 +58,7 @@ pub use compaction::{
     CompactionAdmission, CompactionAdmitRequest, CompactionFailRequest, CompactionFailure,
     PendingCompaction,
 };
+pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::NativeMailResume;
 pub use pending::PendingInput;
 pub use seat_mail::{SeatMailWake, SEAT_MAIL_WAKE};
@@ -849,12 +853,13 @@ impl<S: InboxStore> Inbox<S> {
         let aggregate = AggregateId::Session(request.session.clone());
         let tx = self.store.governed_transaction()?;
 
-        if let Some(existing) = Inbox::find_existing(&tx, request.input)? {
+        if let Some(existing) = Inbox::find_existing(&tx, request.session, request.input)? {
             let outcome = Inbox::reconcile_user(&request, existing, wake, metadata.as_ref());
             tx.commit()?.discard();
             return outcome;
         }
 
+        pending::check_admission_capacity(&tx, request.session, request.input, request.text)?;
         let mut data = json!({
             "sessionID": request.session.as_str(),
             "inputID": request.input.as_str(),
@@ -880,7 +885,8 @@ impl<S: InboxStore> Inbox<S> {
                 data: &data,
             },
             &mut [&mut InboxProjector],
-        )?;
+        )
+        .map_err(pending::admission_write_error)?;
         tx.commit()?.discard();
         let seq = match appended {
             Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
