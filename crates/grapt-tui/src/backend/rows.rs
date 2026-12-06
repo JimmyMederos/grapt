@@ -112,19 +112,8 @@ mod tests {
     #[test]
     fn closing_text_before_another_part_is_delivered_as_a_patch(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let row = |kind, text: &str, closed, ordinal| Slice {
-            compaction: None,
-            kind,
-            text: text.into(),
-            closed,
-            ordinal,
-            tool_id: None,
-            tool_phase: None,
-            tool_summary: None,
-            read_detail_start: None,
-            marks: Vec::new(),
-            footer: None,
-            truncated_bytes: 0,
+        let row = |kind, text: &str, closed, ordinal| {
+            crate::test_support::slice(kind, ordinal, text, closed)
         };
         let mut rows = vec![
             row(SliceKind::Text, "", false, 0),
@@ -148,19 +137,8 @@ mod tests {
 
     #[test]
     fn mixed_stream_batches_publish_all_prose_and_drop_reasoning_noise() {
-        let row = |kind, text: &str, closed, ordinal| Slice {
-            compaction: None,
-            kind,
-            text: text.into(),
-            closed,
-            ordinal,
-            tool_id: None,
-            tool_phase: None,
-            tool_summary: None,
-            read_detail_start: None,
-            marks: Vec::new(),
-            footer: None,
-            truncated_bytes: 0,
+        let row = |kind, text: &str, closed, ordinal| {
+            crate::test_support::slice(kind, ordinal, text, closed)
         };
         let mut sync = RowSync::default();
         let mut transcript = crate::transcript::view::Transcript::new();

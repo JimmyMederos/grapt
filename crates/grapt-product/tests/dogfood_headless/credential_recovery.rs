@@ -195,3 +195,50 @@ fn a_chatgpt_sign_in_rotation_recovers_in_the_running_headless_service(
     process_fixture::cleanup(&root);
     Ok(())
 }
+
+#[test]
+fn side_question_retries_a_refreshed_credential_over_loopback() {
+    let _journey = process_journey_custody();
+    let root = root("side-question-credential");
+    prepare(&root, 120_000);
+    provider_profile::one_provider_slot(&root);
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let provider = ProviderFixture::start(vec![
+        Script::SuccessText("settled parent"),
+        Script::HeldRefusal {
+            status: 401,
+            entered: entered.clone(),
+            release: release.clone(),
+        },
+        Script::SuccessText("answer after rotation"),
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    prompt(address, &session, "establish parent context");
+    wait_calls(&provider.calls, 1);
+    permission_residuals::wait_session_idle(address, &session);
+    let path = format!("/api/session/{session}/side");
+    let answer =
+        thread::spawn(move || request(address, "POST", &path, r#"{"prompt":"which key?"}"#));
+    wait_calls(&provider.calls, 2);
+    entered.wait();
+    let rotation = fs::write(root.join("provider.credential"), "rotated-key");
+    release.wait();
+    rotation.unwrap_or_else(|error| panic!("rotate fixture credential: {error}"));
+    let (status, body) = answer
+        .join()
+        .unwrap_or_else(|_| panic!("side request failed"));
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let body: serde_json::Value = serde_json::from_slice(&body)
+        .unwrap_or_else(|error| panic!("side answer JSON failed: {error}"));
+    assert_eq!(body["text"], "answer after rotation");
+    check_headers(
+        &provider,
+        &["provider-secret", "provider-secret", "rotated-key"],
+    );
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+}

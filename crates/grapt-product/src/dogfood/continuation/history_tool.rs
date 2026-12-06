@@ -498,7 +498,11 @@ impl<'a> OutputCallIndex<'a> {
                     let name = call.tool.as_ref()?.as_str();
                     matches!(
                         name,
-                        "shell" | "exec_command" | "request_sandbox_access" | "read"
+                        "shell"
+                            | "exec_command"
+                            | "write_stdin"
+                            | "request_sandbox_access"
+                            | "read"
                     )
                     .then(|| {
                         (
@@ -635,6 +639,8 @@ fn resolve_budgeted_error(
                     grapt_types::ToolFailureReason::EffectFailed
                         | grapt_types::ToolFailureReason::EffectUnknown
                         | grapt_types::ToolFailureReason::AuthorityUnavailable
+                        | grapt_types::ToolFailureReason::InfrastructureFailed
+                        | grapt_types::ToolFailureReason::ApprovalUnavailable
                 )
             ) && artifact.reference().length()
                 <= crate::dogfood::tools::native_failure::MAX_BYTES as u64

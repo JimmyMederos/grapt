@@ -1,8 +1,8 @@
 //! One destination-bound OAuth snapshot per connection.
 use super::*;
 use crate::vault::{
-    CredentialVault, CredentialView, DestinationBinding, SealedFileVault, VaultError, VaultKey,
-    VaultSecret,
+    CredentialVault, CredentialView, DestinationBinding, OAuthRefreshWrite, SealedFileVault,
+    VaultError, VaultKey, VaultSecret,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,31 +45,45 @@ impl VaultState {
     pub(super) fn load(&self, profile: &Path) -> Result<Option<Tokens>, SignInError> {
         let Some(secret) = SealedFileVault::open(profile)
             .map_err(refused)?
-            .get(&self.key, &self.binding)
+            .read_credential(&self.key, &self.binding)
             .map_err(refused)?
         else {
             return Ok(None);
         };
+        Self::tokens(&secret).map(Some).map_err(refused)
+    }
+
+    pub(super) fn prepare_refresh(
+        &self,
+        profile: &Path,
+    ) -> Result<(OAuthRefreshWrite, Tokens), VaultError> {
+        let (writer, current) = SealedFileVault::open(profile)?
+            .prepare_oauth_refresh(self.key.clone(), self.binding.clone())?;
+        Ok((writer, Self::tokens(&current)?))
+    }
+
+    fn tokens(secret: &VaultSecret) -> Result<Tokens, VaultError> {
         match secret.expose() {
             CredentialView::OAuth {
                 access,
                 refresh,
                 expires_at,
                 account,
-            } => Ok(Some(Tokens {
+            } => Ok(Tokens {
                 access: access.into(),
                 refresh: refresh.into(),
                 expires_at,
                 account: account.into(),
-            })),
+            }),
             CredentialView::AzureCli
             | CredentialView::VertexAdc
             | CredentialView::AwsChain(_)
             | CredentialView::ApiKey(_)
             | CredentialView::VertexServiceAccount { .. }
-            | CredentialView::WatsonxIam { .. } => Err(refused(VaultError::Corrupt)),
+            | CredentialView::WatsonxIam { .. } => Err(VaultError::Corrupt),
         }
     }
+
     pub(super) fn save(
         &self,
         profile: &Path,

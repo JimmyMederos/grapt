@@ -16,15 +16,18 @@ fn test_1_error(pattern: &str, expected_err: &str) {
 }
 
 #[test]
-fn test_excessive_capture_groups() {
+fn test_oversized_group_and_loop_sources_fail_before_expansion() {
     let mut captures = String::from("s");
     let mut loops = String::from("s");
     for _ in 0..65536 {
         captures.push_str("(x)");
         loops.push_str("x{3,5}");
     }
-    test_1_error(captures.as_str(), "Capture group count limit exceeded");
-    test_1_error(loops.as_str(), "Loop count limit exceeded");
+    // Both patterns exceed the source budget before either parser counter
+    // approaches its limit.
+    for source in [captures, loops] {
+        test_1_error(&source, "Regular expression source length limit exceeded");
+    }
 }
 
 #[test]

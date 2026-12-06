@@ -9,20 +9,7 @@ use ratatui::{backend::TestBackend, Terminal};
 use unicode_width::UnicodeWidthStr;
 
 fn slice(text: impl Into<String>, closed: bool) -> Slice {
-    Slice {
-        compaction: None,
-        kind: SliceKind::Text,
-        tool_id: None,
-        tool_phase: None,
-        ordinal: 0,
-        text: text.into(),
-        read_detail_start: None,
-        tool_summary: None,
-        marks: Vec::new(),
-        closed,
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(SliceKind::Text, 0, text, closed)
 }
 
 #[test]

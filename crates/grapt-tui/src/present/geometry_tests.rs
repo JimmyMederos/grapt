@@ -56,20 +56,12 @@ fn scene() -> Ui {
     ui.transcript.update(
         true,
         0,
-        vec![grapt_client::Slice {
-            compaction: None,
-            kind: grapt_client::SliceKind::User,
-            tool_id: None,
-            tool_phase: None,
-            ordinal: 0,
-            text: "Existing conversation é and 界".into(),
-            read_detail_start: None,
-            tool_summary: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        }],
+        vec![crate::test_support::slice(
+            grapt_client::SliceKind::User,
+            0,
+            "Existing conversation é and 界",
+            true,
+        )],
     );
     ui
 }

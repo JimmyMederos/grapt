@@ -43,7 +43,7 @@ fn already_dispatched(
         Ok(detail) => {
             ToolExecutionTerminal::failed(ToolFailureReason::AuthorityUnavailable, Some(detail))
         }
-        Err(reason) => ToolExecutionTerminal::failed(reason, None),
+        Err(error) => ToolExecutionTerminal::capture_failed(error),
     }
 }
 
@@ -368,7 +368,7 @@ impl Dispatch {
                     }
                     ToolExecutionTerminal::completed(Some(output))
                 }
-                Err(reason) => ToolExecutionTerminal::failed(reason, None),
+                Err(error) => ToolExecutionTerminal::capture_failed(error),
             },
             Err(mut failure) => {
                 failure.detail = native_failure::format(
@@ -383,14 +383,14 @@ impl Dispatch {
                     artifacts.capture(std::io::Cursor::new(failure.detail.into_bytes()))
                 } {
                     Ok(detail) => ToolExecutionTerminal::failed(failure.reason, Some(detail)),
-                    Err(reason) => ToolExecutionTerminal::failed(
+                    Err(error) => {
+                        let capture_failure = ToolExecutionTerminal::capture_failed(error);
                         if failure.reason == ToolFailureReason::EffectUnknown {
-                            failure.reason
+                            ToolExecutionTerminal::failed(failure.reason, None)
                         } else {
-                            reason
-                        },
-                        None,
-                    ),
+                            capture_failure
+                        }
+                    }
                 }
             }
         }

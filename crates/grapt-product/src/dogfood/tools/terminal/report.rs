@@ -23,12 +23,19 @@ impl ProcessReport {
             && self.pipe.is_settled()
             && (self.cleanup == CleanupState::Complete || self.cleanup_error.is_some());
         let mut output = match self.page.omitted_at {
-            Some(at) => format!(
-                "{}\n[shell: omitted {} output bytes]\n{}",
-                String::from_utf8_lossy(&self.page.bytes[..at]),
-                self.page.omitted,
-                String::from_utf8_lossy(&self.page.bytes[at..])
-            ),
+            Some(at) => {
+                let (head, tail) = self
+                    .page
+                    .bytes
+                    .split_at_checked(at)
+                    .ok_or("process output omission lies outside the page")?;
+                format!(
+                    "{}\n[shell: omitted {} output bytes]\n{}",
+                    String::from_utf8_lossy(head),
+                    self.page.omitted,
+                    String::from_utf8_lossy(tail)
+                )
+            }
             None => String::from_utf8_lossy(&self.page.bytes).into_owned(),
         };
         for note in &self.sandbox_notes {

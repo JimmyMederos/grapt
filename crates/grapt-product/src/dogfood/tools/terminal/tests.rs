@@ -776,7 +776,10 @@ async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_clea
         let failure = if uncertain {
             process::SpawnFailure::uncertain("post-creation watcher failed".into())
         } else {
-            process::SpawnFailure::from("shell preflight failed")
+            process::SpawnFailure::from(serde_json::json!({
+                "enforcement":{"kind":"degraded","backend":"bwrap","reason":"shell preflight failed"},
+                "ran":false
+            }).to_string())
         };
         let result = settle_spawn_failure(&entry, failure).await;
         let receipt =
@@ -789,6 +792,9 @@ async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_clea
                 serde_json::json!(false)
             }
         );
+        if !uncertain {
+            assert_eq!(receipt["error"], "shell preflight failed");
+        }
         assert_eq!(
             matches!(result.reason, ToolFailureReason::EffectUnknown),
             uncertain

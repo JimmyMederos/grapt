@@ -22,6 +22,49 @@ use std::{
     time::Duration,
 };
 
+/// Give a test peer its wrapped `inner` connection's `Connection` behavior.
+macro_rules! delegate_connection {
+    ($peer:ty) => {
+        impl grapt_client::Connection for $peer {
+            fn poll_frame(
+                &mut self,
+            ) -> std::result::Result<grapt_client::FramePoll, grapt_client::TransportError> {
+                grapt_client::Connection::poll_frame(&mut self.inner)
+            }
+            fn subscribed(&self) -> bool {
+                grapt_client::Connection::subscribed(&self.inner)
+            }
+            fn resubscribe(&mut self) {
+                grapt_client::Connection::resubscribe(&mut self.inner);
+            }
+        }
+    };
+}
+pub(crate) use delegate_connection;
+
+/// A transcript row with no tool, marks, footer or truncation.
+pub(crate) fn slice(
+    kind: grapt_client::SliceKind,
+    ordinal: usize,
+    text: impl Into<String>,
+    closed: bool,
+) -> grapt_client::Slice {
+    grapt_client::Slice {
+        compaction: None,
+        kind,
+        text: text.into(),
+        closed,
+        ordinal,
+        tool_id: None,
+        tool_phase: None,
+        tool_summary: None,
+        read_detail_start: None,
+        marks: Vec::new(),
+        footer: None,
+        truncated_bytes: 0,
+    }
+}
+
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 

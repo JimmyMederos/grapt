@@ -39,6 +39,8 @@ pub enum IpcError {
     Options(String),
     #[error("the handshake did not finish within {0:?}")]
     Timeout(Duration),
+    #[error("the subscription sent no frame within {0:?}; open a new subscription")]
+    StreamTimeout(Duration),
     #[error("the host refused: {} ({})", .0.message, .0.code)]
     Refused(Box<ErrorEnvelope>),
     #[error("the response does not answer the request: {0}")]

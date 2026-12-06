@@ -131,20 +131,14 @@ fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions
         ui.transcript.update(
             true,
             0,
-            vec![grapt_client::Slice {
-                compaction: None,
-                kind: grapt_client::SliceKind::User,
-                tool_id: None,
-                tool_phase: None,
-                ordinal: 0,
-                text: (0..80).map(|i| format!("feedback row {i}\n")).collect(),
-                read_detail_start: None,
-                tool_summary: None,
-                marks: Vec::new(),
-                closed: true,
-                footer: None,
-                truncated_bytes: 0,
-            }],
+            vec![crate::test_support::slice(
+                grapt_client::SliceKind::User,
+                0,
+                (0..80)
+                    .map(|i| format!("feedback row {i}\n"))
+                    .collect::<String>(),
+                true,
+            )],
         );
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         for status in [

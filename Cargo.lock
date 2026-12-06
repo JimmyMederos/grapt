@@ -2077,6 +2077,7 @@ dependencies = [
 name = "grapt-connections"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "grapt-config",
  "grapt-connections-catalog",
  "grapt-login",

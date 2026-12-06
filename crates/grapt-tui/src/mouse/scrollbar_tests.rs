@@ -9,20 +9,14 @@ fn conversation() -> Ui {
     ui.transcript.update(
         true,
         0,
-        vec![grapt_client::Slice {
-            compaction: None,
-            kind: grapt_client::SliceKind::User,
-            tool_id: None,
-            tool_phase: None,
-            tool_summary: None,
-            ordinal: 0,
-            text: (0..200).map(|i| format!("HISTORY_{i:03}\n")).collect(),
-            read_detail_start: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        }],
+        vec![crate::test_support::slice(
+            grapt_client::SliceKind::User,
+            0,
+            (0..200)
+                .map(|i| format!("HISTORY_{i:03}\n"))
+                .collect::<String>(),
+            true,
+        )],
     );
     ui
 }

@@ -1,8 +1,12 @@
 //! Bounded text generation through the ordinary provider plan and opener.
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use grapt_provider::{AttemptFragment, AttemptReader, CodexInputItem, StreamValidator};
+use grapt_provider::{
+    AttemptFragment, AttemptOpener, AttemptReader, CodexInputItem, FailureClassification,
+    StreamValidator,
+};
 use grapt_runtime::{AttemptPlan, HistoryGeneration};
 use grapt_types::{
     ClockAuthority, IdAuthority, PhysicalAttemptId, ResolvedModelTarget, SessionId, StepNumber,
@@ -15,6 +19,9 @@ use crate::dogfood::instructions::{EffectiveInstructions, InstructionRoots};
 use crate::dogfood::locations::ResolvedLocation;
 use crate::dogfood::mcp::PublishedTools;
 use crate::dogfood::production::ProductTargetAuthority;
+
+const IDLE_BUDGET: Duration = Duration::from_secs(60);
+const TOTAL_BUDGET: Duration = Duration::from_secs(180);
 
 impl LiveExecutor {
     /// Generate one bounded text result against a Session snapshot without
@@ -89,23 +96,48 @@ impl LiveExecutor {
                 .with_plugin_instructions(plan, &session, &record, &location)
                 .await?;
         }
-        let planned = plan
-            .plan(step, 1, HistoryGeneration::new(0))
-            .map_err(|error| error.detail)?;
-        plan.context_admission(&planned)
-            .map_err(|error| format!("transient generation admission failed: {error:?}"))?
-            .map_or(Ok(()), |_| {
-                Err("transient generation exceeds the selected model context".to_owned())
-            })?;
-        let attempt = PhysicalAttemptId::new(format!("pat_{}", self.ids.mint().as_str()))
-            .ok_or_else(|| "transient provider attempt identity is invalid".to_owned())?;
-        let opened = opener
-            .open(attempt, planned.authority, planned.request)
-            .map_err(|error| error.to_string())?;
-        let (_custody, mut reader) = opened.into_parts();
-        let streamed = StreamedText::read(&mut reader, side_question).await?;
+        let result = tokio::time::timeout(
+            TOTAL_BUDGET,
+            self.generate_with_refresh(opener, &mut plan, step, side_question),
+        )
+        .await;
         self.report_dispatch_samples();
-        streamed.into_text(side_question)
+        result
+            .map_err(|_| format!("transient generation exceeded its {TOTAL_BUDGET:?} deadline"))?
+    }
+
+    async fn generate_with_refresh(
+        &self,
+        opener: &AttemptOpener,
+        plan: &mut ProductPlan,
+        step: StepNumber,
+        side_question: bool,
+    ) -> Result<String, String> {
+        let mut ordinal = 1;
+        loop {
+            let planned = plan
+                .plan(step, ordinal, HistoryGeneration::new(0))
+                .map_err(|error| error.detail)?;
+            if plan
+                .context_admission(&planned)
+                .map_err(|error| format!("transient generation admission failed: {error:?}"))?
+                .is_some()
+            {
+                return Err("transient generation exceeds the selected model context".into());
+            }
+            let attempt = PhysicalAttemptId::new(format!("pat_{}", self.ids.mint().as_str()))
+                .ok_or_else(|| "transient provider attempt identity is invalid".to_owned())?;
+            let opened = opener
+                .open(attempt, planned.authority, planned.request)
+                .map_err(|error| error.to_string())?;
+            let (_custody, mut reader) = opened.into_parts();
+            let streamed = StreamedText::read(&mut reader, side_question).await?;
+            if ordinal == 1 && streamed.credential_refreshed {
+                ordinal += 1;
+                continue;
+            }
+            return streamed.into_text(side_question);
+        }
     }
 
     /// The provider input and tool catalog a transient plan starts from. A
@@ -174,6 +206,7 @@ struct StreamedText {
     text: String,
     terminal: bool,
     failure: Option<String>,
+    credential_refreshed: bool,
 }
 
 impl StreamedText {
@@ -185,8 +218,14 @@ impl StreamedText {
             text: String::new(),
             terminal: false,
             failure: None,
+            credential_refreshed: false,
         };
-        while let Some(fragment) = reader.next_fragment().await {
+        while let Some(fragment) = tokio::time::timeout(IDLE_BUDGET, reader.next_fragment())
+            .await
+            .map_err(|_| {
+                format!("transient provider stream made no progress within {IDLE_BUDGET:?}")
+            })?
+        {
             let accepted = validator
                 .accept(&fragment)
                 .map_err(|error| format!("transient provider output is invalid: {error}"))?;
@@ -204,7 +243,14 @@ impl StreamedText {
                     }
                     streamed.text.push_str(&delta);
                 }
-                AttemptFragment::ProviderFailure { class, message, .. } => {
+                AttemptFragment::ProviderFailure {
+                    class,
+                    message,
+                    classification,
+                    ..
+                } => {
+                    streamed.credential_refreshed =
+                        classification == Some(FailureClassification::CredentialRefreshed);
                     streamed.failure =
                         Some(format!("provider generation failed ({class:?}): {message}"));
                 }

@@ -3,20 +3,7 @@ use crate::transcript::palette::Palette;
 use grapt_client::{projection::ToolPhase, SliceKind};
 
 fn row(ordinal: usize, kind: SliceKind, text: String) -> Slice {
-    Slice {
-        compaction: None,
-        kind,
-        tool_id: None,
-        tool_phase: None,
-        tool_summary: None,
-        ordinal,
-        text,
-        read_detail_start: None,
-        marks: Vec::new(),
-        closed: true,
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(kind, ordinal, text, true)
 }
 
 fn tool(index: usize) -> Slice {

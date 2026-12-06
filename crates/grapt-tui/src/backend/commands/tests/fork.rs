@@ -54,17 +54,7 @@ impl Transport for ForkPeer {
         self.inner.call(request)
     }
 }
-impl Connection for ForkPeer {
-    fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-        self.inner.poll_frame()
-    }
-    fn resubscribe(&mut self) {
-        self.inner.resubscribe();
-    }
-    fn subscribed(&self) -> bool {
-        self.inner.subscribed()
-    }
-}
+crate::test_support::delegate_connection!(ForkPeer);
 
 /// Run `/fork` to its end as the command lane would.
 fn staged(client: &mut Client<ForkPeer>, text: &str) -> TestResult<Completion> {
