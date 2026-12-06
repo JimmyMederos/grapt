@@ -495,6 +495,48 @@ async fn exchange(
 ) -> Result<GuestResult, ToolFailureReason> {
     let (input, output) = pipes;
     write(input, request).await?;
+    pump_replies(input, async move |replies| {
+        exchange_calls(
+            request,
+            nested,
+            ids,
+            store,
+            jobs,
+            startup,
+            (replies, output),
+        )
+        .await
+    })
+    .await
+}
+
+async fn pump_replies<T>(
+    input: &mut (impl AsyncWrite + Unpin),
+    exchange: impl AsyncFnOnce(tokio::sync::mpsc::Sender<HostReply>) -> Result<T, ToolFailureReason>,
+) -> Result<T, ToolFailureReason> {
+    // The worker emits a batch of calls before reading replies. A full stdin
+    // pipe must never block the reader that frees space in its stdout pipe.
+    let (replies, mut outgoing) = tokio::sync::mpsc::channel(grapt_codemode::HOST_CALLS);
+    let writing = async {
+        while let Some(reply) = outgoing.recv().await {
+            write(input, &reply).await?;
+        }
+        Ok(())
+    };
+    let (result, ()) = tokio::try_join!(exchange(replies), writing)?;
+    Ok(result)
+}
+
+async fn exchange_calls(
+    request: &ExecuteRequest,
+    nested: &grapt_runtime::NestedTools,
+    ids: &OsRandomIds,
+    store: &Arc<FilesystemArtifactStore>,
+    jobs: &Jobs,
+    startup: &crate::dogfood::mcp::nested_startup::NestedStartups,
+    pipes: (tokio::sync::mpsc::Sender<HostReply>, &mut ChildStdout),
+) -> Result<GuestResult, ToolFailureReason> {
+    let (replies, output) = pipes;
     let mut children = jobs.lock().await;
     let mut seen = std::collections::BTreeSet::new();
     let (mut files, mut bytes) = (0usize, 0u64);
@@ -512,7 +554,7 @@ async fn exchange(
                     files = files.saturating_add(reply.files);
                     bytes = bytes.saturating_add(reply.bytes);
                     if files > 32 || bytes > 512 * 1024 { return Err(ToolFailureReason::CaptureFailed); }
-                    write(input, &reply.reply).await?;
+                    replies.try_send(reply.reply).map_err(|_| ToolFailureReason::EffectUnknown)?;
                 }
             }
         };
@@ -538,9 +580,8 @@ async fn exchange(
                 if let Err(error) =
                     super::super::schema::validate(&schema.input_schema.to_string(), &bytes)
                 {
-                    write(
-                        input,
-                        &HostReply {
+                    replies
+                        .try_send(HostReply {
                             ordinal: call.ordinal,
                             result: HostResult::Failed {
                                 reason: HostFailure::InvalidArguments,
@@ -548,9 +589,8 @@ async fn exchange(
                                     "tool input does not match its published schema: {error}"
                                 )),
                             },
-                        },
-                    )
-                    .await?;
+                        })
+                        .map_err(|_| ToolFailureReason::EffectUnknown)?;
                     continue;
                 }
                 let child = ToolCallId::new(format!("call_{}", ids.mint().as_str()))
@@ -754,6 +794,86 @@ async fn write<W: AsyncWrite + Unpin, T: serde::Serialize>(
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn worker_pumps_over_one_mib_across_two_os_pipes() -> Result<(), String> {
+        use tokio::net::unix::pipe;
+        let request = ExecuteRequest {
+            code: r#"
+                const blob = "a".repeat(128000);
+                const calls = Array.from({length: 8}, () => tools.echo({blob}));
+                const results = await Promise.all(calls);
+                return results[0].length + results.length;
+            "#
+            .to_owned(),
+            catalog: grapt_types::ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
+            tools: vec![grapt_codemode::CatalogTool {
+                output_schema: None,
+                name: grapt_types::ToolDefinitionId::new("echo").ok_or("tool")?,
+                description: String::new(),
+                input_schema: serde_json::json!({"type":"object"}),
+            }],
+        };
+        let (mut host_input, worker_input) = pipe::pipe().map_err(|error| error.to_string())?;
+        let (worker_output, mut host_output) = pipe::pipe().map_err(|error| error.to_string())?;
+        let input = worker_input
+            .into_blocking_fd()
+            .map_err(|error| error.to_string())?;
+        let output = worker_output
+            .into_blocking_fd()
+            .map_err(|error| error.to_string())?;
+        let worker = tokio::task::spawn_blocking(move || {
+            grapt_codemode::run_worker(
+                &mut std::fs::File::from(input),
+                &mut std::fs::File::from(output),
+            )
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+            write(&mut host_input, &request).await?;
+            pump_replies(&mut host_input, async |replies| {
+                let mut input_bytes = 0;
+                for ordinal in 0..8 {
+                    let WorkerMessage::Call { call } = read(&mut host_output).await? else {
+                        return Err(ToolFailureReason::EffectUnknown);
+                    };
+                    assert_eq!(call.ordinal, ordinal);
+                    input_bytes += call.arguments["blob"].as_str().map_or(0, str::len);
+                    let response = if ordinal == 0 {
+                        "b".repeat(200000)
+                    } else {
+                        String::new()
+                    };
+                    replies
+                        .try_send(HostReply {
+                            ordinal,
+                            result: HostResult::Completed {
+                                value: response.into(),
+                            },
+                        })
+                        .map_err(|_| ToolFailureReason::EffectUnknown)?;
+                }
+                assert_eq!(input_bytes, 8 * 128000);
+                assert!(input_bytes + 200000 > 1024 * 1024);
+                read(&mut host_output).await
+            })
+            .await
+        })
+        .await;
+        // Close the endpoints before joining, including after a timed-out exchange.
+        drop(host_input);
+        drop(host_output);
+        let worker_result = worker.await.map_err(|error| error.to_string())?;
+        let finished = outcome
+            .map_err(|error| error.to_string())?
+            .map_err(|reason| format!("exchange failed: {reason:?}"))?;
+        worker_result.map_err(|error| error.to_string())?;
+        assert!(matches!(finished, WorkerMessage::Finished {
+            result: GuestResult::Completed { value: Some(value) }
+        } if value == serde_json::json!(200008)));
+        Ok(())
+    }
+
     #[test]
     fn worker_calls_require_exact_catalog_name_shape_and_remaining_capacity() -> Result<(), String>
     {

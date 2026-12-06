@@ -186,6 +186,10 @@ async fn stop(
     std::io::Result<std::process::ExitStatus>,
     Result<(), String>,
 ) {
+    #[cfg(target_os = "linux")]
+    if plan.is_some() {
+        request_sandbox_stop(child).await;
+    }
     // Always stop background jobs, even when the root exited successfully.
     let killed = group.map_or(Ok(()), |group| group.kill_all().map_err(|e| e.to_string()));
     let requested = if cfg!(target_os = "macos") && group.is_some() && killed.is_ok() {
@@ -225,6 +229,29 @@ async fn stop(
         .and(reaped_cleanup)
         .and(settled);
     (reaped, cleanup)
+}
+
+/// Give the sandbox helper time to stop PID 1 and reap its monitor before
+/// the outer process-group cleanup escalates to SIGKILL.
+#[cfg(target_os = "linux")]
+async fn request_sandbox_stop(child: &mut tokio::process::Child) {
+    use nix::sys::signal::{kill, Signal};
+    use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
+    let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else {
+        return;
+    };
+    let pid = nix::unistd::Pid::from_raw(pid);
+    if matches!(
+        waitid(
+            Id::Pid(pid),
+            WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT
+        ),
+        Ok(WaitStatus::StillAlive)
+    ) && kill(pid, Signal::SIGTERM).is_ok()
+    {
+        // Keep the leader unreaped until group membership has been checked.
+        let _grace = tokio::time::timeout(Duration::from_secs(1), root_exited(child)).await;
+    }
 }
 
 async fn root_exited(child: &mut tokio::process::Child) -> std::io::Result<()> {

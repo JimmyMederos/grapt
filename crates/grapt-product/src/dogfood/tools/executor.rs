@@ -173,7 +173,10 @@ impl Dispatch {
         self.post_tool_use(&call, hook_alias.as_deref(), &mut annotations)
             .await;
         let result = match self.plugin_generation.as_deref() {
-            Some(generation) => self.plugin_after_hook(generation, &call, result).await,
+            Some(generation) => {
+                self.plugin_after_hook(generation, &call, result, &mut annotations)
+                    .await
+            }
             None => result,
         };
         let result = annotate_result(result, &annotations, preserve_output);
@@ -235,12 +238,13 @@ impl Dispatch {
         generation: &grapt_plugin::PluginGeneration,
         call: &CallInput,
         result: Result<Vec<u8>, mcp_call::EffectFailure>,
+        annotations: &mut Vec<String>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let input_value = serde_json::from_slice::<serde_json::Value>(call.input.as_bytes())
             .unwrap_or(serde_json::Value::Null);
         match result {
             Ok(output) => {
-                self.after_success(generation, &call.call, input_value, output)
+                self.after_success(generation, &call.call, input_value, output, annotations)
                     .await
             }
             Err(failure) => {
@@ -256,6 +260,7 @@ impl Dispatch {
         call: &ToolCallId,
         input_value: serde_json::Value,
         output: Vec<u8>,
+        annotations: &mut Vec<String>,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
         let encoded = serde_json::from_slice::<serde_json::Value>(&output).ok();
         let result_value = encoded
@@ -271,22 +276,49 @@ impl Dispatch {
             "status": "completed",
             "result": result_value,
         });
-        match self.apply_after_callbacks(generation, call, event).await {
-            Ok(Some(event)) => {
-                let value = event.get("result").cloned().unwrap_or_default();
-                if encoded.is_some() {
-                    after_hook_bytes(&value)
-                } else if let Some(output) = value.get("output").and_then(serde_json::Value::as_str)
-                {
-                    Ok(output.as_bytes().to_vec())
-                } else {
-                    after_hook_bytes(&value)
-                }
+        let event = match self.apply_after_callbacks(generation, call, event).await {
+            Ok(Some(event)) => event,
+            Ok(None) => return Ok(output),
+            Err(error) => {
+                annotations.push(after_hook_failure(&error));
+                return Ok(output);
             }
-            Ok(None) => Ok(output),
-            Err(error) => Err(mcp_call::EffectFailure::from(format!(
-                "plugin tool after hook failed: {error}"
-            ))),
+        };
+        let Some(value) = event.get("result") else {
+            return Ok(output);
+        };
+        // A plugin may edit rendered terminal text. The registry still owns
+        // the operation identity, cursor, status and other receipt fields.
+        let terminal = matches!(self.tool.as_str(), terminal::EXEC_COMMAND | terminal::WRITE_STDIN);
+        let receipt;
+        let value = if terminal {
+            let Some(mut original) = encoded else {
+                return Ok(output);
+            };
+            let Some(text) = value.get("output").and_then(serde_json::Value::as_str) else {
+                return Ok(output);
+            };
+            let Some(field) = original.get_mut("output") else {
+                return Ok(output);
+            };
+            *field = serde_json::Value::String(text.to_owned());
+            receipt = original;
+            &receipt
+        } else {
+            if encoded.is_none()
+                && let Some(text) = value.get("output").and_then(serde_json::Value::as_str)
+            {
+                return Ok(text.as_bytes().to_vec());
+            }
+            value
+        };
+        match serde_json::to_vec(value) {
+            Ok(bytes) if !terminal || bytes.len() as u64 <= grapt_runtime::TOOL_ARTIFACT_MAX_BYTES => Ok(bytes),
+            Ok(_) => Ok(output),
+            Err(error) => {
+                annotations.push(after_hook_failure(&error.to_string()));
+                Ok(output)
+            }
         }
     }
 
@@ -308,7 +340,7 @@ impl Dispatch {
             "error": {"message":failure.detail},
         });
         match self.apply_after_callbacks(generation, call, event).await {
-            Ok(Some(event)) => {
+            Ok(Some(event)) if failure.reason != ToolFailureReason::EffectUnknown => {
                 if let Some(detail) = event
                     .get("error")
                     .and_then(|error| error.get("message"))
@@ -318,10 +350,12 @@ impl Dispatch {
                 }
                 Err(failure)
             }
-            Ok(None) => Err(failure),
-            Err(error) => Err(mcp_call::EffectFailure::from(format!(
-                "plugin tool after hook failed: {error}"
-            ))),
+            Ok(Some(_) | None) => Err(failure),
+            Err(error) => {
+                failure.detail.push_str("\n");
+                failure.detail.push_str(&after_hook_failure(&error));
+                Err(failure)
+            }
         }
     }
 
@@ -397,13 +431,8 @@ impl Dispatch {
     }
 }
 
-/// A plugin-rewritten result value, re-encoded as the tool's output bytes.
-fn after_hook_bytes(value: &serde_json::Value) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-    serde_json::to_vec(value).map_err(|error| {
-        mcp_call::EffectFailure::from(format!(
-            "plugin tool after hook returned an invalid result: {error}"
-        ))
-    })
+fn after_hook_failure(error: &str) -> String {
+    format!("Plugin tool after hook failed after dispatch: {error}")
 }
 
 fn target_output_is_sensitive(target: &EffectTarget, machine_output: bool) -> bool {

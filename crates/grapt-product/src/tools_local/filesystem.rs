@@ -1,6 +1,7 @@
 //! Bounded byte capture and unlinked filesystem access shared by local tools.
 
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
 
 pub(crate) fn capture(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> {
@@ -16,8 +17,31 @@ pub(crate) fn capture(reader: impl Read, limit: u64) -> Result<Vec<u8>, String> 
 }
 
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let reader = std::fs::File::open(path).map_err(|error| format!("unreadable: {error}"))?;
+    let reader = open_regular(path, OpenOptions::new().read(true))
+        .map_err(|error| format!("unreadable: {error}"))?;
     capture(reader, limit)
+}
+
+/// A FIFO can be substituted between checking a path and opening it. Open
+/// without blocking, then inspect the handle that would actually be used.
+pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || is_link(&metadata) {
+        return Err(io::Error::other("requires a regular file without links"));
+    }
+    Ok(file)
 }
 
 /// Check components relative to an application-validated, authorized workspace root.

@@ -129,7 +129,25 @@ pub(in crate::dogfood::tools) fn atomic_replace(
     tag: &str,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    stage(root, path, content, owner, tag)?.commit(check)
+    check_writable_target(path, owner)?;
+    stage(root, path, content, owner, tag)?.commit(&|| {
+        check()?;
+        check_writable_target(path, owner)
+    })
+}
+
+fn check_writable_target(path: &Path, owner: &str) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("{owner} source metadata unavailable: {error}"))?;
+    if metadata.permissions().readonly() {
+        return Err(format!("{owner} refuses to replace a read-only file"));
+    }
+    let opened = crate::tools_local::filesystem::open_regular(path, OpenOptions::new().write(true))
+        .map_err(|error| format!("{owner} source is not writable: {error}"))?;
+    if opened.metadata().map_err(|error| error.to_string())?.permissions().readonly() {
+        return Err(format!("{owner} refuses to replace a read-only file"));
+    }
+    Ok(())
 }
 
 /// A replacement written and synced beside its target, not yet in place. If

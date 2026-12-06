@@ -3,6 +3,8 @@
 // Modified by Grapt: bound HTML depth/node count before recursive conversion,
 // reject non-UTF-8 text, and cap rendered output. No page scripts execute.
 
+mod html;
+
 use crate::{FetchError, MAX_BODY_BYTES, MAX_TEXT_BYTES};
 
 // Parsing runs away from the async executor. A cancelled conversion retains
@@ -115,23 +117,12 @@ pub(crate) fn render(bytes: &[u8], media_type: &str) -> Result<String, FetchErro
         || kind.eq_ignore_ascii_case("application/xhtml+xml")
     {
         let converter = htmd::HtmlToMarkdown::builder()
-            .skip_tags(vec![
-                "script", "style", "noscript", "svg", "iframe", "object", "embed",
-            ])
+            .skip_tags(html::SKIPPED_TAGS.to_vec())
             .build();
         let tree = converter
             .html_to_tree(source)
             .map_err(|_| FetchError::Html)?;
-        let mut pending = vec![(tree.clone(), 0)];
-        let mut count = 0;
-        while let Some((node, depth)) = pending.pop() {
-            count += 1;
-            let children = node.children.borrow();
-            if depth > 128 || count + pending.len() + children.len() > 20_000 {
-                return Err(FetchError::HtmlComplexity);
-            }
-            pending.extend(children.iter().map(|child| (child.clone(), depth + 1)));
-        }
+        html::check_complexity(&tree)?;
         converter.tree_to_markdown(&tree)
     } else {
         source.to_owned()

@@ -147,27 +147,35 @@ impl Control {
         {
             let pid =
                 i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            #[cfg(target_os = "macos")]
-            {
-                macos::cancel(pid)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let signal = nix::sys::signal::Signal::SIGKILL;
-                #[cfg(target_os = "linux")]
-                let signal = if self.sandbox.is_some() {
-                    // The trusted helper owns a separate namespace session. Let it
-                    // stop that namespace and reap its monitor before it exits.
-                    nix::sys::signal::Signal::SIGTERM
-                } else {
-                    signal
-                };
-                match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-                    Err(error) => Err(format!("terminal group cleanup failed: {error}")),
-                }
+            let signal = nix::sys::signal::Signal::SIGKILL;
+            #[cfg(target_os = "linux")]
+            let signal = if self.sandbox.is_some() {
+                // Let the helper stop its namespace and reap the monitor.
+                nix::sys::signal::Signal::SIGTERM
+            } else {
+                signal
+            };
+            match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+                Err(error) => Err(format!("terminal group cleanup failed: {error}")),
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn force_sandbox_stop(&self) -> Result<(), String> {
+        if self.signallable && self.sandbox.is_some() {
+            let pid =
+                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+            match nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            ) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => (),
+                Err(error) => return Err(format!("terminal sandbox group kill failed: {error}")),
+            }
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -230,7 +238,7 @@ impl Control {
             return Ok(self.poll_targets());
         }
         if !self.signallable {
-            return Ok(None);
+            return Err("terminal process exit ownership has already ended".into());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -239,6 +247,9 @@ impl Control {
             let Some(code) = self.observe_exit(pid)? else {
                 return Ok(None);
             };
+            #[cfg(target_os = "macos")]
+            let cleanup = macos::cancel(pid).err();
+            #[cfg(target_os = "linux")]
             let cleanup = self.cancel().err();
             #[cfg(target_os = "linux")]
             let cleanup = if self.sandbox.is_none() {

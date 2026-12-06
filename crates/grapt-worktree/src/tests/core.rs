@@ -482,3 +482,35 @@ async fn setup_refuses_source_links_and_redirected_checkout_parents_without_outs
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> TestResult {
+    let scratch = Scratch::new()?;
+    let source = repository(&scratch.0).await?;
+    git_output(&source, &["config", "protocol.file.allow", "always"], false).await?;
+    let Err(error) = git_output(&source, &["fetch", ".", "HEAD"], false).await else {
+        return Err("the worktree command allowed transport".into());
+    };
+    assert!(error.contains("transport 'file' not allowed"), "{error}");
+    assert!(!source.join(".git/FETCH_HEAD").exists());
+
+    for (key, value) in [
+        ("core.repositoryformatversion", "1"),
+        ("extensions.partialClone", "fixture"),
+        ("remote.fixture.promisor", "true"),
+        ("remote.fixture.url", "."),
+    ] {
+        git_output(&source, &["config", key, value], false).await?;
+    }
+    let missing = git_output(&source, &["hash-object", "--stdin"], false).await?;
+    let missing = std::str::from_utf8(&missing)?.trim();
+    let Err(error) = git_output(&source, &["cat-file", "-t", missing], false).await else {
+        return Err("the absent object unexpectedly exists".into());
+    };
+    assert!(error.contains("could not get object info"), "{error}");
+    assert!(
+        !error.contains("transport"),
+        "Git attempted a lazy fetch: {error}"
+    );
+    Ok(())
+}

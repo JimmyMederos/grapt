@@ -194,11 +194,10 @@ impl ContainedShellSpawner for Bwrap {
                     std::io::copy(&mut pipe, &mut destination)?;
                     Ok(())
                 })
-                .map(|forwarder| (forwarder, namespace))
                 .map_err(|e| refused(format!("Linux sandbox stderr forwarding failed: {e}"), true))
         })();
         match started {
-            Ok((forwarder, namespace)) => Ok(ContainedShell::new(
+            Ok(forwarder) => Ok(ContainedShell::new(
                 Box::new(Child {
                     process,
                     namespace,
@@ -207,9 +206,28 @@ impl ContainedShellSpawner for Bwrap {
                 }),
                 targets.to_vec(),
             )),
-            Err(error) => {
-                let _kill = process.kill();
-                let _wait = process.wait();
+            Err(mut error) => {
+                // Once PID 1 is authenticated, stop the namespace first and
+                // keep the monitor alive long enough to reap it.
+                let stopped = terminate_namespace(&namespace);
+                let cleanup = match stopped {
+                    Ok(()) => process.wait(),
+                    Err(signal_error) => {
+                        let monitor = process.kill().and_then(|()| process.wait());
+                        match monitor {
+                            Ok(_) => Err(signal_error),
+                            Err(monitor_error) => Err(std::io::Error::other(format!(
+                                "{signal_error}; monitor cleanup failed: {monitor_error}"
+                            ))),
+                        }
+                    }
+                };
+                if let Err(cleanup) = cleanup {
+                    error
+                        .reason
+                        .push_str(&format!("; namespace cleanup failed: {cleanup}"));
+                    error.effects_possible = true;
+                }
                 Err(error)
             }
         }
@@ -398,10 +416,14 @@ impl crate::SandboxChild for Child {
         // Killing namespace PID 1 stops every contained descendant, including
         // commands that moved into another process group. Keep the monitor
         // alive to reap the namespace and release its native target leases.
-        match rustix::process::pidfd_send_signal(&self.namespace, rustix::process::Signal::KILL) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        terminate_namespace(&self.namespace)
+    }
+}
+
+fn terminate_namespace(namespace: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+    match rustix::process::pidfd_send_signal(namespace, rustix::process::Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
