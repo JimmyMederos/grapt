@@ -34,6 +34,12 @@ pub(super) trait Run: Send {
 
     /// Answer `error` without running: nothing began, so nothing committed.
     fn refuse(self: Box<Self>, error: GatewayError);
+
+    /// Whether the WAL cap admits this job. Writes grow the WAL, so a reader
+    /// holding it past the cap refuses them. Exclusive jobs are election,
+    /// migration, recovery and the reads answering a committed write; a
+    /// reader must not be able to refuse the writer those.
+    fn capped(&self) -> bool;
 }
 
 /// Return the connection to autocommit so the next job starts clean. True
@@ -98,6 +104,10 @@ where
 
     fn refuse(self: Box<Self>, error: GatewayError) {
         let _ = self.reply.send(Err(WriteFailure::Gateway(error)));
+    }
+
+    fn capped(&self) -> bool {
+        true
     }
 }
 
@@ -295,6 +305,10 @@ where
     fn refuse(self: Box<Self>, error: GatewayError) {
         let Self { reply, .. } = *self;
         Self::reply_with(reply, Err(error));
+    }
+
+    fn capped(&self) -> bool {
+        false
     }
 }
 

@@ -86,6 +86,10 @@ impl Serving {
             cap,
             checkpoints,
         } = self;
+        // However the writer ends (drained, stopped, or unwinding from a
+        // panic outside any job's guard) the gateway stops admitting: no
+        // read or job is accepted for a writer that is gone.
+        let _closed = CloseOnExit(&admission);
         let gate = Gate {
             worker: &worker,
             cap: &cap,
@@ -100,6 +104,9 @@ impl Serving {
                 ))
             })
             .and_then(|_| drain(&mut queue, &admission, &gate, &mut store));
+        // Admission closes before the queue answers its waiters, so no
+        // caller who has seen `Closed` can still get a read or job admitted.
+        admission.close();
         // Dropping the queue answers everything still waiting with `Closed`.
         drop(queue);
         drop(worker);
@@ -109,6 +116,15 @@ impl Serving {
             .pragma_update(None, "wal_autocheckpoint", autocheckpoint)
             .map_err(|error| GatewayError::Close(error.to_string()))?;
         Ok(store)
+    }
+}
+
+/// Closes admission when the writer thread leaves `serve` by any path.
+struct CloseOnExit<'a>(&'a Admission);
+
+impl Drop for CloseOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -129,7 +145,12 @@ fn drain(
 ) -> Result<(), GatewayError> {
     while let Some(job) = queue.blocking_recv() {
         if let Job::Run(run) = job {
-            match gate.cap.admit(store.connection(), gate.checkpoints) {
+            let admitted = if run.capped() {
+                gate.cap.admit(store.connection(), gate.checkpoints)
+            } else {
+                Ok(())
+            };
+            match admitted {
                 Ok(()) => {
                     let healthy = run.run(store);
                     gate.worker.nudge();

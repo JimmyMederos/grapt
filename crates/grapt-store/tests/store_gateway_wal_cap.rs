@@ -70,8 +70,10 @@ async fn a_reader_holding_the_wal_past_its_cap_stalls_writes_until_it_lets_go() 
         ),
         "{stalled:?}"
     );
+    // Election, recovery and writer-hosted reads are exclusive jobs; the
+    // reader that stalls writes must not refuse them.
     let exclusive = gateway.exclusive(|_store| ()).await;
-    assert_eq!(exclusive, Err(GatewayError::StorageStalled));
+    assert_eq!(exclusive, Ok(()));
     let held = gateway.checkpoints();
     assert_eq!(
         (
@@ -79,7 +81,7 @@ async fn a_reader_holding_the_wal_past_its_cap_stalls_writes_until_it_lets_go() 
             held.cuts - base.cuts,
             held.cuts_held - base.cuts_held
         ),
-        (2, 2, 2)
+        (1, 1, 1)
     );
 
     reader.execute_batch("ROLLBACK")?;
@@ -95,7 +97,7 @@ async fn a_reader_holding_the_wal_past_its_cap_stalls_writes_until_it_lets_go() 
             after.cuts - base.cuts,
             after.cuts_held - base.cuts_held
         ),
-        (2, 3, 2)
+        (1, 2, 1)
     );
     assert!(
         std::fs::metadata(&wal)?.len() <= CAP,

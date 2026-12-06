@@ -86,6 +86,13 @@ async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestR
         matches!(queued, Err(WriteFailure::Gateway(GatewayError::Closed))),
         "{queued:?}"
     );
+    // The dead writer closed admission: reads stop too, before `close`.
+    let read = gateway.read(|_| ()).await;
+    assert_eq!(read, Err(GatewayError::Closed));
+    assert_eq!(
+        gateway.project_pooled(|_| ()).err(),
+        Some(GatewayError::Closed)
+    );
     let closed = owner.close().await;
     assert!(
         matches!(closed, Err(GatewayError::WriterStopped(_))),
@@ -136,4 +143,22 @@ async fn dropping_the_last_owner_drains_the_writer_and_joins_its_checkpoint_thre
         .query_row("SELECT name FROM probe", [], |row| row.get(0))?;
     assert_eq!(kept, "kept");
     Ok(())
+}
+
+/// Poison leaves the gateway's admission state unknown, and unknown admits
+/// nothing: neither a job nor a read gets past a poisoned admission lock.
+#[test]
+fn a_poisoned_admission_refuses_instead_of_admitting() {
+    let admission = std::sync::Arc::new(super::Admission::default());
+    let poisoner = std::sync::Arc::clone(&admission);
+    let panicked = std::thread::spawn(move || {
+        let _held = poisoner.closed.write();
+        panic!("a panic while closing");
+    })
+    .join();
+    assert!(panicked.is_err());
+    let admitted = admission.admit((), |()| Ok::<_, (GatewayError, ())>(()));
+    assert!(matches!(admitted, Err((GatewayError::Closed, ()))));
+    admission.close();
+    assert!(admission.closing());
 }
