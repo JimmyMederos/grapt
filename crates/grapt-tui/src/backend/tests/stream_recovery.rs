@@ -416,17 +416,20 @@ fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
     };
     loop {
         let log = service.lock().map_err(|_| "service lock")?.log.clone();
-        if reloaded(&log) || began.elapsed() > Duration::from_secs(10) {
+        if reloaded(&log) {
             let after = log
                 .iter()
                 .rposition(|e| *e == "rewound")
                 .map_or(&log[..], |at| &log[at..]);
             assert_eq!(
-                after.get(1),
-                Some(&"connected"),
-                "the rewind reloaded ahead of its stream's connect: {log:?}"
+                after,
+                ["rewound", "connected", "snapshot"],
+                "the rewind's reload must follow its stream's connect: {log:?}"
             );
             return Ok(());
+        }
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err(format!("the rewind never reloaded: {log:?}").into());
         }
         client.pump()?;
         std::thread::sleep(Duration::from_millis(2));
