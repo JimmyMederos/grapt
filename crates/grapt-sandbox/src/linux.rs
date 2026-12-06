@@ -206,30 +206,7 @@ impl ContainedShellSpawner for Bwrap {
                 }),
                 targets.to_vec(),
             )),
-            Err(mut error) => {
-                // Once PID 1 is authenticated, stop the namespace first and
-                // keep the monitor alive long enough to reap it.
-                let stopped = terminate_namespace(&namespace);
-                let cleanup = match stopped {
-                    Ok(()) => process.wait(),
-                    Err(signal_error) => {
-                        let monitor = process.kill().and_then(|()| process.wait());
-                        match monitor {
-                            Ok(_) => Err(signal_error),
-                            Err(monitor_error) => Err(std::io::Error::other(format!(
-                                "{signal_error}; monitor cleanup failed: {monitor_error}"
-                            ))),
-                        }
-                    }
-                };
-                if let Err(cleanup) = cleanup {
-                    error
-                        .reason
-                        .push_str(&format!("; namespace cleanup failed: {cleanup}"));
-                    error.effects_possible = true;
-                }
-                Err(error)
-            }
+            Err(error) => Err(stop_failed_namespace(&mut process, &namespace, error)),
         }
     }
 }
@@ -418,6 +395,31 @@ impl crate::SandboxChild for Child {
         // alive to reap the namespace and release its native target leases.
         terminate_namespace(&self.namespace)
     }
+}
+
+fn stop_failed_namespace(
+    process: &mut spawn::Process,
+    namespace: &std::os::fd::OwnedFd,
+    mut error: SpawnFailure,
+) -> SpawnFailure {
+    // Once PID 1 is authenticated, stop the namespace first and leave the
+    // monitor alive to reap it.
+    let cleanup = match terminate_namespace(namespace) {
+        Ok(()) => process.wait(),
+        Err(signal_error) => match process.kill().and_then(|()| process.wait()) {
+            Ok(_) => Err(signal_error),
+            Err(monitor_error) => Err(std::io::Error::other(format!(
+                "{signal_error}; monitor cleanup failed: {monitor_error}"
+            ))),
+        },
+    };
+    if let Err(cleanup) = cleanup {
+        error
+            .reason
+            .push_str(&format!("; namespace cleanup failed: {cleanup}"));
+        error.effects_possible = true;
+    }
+    error
 }
 
 fn terminate_namespace(namespace: &std::os::fd::OwnedFd) -> std::io::Result<()> {
