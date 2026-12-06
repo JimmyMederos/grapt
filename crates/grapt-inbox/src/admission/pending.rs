@@ -41,9 +41,9 @@ pub(super) fn check_admission_capacity(
 
 pub(super) fn admission_write_error(error: WriteError) -> InboxError {
     match error {
-        WriteError::Decode(grapt_store::DecodeError::Legacy(
-            grapt_event::legacy::LegacyDecodeError::OversizedData { .. },
-        )) => InboxError::PendingBound("encoded admission bytes"),
+        WriteError::Decode(reason) if reason.is_oversized_data() => {
+            InboxError::PendingBound("encoded admission bytes")
+        }
         other => other.into(),
     }
 }
