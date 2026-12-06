@@ -8,6 +8,8 @@ pub(super) fn project(input: &[CodexInputItem]) -> Result<Vec<Value>, &'static s
     project_with_reasoning(input, crate::CompatibleReasoningReplay::None)
 }
 
+use crate::CodexInputItem::{AssistantResponseStart, UserTurnStart};
+
 pub(super) fn project_with_reasoning(
     input: &[CodexInputItem],
     reasoning: crate::CompatibleReasoningReplay,
@@ -38,9 +40,7 @@ pub(super) fn project_with_reasoning(
             CodexInputItem::EffortUpdate(_) => {
                 return Err("effort updates require a native protocol")
             }
-            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => {
-                assistant = None
-            }
+            AssistantResponseStart | UserTurnStart => assistant = None,
             CodexInputItem::ProviderReplay(_) => {
                 return Err("signed replay requires its original protocol")
             }

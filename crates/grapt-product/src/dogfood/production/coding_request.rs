@@ -108,49 +108,20 @@ impl ProductPlan {
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.family.is_anthropic();
         self.admit_structurally()?;
-        let (mut history, context, protected_from) = self.planned_history(
+        let (history, context, protected_from) = self.planned_history(
             step,
             target,
             instructions.as_ref(),
             &mut epochs,
             native_epoch_candidate,
         )?;
-        let legacy = native_epoch_candidate && !epochs;
-        let mut input = self.instruction_prefix(instructions.as_ref(), epochs);
-        let notices = self.instruction_notices.get_or_insert_with(|| {
-            instructions
-                .as_ref()
-                .map_or_else(Vec::new, |prepared| prepared.notices.clone())
-        });
-        let mut turn_context = if epochs {
-            notices.clone()
-        } else {
-            // Current-prefix routes and legacy signatures use leading
-            // System instructions, including the notices that accompanied them.
-            input.extend(notices.iter().cloned());
-            Vec::new()
-        };
-        let continuity = self.continuity_input()?;
-        if legacy {
-            input.extend(continuity);
-        } else {
-            turn_context.extend(continuity);
-        }
-        // Anchor annotations after the promoted user item and before any
-        // response or tool exchange. An effort update may precede the prompt.
-        let turn_end = protected_from
-            + 1
-            + usize::from(matches!(
-                history.get(protected_from),
-                Some(grapt_provider::CodexInputItem::EffortUpdate(_))
-            ));
-        let mut boundary = RequestBoundary {
-            history_start: input.len(),
-            protected_from: input.len() + protected_from,
-            turn_end: input.len() + turn_end + turn_context.len(),
-        };
-        history.splice(turn_end..turn_end, turn_context);
-        input.extend(history);
+        let (mut input, mut boundary) = self.assemble_coding_input(
+            history,
+            protected_from,
+            instructions.as_ref(),
+            epochs,
+            native_epoch_candidate && !epochs,
+        )?;
         if self.output_continuation.cued() {
             output_continuation::append(&mut input);
         }
@@ -194,6 +165,50 @@ impl ProductPlan {
             request,
             context,
         })
+    }
+
+    fn assemble_coding_input(
+        &mut self,
+        mut history: Vec<grapt_provider::CodexInputItem>,
+        protected_from: usize,
+        instructions: Option<&crate::dogfood::instructions::PreparedInstructions>,
+        epochs: bool,
+        legacy: bool,
+    ) -> Result<(Vec<grapt_provider::CodexInputItem>, RequestBoundary), PlanRefusal> {
+        let mut input = self.instruction_prefix(instructions, epochs);
+        let notices = self.instruction_notices.get_or_insert_with(|| {
+            instructions.map_or_else(Vec::new, |prepared| prepared.notices.clone())
+        });
+        let mut turn_context = if epochs {
+            notices.clone()
+        } else {
+            // Current-prefix routes and legacy signatures use leading
+            // System instructions, including the notices that accompanied them.
+            input.extend(notices.iter().cloned());
+            Vec::new()
+        };
+        let continuity = self.continuity_input()?;
+        if legacy {
+            input.extend(continuity);
+        } else {
+            turn_context.extend(continuity);
+        }
+        // Anchor annotations after the promoted user item and before any
+        // response or tool exchange. An effort update may precede the prompt.
+        let turn_end = protected_from
+            + 1
+            + usize::from(matches!(
+                history.get(protected_from),
+                Some(grapt_provider::CodexInputItem::EffortUpdate(_))
+            ));
+        let boundary = RequestBoundary {
+            history_start: input.len(),
+            protected_from: input.len() + protected_from,
+            turn_end: input.len() + turn_end + turn_context.len(),
+        };
+        history.splice(turn_end..turn_end, turn_context);
+        input.extend(history);
+        Ok((input, boundary))
     }
 
     /// The definitions the catalog itself withheld never reach `offered`, so

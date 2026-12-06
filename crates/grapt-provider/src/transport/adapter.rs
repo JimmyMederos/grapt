@@ -128,7 +128,7 @@ pub enum ProviderOpen {
 
 /// Session affinity is local to this opener's verified route and credential.
 #[derive(Default)]
-struct SessionRouting(Mutex<VecDeque<(RoutingScope, crate::CodexTurn)>>);
+struct SessionRouting(Box<Mutex<VecDeque<(RoutingScope, crate::CodexTurn)>>>);
 
 #[derive(PartialEq, Eq)]
 struct RoutingScope {
