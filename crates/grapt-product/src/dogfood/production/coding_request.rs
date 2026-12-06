@@ -518,3 +518,84 @@ fn requires_legacy_prefix(item: &grapt_provider::CodexInputItem) -> bool {
         grapt_provider::CodexInputItem::ProviderReplay(replay)
             if replay.requires_legacy_anthropic_prefix())
 }
+
+/// What a structural window probe observed, in its own unit.
+fn structural_window(
+    trigger: grapt_types::CompactionTrigger,
+    estimate: u64,
+    budget: u64,
+) -> crate::dogfood::continuation::admission::AdmissionDiagnosis {
+    crate::dogfood::continuation::admission::AdmissionDiagnosis {
+        trigger,
+        estimate_basis: crate::dogfood::continuation::admission::EstimateBasis::StructuralWindow,
+        estimate,
+        budget,
+    }
+}
+
+/// Capacity is a selection rule, never a refusal: the request keeps its
+/// built-ins and loses the definitions furthest from them. Each loss is named
+/// like every other exclusion, so the recorded set is the set that was really
+/// left out rather than a count that cannot identify it.
+fn within_capacity(
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    native_reserved: usize,
+    excluded: &mut Vec<(String, &'static str)>,
+) {
+    use grapt_provider::tool_eligibility::MAX_REQUEST_TOOLS;
+    if tools.len().saturating_add(native_reserved) > MAX_REQUEST_TOOLS {
+        let keep = MAX_REQUEST_TOOLS.saturating_sub(native_reserved);
+        for tool in tools.drain(keep..) {
+            excluded.push((tool.name, "the request reached its tool capacity"));
+        }
+    }
+}
+
+/// The attempt authority's tool visibility: every definition sent, plus native
+/// web search when the request carries it.
+fn tool_authority(
+    tools: &[grapt_provider::ToolDefinition],
+    web_search: bool,
+) -> Result<grapt_policy::SnapshotBuilder, PlanRefusal> {
+    let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
+    for visibility in tool_visibilities(tools).map_err(|detail| PlanRefusal::new(detail, None))? {
+        builder
+            .tool(visibility)
+            .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
+    }
+    if web_search {
+        builder
+            .tool(tool_visibility("web_search").map_err(|detail| PlanRefusal::new(detail, None))?)
+            .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
+    }
+    Ok(builder)
+}
+
+fn record_tool_exclusions(
+    instructions: &super::super::instructions::EffectiveInstructions,
+    excluded: Vec<grapt_session::notice::ExcludedTool>,
+) {
+    let ids = instructions.ids.clone();
+    let clock = instructions.clock.clone();
+    let session = instructions.session.clone();
+    let recorded = crate::dogfood::read_projection::blocking(|| {
+        instructions.gateway.exclusive_blocking(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
+            grapt_session::notice::record_tool_excluded(
+                inbox.store_mut(),
+                &authorities,
+                &session,
+                excluded,
+            )
+        })
+    });
+    if let Err(error) = recorded
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()))
+    {
+        crate::diagnostics::report(format!(
+            "tool exclusion notice for {} failed: {error}",
+            instructions.session
+        ));
+    }
+}
