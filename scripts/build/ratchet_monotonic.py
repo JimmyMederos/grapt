@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce monotonic shrinking of the three structural ratchet ledgers against a base commit.
+"""Enforce monotonic shrinking of the structural ratchet ledgers against a base commit.
 
 Local Rust tests read only the working tree (zero git-history dependency).
 CI and the gate script invoke this checker with the trusted base commit so a
@@ -19,6 +19,25 @@ ROOT = Path(__file__).resolve().parents[2]
 INCLUDE_RATCHET = 'crates/grapt-types/tests/include-ratchet.json'
 LEGACY_RATCHET = 'crates/grapt-types/tests/legacy-expect-ratchet.json'
 CYCLES_RATCHET = 'scripts/build/module-cycles.json'
+# `{"entries": {owner: {key: count}}}` ledgers of the structural_laws test.
+STRUCTURAL_DIR = 'crates/grapt-types/tests/structural_laws'
+STRUCTURAL_RATCHETS = tuple(
+    f'{STRUCTURAL_DIR}/{name}-ratchet.json'
+    for name in ('allow', 'super', 'reachability', 'test-weight', 'test-double'))
+
+
+def structural_ratchets(root, base):
+    """Every structural ledger known, present on head or on base, so a new
+    or deleted ledger cannot escape the check."""
+    found = set(STRUCTURAL_RATCHETS)
+    found.update(path.relative_to(root).as_posix()
+                 for path in Path(root, STRUCTURAL_DIR).glob('*-ratchet.json'))
+    listing = subprocess.run(['git', 'ls-tree', '--name-only', base, '--', STRUCTURAL_DIR + '/'],
+                             cwd=root, capture_output=True, text=True, timeout=30)
+    if listing.returncode != 0:
+        return None, f'{STRUCTURAL_DIR}: failed to list base commit {base!r}: {listing.stderr.strip()}'
+    found.update(line for line in listing.stdout.splitlines() if line.endswith('-ratchet.json'))
+    return sorted(found), None
 
 
 def verify_base_commit(root, base):
@@ -137,6 +156,31 @@ def check_legacy_ratchet(base_doc, head_doc):
     return problems
 
 
+def check_entries_ratchet(relpath, base_doc, head_doc):
+    """No new owner or key, and no count above its base value."""
+    if base_doc is None:
+        return []
+    base = base_doc.get('entries', {})
+    head = head_doc.get('entries')
+    if not isinstance(head, dict):
+        return [f'{relpath}: entries must be an object']
+    problems = []
+    for owner, keys in sorted(head.items()):
+        if owner not in base:
+            problems.append(f'{relpath}: new owner {owner} added vs base')
+            continue
+        if not isinstance(keys, dict) or not isinstance(base[owner], dict):
+            problems.append(f'{relpath}: {owner} must map keys to counts')
+            continue
+        for key, count in sorted(keys.items()):
+            if key not in base[owner]:
+                problems.append(f'{relpath}: new key {key} added under {owner} vs base')
+            elif not isinstance(count, int) or count > base[owner][key]:
+                problems.append(
+                    f'{relpath}: {owner} {key} grew from {base[owner][key]} to {count} vs base')
+    return problems
+
+
 def check_cycles_ratchet(base_doc, head_doc, live_configs=None):
     if base_doc is None:
         return []
@@ -198,17 +242,26 @@ def check(root, base, live_configs=None):
         live_configs, meta_error = live_workspace_configs(root)
         if meta_error is not None:
             return [meta_error]
+    structural, listing_error = structural_ratchets(root, base)
+    if listing_error is not None:
+        return [listing_error]
     problems = []
     for relpath, checker in (
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
         (CYCLES_RATCHET, lambda b, h: check_cycles_ratchet(b, h, live_configs=live_configs)),
+        *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h))
+          for path in structural),
     ):
         head_path = Path(root) / relpath
         if not head_path.is_file():
             problems.append(f'{relpath}: missing ratchet ledger')
             continue
-        head_doc = json.loads(head_path.read_text(encoding='utf-8'))
+        try:
+            head_doc = json.loads(head_path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            problems.append(f'{relpath}: unreadable ratchet ledger: {error}')
+            continue
         base_doc, read_error = git_show_json(root, base, relpath)
         if read_error is not None:
             problems.append(read_error)

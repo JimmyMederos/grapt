@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import gate_retry
 import gate_plan
+import ratchet_monotonic
 from fixture_environment import isolated_environment, nextest_result
 
 
@@ -87,6 +88,7 @@ class FixtureTests(unittest.TestCase):
         ('crates/grapt-types/tests/include-ratchet.json', {'carriers': {}}),
         ('crates/grapt-types/tests/legacy-expect-ratchet.json', {'files': {}}),
         ('scripts/build/module-cycles.json', {'deep': [], 'configs': [], 'cycles': {}, 'edges': {}}),
+        *((path, {'entries': {}}) for path in ratchet_monotonic.STRUCTURAL_RATCHETS),
     ):
         dest = root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +105,7 @@ exec python3 -c 'import sys,tempfile; sys.path.insert(0,"scripts/build"); import
     (root/'.gitignore').write_text('target/\nseen\n__pycache__/\n')
     (root/'README.md').write_text('base\n')
     (root/'Cargo.toml').write_text('[workspace]\nmembers=["grapt-types","grapt-store"]\nresolver="2"\n')
-    for package,names in [('grapt-types',['no_god_files','direct_include_format','crate_graph']),
+    for package,names in [('grapt-types',['no_god_files','direct_include_format','crate_graph','structural_laws']),
                           ('grapt-store',['write_chokepoint'])]:
         (root/package/'src').mkdir(parents=True)
         (root/package/'tests').mkdir()

@@ -58,17 +58,59 @@ def run_helpers():
     gate.execute([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/release"],
                  sys.stdout, deadline, cwd=ROOT)
     # Enforce monotonic shrinking of structural ratchet ledgers against the CI base commit.
-    base = os.environ.get("CI_BASE_SHA", "").strip()
-    if not base:
-        probe = subprocess.run(["git", "merge-base", "HEAD", "origin/main"],
-                               cwd=ROOT, capture_output=True, text=True, timeout=30)
-        if probe.returncode != 0 or not probe.stdout.strip():
-            raise RuntimeError(
-                f"cannot resolve base commit for ratchet_monotonic.py: {probe.stderr.strip()}"
-            )
-        base = probe.stdout.strip()
-    gate.execute([sys.executable, "scripts/build/ratchet_monotonic.py", base],
+    gate.execute([sys.executable, "scripts/build/ratchet_monotonic.py", ratchet_base()],
                  sys.stdout, deadline, cwd=ROOT)
+
+
+def _commit(ref):
+    """The commit `ref` names, or None when git cannot resolve it."""
+    probe = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=30)
+    return probe.stdout.strip() if probe.returncode == 0 and probe.stdout.strip() else None
+
+
+def _event_base():
+    """A pull request's base, or the tip a push to main replaced.
+
+    Any other branch (a `hosted/**` update) has no trustworthy `before`: its
+    previous tip may already carry grown ledgers, so it falls through to the
+    merge-base with main.
+    """
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    try:
+        event = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    except (OSError, ValueError):
+        return ""
+    pull_base = ((event.get("pull_request") or {}).get("base") or {}).get("sha")
+    if pull_base:
+        return pull_base
+    before = event.get("before") or ""
+    main_push = (os.environ.get("GITHUB_EVENT_NAME") == "push"
+                 and os.environ.get("GITHUB_REF") == "refs/heads/main")
+    return before if main_push and before.strip("0") else ""
+
+
+def ratchet_base():
+    """The commit the ledgers must not grow against: never the tip under test.
+
+    On a push to main `origin/main` is the tip itself, and a base equal to the
+    tip would pass any ledger growth, so the replaced tip is used instead;
+    other branches compare with their merge-base with main. An unresolvable
+    explicit base is passed through, and the checker fails closed.
+    """
+    head = _commit("HEAD")
+    for candidate in (os.environ.get("CI_BASE_SHA", "").strip(), _event_base()):
+        if candidate and _commit(candidate) != head:
+            return candidate
+    probe = subprocess.run(["git", "merge-base", "HEAD", "origin/main"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=30)
+    merge_base = probe.stdout.strip() if probe.returncode == 0 else ""
+    if merge_base and merge_base != head:
+        return merge_base
+    parent = _commit("HEAD~1")
+    if parent:
+        return parent
+    raise RuntimeError("cannot resolve a ratchet base commit other than HEAD")
 
 
 def validate_shard_selectors(common, features, rows, plan):

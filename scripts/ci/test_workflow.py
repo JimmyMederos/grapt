@@ -117,6 +117,24 @@ class Workflow(unittest.TestCase):
                 sys.executable, "scripts/build/ratchet_monotonic.py", "deadbeef"
             ])
 
+    def test_ratchet_base_is_never_the_tip_under_test(self):
+        head = runner._commit("HEAD")
+        parent = runner._commit("HEAD~1")
+        with tempfile.TemporaryDirectory() as raw:
+            event = Path(raw) / "event.json"
+            event.write_text(json.dumps({"before": parent}), encoding="utf-8")
+            # A main push: CI_BASE_SHA falls back to the tip itself.
+            with patch.dict(os.environ, CI_BASE_SHA=head, GITHUB_EVENT_PATH=str(event),
+                            GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main"):
+                self.assertEqual(runner.ratchet_base(), parent)
+            # Any other branch never trusts its own previous tip.
+            with patch.dict(os.environ, CI_BASE_SHA=head, GITHUB_EVENT_PATH=str(event),
+                            GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/hosted/x"):
+                self.assertNotEqual(runner._event_base(), parent)
+            event.write_text(json.dumps({"before": "0" * 40}), encoding="utf-8")
+            with patch.dict(os.environ, CI_BASE_SHA="", GITHUB_EVENT_PATH=str(event)):
+                self.assertNotEqual(runner.ratchet_base(), head)
+
     def test_archive_consumer_fetches_registry_before_running_offline_probes(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
