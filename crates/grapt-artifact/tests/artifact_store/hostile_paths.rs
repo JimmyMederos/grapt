@@ -63,29 +63,33 @@ fn fifos_planted_in_a_store_root_are_refused_without_blocking() {
 }
 
 #[test]
-fn a_directory_at_an_object_name_refuses_the_capture_and_leaves_no_temporary() {
+fn a_directory_at_an_object_or_record_name_refuses_the_capture() {
+    use super::identity_and_integrity::find_meta;
     // The same bytes have the same identity in every store, so the first store
-    // names the object the second must publish.
+    // names the object and record the others must publish.
     let first = Scratch::new("occupied-source");
     let identity = capture(&store(&first, 1), b"occupied name", 4096);
-    let scratch = Scratch::new("occupied");
-    let store = store(&scratch, 1);
-    let object = find_object(&scratch.0, identity.reference().id().as_str());
-    assert!(std::fs::create_dir_all(object).is_ok());
-    let captured = store.capture(
-        b"occupied name".as_slice(),
-        bound(4096, 64),
-        ArtifactKind::CapturedOutput,
-        Sensitivity::Ordinary,
-    );
-    assert!(
-        captured.is_err(),
-        "a directory is not an object: {captured:?}"
-    );
-    let left = std::fs::read_dir(scratch.0.join("tmp")).map(Iterator::count);
-    assert_eq!(
-        left.ok(),
-        Some(0),
-        "a refused capture must remove its temporary"
-    );
+    let id = identity.reference().id().as_str();
+    type Name = fn(&std::path::Path, &str) -> std::path::PathBuf;
+    for (label, occupy) in [("object", find_object as Name), ("record", find_meta)] {
+        let scratch = Scratch::new(label);
+        let store = store(&scratch, 1);
+        assert!(std::fs::create_dir_all(occupy(&scratch.0, id)).is_ok());
+        let captured = store.capture(
+            b"occupied name".as_slice(),
+            bound(4096, 64),
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        );
+        assert!(
+            captured.is_err(),
+            "a directory at the {label}: {captured:?}"
+        );
+        let left = std::fs::read_dir(scratch.0.join("tmp")).map(Iterator::count);
+        assert_eq!(
+            left.ok(),
+            Some(0),
+            "a refused capture must remove its temporary"
+        );
+    }
 }

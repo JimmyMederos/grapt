@@ -668,7 +668,12 @@ impl ArtifactStore for FilesystemArtifactStore {
         };
 
         let meta_path = disk.meta_path(name);
-        if !meta_path.exists() {
+        let recorded = match std::fs::symlink_metadata(&meta_path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(CaptureError::Store(error)),
+        };
+        if !recorded {
             let mut meta_temp = disk.temporary().map_err(CaptureError::Store)?;
             let handle = meta_temp.file().map_err(CaptureError::Store)?;
             handle
@@ -683,6 +688,15 @@ impl ArtifactStore for FilesystemArtifactStore {
             disk.commit_file(meta_temp, &meta_path)
                 .map_err(CaptureError::Store)?;
         } else {
+            // Whatever holds the record's name must be the record `stat` will
+            // serve: a directory, FIFO or foreign record is refused here, not
+            // acknowledged and then unreadable.
+            self.stat(&id).map_err(|_| {
+                CaptureError::Store(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the existing artifact record is unreadable",
+                ))
+            })?;
             // An existing metadata file can belong to a concurrent publisher
             // still flushing its rename; do not acknowledge before its parents.
             commit::sync_parents(&meta_path, commit::sync_directory)
