@@ -258,13 +258,33 @@ async fn shared_file(
     }
 }
 
+/// Read at most [`MAX_FILE_BYTES`] from the opened file itself, so a file that
+/// grows after any size check cannot make the read unbounded.
 async fn read_text(path: &Path) -> std::io::Result<String> {
-    let metadata = tokio::fs::metadata(path).await?;
-    if metadata.len() > MAX_FILE_BYTES {
+    let file = tokio::fs::File::open(path).await?;
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(
+        &mut tokio::io::AsyncReadExt::take(file, MAX_FILE_BYTES + 1),
+        &mut bytes,
+    )
+    .await?;
+    if u64::try_from(bytes.len()).map_or(true, |length| length > MAX_FILE_BYTES) {
         return Err(std::io::Error::other("file exceeds the read bound"));
     }
-    String::from_utf8(tokio::fs::read(path).await?)
+    String::from_utf8(bytes)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "not UTF-8"))
+}
+
+/// An AWS region is one DNS label of lowercase letters, digits and inner
+/// hyphens. Checked before a region names any host a credential is sent to.
+pub(crate) fn valid_region(region: &str) -> bool {
+    !region.is_empty()
+        && region.len() <= 63
+        && !region.starts_with('-')
+        && !region.ends_with('-')
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 fn partition_domain(region: &str) -> &'static str {
@@ -430,6 +450,9 @@ async fn from_sso(
     home: &Option<PathBuf>,
     sso: &Sso,
 ) -> Result<Credentials, Failure> {
+    if !valid_region(&sso.region) {
+        return Err(Failure::Configuration);
+    }
     let token = sso_token(context, home, sso).await?;
     let mut url = reqwest::Url::parse(&format!(
         "https://portal.sso.{}.{}/federation/credentials",
@@ -587,16 +610,30 @@ async fn write_sso_cache(
     path: &Path,
     cached: &serde_json::Map<String, serde_json::Value>,
 ) -> std::io::Result<()> {
+    static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let bytes = Zeroizing::new(serde_json::to_vec(cached).map_err(std::io::Error::other)?);
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
+    // Each writer stages under its own name, and only a file this writer
+    // created is ever removed, so concurrent refreshes cannot unlink each other.
+    let mut attempt = 0;
+    let (temporary, mut file) = loop {
+        let sequence = STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = path.with_extension(format!("json.{}.{sequence}.tmp", std::process::id()));
+        match options.open(&temporary).await {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
     let written = async {
-        let mut file = options.open(&temporary).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;
         file.sync_all().await?;
+        drop(file);
         tokio::fs::rename(&temporary, path).await
     }
     .await;
@@ -609,7 +646,7 @@ async fn write_sso_cache(
 async fn from_container(context: &Context<'_>) -> Result<Credentials, Failure> {
     let env = context.env;
     let url = if let Some(relative) = env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")? {
-        format!("http://169.254.170.2{relative}")
+        container_relative_url(relative)?
     } else if let Some(full) = env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")? {
         let parsed = reqwest::Url::parse(full).map_err(|_| Failure::Configuration)?;
         if !container_endpoint_allowed(&parsed) {
@@ -643,6 +680,33 @@ async fn from_container(context: &Context<'_>) -> Result<Credentials, Failure> {
     let request = request.build().map_err(|_| Failure::Unavailable)?;
     let text = Zeroizing::new(send(client, request).await?);
     json_credentials(&text)
+}
+
+/// The ECS agent URL for a relative path. The path is checked before it is
+/// joined and the result again after, so no spelling (`//host`, `@host`, a
+/// backslash) can move the authority off the agent before a token is attached.
+fn container_relative_url(relative: &str) -> Result<String, Failure> {
+    const AGENT: &str = "http://169.254.170.2";
+    let well_formed = relative.starts_with('/')
+        && !relative.starts_with("//")
+        && !relative.contains(['@', '\\', '#'])
+        && !relative
+            .chars()
+            .any(|character| character.is_control() || character == ' ');
+    if !well_formed {
+        return Err(Failure::Configuration);
+    }
+    let url = format!("{AGENT}{relative}");
+    let parsed = reqwest::Url::parse(&url).map_err(|_| Failure::Configuration)?;
+    let pinned = parsed.scheme() == "http"
+        && parsed.host() == Some(url::Host::Ipv4(std::net::Ipv4Addr::new(169, 254, 170, 2)))
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none();
+    if !pinned {
+        return Err(Failure::Configuration);
+    }
+    Ok(url)
 }
 
 /// HTTPS anywhere; plaintext only to loopback or the documented ECS/EKS agents.

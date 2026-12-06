@@ -1,6 +1,6 @@
 use super::{
-    container_endpoint_allowed, resolve, role_credentials, sso_token, sts_credentials, Context,
-    Env, Failure,
+    container_endpoint_allowed, from_sso, read_text, resolve, role_credentials, sso_token,
+    sts_credentials, write_sso_cache, Context, Env, Failure, MAX_FILE_BYTES,
 };
 use crate::aws::profile::Sso;
 use std::path::PathBuf;
@@ -228,5 +228,102 @@ async fn sso_tokens_are_read_from_the_cache_and_expired_ones_refuse() -> TestRes
     );
     let expired = sso_token(&context(&env, 1_900_000_000_000)?, &home_dir, &sso).await;
     assert_eq!(expired.err(), Some(Failure::Unavailable));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_relative_container_path_cannot_move_the_authority_or_reach_the_token() -> TestResult {
+    // The token file does not exist: a refusal that read it first would surface
+    // as Unavailable, so Configuration proves the URL was refused before it.
+    let missing_token = std::env::temp_dir().join("grapt-aws-absent-token-file");
+    for hostile in [
+        "//evil.example/creds",
+        "@evil.example/creds",
+        "/creds@evil.example",
+        "evil.example/creds",
+        "\\\\evil.example/creds",
+        "/creds#@evil.example",
+        "/creds\nHost: evil.example",
+    ] {
+        let env = env(&[
+            ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", hostile),
+            (
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                &missing_token.display().to_string(),
+            ),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]);
+        let refused = resolve(&context(&env, 0)?, None).await.err();
+        assert_eq!(refused, Some(Failure::Configuration), "{hostile:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_sso_region_that_is_not_a_region_never_names_a_host() -> TestResult {
+    let env = env(&[]);
+    // No home and no cache: a region check that ran after the cache read would
+    // report Unavailable rather than Configuration.
+    for region in [
+        "evil.example",
+        "us-east-1.evil.example/x",
+        "us-east-1@evil",
+        "",
+        "-x",
+        "US-EAST-1",
+    ] {
+        let sso = Sso {
+            session_name: None,
+            region: region.into(),
+            start_url: "https://example.awsapps.com/start".into(),
+            account_id: "000000000000".into(),
+            role_name: "Reader".into(),
+        };
+        let refused = from_sso(&context(&env, 0)?, &None, &sso).await.err();
+        assert_eq!(refused, Some(Failure::Configuration), "{region:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_cache_refreshes_each_land_without_unlinking_another() -> TestResult {
+    let home =
+        Home(std::env::temp_dir().join(format!("grapt-aws-sso-stage-{}", std::process::id())));
+    std::fs::create_dir_all(&home.0)?;
+    let path = home.0.join("token.json");
+    let writes = (0..16).map(|index| {
+        let path = path.clone();
+        tokio::spawn(async move {
+            let mut cached = serde_json::Map::new();
+            cached.insert("accessToken".into(), format!("token-{index}").into());
+            write_sso_cache(&path, &cached).await
+        })
+    });
+    for write in writes.collect::<Vec<_>>() {
+        write.await??;
+    }
+    let landed: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(landed["accessToken"]
+        .as_str()
+        .is_some_and(|token| token.starts_with("token-")));
+    let leftovers = std::fs::read_dir(&home.0)?.count();
+    assert_eq!(
+        leftovers, 1,
+        "only the cache file remains; no staging file is left behind"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn reads_are_bounded_by_the_bytes_read_not_a_prior_size_check() -> TestResult {
+    let home =
+        Home(std::env::temp_dir().join(format!("grapt-aws-read-bound-{}", std::process::id())));
+    std::fs::create_dir_all(&home.0)?;
+    let path = home.0.join("large");
+    let limit = usize::try_from(MAX_FILE_BYTES)?;
+    std::fs::write(&path, vec![b'a'; limit])?;
+    assert_eq!(read_text(&path).await?.len(), limit);
+    std::fs::write(&path, vec![b'a'; limit + 1])?;
+    assert!(read_text(&path).await.is_err());
     Ok(())
 }
