@@ -90,12 +90,15 @@ fn request(
     if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
         response.body = snapshot_with_tool(&response.body)?;
     }
-    // A held answer may still be dropped once it is released.
-    let allow_expired = gate.answer(wire.operation())?;
+    // A held answer may still be dropped once it is released, and the client
+    // cancels a read it no longer wants, such as a catalog a gap superseded.
+    let held = gate.answer(wire.operation())?;
+    let abandonable = held || wire.operation().method().as_str() == "GET";
     if gate.dropping(wire.operation())? {
         return Ok(());
     }
-    reply(socket, response, allow_expired)
+    reply(socket, response, abandonable)
+        .map_err(|error| format!("{:?} reply: {error}", wire.operation()).into())
 }
 
 /// The contract request a fixture service received as `method target`
@@ -172,7 +175,7 @@ fn snapshot_with_tool(body: &[u8]) -> Result<Vec<u8>> {
 fn reply(
     socket: &mut std::net::TcpStream,
     response: grapt_client::WireResponse,
-    allow_expired: bool,
+    abandonable: bool,
 ) -> Result {
     let sent = write!(
         socket,
@@ -182,9 +185,9 @@ fn reply(
     )
     .and_then(|()| socket.write_all(&response.body));
     match sent {
-        // Only a deliberately expired held request may have been abandoned.
+        // Only a released hold or a cancelled read may have been abandoned.
         Err(error)
-            if allow_expired
+            if abandonable
                 && matches!(
                     error.kind(),
                     std::io::ErrorKind::ConnectionReset
