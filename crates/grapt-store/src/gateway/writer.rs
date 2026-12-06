@@ -145,12 +145,7 @@ fn drain(
 ) -> Result<(), GatewayError> {
     while let Some(job) = queue.blocking_recv() {
         if let Job::Run(run) = job {
-            let admitted = if run.capped() {
-                gate.cap.admit(store.connection(), gate.checkpoints)
-            } else {
-                Ok(())
-            };
-            match admitted {
+            match gate.cap.admit(store.connection(), gate.checkpoints) {
                 Ok(()) => {
                     let healthy = run.run(store);
                     gate.worker.nudge();
