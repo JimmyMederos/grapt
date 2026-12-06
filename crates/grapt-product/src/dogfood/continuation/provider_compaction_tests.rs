@@ -99,18 +99,9 @@ async fn record_text_step(
     ids: u64,
     text: &str,
 ) -> Result<(), String> {
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(ids))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(step).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture
+        .elect(step, CountingIds(AtomicU64::new(ids)))
+        .await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("pc-step-{step}")).ok_or("attempt")?,

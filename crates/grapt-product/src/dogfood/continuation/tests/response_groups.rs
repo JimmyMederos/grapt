@@ -13,18 +13,9 @@ pub(in crate::dogfood) fn assert_coding_final_turn(input: &[CodexInputItem]) {
 type Owner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLiveSubscribers>;
 
 async fn owner(fixture: &Fixture, step: u32) -> Result<Owner, String> {
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 10_000))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(step).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture
+        .elect(step, CountingIds(AtomicU64::new(u64::from(step) * 10_000)))
+        .await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("response-{step}")).ok_or("attempt")?,

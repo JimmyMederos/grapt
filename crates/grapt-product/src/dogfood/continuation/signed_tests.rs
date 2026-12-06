@@ -22,20 +22,11 @@ async fn elect_selected(
         grapt_types::ModelId::new("pc-model").ok_or("model")?,
         None,
     );
-    DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(ids),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(step).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?
-    .with_selection(selection)
-    .map_err(|error| error.to_string())
+    fixture
+        .elect(step, ids)
+        .await?
+        .with_selection(selection)
+        .map_err(|error| error.to_string())
 }
 
 async fn start_attempt(owner: &mut FixtureOwner, attempt: &str) -> Result<(), String> {
@@ -376,18 +367,7 @@ async fn pc_signed_history_survives_tool_followup_restart_and_summary_without_si
     assert!(settled.text.contains("provider-replay"));
     assert!(settled.text.contains("arguments") && settled.text.contains("output"));
     assert!(!settled.text.contains("PC_SIGNATURE_NEVER_PROSE"));
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_pc_summary").ok_or("attempt")?,

@@ -22,20 +22,11 @@ async fn record(
         },
         None,
     );
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(u64::from(step) * 100_000))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(step).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?
-    .with_selection(selection)
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture
+        .elect(step, CountingIds(AtomicU64::new(u64::from(step) * 100_000)))
+        .await?
+        .with_selection(selection)
+        .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(format!("review-reasoning-{step}")).ok_or("attempt")?,
