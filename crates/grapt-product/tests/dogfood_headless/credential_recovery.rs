@@ -201,7 +201,6 @@ fn side_question_retries_a_refreshed_credential_over_loopback() {
     let _journey = process_journey_custody();
     let root = root("side-question-credential");
     prepare(&root, 120_000);
-    prepare_model_inventory(&root, 128_000);
     provider_profile::one_provider_slot(&root);
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));

@@ -381,46 +381,27 @@ mod tests {
     fn assert_census_case(tool: &str, raw: &str, class: &str, cause: &str) {
         let detail = protected(tool, raw);
         assert!(detail.contains(&format!("({class})")) && detail.contains(cause));
-        assert_eq!(
-            public_detail(
-                tool,
-                Some(if tool == READ_TOOL { "read" } else { "shell" }),
-                true,
-                &detail
-            ),
-            Some(detail.as_str())
-        );
+        let actions: &[&str] = match tool {
+            READ_TOOL => &["read", "list"],
+            terminal::EXEC_COMMAND => &["shell", grapt_permission::SANDBOX_MSYS_ACTION],
+            terminal::WRITE_STDIN => &["shell", "shell.poll"],
+            _ => &["shell"],
+        };
+        for action in actions.iter().copied().map(Some).chain([None]) {
+            assert_eq!(
+                public_detail(tool, action, true, &detail),
+                Some(detail.as_str())
+            );
+        }
         assert_eq!(
             public_detail("mcp_shell", Some("shell"), true, &detail),
             None
-        );
-        assert_eq!(
-            public_detail(tool, None, true, &detail),
-            Some(detail.as_str())
         );
         assert_eq!(
             public_detail(tool, Some("mcp_foreign"), true, &detail),
             None
         );
         assert_eq!(public_detail(tool, Some("shell"), false, &detail), None);
-    }
-
-    #[test]
-    fn live_terminal_and_msys_failures_keep_their_public_detail() {
-        for (name, action) in [
-            (terminal::WRITE_STDIN, "shell.poll"),
-            (
-                terminal::EXEC_COMMAND,
-                grapt_permission::SANDBOX_MSYS_ACTION,
-            ),
-        ] {
-            let detail = protected(name, "the process did not settle");
-            assert!(detail.contains("Cause: the process did not settle"));
-            assert_eq!(
-                public_detail(name, Some(action), true, &detail),
-                Some(detail.as_str())
-            );
-        }
     }
 
     /// The sealed receipt for `raw` stays bounded, keeps cause, stderr end and
@@ -484,12 +465,6 @@ mod tests {
                 "30000 ms",
             ),
             (
-                terminal::EXEC_COMMAND,
-                "terminal spawn failed: executable unavailable",
-                "spawn",
-                "executable unavailable",
-            ),
-            (
                 READ_TOOL,
                 "read content is not UTF-8 at line 60",
                 "read",
@@ -497,6 +472,15 @@ mod tests {
             ),
         ] {
             assert_census_case(tool, raw, class, cause);
+        }
+        for tool in [terminal::EXEC_COMMAND, terminal::WRITE_STDIN] {
+            let cause = "executable unavailable";
+            assert_census_case(
+                tool,
+                "terminal spawn failed: executable unavailable",
+                "spawn",
+                cause,
+            );
         }
         let raw = format!("shell timed out after 1 ms; captured output: ignored\n[stderr]\n{}\nAuthorization: Bearer PRIVATE_AUTH\napi_key=PRIVATE_KEY\n{}\nlast failure", "x".repeat(9000), "語".repeat(900));
         let detail = protected(SHELL_TOOL, &raw);

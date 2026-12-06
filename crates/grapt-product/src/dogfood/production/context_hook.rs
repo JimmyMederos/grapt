@@ -70,10 +70,7 @@ pub(super) fn apply_session_context_hook(
             (&hook.generation, "session", "hook.context"),
             value,
             authority,
-            (
-                crate::dogfood::plugins::OnCallbackFailure::Skip,
-                &mut skipped,
-            ),
+            (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
             &|value| project(value).map(drop),
         )
     })?;

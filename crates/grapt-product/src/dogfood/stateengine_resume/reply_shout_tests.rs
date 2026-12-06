@@ -40,19 +40,13 @@ fn seat05_transport_prefix_never_supplies_a_body_or_displaces_ambiguity_checks()
     let body = json!({"complete":true});
     let shout = "StateEngine: this MCP door warning includes private-DO-NOT-COPY";
     let refusal = json!({"schema":"se.error/v1","code":"capability-invalid"});
-    assert_eq!(
-        decode_frame(json!({"isError":true,"content":[
-            {"type":"text","text":refusal.to_string()}, {"type":"text","text":shout}
-        ]})),
-        Err(E::Capability)
-    );
-    assert_eq!(
-        decode_frame(json!({"isError":true,"content":[
-            {"type":"image","data":"AA==","mimeType":"image/png","text":refusal.to_string()},
-            {"type":"text","text":shout}
-        ]})),
-        Err(E::Transport)
-    );
+    let text = refusal.to_string();
+    let answer = json!({"type":"text","text":text});
+    let attachment = json!({"type":"image","data":"AA==","mimeType":"image/png","text":text});
+    for (block, reason) in [(answer, E::Capability), (attachment, E::Transport)] {
+        let frame = json!({"isError":true,"content":[block,{"type":"text","text":shout}]});
+        assert_eq!(decode_frame(frame), Err(reason));
+    }
     for frame in [
         json!({"content":[{"type":"text","text":shout}]}),
         json!({"content":[{"type":"text","text":shout},{"type":"text","text":body.to_string()}]}),

@@ -6,7 +6,6 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     let _journey = process_journey_custody();
     let root = root("side-question");
     prepare(&root, 120_000);
-    prepare_model_inventory(&root, 128_000);
     // Both accounts must exist before the first startup migrates their authority.
     context_quality::configure_anthropic(&root, 200_000);
     fs::write(
@@ -194,7 +193,6 @@ fn side_question_times_out_a_stalled_stream_and_releases_the_provider_slot() {
     let _journey = process_journey_custody();
     let root = root("side-question-idle");
     prepare(&root, 180_000);
-    prepare_model_inventory(&root, 128_000);
     provider_profile::one_provider_slot(&root);
     let provider = ProviderFixture::start(vec![
         Script::SuccessText("settled parent"),
