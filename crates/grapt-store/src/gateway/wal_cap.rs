@@ -65,7 +65,9 @@ impl WalCap {
         if self.within(files)? {
             return Ok(());
         }
-        let pass = state.pass();
+        let pass = state.pass().ok_or_else(|| {
+            Refusal::Stop("a WAL checkpoint panicked under the checkpoint lock".into())
+        })?;
         let reset = truncate(connection);
         drop(pass);
         let reset = reset?;

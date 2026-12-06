@@ -297,3 +297,53 @@ fn checkout_budget_bounds_sqlite_wait_without_shortening_pinned_queries() -> Tes
     read.finish()?;
     Ok(())
 }
+
+/// The write gate refuses `writable_schema`; a read-only connection does not.
+fn gate_refuses(store: &EventStore) -> bool {
+    let refused = store
+        .connection()
+        .execute_batch("PRAGMA writable_schema=ON")
+        .is_err();
+    let _restored = store
+        .connection()
+        .execute_batch("PRAGMA writable_schema=OFF");
+    refused
+}
+
+#[test]
+fn a_pooled_snapshot_hands_the_write_gate_back_to_the_reused_reader() -> TestResult {
+    let root = Root::new()?;
+    let (_store, pool) = root.open()?;
+    let mut lease = pool.checkout()?;
+    assert!(
+        gate_refuses(lease.store()),
+        "a fresh reader carries the gate"
+    );
+    drop(lease.store_mut().pooled_read_snapshot()?);
+    assert!(
+        gate_refuses(lease.store()),
+        "the snapshot's end must reinstall the gate it replaced"
+    );
+    lease.finish()?;
+    // Every checkout from here takes the one idle reader back.
+    let reused = pool.checkout()?;
+    assert!(
+        gate_refuses(reused.store()),
+        "a reused pooled reader must still be governed"
+    );
+    reused.finish()?;
+    Ok(())
+}
+
+#[test]
+fn a_caller_clock_that_panics_does_not_poison_the_pool() -> TestResult {
+    let root = Root::new()?;
+    let (_store, pool) = root.open()?;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.checkout_within(|| panic!("caller deadline clock panicked"))
+    }));
+    assert!(unwound.is_err());
+    // Every later reader is still served, not refused as poisoned.
+    pool.checkout()?.finish()?;
+    Ok(())
+}
