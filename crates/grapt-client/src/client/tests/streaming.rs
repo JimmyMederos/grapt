@@ -590,6 +590,8 @@ impl StatusPeer {
     fn status(&mut self, session: &str, kind: &str, revision: u64) {
         let state = if kind == "busy" {
             serde_json::json!({"type": "running", "revision": revision, "executionID": "exe_status"})
+        } else if kind == "failed" {
+            serde_json::json!({"type": "failed", "revision": revision, "executionID": "exe_status"})
         } else {
             serde_json::json!({"type": "idle", "revision": revision})
         };
@@ -809,7 +811,7 @@ fn an_install_ending_on_an_early_failure_replaces_a_live_running_turn() {
 }
 
 #[test]
-fn a_reported_failure_outlives_later_status_edges_until_a_new_run() {
+fn a_reported_failure_outlives_its_own_terminal_edge() {
     use crate::projection::feedback::Feedback;
     let mut client = Client::new(StatusPeer::new(), Bounds::PRODUCTION);
     if let Err(error) = client.select_first_offer() {
@@ -835,9 +837,9 @@ fn a_reported_failure_outlives_later_status_edges_until_a_new_run() {
         client.view().and_then(|view| view.feedback.clone())
     };
     assert_eq!(
-        feedback_after("idle", 1_000),
+        feedback_after("failed", 1_000),
         failed,
-        "idle keeps the failure"
+        "its terminal keeps it"
     );
     assert_eq!(feedback_after("busy", 1_001), None, "a new run retires it");
 }
