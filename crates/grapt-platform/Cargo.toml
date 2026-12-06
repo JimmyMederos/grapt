@@ -10,6 +10,15 @@ description = "Dogfood-0 platform bootstrap: first-contact store authority, publ
 name = "integration"
 path = "tests/integration/main.rs"
 
+# Each profile view installer needs a separate process.
+[[test]]
+name = "profile_approval"
+path = "tests/profile_approval.rs"
+
+[[test]]
+name = "profile_connection_migration"
+path = "tests/profile_connection_migration.rs"
+
 [dependencies]
 reqwest = { workspace = true }
 grapt-config = { path = "../grapt-config" }
