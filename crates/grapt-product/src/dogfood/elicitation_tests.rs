@@ -33,30 +33,27 @@ impl Fixture {
         })?
     }
 
-    fn answer(
+    fn settle(
         &self,
         event: EventId,
         row: &GlobalFormRecord,
-        value: Value,
+        answer: Option<Value>,
         at: i64,
     ) -> Result<CasOutcome, String> {
         let (id, binding) = (row.id.clone(), row.binding.clone());
         self.inbox.on_writer(move |inbox| {
-            FormService::answer_global_on(inbox.store_mut(), &event, &id, &binding, &value, at)
-                .map_err(|error| error.to_string())
-        })?
-    }
-
-    fn cancel(
-        &self,
-        event: EventId,
-        row: &GlobalFormRecord,
-        at: i64,
-    ) -> Result<CasOutcome, String> {
-        let (id, binding) = (row.id.clone(), row.binding.clone());
-        self.inbox.on_writer(move |inbox| {
-            FormService::cancel_global_on(inbox.store_mut(), &event, &id, &binding, at)
-                .map_err(|error| error.to_string())
+            match answer {
+                Some(value) => FormService::answer_global_on(
+                    inbox.store_mut(),
+                    &event,
+                    &id,
+                    &binding,
+                    &value,
+                    at,
+                ),
+                None => FormService::cancel_global_on(inbox.store_mut(), &event, &id, &binding, at),
+            }
+            .map_err(|error| error.to_string())
         })?
     }
 
@@ -176,38 +173,41 @@ fn server_request(
 
 #[tokio::test]
 async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
-    for (empty, action) in [
-        (false, "accept"),
-        (false, "cancel"),
-        (true, "accept"),
-        (true, "decline"),
+    for (reply, wire) in [
+        (
+            Some(json!({"name":"Ada"})),
+            json!({"action":"accept","content":{"name":"Ada"}}),
+        ),
+        (None, json!({"action":"cancel"})),
+        (
+            Some(json!({"confirmed":true})),
+            json!({"action":"accept","content":{}}),
+        ),
+        (
+            Some(json!({"confirmed":false})),
+            json!({"action":"decline"}),
+        ),
     ] {
         let producer = producer()?;
         let _ui = form_approver(&producer.hub).await?;
         let mut live = producer.connect("/elicitation-witness", "greeter")?;
-        let request = if empty { empty_request()? } else { request()? };
+        let request = if reply
+            .as_ref()
+            .is_some_and(|value| value.get("confirmed").is_some())
+        {
+            empty_request()?
+        } else {
+            request()?
+        };
         let wait = pending_wait(&mut live, &request).await;
         let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.info["sessionID"], "global");
         let event = producer.event()?;
-        let outcome = if action == "cancel" {
-            producer.cancel(event, row, 1)?
-        } else {
-            let answer = if empty {
-                json!({"confirmed":action == "accept"})
-            } else {
-                json!({"name":"Ada"})
-            };
-            producer.answer(event, row, answer, 1)?
-        };
-        assert_eq!(outcome, grapt_types::CasOutcome::Applied);
+        assert_eq!(producer.settle(event, row, reply, 1)?, CasOutcome::Applied);
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
-        assert_eq!(answer["action"], action);
-        if empty && action == "accept" {
-            assert_eq!(answer["content"], json!({}));
-        }
+        assert_eq!(answer, wire);
         drop(live);
         producer.assert_not_suspended(&row.id)?;
     }
@@ -230,7 +230,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
     );
     let event = producer.event()?;
     assert_eq!(
-        producer.answer(event, &rows[0], json!({"name":"late"}), 2)?,
+        producer.settle(event, &rows[0], Some(json!({"name":"late"})), 2)?,
         grapt_types::CasOutcome::Applied
     );
     let replacement = producer.connect("/elicitation-witness", "greeter")?;
@@ -259,11 +259,8 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
         assert_ne!(row.binding.elicitation.as_str(), "external-9");
         assert_eq!(row.info["metadata"]["elicitationId"], "external-9");
         let event = producer.event()?;
-        if decision == "cancel" {
-            producer.cancel(event, &row, 1)?;
-        } else {
-            producer.answer(event, &row, json!({"decision":decision}), 1)?;
-        }
+        let reply = (decision != "cancel").then(|| json!({"decision":decision}));
+        producer.settle(event, &row, reply, 1)?;
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
         assert_eq!(answer, json!({"action":decision}));
         let wire: Value = serde_json::from_slice(&request.result(bounds, answer)?)?;
