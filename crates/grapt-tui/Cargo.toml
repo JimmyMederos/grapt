@@ -10,6 +10,11 @@ description = "Native terminal interface for Grapt"
 name = "integration"
 path = "tests/integration/main.rs"
 
+# Drives the built binary in a real pseudo-terminal and checks the restored modes.
+[[test]]
+name = "terminal_exit"
+path = "tests/terminal_exit.rs"
+
 [dependencies]
 grapt-cli = { path = "../grapt-cli" }
 grapt-connections-catalog = { path = "../grapt-connections-catalog" }
