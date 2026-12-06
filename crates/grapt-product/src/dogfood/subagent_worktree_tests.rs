@@ -342,11 +342,14 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
     let child = admit_with_options(&app, &parent, &agent, "spawn", None, &options)?;
     custody.admitted(child.operation);
     on_writer(&app, |inbox| {
-        inbox.store().connection().execute_batch(
+        let transaction = inbox.store_mut().governed_transaction()?;
+        transaction.execute(
             "CREATE TEMP TRIGGER refuse_child_terminal BEFORE UPDATE OF status ON subagent_operation
              WHEN NEW.status = 'failed'
-             BEGIN SELECT RAISE(ABORT, 'fixture write refusal'); END;"
+             BEGIN SELECT RAISE(ABORT, 'fixture write refusal'); END;",
+            [],
         )?;
+        transaction.commit()?.discard();
         Ok(())
     })?;
     let terminal = SubagentTerminal::Failed {
@@ -370,10 +373,9 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
     };
     assert_eq!(status()?, OperationStatus::Admitted);
     on_writer(&app, |inbox| {
-        inbox
-            .store()
-            .connection()
-            .execute_batch("DROP TRIGGER refuse_child_terminal")?;
+        let transaction = inbox.store_mut().governed_transaction()?;
+        transaction.execute("DROP TRIGGER refuse_child_terminal", [])?;
+        transaction.commit()?.discard();
         Ok(())
     })?;
     driver.run_until(std::future::ready(())).await?;
