@@ -1,0 +1,105 @@
+//! LAW-06: test code may not outweigh the production code it checks.
+//!
+//! Weight is lines carrying a token other than a doc comment. Test code is
+//! everything under a crate's `tests/`, `benches/` and `examples/`, files only
+//! test targets compile, test-only items inside `src/`, and doctests. A crate or the
+//! workspace above 1.0 test lines per production line is recorded in the
+//! ledger and may only fall; everything else stays at or below 1.0.
+
+use super::ledger::{Counts, Inventory};
+use super::source_tree::Workspace;
+
+pub(crate) const LEDGER: &str = "crates/grapt-types/tests/structural_laws/test-weight-ratchet.json";
+pub(crate) const COMMENT: &str = "Shrink-only test lines per 1000 production lines, for each crate above 1000 and for the workspace. Lower an entry when its ratio falls by more than the slack; remove it at or below 1000; never add or raise one.";
+pub(crate) const WORKSPACE_KEY: &str = "(workspace)";
+const KEY: &str = "test lines per 1000 production lines";
+const CEILING: u64 = 1000;
+/// How far a ratio may fall below its entry before the entry must follow.
+const SLACK: u64 = 10;
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Weight {
+    pub(crate) production: u64,
+    pub(crate) test: u64,
+}
+
+impl Weight {
+    /// Rounded up, so a ratio just over the ceiling never reads as equal.
+    fn per_mille(self) -> Option<u64> {
+        (self.production > 0).then(|| (self.test * 1000).div_ceil(self.production))
+    }
+}
+
+pub(crate) fn weights(workspace: &Workspace) -> Vec<(String, Weight)> {
+    let mut total = Weight::default();
+    let mut out = Vec::new();
+    for member in &workspace.crates {
+        let mut weight = Weight::default();
+        for file in &member.files {
+            let test = file.test_lines as u64;
+            weight.test += test;
+            weight.production += file.code_lines as u64 - test;
+        }
+        total.production += weight.production;
+        total.test += weight.test;
+        out.push((member.name.clone(), weight));
+    }
+    out.push((WORKSPACE_KEY.to_owned(), total));
+    out
+}
+
+pub(crate) fn evaluate(weights: &[(String, Weight)], ledger: &Inventory) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (owner, weight) in weights {
+        let recorded = ledger
+            .get(owner)
+            .and_then(|counts| counts.get(KEY))
+            .map(|n| *n as u64);
+        let Some(now) = weight.per_mille() else {
+            if weight.test > 0 {
+                failures.push(format!(
+                    "{owner}: {} test lines and no production code",
+                    weight.test
+                ));
+            }
+            continue;
+        };
+        let lines = format!(
+            "{} test / {} production lines",
+            weight.test, weight.production
+        );
+        match recorded {
+            None if now > CEILING => failures.push(format!(
+                "{owner}: {now} test lines per 1000 production lines ({lines}) exceeds {CEILING}"
+            )),
+            Some(was) if now > was => failures.push(format!(
+                "{owner}: test weight grew from {was} to {now} per 1000 ({lines})"
+            )),
+            Some(_) if now <= CEILING => failures.push(format!(
+                "{owner}: test weight is {now} per 1000, at or below {CEILING}; remove it from {LEDGER}"
+            )),
+            Some(was) if now + SLACK < was => failures.push(format!(
+                "{owner}: test weight fell from {was} to {now} per 1000; lower it to {now} in {LEDGER}"
+            )),
+            _ => {}
+        }
+    }
+    for owner in ledger.keys() {
+        if !weights.iter().any(|(name, _)| name == owner) {
+            failures.push(format!("{owner}: no such crate; remove it from {LEDGER}"));
+        }
+    }
+    failures
+}
+
+/// The ledger a maintainer would write for `weights` today.
+pub(crate) fn snapshot(weights: &[(String, Weight)]) -> Inventory {
+    weights
+        .iter()
+        .filter_map(|(owner, weight)| {
+            let now = weight.per_mille().filter(|now| *now > CEILING)?;
+            let now = usize::try_from(now).ok()?;
+            Some((owner.clone(), Counts::from([(KEY.to_owned(), now)])))
+        })
+        .collect()
+}

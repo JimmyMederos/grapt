@@ -1,0 +1,259 @@
+{
+  "comment": "Shrink-only counts of #[allow(..)] lints in production code per file. Remove an entry as its allow is retired; never add or raise one. Use #[expect(.., reason = \"..\")] for a reviewed exception.",
+  "entries": {
+    "crates/grapt-api/src/principal.rs": {
+      "dead_code": 1
+    },
+    "crates/grapt-api/src/u3a/dto.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-cli/src/acp/timing.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-cli/src/acp/transport.rs": {
+      "dead_code": 1
+    },
+    "crates/grapt-cli/src/client.rs": {
+      "clippy::result_large_err": 1
+    },
+    "crates/grapt-cli/src/client/ephemeral.rs": {
+      "clippy::result_large_err": 1
+    },
+    "crates/grapt-client/src/double/history_pages.rs": {
+      "dead_code": 1
+    },
+    "crates/grapt-connections/src/store/install.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-connections/src/store/install/oauth.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-login/src/chatgpt/live.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-login/src/profile_security/entropy.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-login/src/vault.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-login/src/vertex.rs": {
+      "missing_debug_implementations": 3
+    },
+    "crates/grapt-login/src/vertex/adc.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-login/src/watsonx.rs": {
+      "missing_debug_implementations": 3
+    },
+    "crates/grapt-permission/src/service/http.rs": {
+      "clippy::too_many_arguments": 6
+    },
+    "crates/grapt-permission/src/service/http/consequences.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-permission/src/service/operations.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-platform/src/config.rs": {
+      "missing_debug_implementations": 3
+    },
+    "crates/grapt-platform/src/credential.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-platform/src/credential/renewal.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-platform/src/integration.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-platform/src/lib.rs": {
+      "missing_debug_implementations": 3
+    },
+    "crates/grapt-platform/src/provider_inputs.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-plugin/src/supervisor/process.rs": {
+      "dead_code": 3
+    },
+    "crates/grapt-policy/src/graph.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-policy/src/prefix_identity.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-product/src/dogfood/assembly.rs": {
+      "clippy::too_many_arguments": 2,
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-product/src/dogfood/connection_setup/install.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/connection_setup/oauth/install.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/continuation/compaction.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/execution.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-product/src/dogfood/execution/providers.rs": {
+      "clippy::too_many_arguments": 3
+    },
+    "crates/grapt-product/src/dogfood/execution_port.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-product/src/dogfood/followup.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/mcp.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/mcp/call.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/plugins/authority.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-product/src/dogfood/production.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-product/src/dogfood/prompt_submission.rs": {
+      "clippy::too_many_arguments": 3
+    },
+    "crates/grapt-product/src/dogfood/prompt_submission/auto_resume.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/prompt_submission/synthetic.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/provider_generation.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-product/src/dogfood/startup_recovery/auto_resume/store.rs": {
+      "clippy::too_many_arguments": 3
+    },
+    "crates/grapt-product/src/dogfood/subagent.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-product/src/dogfood/tools.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-product/src/dogfood/tools/runner.rs": {
+      "clippy::too_many_arguments": 3
+    },
+    "crates/grapt-product/src/dogfood/tools/sandbox/scratch/windows.rs": {
+      "clippy::permissions_set_readonly_false": 1
+    },
+    "crates/grapt-product/src/dogfood_composition.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-provider/src/authority.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-provider/src/credential/material.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-provider/src/credential/renewal.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-provider/src/decode_sink.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-provider/src/opener.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-provider/src/transport/adapter.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-provider/src/usage.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-runtime/src/attempt_planning.rs": {
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-runtime/src/durable_owner.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-runtime/src/provider_source.rs": {
+      "missing_debug_implementations": 2
+    },
+    "crates/grapt-runtime/src/residency.rs": {
+      "dead_code": 1
+    },
+    "crates/grapt-runtime/src/session_ports.rs": {
+      "clippy::too_many_arguments": 2
+    },
+    "crates/grapt-runtime/src/step/driver.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-runtime/src/supervisor/attempt_loop.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-runtime/src/supervisor/task_drivers.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-service/src/attribution.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-session/src/list/query.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-session/src/list/request.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-store/src/clock.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-store/src/ids.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-store/src/migration_engine.rs": {
+      "unused_variables": 1
+    },
+    "crates/grapt-store/src/session_message.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-tui-driver/src/lib.rs": {
+      "clippy::disallowed_methods": 1
+    },
+    "crates/grapt-types/src/authority/live.rs": {
+      "dead_code": 2
+    },
+    "crates/grapt-types/src/checkpoint.rs": {
+      "unused_imports": 1
+    },
+    "crates/grapt-types/src/checkpoint/restore_admission.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-types/src/checkpoint/restore_plan.rs": {
+      "unused_imports": 1
+    },
+    "crates/grapt-types/src/mailbox.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-types/src/model/catalog.rs": {
+      "dead_code": 2
+    },
+    "crates/grapt-types/src/model/reference.rs": {
+      "dead_code": 2
+    },
+    "crates/grapt-types/src/model/target.rs": {
+      "dead_code": 3,
+      "missing_debug_implementations": 1
+    },
+    "crates/grapt-types/src/provider_tool.rs": {
+      "dead_code": 1
+    },
+    "crates/grapt-types/src/recovery.rs": {
+      "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-types/src/subagent.rs": {
+      "dead_code": 2
+    },
+    "crates/grapt-types/src/usage.rs": {
+      "clippy::too_many_arguments": 3
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "comment": "Shrink-only production src/ files named as test doubles or fixtures. Move each behind #[cfg(test)] or into tests/ and remove its entry; never add one.",
+  "entries": {
+    "crates/grapt-client/src/double.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/catalogs.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/forms.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/history_pages.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/permissions.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/placer.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/positions.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/producer.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/rewind.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/routes.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/session_management.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/session_snapshot.rs": {
+      "named double": 1
+    },
+    "crates/grapt-client/src/double/turn_routes.rs": {
+      "named double": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/checkpoint_fixture/git.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/dogfood/startup_fixture.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-product/src/fixture_seam.rs": {
+      "named fixture": 1
+    },
+    "crates/grapt-store/src/fixture_rows.rs": {
+      "named fixture": 1
+    }
+  }
+}
