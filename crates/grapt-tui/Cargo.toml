@@ -45,7 +45,6 @@ libc = { workspace = true }
 x11rb = "=0.13.2"
 
 [build-dependencies]
-serde_json = { workspace = true }
 syntect = { workspace = true, features = ["dump-create", "default-themes", "parsing", "regex-onig"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
 
