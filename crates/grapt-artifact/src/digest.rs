@@ -43,14 +43,20 @@ pub(crate) fn chunk_size_for(length: u64) -> u64 {
 
 /// An incremental SHA-256 over the whole artifact plus one digest per chunk.
 ///
-/// Both are computed as the bytes stream past, so nothing is ever re-read to
-/// digest it and the payload is never held whole.
+/// Both are computed as the bytes stream past, so the payload is never held
+/// whole. Captures stream at [`MIN_CHUNK_BYTES`], which is the final chunk
+/// size for every artifact up to `MIN_CHUNK_BYTES * MAX_CHUNKS` bytes. Chunk
+/// size therefore follows the finished length, never the capture bound: an
+/// oversized bound cannot force pages larger than any reader's budget. Past
+/// that length the streamed map is dropped at the cap and [`chunk_map_of`]
+/// re-chunks the stored bytes.
 pub(crate) struct RollingDigest {
     whole: sha2::Sha256,
     chunk: sha2::Sha256,
     chunk_size: u64,
     filled: u64,
     chunks: Vec<String>,
+    overflowed: bool,
     key: Option<Vec<u8>>,
 }
 
@@ -64,24 +70,28 @@ impl core::fmt::Debug for RollingDigest {
     }
 }
 
+/// What a finished stream proves about its bytes.
+pub(crate) struct Streamed {
+    /// The whole-artifact digest, hex.
+    pub(crate) whole: String,
+    /// The chunk map at [`MIN_CHUNK_BYTES`], or `None` when the length needs a
+    /// larger chunk and the stored bytes must be re-chunked.
+    pub(crate) chunks: Option<Vec<String>>,
+}
+
 impl RollingDigest {
-    pub(crate) fn new(chunk_size: u64, key: Option<Vec<u8>>) -> Self {
-        let mut whole = sha2::Sha256::new();
-        let mut chunk = sha2::Sha256::new();
-        // Domain-separate the keyed form so a keyed digest can never collide
-        // with the bare digest of the same bytes.
-        if let Some(key) = key.as_deref() {
-            whole.update(b"secode-artifact/keyed/1");
-            whole.update(key);
-            chunk.update(b"secode-artifact/keyed/1");
-            chunk.update(key);
-        }
+    pub(crate) fn new(key: Option<Vec<u8>>) -> Self {
+        Self::with_chunk_size(MIN_CHUNK_BYTES, key)
+    }
+
+    fn with_chunk_size(chunk_size: u64, key: Option<Vec<u8>>) -> Self {
         Self {
-            whole,
-            chunk,
+            whole: keyed_hasher(key.as_deref()),
+            chunk: keyed_hasher(key.as_deref()),
             chunk_size,
             filled: 0,
             chunks: Vec::new(),
+            overflowed: false,
             key,
         }
     }
@@ -108,34 +118,67 @@ impl RollingDigest {
     }
 
     fn seal_chunk(&mut self) {
-        let mut fresh = sha2::Sha256::new();
-        if let Some(key) = self.key.as_deref() {
-            fresh.update(b"secode-artifact/keyed/1");
-            fresh.update(key);
-        }
-        let done = core::mem::replace(&mut self.chunk, fresh);
-        self.chunks.push(to_hex(&done.finalize()));
+        let done = core::mem::replace(&mut self.chunk, keyed_hasher(self.key.as_deref()));
         self.filled = 0;
+        // The map never grows past its cap; a longer stream is re-chunked.
+        if self.chunks.len() as u64 == MAX_CHUNKS {
+            self.overflowed = true;
+            self.chunks = Vec::new();
+        }
+        if !self.overflowed {
+            self.chunks.push(to_hex(&done.finalize()));
+        }
     }
 
-    /// Finish, returning `(whole_digest_hex, per_chunk_digest_hex)`.
-    pub(crate) fn finish(mut self) -> (String, Vec<String>) {
-        if self.filled > 0 || self.chunks.is_empty() {
+    pub(crate) fn finish(mut self) -> Streamed {
+        if self.filled > 0 || (self.chunks.is_empty() && !self.overflowed) {
             self.seal_chunk();
         }
-        let whole = to_hex(&self.whole.finalize());
-        (whole, self.chunks)
+        Streamed {
+            whole: to_hex(&self.whole.finalize()),
+            chunks: (!self.overflowed).then_some(self.chunks),
+        }
     }
+}
+
+/// The chunk map of exactly `length` stored bytes at
+/// `chunk_size_for(length)`, read in bounded pieces. A reader that ends
+/// short of `length` is an error, never a shorter map.
+pub(crate) fn chunk_map_of(
+    mut reader: impl std::io::Read,
+    length: u64,
+    key: Option<Vec<u8>>,
+) -> Result<Vec<String>, std::io::Error> {
+    let mut rolling = RollingDigest::with_chunk_size(chunk_size_for(length), key);
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut remaining = length;
+    while remaining > 0 {
+        let want = core::cmp::min(remaining, buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..want])?;
+        rolling.update(&buffer[..want]);
+        remaining -= want as u64;
+    }
+    rolling
+        .finish()
+        .chunks
+        .ok_or_else(|| std::io::Error::other("chunk map exceeded its cap"))
+}
+
+/// Domain-separate the keyed form so a keyed digest can never collide with
+/// the bare digest of the same bytes.
+fn keyed_hasher(key: Option<&[u8]>) -> sha2::Sha256 {
+    let mut hasher = sha2::Sha256::new();
+    if let Some(key) = key {
+        hasher.update(b"secode-artifact/keyed/1");
+        hasher.update(key);
+    }
+    hasher
 }
 
 /// The digest of a complete in-memory value, for callers that already hold one
 /// bounded buffer (a canonical Campaign plan artifact, for instance).
 pub(crate) fn digest_of(bytes: &[u8], sensitivity: Sensitivity, key: &[u8]) -> String {
-    let mut hasher = sha2::Sha256::new();
-    if sensitivity.is_secret_bearing() {
-        hasher.update(b"secode-artifact/keyed/1");
-        hasher.update(key);
-    }
+    let mut hasher = keyed_hasher(sensitivity.is_secret_bearing().then_some(key));
     hasher.update(bytes);
     to_hex(&hasher.finalize())
 }
@@ -150,12 +193,8 @@ pub(crate) fn streamed_digest_of(
     sensitivity: Sensitivity,
     key: &[u8],
 ) -> Result<String, std::io::Error> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = sha2::Sha256::new();
-    if sensitivity.is_secret_bearing() {
-        hasher.update(b"secode-artifact/keyed/1");
-        hasher.update(key);
-    }
+    let mut file = crate::fs::open_regular(path)?;
+    let mut hasher = keyed_hasher(sensitivity.is_secret_bearing().then_some(key));
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut remaining = length;
     while remaining > 0 {
@@ -224,12 +263,19 @@ mod tests {
     fn rolling_and_whole_value_digests_agree() {
         // The streaming path and the buffered path must address the same bytes
         // to the same identity, or dedup silently splits.
-        let mut rolling = RollingDigest::new(chunk_size_for(3), None);
+        let mut rolling = RollingDigest::new(None);
         rolling.update(b"a");
         rolling.update(b"bc");
-        let (whole, chunks) = rolling.finish();
-        assert_eq!(whole, digest_of(b"abc", Sensitivity::Ordinary, b""));
-        assert_eq!(chunks.len(), 1, "three bytes is one chunk");
+        let streamed = rolling.finish();
+        assert_eq!(
+            streamed.whole,
+            digest_of(b"abc", Sensitivity::Ordinary, b"")
+        );
+        assert_eq!(
+            streamed.chunks.map(|chunks| chunks.len()),
+            Some(1),
+            "three bytes is one chunk"
+        );
     }
 
     #[test]
@@ -239,21 +285,36 @@ mod tests {
         let size = MIN_CHUNK_BYTES;
         let body = vec![7_u8; (size as usize).saturating_mul(2)];
 
-        let mut one_shot = RollingDigest::new(size, None);
+        let mut one_shot = RollingDigest::new(None);
         one_shot.update(&body);
-        let (whole_a, chunks_a) = one_shot.finish();
-
-        let mut dribbled = RollingDigest::new(size, None);
-        for piece in body.chunks(7) {
-            dribbled.update(piece);
-        }
-        let (whole_b, chunks_b) = dribbled.finish();
-
-        assert_eq!(whole_a, whole_b);
+        let (a, mut dribbled) = (one_shot.finish(), RollingDigest::new(None));
+        body.chunks(7).for_each(|piece| dribbled.update(piece));
+        let b = dribbled.finish();
         assert_eq!(
-            chunks_a, chunks_b,
-            "chunk digests must not depend on flushes"
+            (a.whole, &a.chunks),
+            (b.whole, &b.chunks),
+            "flushes changed digests"
         );
-        assert_eq!(chunks_a.len(), 2);
+        assert_eq!(a.chunks.map(|chunks| chunks.len()), Some(2));
+    }
+
+    #[test]
+    fn a_stream_past_the_streamed_cap_is_rechunked_from_its_bytes() -> std::io::Result<()> {
+        // One byte past MIN * MAX needs a larger chunk than the stream used.
+        let length = MIN_CHUNK_BYTES * MAX_CHUNKS + 1;
+        let body = vec![3_u8; length as usize];
+        let mut rolling = RollingDigest::new(None);
+        rolling.update(&body);
+        assert!(
+            rolling.finish().chunks.is_none(),
+            "the stream stops at its cap"
+        );
+        let (map, size) = (
+            chunk_map_of(body.as_slice(), length, None)?,
+            chunk_size_for(length),
+        );
+        assert!(size > MIN_CHUNK_BYTES && map.len() as u64 == length.div_ceil(size));
+        assert!(chunk_map_of(&body[..10], length, None).is_err());
+        Ok(())
     }
 }

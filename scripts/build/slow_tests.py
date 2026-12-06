@@ -30,6 +30,8 @@ TESTS = {
     'grapt-product': {
         'agent_control::a_second_forked_child_runs_one_task_after_a_completed_exchange':
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+        'agent_control::an_anthropic_fork_reuses_the_parent_wire_prefix':
+            'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
         'local_inventory::a_local_reasoning_stream_keeps_the_cli_alive':
             'crates/grapt-product/tests/dogfood_headless/local_inventory.rs',
         'side_question::side_question_times_out_a_stalled_stream_and_releases_the_provider_slot':

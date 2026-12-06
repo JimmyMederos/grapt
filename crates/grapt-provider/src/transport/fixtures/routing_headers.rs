@@ -29,7 +29,7 @@ async fn cache05_chatgpt_headers_keep_cache_affinity_and_thread_identity_separat
         };
         if sticky {
             let account = grapt_types::AccountId::new("acct_fixture").ok_or("account")?;
-            turn.capture(&account, "sticky-token");
+            turn.capture(&account, "sticky-token").await;
         }
         let request = ProviderRequest::ChatGptCodex(crate::ChatGptCodexRequest {
             model: model("openai", "gpt-5"),

@@ -17,6 +17,9 @@ pub const READ_WAIT: Duration = Duration::from_secs(5);
 pub enum ReadPoolError {
     #[error("read capacity is busy; retry the request")]
     Busy,
+    /// The store gateway admitting these readers is closing or closed.
+    #[error("the store gateway is closed")]
+    Closed,
     #[error("read pool mutex is poisoned")]
     Poisoned,
     #[error("database file identity: {0}")]
@@ -82,13 +85,13 @@ struct Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let mut state = self
-            .pool
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state.used -= 1;
+        // A poisoned pool refuses every later checkout and finish with
+        // `Poisoned`, so its count is never read again; recovering the guard
+        // here would only hand a broken count back. Saturating: a drop while
+        // unwinding must not panic a second time and abort the process.
+        if let Ok(mut state) = self.pool.inner.state.lock() {
+            state.used = state.used.saturating_sub(1);
+        }
         self.pool.inner.available.notify_one();
     }
 }
@@ -168,6 +171,9 @@ impl ReadPool {
         &self,
         remaining: impl Fn() -> Duration,
     ) -> Result<ReadLease, ReadPoolError> {
+        // The caller's clock runs before the pool lock is taken: a callback
+        // that panics under it would poison the pool for every reader.
+        let wait = remaining().min(READ_WAIT);
         let state = self
             .inner
             .state
@@ -176,9 +182,7 @@ impl ReadPool {
         let (mut state, _) = self
             .inner
             .available
-            .wait_timeout_while(state, remaining().min(READ_WAIT), |state| {
-                state.used == READ_CAPACITY
-            })
+            .wait_timeout_while(state, wait, |state| state.used == READ_CAPACITY)
             .map_err(|_| ReadPoolError::Poisoned)?;
         if state.used == READ_CAPACITY {
             return Err(ReadPoolError::Busy);

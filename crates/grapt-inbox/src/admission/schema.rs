@@ -17,6 +17,30 @@ const MIGRATED_COLUMNS: [(&str, &str, &str); 5] = [
     ("session_message", "metadata_json", "TEXT"),
 ];
 
+/// Per-session lookups on the inbox projections. Every admission, drain and
+/// history read filters these tables by session and orders by sequence;
+/// without these each one scans every session's rows. `(name, table, DDL)`.
+const SESSION_INDEXES: [(&str, &str, &str); 3] = [
+    (
+        "session_pending_session_seq",
+        "session_pending",
+        "CREATE INDEX IF NOT EXISTS session_pending_session_seq
+             ON session_pending (session_id, admitted_seq)",
+    ),
+    (
+        "session_message_session_seq",
+        "session_message",
+        "CREATE INDEX IF NOT EXISTS session_message_session_seq
+             ON session_message (session_id, seq)",
+    ),
+    (
+        "session_operation_delivery_pending_session_seq",
+        "session_operation_delivery_pending",
+        "CREATE INDEX IF NOT EXISTS session_operation_delivery_pending_session_seq
+             ON session_operation_delivery_pending (session_id, admitted_seq)",
+    ),
+];
+
 impl Inbox {
     /// Create the inbox projection tables on a connection. Exposed so another
     /// application service that shares the same database (e.g. subagent
@@ -120,6 +144,19 @@ impl Inbox {
                 return Ok(false);
             }
         }
+        // A store settled before these indexes existed takes the write path
+        // once to build them.
+        for (index, table, _definition) in SESSION_INDEXES {
+            let exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = ?1 AND tbl_name = ?2",
+                [index, table],
+                |row| row.get(0),
+            )?;
+            if exists == 0 {
+                return Ok(false);
+            }
+        }
         let unsettled: bool = conn.query_row(
             "SELECT EXISTS(
                  SELECT 1 FROM event
@@ -188,6 +225,9 @@ impl Inbox {
             }
         }
         conn.execute_batch(CREATE_OPERATION_DELIVERY_PENDING)?;
+        for (_index, _table, definition) in SESSION_INDEXES {
+            conn.execute_batch(definition)?;
+        }
         // Historical synthetic user rows remain available as audit bytes but
         // are removed from the active pending projection. This migration is
         // idempotent and never rewrites the canonical event.

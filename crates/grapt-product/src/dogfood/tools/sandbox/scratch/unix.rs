@@ -12,7 +12,8 @@
 //!    `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, and
 //!    verified via `fstat` to be a real directory owned by `geteuid()` with
 //!    exact mode `0o700`.
-//! 3. That verified `0700` parent directory descriptor is held across the
+//! 3. A `0700` subdirectory keyed by profile separates scratch allocation.
+//!    Its verified directory descriptor is held across the
 //!    child's lifetime. Because only `euid` can modify entries inside it and
 //!    the sandboxed child is reaped before cleanup begins, no foreign user and
 //!    no child process can rename or swap entries inside the anchor directory.
@@ -64,8 +65,6 @@ pub(in crate::dogfood::tools::sandbox) fn ensure_unix_scratch_anchor(
 fn open_verified_uid_anchor(parent: &Path) -> Result<(OwnedFd, PathBuf), String> {
     let euid = geteuid().as_raw();
     let anchor_str = format!("grapt-scratch-{euid}");
-    let anchor_name = CString::new(anchor_str.as_bytes())
-        .map_err(|_| "sandbox private temp anchor name contains NUL".to_owned())?;
 
     // Open parent with O_PATH (Linux) / O_SEARCH (macOS) so write+search-only
     // (0300/1733) temp parents work without requiring read permission.
@@ -94,19 +93,30 @@ fn open_verified_uid_anchor(parent: &Path) -> Result<(OwnedFd, PathBuf), String>
         ));
     }
 
-    match mkdirat(outer_fd.as_fd(), anchor_name.as_c_str(), Mode::S_IRWXU) {
+    open_private_anchor(outer_fd.as_fd(), parent, &anchor_str)
+}
+
+fn open_private_anchor(
+    parent_fd: BorrowedFd<'_>,
+    parent: &Path,
+    name: &str,
+) -> Result<(OwnedFd, PathBuf), String> {
+    let path = parent.join(name);
+    let anchor_name = CString::new(name)
+        .map_err(|_| "sandbox private temp anchor name contains NUL".to_owned())?;
+    match mkdirat(parent_fd, anchor_name.as_c_str(), Mode::S_IRWXU) {
         Ok(()) | Err(Errno::EEXIST) => {}
         Err(error) => {
             return Err(format!(
                 "sandbox private temp UID anchor mkdirat failed at {}: {error}",
-                parent.join(&anchor_str).display()
+                path.display()
             ));
         }
     }
 
     let anchor_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let anchor_fd = openat(
-        outer_fd.as_fd(),
+        parent_fd,
         anchor_name.as_c_str(),
         anchor_flags,
         Mode::empty(),
@@ -114,26 +124,26 @@ fn open_verified_uid_anchor(parent: &Path) -> Result<(OwnedFd, PathBuf), String>
     .map_err(|error| {
         format!(
             "sandbox private temp UID anchor openat failed at {}: {error}",
-            parent.join(&anchor_str).display()
+            path.display()
         )
     })?;
 
     let st = fstat(anchor_fd.as_fd()).map_err(|error| {
         format!(
             "sandbox private temp UID anchor fstat failed at {}: {error}",
-            parent.join(&anchor_str).display()
+            path.display()
         )
     })?;
     let perms = st.st_mode & 0o7777;
-    if !is_directory_mode(st.st_mode) || st.st_uid != euid || perms != 0o700 {
+    if !is_directory_mode(st.st_mode) || st.st_uid != geteuid().as_raw() || perms != 0o700 {
         return Err(format!(
             "sandbox private temp UID anchor failed 0700 ownership check (uid={}, mode={perms:04o}) at {}",
             st.st_uid,
-            parent.join(&anchor_str).display()
+            path.display()
         ));
     }
 
-    Ok((anchor_fd, parent.join(anchor_str)))
+    Ok((anchor_fd, path))
 }
 
 fn create_unique_child_dir(
@@ -174,8 +184,10 @@ pub(super) struct PinnedScratch {
 }
 
 impl PinnedScratch {
-    pub(super) fn create(parent: &Path) -> Result<Self, String> {
+    pub(super) fn create(parent: &Path, profile: &str) -> Result<Self, String> {
         let (anchor_fd, anchor_path) = open_verified_uid_anchor(parent)?;
+        let (anchor_fd, anchor_path) =
+            open_private_anchor(anchor_fd.as_fd(), &anchor_path, profile)?;
         let euid = geteuid().as_raw();
         let (root_name, name_str) = create_unique_child_dir(anchor_fd.as_fd(), &anchor_path)?;
         let path = anchor_path.join(&name_str);

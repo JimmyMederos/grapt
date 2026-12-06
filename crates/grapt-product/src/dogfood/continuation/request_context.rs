@@ -105,12 +105,10 @@ impl DurableContinuation {
         self.refuse_declared_overflow(inbox, from, until)?;
         let history = self.durable_history(inbox, from, until)?;
         let mut conversation = Conversation::default();
-        let lineage = self.fork_lineage(inbox, &window.users)?;
-        self.push_users(
-            &mut conversation,
-            &window.users,
-            lineage.parent_input.as_ref(),
-        )?;
+        let lineage = self.fork_lineage(inbox)?;
+        for user in &window.users {
+            conversation.push(user.seq, user_input::input(&self.artifacts, user)?)?;
+        }
         self.push_subagent_boundary(&mut conversation, &lineage, window.ceiling, from, until)?;
         let scope = assistant::AssistantScope {
             ceiling: window.ceiling,
@@ -143,7 +141,13 @@ impl DurableContinuation {
             (from, until),
             window.ceiling,
         )?;
-        self.finish(inbox, conversation, &history, window, retained)
+        self.finish(
+            inbox,
+            conversation,
+            &history,
+            (window, lineage.child_input),
+            retained,
+        )
     }
 
     /// The promoted users through the current input, which must match the
@@ -298,7 +302,7 @@ impl DurableContinuation {
         inbox: &Inbox<S>,
         conversation: Conversation,
         history: &DurableHistory,
-        window: UserWindow,
+        (window, child_input): (UserWindow, Option<u64>),
         retained: Option<retained::RetainedContext>,
     ) -> Result<RequestContext, ContextError> {
         let Conversation {
@@ -329,7 +333,10 @@ impl DurableContinuation {
             &history.messages,
             &response_order::Calls(&history.calls),
         )?;
-        let grouped = rows.len().saturating_add(response_order.boundaries());
+        let grouped = rows
+            .len()
+            .saturating_add(response_order.boundaries())
+            .saturating_add(usize::from(child_input.is_some()));
         if grouped > MAX_CONTEXT_ITEMS {
             return Err(ContextError::over_items(Bound::ResponseGroups, grouped));
         }
@@ -348,6 +355,8 @@ impl DurableContinuation {
         )?;
         Ok(RequestContext {
             current_input: window.current_input,
+            child_input: child_input
+                .filter(|input| window.users.iter().any(|user| user.seq == *input)),
             ceiling: window.ceiling,
             rows,
             response_order,

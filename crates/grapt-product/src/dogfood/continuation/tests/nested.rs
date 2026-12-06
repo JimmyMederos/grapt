@@ -4,18 +4,7 @@ type FixtureOwner = DurableAttemptOwner<'static, FilesystemArtifactStore, NoLive
 
 /// Elects the fixture session's writer for step one and starts `attempt`.
 async fn start_first_attempt(fixture: &Fixture, attempt: &str) -> Result<FixtureOwner, String> {
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
@@ -285,18 +274,7 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
         } else {
             "direct-binary"
         })?;
-        let mut owner = DurableAttemptOwner::elect_owned(
-            fixture.inbox()?.clone(),
-            open_artifacts(&fixture.artifact_root)?,
-            Arc::new(FixedClock),
-            Arc::new(CountingIds::default()),
-            NoLiveSubscribers,
-            fixture.session.clone(),
-            StepNumber::new(1).ok_or("step")?,
-            None,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
+        let mut owner = fixture.elect(1, CountingIds::default()).await?;
         let call = ToolCallId::new("binary-child").ok_or("call")?;
         owner
             .commit(DurableFact::AttemptStarted {
@@ -369,18 +347,7 @@ async fn nested_binary_result_never_enters_model_text_fetch() -> Result<(), Stri
 #[tokio::test]
 async fn shown_unknown_effects_never_crowd_out_an_older_unshown_notice() -> Result<(), String> {
     let fixture = Fixture::new("nested-unknown-bound")?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("bound-attempt").ok_or("attempt")?,
@@ -506,18 +473,7 @@ fn terminal_kinds(
 #[tokio::test]
 async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> Result<(), String> {
     let fixture = Fixture::new("nested-reconcile")?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("reconcile-attempt").ok_or("attempt")?,
@@ -598,18 +554,7 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
 #[tokio::test]
 async fn a_long_completed_nested_history_stays_within_the_orphan_bound() -> Result<(), String> {
     let fixture = Fixture::new("nested-long-history")?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(1, CountingIds::default()).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("long-attempt").ok_or("attempt")?,

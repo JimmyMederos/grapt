@@ -69,6 +69,14 @@ pub(crate) const USAGE: &str = "usage: grapt-server --version \
      | handover --service <root> --run-root <dir> --run-id <id> --engine-version <commit> \
      | toolchain activate --root <root> --target <triple> --pin <pin>";
 
+pub(crate) const INIT_PROFILE_HELP: &str = "\
+usage: grapt init-profile --service <absolute-root> [--from <absolute-account-directory>]
+
+Initialize a new service profile and print a JSON receipt.
+  --service <root>        New profile directory. Its parent must already exist.
+  --from <directory>      Import an existing account configuration.
+  -h, --help              Show help without opening or creating a profile.";
+
 pub(crate) fn parse(args: &[String]) -> Result<Command, String> {
     if (args.len() == 5 || args.len() == 7)
         && args[0] == "usage"

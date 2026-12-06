@@ -408,26 +408,46 @@ impl ProductCompactor {
         let mut history = self.summary_history(budget);
         let mut retry = None;
         loop {
-            let (prepared, planned, plan) =
+            let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
-            match self.run_summary(context, id, planned).await {
+            let rejected = match self.run_summary(context, id, planned).await {
                 Ok(owner) => return Ok((prepared, owner, plan)),
-                Err(CompactionFailure::Failed(_))
-                    if self.failure_cause == Some(Cause::Context)
-                        && calls < plans::MAX_OVERFLOW_TRIES =>
-                {
-                    calls += 1;
-                    history -= history / 8;
-                    retry = Some(prepared);
-                    self.failure_cause = None;
-                    crate::diagnostics::report(format!(
-                        "session {}: compaction {id}: the provider refused the summary as a context overflow; dropping the oldest history, call {calls} of {}",
-                        self.continuation.session,
-                        plans::MAX_OVERFLOW_TRIES
+                Err(rejected) => rejected,
+            };
+            if calls >= plans::MAX_OVERFLOW_TRIES {
+                return Err(rejected.failure);
+            }
+            calls += 1;
+            if self.failure_cause == Some(Cause::Context)
+                && matches!(rejected.failure, CompactionFailure::Failed(_))
+            {
+                history -= history / 8;
+                let quoted = prepared
+                    .requote(usize::try_from(history).unwrap_or(usize::MAX))
+                    .map_err(failed)?;
+                if !quoted {
+                    return Err(failed(
+                        "the provider refused the summary as a context overflow and it cannot be made smaller",
                     ));
                 }
-                Err(error) => return Err(error),
+                crate::diagnostics::report(format!(
+                    "session {}: compaction {id}: the provider refused the summary as a context overflow; dropping the oldest history, call {calls} of {}",
+                    self.continuation.session,
+                    plans::MAX_OVERFLOW_TRIES
+                ));
+            } else if rejected.truncated
+                && plan == retained::SummaryPlan::Warm
+                && self.targets.protocol_family().is_anthropic()
+            {
+                crate::diagnostics::report(format!(
+                    "session {}: compaction {id}: the warm summary exhausted its output budget; retrying cold",
+                    self.continuation.session
+                ));
+            } else {
+                return Err(rejected.failure);
             }
+            retry = Some(prepared);
+            self.failure_cause = None;
         }
     }
 

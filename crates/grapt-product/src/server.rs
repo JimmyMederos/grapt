@@ -50,6 +50,10 @@ pub fn run() {
 }
 
 fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
+    if args == ["init-profile", "--help"] || args == ["init-profile", "-h"] {
+        println!("{}", crate::command::INIT_PROFILE_HELP);
+        return Some(0);
+    }
     if args.len() == 2 && args[0] == "serve" && matches!(args[1].as_str(), "--help" | "-h") {
         println!("{}", crate::command::USAGE);
         return Some(0);

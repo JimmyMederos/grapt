@@ -235,6 +235,11 @@ fn assert_model_result(
     if mode == "success" {
         assert!(bodies[0].contains("SessionStart annotation"));
         assert!(bodies[0].contains("UserPromptSubmit annotation"));
+        prompt_cache::assert_extends(
+            &bodies[0],
+            &bodies[1],
+            "lifecycle context across a tool result",
+        );
     }
     Ok(expected_detail)
 }

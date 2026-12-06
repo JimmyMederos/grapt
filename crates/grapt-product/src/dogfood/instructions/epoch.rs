@@ -80,7 +80,7 @@ pub(super) fn prepare(
     Ok(PreparedInstructions {
         initial_session_index,
         current_session_index,
-        subagent_context: None,
+        standalone_child_context: None,
         tools: super::tool_epoch::SessionTools::frozen(frozen_tools),
         initial,
         current,
@@ -180,13 +180,12 @@ impl PreparedInstructions {
             .collect()
     }
 
-    /// Uncached identity always names the current Session, even when its
-    /// shared instruction prefix retains an ancestor's immutable baseline.
+    /// The ancestor's initial identity is part of the inherited wire prefix.
     pub(in crate::dogfood) fn session_context(&self) -> Option<&str> {
-        if let Some(context) = &self.subagent_context {
+        if let Some(context) = &self.standalone_child_context {
             return Some(context);
         }
-        match self.current.get(self.current_session_index?)? {
+        match self.initial.get(self.initial_session_index?)? {
             CodexInputItem::Message(message) => Some(&message.content),
             _ => None,
         }

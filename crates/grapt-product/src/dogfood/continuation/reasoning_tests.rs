@@ -18,20 +18,11 @@ async fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), S
         grapt_types::ModelId::new("rr-model").ok_or("model")?,
         None,
     );
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds::default()),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(1).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?
-    .with_selection(selection)
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture
+        .elect(1, CountingIds::default())
+        .await?
+        .with_selection(selection)
+        .map_err(|error| error.to_string())?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("pat_rr").ok_or("attempt")?,

@@ -201,10 +201,18 @@ fn a_restart_shows_rebind_until_the_capability_is_put_again() {
     let root = root("native-continuity-rebind");
     prepare(&root, 90_000);
     configure(&root, "ready");
-    let provider = ProviderFixture::start(vec![Script::Success]);
+    let provider = ProviderFixture::start(vec![Script::Success, Script::Success]);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create_native(address, &root);
+    let path = format!("/api/session/{session}/prompt");
+    json(
+        address,
+        "POST",
+        &path,
+        r#"{"text":"seed history before binding","delivery":"queue","resume":true}"#,
+    );
+    permission_residuals::wait_session_idle(address, &session);
     bind(address, &session, true);
     child.stop_after_witness(&root);
     drop(child);
@@ -235,7 +243,7 @@ fn a_restart_shows_rebind_until_the_capability_is_put_again() {
     );
     let run = run_native(&root, &session);
     assert_eq!(run.code, Some(0), "the rebound turn failed: {}", run.stderr);
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     let bodies = provider
         .bodies
         .lock()
@@ -249,6 +257,11 @@ fn a_restart_shows_rebind_until_the_capability_is_put_again() {
     assert!(bodies
         .iter()
         .all(|body| !body.contains("unavailable this turn")));
+    prompt_cache::assert_extends(
+        &bodies[0],
+        &bodies[1],
+        "StateEngine continuity after restart",
+    );
     drop(bodies);
     child.stop_after_witness(&root);
     drop(child);

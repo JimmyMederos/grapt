@@ -327,6 +327,10 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     catalog::definitions()
 }
 
+pub(super) fn needs_interactive_approver(tool: &str) -> bool {
+    matches!(tool, ask::TOOL | sandbox_access::TOOL)
+}
+
 mod sandbox_access;
 mod target;
 use target::{EffectTarget, PreparedEffect};

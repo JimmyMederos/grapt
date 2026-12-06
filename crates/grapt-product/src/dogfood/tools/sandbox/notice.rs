@@ -76,6 +76,8 @@ mod tests {
             protected: vec![path.clone()],
             denied: Vec::new(),
             network: true,
+            #[cfg(unix)]
+            profile_scope: [0; 16],
             private_temp_parent: None,
             git_pointers: Vec::new(),
             protected_scratch_anchor: None,

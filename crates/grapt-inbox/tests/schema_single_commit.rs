@@ -217,3 +217,72 @@ fn a_current_inbox_schema_still_migrates_legacy_synthetic_inputs() -> TestResult
     std::fs::remove_dir_all(&root)?;
     Ok(())
 }
+
+/// The plan SQLite chooses for `sql`, one detail line per step.
+fn plan(store: &EventStore, sql: &str) -> TestResult<String> {
+    let mut statement = store
+        .connection()
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+    let details = statement
+        .query_map(rusqlite::params!["ses_probe", 0_i64], |row| {
+            row.get::<_, String>(3)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(details.join("\n"))
+}
+
+/// Per-session inbox lookups seek their session's rows instead of scanning
+/// every session's.
+fn assert_session_lookups_use_indexes(store: &EventStore) -> TestResult {
+    for (sql, index) in [
+        (
+            "SELECT COUNT(*) FROM session_pending WHERE session_id = ?1 AND admitted_seq > ?2",
+            "session_pending_session_seq",
+        ),
+        (
+            "SELECT MIN(seq) FROM session_message
+             WHERE session_id = ?1 AND type IN ('user', 'synthetic') AND seq > ?2",
+            "session_message_session_seq",
+        ),
+        (
+            "SELECT COUNT(*), COALESCE(SUM(projection_bytes), 0)
+             FROM session_operation_delivery_pending WHERE session_id = ?1 AND admitted_seq > ?2",
+            "session_operation_delivery_pending_session_seq",
+        ),
+    ] {
+        let plan = plan(store, sql)?;
+        assert!(
+            plan.contains(index) && !plan.contains("SCAN"),
+            "{sql}\nplanned as:\n{plan}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn per_session_inbox_lookups_seek_a_secondary_index() -> TestResult {
+    let (root, store) = inbox_store("session-indexes")?;
+    assert_session_lookups_use_indexes(&store)?;
+    drop(store);
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn a_store_settled_before_the_session_indexes_gains_them_once() -> TestResult {
+    let (root, store) = inbox_store("session-indexes-upgrade")?;
+    // The shape of a store whose inbox schema settled before the indexes,
+    // made by an older build's own connection.
+    rusqlite::Connection::open(root.join("store.db"))?.execute_batch(
+        "DROP INDEX session_pending_session_seq;
+         DROP INDEX session_message_session_seq;
+         DROP INDEX session_operation_delivery_pending_session_seq;",
+    )?;
+    grapt_inbox::Inbox::ensure_tables(store.connection())?;
+    assert_session_lookups_use_indexes(&store)?;
+    // Built once: the upgraded schema is settled again and needs no lock.
+    assert!(ensure_under_a_held_write_lock(&root, &store)?.is_ok());
+    drop(store);
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}

@@ -634,12 +634,19 @@ impl PermissionToolRunner {
                 ))
             }
         };
-        let approvals = match self.hub.watch_approvals(
-            &self.principal,
-            &self.session,
-            &permission,
-            self.approval_location.clone(),
-        ) {
+        let location = self.approval_location.clone();
+        let approval_watch = if needs_interactive_approver(tool) {
+            self.hub.watch_interactive_approvals(
+                &self.principal,
+                &self.session,
+                &permission,
+                location,
+            )
+        } else {
+            self.hub
+                .watch_approvals(&self.principal, &self.session, &permission, location)
+        };
+        let approvals = match approval_watch {
             Ok(watch) => watch,
             Err(error) => {
                 return Err(self.early_failure(

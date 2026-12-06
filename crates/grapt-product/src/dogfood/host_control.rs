@@ -32,10 +32,19 @@ impl grapt_api::u3a::HostControlApplicationPort for ServerApplication {
             return ready(Err(refusal("external-host control is not enabled")));
         }
         match request {
-            HostControlRequest::Resume { session, request } => ready(
-                self.resume_host_native_mail(session.as_inner(), request)
-                    .map(HostControlResponse::Binding),
-            ),
+            HostControlRequest::Resume { session, request } => {
+                // Resume waits on the writer twice; it runs on the blocking
+                // pool, never on the worker that polls this future.
+                let application = self.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        application.resume_host_native_mail(session.as_inner(), request)
+                    })
+                    .await
+                    .map_err(refusal)?
+                    .map(HostControlResponse::Binding)
+                })
+            }
             HostControlRequest::Input { session, input } => {
                 let application = self.clone();
                 Box::pin(async move {
