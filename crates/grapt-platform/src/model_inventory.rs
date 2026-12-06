@@ -129,6 +129,7 @@ pub struct ConnectedModel {
     metadata: Value,
     context: Option<u64>,
     variants: Vec<ModelVariantId>,
+    effort_passthrough: bool,
     default_variant: Option<ModelVariantId>,
     responses: ResponsesCapabilities,
     thinking: Option<AnthropicThinkingMode>,
@@ -181,6 +182,14 @@ impl ConnectedModel {
     }
     pub fn variants(&self) -> &[ModelVariantId] {
         &self.variants
+    }
+    /// Picker choices backed by discovery or documented model support.
+    pub fn advertised_variants(&self) -> &[ModelVariantId] {
+        if self.effort_passthrough {
+            &[]
+        } else {
+            self.variants()
+        }
     }
     /// The advertised or documented default, only when supported by this row.
     /// An unknown default remains absent and leaves the choice to the backend.
@@ -532,6 +541,7 @@ fn decode_account_model(
         metadata,
         context: Some(context),
         variants,
+        effort_passthrough: false,
         default_variant,
         responses,
         thinking: if provider.as_str() == "anthropic" {

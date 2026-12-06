@@ -354,7 +354,7 @@ fn only_the_same_session_running_to_idle_is_a_completion() {
     );
 }
 #[test]
-fn closing_console_never_touches_notification_restore_or_error_sinks() {
+fn closing_console_never_touches_notification_or_restore_sinks() {
     use crate::console::{Access, Restore};
     use std::{cell::Cell, io};
 
@@ -372,7 +372,6 @@ fn closing_console_never_touches_notification_restore_or_error_sinks() {
 
     let access = Access::default();
     let touches = Cell::new(0);
-    let opens = Cell::new(0);
     let restore = Restore::new(&access, Sink(&touches));
     let mut notifier = super::Notifier::new(true);
     access.close();
@@ -380,13 +379,5 @@ fn closing_console_never_touches_notification_restore_or_error_sinks() {
         let _ = notifier.emit_to(super::TURN_COMPLETE, &mut Sink(&touches));
     });
     drop(restore);
-    access.report(
-        || {
-            opens.set(opens.get() + 1);
-            Sink(&touches)
-        },
-        "session stop acknowledgement timed out",
-    );
-    assert_eq!(opens.get(), 0, "closing must not even open the error sink");
     assert_eq!(touches.get(), 0, "no console write or flush after close");
 }

@@ -22,6 +22,11 @@ const MAX_BYTES: usize = 256 * 1024;
 const MAX_VALUE_BYTES: usize = 32 * 1024;
 const MAX_NAME_BYTES: usize = 256;
 
+/// Repository configuration can never place a value, such as a loader or
+/// interpreter setting, into a command's environment.
+const PROJECT_SET_REFUSAL: &str =
+    "project configuration cannot set shell environment values; remove `shell_environment_policy.set` from this document and set them in your user configuration";
+
 #[derive(Default, Clone, Copy)]
 enum Inherit {
     #[default]
@@ -112,15 +117,39 @@ impl Environment {
         Ok(self)
     }
 
+    /// A command environment: the user's documents set and filter values; each
+    /// repository document can only remove names.
     pub(super) fn for_agent(
         parent: impl IntoIterator<Item = (OsString, OsString)>,
         documents: &[CatalogDocument],
         credentials: &[String],
     ) -> Result<Self, String> {
-        let mut policy = Policy::fold(documents.iter().map(|document| &document.value))?
-            .for_agent(cfg!(windows))?;
+        let windows = cfg!(windows);
+        let (user, repo) = config::split(documents);
+        let mut policy = Policy::from_user(&user)?.for_agent(windows)?;
         policy.credentials.extend_from_slice(credentials);
-        Self::from_parent(parent, &policy, cfg!(windows))
+        let narrowings = config::Narrowing::from_repo(&repo, PROJECT_SET_REFUSAL)?;
+        // Repository filters remove inherited names only; harness defaults and
+        // the user's own values stay.
+        let inherited = parent.into_iter().filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                narrowings
+                    .iter()
+                    .all(|narrowing| narrowing.retains(name, windows))
+            })
+        });
+        Self::from_parent(inherited, &policy, windows)
+    }
+
+    /// Keep only the names every repository narrowing retains.
+    fn narrow(&mut self, narrowings: &[config::Narrowing], windows: bool) {
+        self.0.retain(|name, _| {
+            name.to_str().is_some_and(|name| {
+                narrowings
+                    .iter()
+                    .all(|narrowing| narrowing.retains(name, windows))
+            })
+        });
     }
 
     #[cfg(test)]

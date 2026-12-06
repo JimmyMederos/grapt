@@ -45,28 +45,19 @@ fn nt_scopes_and_ancestors_preserve_ignore_and_control_policy() -> Result<(), St
                 "entries"
             };
             for path in [directory.to_owned(), format!("{directory}/deeper")] {
-                let named = scoped(root, tool, &path, false)?;
-                if discovery::excluded(directory) {
-                    assert_eq!(named[key], serde_json::json!([]));
-                    assert_eq!(named["skipped"][0]["reason"], "protected-control-scope");
-                } else {
-                    assert!(!named[key].as_array().ok_or("rows absent")?.is_empty());
-                    assert_eq!(named["complete"], true);
-                }
-                let overridden = scoped(root, tool, &path, true)?;
-                if discovery::excluded(directory) {
-                    assert_eq!(
-                        overridden[key],
-                        serde_json::json!([]),
-                        "control scope override leaked: {tool} {path}"
-                    );
-                    assert_eq!(
-                        overridden["skipped"][0]["reason"],
-                        "protected-control-scope"
-                    );
-                } else {
-                    assert!(!overridden[key].as_array().ok_or("rows absent")?.is_empty());
-                    assert_eq!(overridden["complete"], true);
+                for override_ignored in [false, true] {
+                    let result = scoped(root, tool, &path, override_ignored)?;
+                    if discovery::excluded(directory) {
+                        assert_eq!(
+                            result[key],
+                            serde_json::json!([]),
+                            "control scope leaked: {tool} {path} {override_ignored}"
+                        );
+                        assert_eq!(result["skipped"][0]["reason"], "protected-control-scope");
+                    } else {
+                        assert!(!result[key].as_array().ok_or("rows absent")?.is_empty());
+                        assert_eq!(result["complete"], true);
+                    }
                 }
             }
             let baseline = scoped(root, tool, ".", false)?;

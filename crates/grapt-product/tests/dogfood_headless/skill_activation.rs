@@ -48,12 +48,18 @@ pub(super) fn skill_call(call: &str, id: &str) -> String {
 /// One provider turn that calls `tool` with `arguments`, for the tools the
 /// named scripts do not speak.
 pub(super) fn tool_call(call: &str, tool: &str, arguments: serde_json::Value) -> String {
+    format!(
+        "{}data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
+        tool_call_frames(call, tool, arguments)
+    )
+}
+
+pub(super) fn tool_call_frames(call: &str, tool: &str, arguments: serde_json::Value) -> String {
     let arguments = arguments.to_string();
     format!(
         "data: {{\"type\":\"response.output_item.added\",\"item\":{{\"type\":\"function_call\",\"id\":\"item_{call}\",\"call_id\":\"{call}\",\"name\":\"{tool}\"}}}}\n\n\
          data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_{call}\",\"delta\":{}}}\n\n\
-         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n\
-         data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}}}}\n\n",
+         data: {{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_{call}\"}}\n\n",
         serde_json::to_string(&arguments)
             .unwrap_or_else(|error| panic!("tool arguments encoding failed: {error}"))
     )

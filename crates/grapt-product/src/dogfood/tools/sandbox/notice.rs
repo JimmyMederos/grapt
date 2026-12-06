@@ -77,6 +77,7 @@ mod tests {
             denied: Vec::new(),
             network: true,
             private_temp_parent: None,
+            git_pointers: Vec::new(),
             protected_scratch_anchor: None,
         };
         let warning = format!(

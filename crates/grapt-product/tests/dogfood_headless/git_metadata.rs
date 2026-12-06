@@ -108,7 +108,7 @@ fn exercise(linked: bool) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Run an installed copy of the shipped service, with the journey's `install`,
 /// `home` and `config` directories, against the provider fixture.
-fn serve_installed(
+pub(super) fn serve_installed(
     base: &Path,
     service: &Path,
     provider: SocketAddr,
@@ -263,7 +263,7 @@ fn assert_sandboxed_receipts(bodies: &[String]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-fn git_output(directory: &Path, arguments: &[&str]) -> Result<String, String> {
+pub(super) fn git_output(directory: &Path, arguments: &[&str]) -> Result<String, String> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let mut command = Command::new("git");
     command

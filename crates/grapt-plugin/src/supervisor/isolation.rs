@@ -60,6 +60,7 @@ impl ProcessAccess {
             // Declared HTTP(S) traffic goes through the bounded host broker.
             // Guest sockets never receive host-network authority.
             network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         };
         let mut arguments = super::process::NODE_ARGUMENTS
             .iter()

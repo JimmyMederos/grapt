@@ -39,16 +39,17 @@ impl Transcript {
             .iter()
             .map(|slot| slot.index)
             .filter(|&index| {
-                matches!(
-                    self.cells[index].slice.kind,
-                    SliceKind::Automated | SliceKind::SeatStartup
-                )
+                self.cells.get(index).is_some_and(|cell| {
+                    matches!(
+                        cell.slice.kind,
+                        SliceKind::Automated | SliceKind::SeatStartup
+                    )
+                })
             })
             .max();
-        let Some(index) = index else {
+        let Some(cell) = index.and_then(|index| self.cells.get_mut(index)) else {
             return;
         };
-        let cell = &mut self.cells[index];
         cell.expanded = !cell.expanded;
         cell.cache = None;
         cell.height = None;

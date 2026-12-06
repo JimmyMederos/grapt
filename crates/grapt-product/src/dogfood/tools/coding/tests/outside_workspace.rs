@@ -35,7 +35,7 @@ fn an_outside_path_refusal_names_the_root_and_its_routes() -> Result<(), String>
         refused.contains("open the project containing it in the TUI and start a new session there"),
         "{refused}"
     );
-    assert!(refused.contains("shell/exec_command with ssh for remote worktrees"));
+    assert!(!refused.contains("exec_command"), "{refused}");
     assert!(!refused.contains(r"\\?\"));
     assert!(!target.exists(), "write leaked outside the workspace");
     Ok(())

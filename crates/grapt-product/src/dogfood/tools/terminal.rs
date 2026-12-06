@@ -61,7 +61,7 @@ pub(super) use arguments::{
 #[cfg(windows)]
 pub(crate) use windows_shim::shim_main;
 
-pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY; session_id/output feeds write_stdin. shell: prepared PATH name or absolute path. login defaults false; true loads profiles. Marks omissions; workdir in workspace. shell_environment_policy strips credentials. Ends process group at exit; escaped daemons may survive. Windows msys_unconfined=true asks Once/Session consent for MSYS children; grants nothing.";
+pub(super) const EXEC_DESCRIPTION: &str = "Run cmd with optional PTY. session_id feeds write_stdin. timeout_ms: 1..86400000. shell: PATH name or absolute path. login defaults false; true loads profiles. workdir in workspace. Marks omissions. Credentials stripped. Ends process group on exit; daemons may escape. Windows msys_unconfined=true asks Once/Session consent for MSYS children.";
 
 pub(in crate::dogfood) fn exec_description(environment: &shell_environment::Environment) -> String {
     format!(

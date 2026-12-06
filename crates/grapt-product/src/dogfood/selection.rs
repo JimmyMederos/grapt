@@ -47,8 +47,19 @@ pub(crate) fn resolve_model(
     application: &ServerApplication,
     model: &Value,
 ) -> Result<Value, String> {
-    model_inventory::resolve(&application.catalog_snapshot(), model)
-        .ok_or_else(|| "selected model has no matching composed target authority".into())
+    let catalog = application.catalog_snapshot();
+    model_inventory::resolve(&catalog, model).ok_or_else(|| {
+        let mut base = model.clone();
+        if base
+            .as_object_mut()
+            .is_some_and(|object| object.remove("variant").is_some())
+            && model_inventory::resolve(&catalog, &base).is_some()
+        {
+            "unknown reasoning effort for the selected model".into()
+        } else {
+            "selected model has no matching composed target authority".into()
+        }
+    })
 }
 
 /// How long a selection that names no composed model waits for an announced
@@ -252,8 +263,10 @@ pub(crate) fn model(
 ) -> Result<NoContent, SessionLookupApplicationError> {
     let model = serde_json::to_value(request.model().get())
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-    let model = resolve_model(application, &model)
-        .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
+    let model = resolve_model(application, &model).map_err(|error| {
+        crate::server_log::warn(format_args!("session model selection refused: {error}"));
+        SessionLookupApplicationError::InvalidRequest(invalid(error))
+    })?;
     commit_selection(application, session, move |store, authorities, session| {
         select_model_committed(
             store,

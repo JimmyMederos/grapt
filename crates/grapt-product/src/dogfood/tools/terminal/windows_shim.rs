@@ -38,7 +38,12 @@ pub(crate) fn shim_main(args: &[OsString]) -> Option<i32> {
     })
 }
 
+/// `SECURITY_IDENTIFICATION`: whoever serves a pipe this shim opens may
+/// identify it but never impersonate it.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
 fn run(invocation: ShimInvocation) -> i32 {
+    use std::os::windows::fs::OpenOptionsExt;
     let pipe = |suffix: &str| {
         let mut name = invocation.pipe.clone();
         name.push(suffix);
@@ -47,10 +52,12 @@ fn run(invocation: ShimInvocation) -> i32 {
     // Nothing runs unless the owner can hear the outcome.
     let opened = std::fs::OpenOptions::new()
         .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe(REPORT_SUFFIX))
         .and_then(|report| {
             std::fs::OpenOptions::new()
                 .read(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION)
                 .open(pipe(CONTROL_SUFFIX))
                 .map(|control| (report, control))
         });

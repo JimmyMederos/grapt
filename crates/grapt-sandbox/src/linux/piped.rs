@@ -66,7 +66,7 @@ impl PipedCommand {
                 aliases.push((canonical, library.into()));
             }
         }
-        let mounts = Mounts::prepare_with_aliases(&policy, &[], &aliases)?;
+        let mounts = Mounts::prepare_with_aliases(&policy, &[], &aliases, None)?;
         let descriptor = memfd_create(
             "grapt-seccomp",
             MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
