@@ -165,9 +165,11 @@ fn production_source_obeys_structural_laws() -> Result<(), Box<dyn Error>> {
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(files: &[(&str, &str)]) -> Result<Self, String> {
-        let dir =
-            std::env::temp_dir().join(format!("grapt-structural-laws-{}", std::process::id()));
+    fn new(name: &str, files: &[(&str, &str)]) -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!(
+            "grapt-structural-laws-{name}-{}",
+            std::process::id()
+        ));
         let scratch = Self(dir);
         for (relpath, text) in files {
             let path = scratch.0.join(relpath);
@@ -195,7 +197,7 @@ fn synthetic_workspace() -> Result<Scratch, String> {
     let loner = format!("[package]\nname = \"loner\"\n{PACKAGE}");
     let docs = format!("[package]\nname = \"docs\"\n{PACKAGE}[lints]\nworkspace = true\n");
     let heavy_test = "#[test]\nfn heavy() {\n    let _ = 1;\n    let _ = 2;\n    let _ = 3;\n}\n";
-    Scratch::new(&[
+    Scratch::new("synthetic", &[
         (
             "Cargo.toml",
             concat!(
@@ -350,4 +352,82 @@ fn packager_table_parses_package_and_binary_pairs() {
             ("pkg-b".to_owned(), "b".to_owned())
         ]
     );
+}
+
+/// Red-team evasions: each must still be recorded.
+fn evasion_workspace() -> Result<Scratch, String> {
+    let app = format!("[package]\nname = \"grapt-app\"\n{PACKAGE}[dependencies]\nlib-b = {{ path = \"../lib-b\" }}\n[lints]\nworkspace = true\n");
+    let docs = format!("[package]\nname = \"docs\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    let lib = format!("[package]\nname = \"lib-b\"\n{PACKAGE}[lints]\nworkspace = true\n");
+    Scratch::new("evasion", &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/grapt-app\", \"crates/lib-b\", \"crates/docs\"]\n"),
+        ("crates/grapt-app/Cargo.toml", &app),
+        ("crates/grapt-app/src/main.rs", "fn main() {\n    lib_b::live();\n}\n"),
+        ("crates/lib-b/Cargo.toml", &lib),
+        (
+            "crates/lib-b/src/lib.rs",
+            concat!(
+                "pub mod deep;\n#[path = \"../extra/up.rs\"]\npub mod up;\n",
+                "#[cfg_attr(windows, path = \"plat_win.rs\")]\n#[cfg_attr(not(windows), path = \"plat_unix.rs\")]\npub mod plat;\n",
+                "macro_rules! level { ($l:ident) => { #[$l(dead_code)] fn hidden() {} }; }\nlevel!(allow);\n",
+                "#[expect(dead_code)]\nfn unexplained() {}\n",
+                "pub struct MockClock;\npub fn shadowed() {}\n",
+                "pub fn live() {\n    let shadowed = 1;\n    let _ = shadowed;\n    deep::inner::helper();\n}\n",
+            ),
+        ),
+        ("crates/lib-b/src/deep.rs", "pub mod inner;\n"),
+        (
+            "crates/lib-b/src/deep/inner.rs",
+            "macro_rules! up { () => { use super::{super::live as again}; }; }\npub fn helper() {}\n",
+        ),
+        ("crates/docs/Cargo.toml", &docs),
+        (
+            "crates/docs/src/lib.rs",
+            "/// ~~~\n/// let a = 1;\n/// let b = 2;\n/// ~~~\npub fn f() {}\n",
+        ),
+        ("crates/lib-b/extra/up.rs", ""),
+        ("crates/lib-b/src/plat_win.rs", ""),
+        ("crates/lib-b/src/plat_unix.rs", ""),
+    ])
+}
+
+#[test]
+fn red_team_evasions_are_recorded() -> Result<(), Box<dyn Error>> {
+    let scratch = evasion_workspace()?;
+    let workspace = source_tree::load(&scratch.0)?;
+    let has = |found: &Inventory, path: &str, key: &str| {
+        found
+            .get(path)
+            .is_some_and(|counts| counts.keys().any(|k| k.starts_with(key)))
+    };
+    let lib = "crates/lib-b/src/lib.rs";
+    let allows = allow_census::inventory(&workspace);
+    assert!(has(&allows, lib, "lint level from a macro variable"));
+    assert!(has(&allows, lib, "expect without reason: dead_code"));
+    let climbs = super_census::inventory(&workspace);
+    assert!(has(
+        &climbs,
+        "crates/lib-b/src/deep/inner.rs",
+        "super::super"
+    ));
+    assert!(has(&climbs, lib, "upward #[path"));
+    let dead = reachability::inventory(&workspace, &[("grapt-app", "grapt-app")])?;
+    assert!(
+        has(&dead, lib, "fn shadowed"),
+        "a local binding kept a dead fn alive"
+    );
+    assert!(
+        !dead.contains_key("crates/lib-b/src/plat_win.rs"),
+        "a cfg_attr path was orphaned"
+    );
+    let doubles = test_doubles::inventory(&workspace);
+    assert!(has(&doubles, lib, "inline struct MockClock"));
+    let failures = test_weight::evaluate(&test_weight::weights(&workspace), &Inventory::new());
+    assert!(
+        failures
+            .iter()
+            .any(|f| f.starts_with("docs: ") && f.contains("trim")),
+        "tilde doctests weighed nothing: {failures:?}"
+    );
+    Ok(())
 }

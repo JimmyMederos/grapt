@@ -46,6 +46,8 @@ pub(crate) struct MemberCrate {
     /// Production binaries as `(name, repository-relative root)`.
     pub(crate) bins: Vec<(String, String)>,
     pub(crate) inherits_workspace_lints: bool,
+    /// Production `#[path]` values containing `..`, as `(declaring file, path)`.
+    pub(crate) upward_paths: Vec<(String, String)>,
 }
 
 pub(crate) struct Workspace {
@@ -96,6 +98,11 @@ fn load_member(root: &Path, dir: &str, workspace: &toml::Value) -> Result<Member
         walker.walk(&target.path, target.role, ModuleDir::of_root(&target.path))?;
     }
     let bins = bins(root, &targets)?;
+    let mut upward_paths = Vec::new();
+    for (file, paths) in &walker.upward {
+        let file = relative(root, file)?;
+        upward_paths.extend(paths.iter().map(|path| (file.clone(), path.clone())));
+    }
     let (files, orphans) = finish(walker, root, &crate_dir)?;
     Ok(MemberCrate {
         name,
@@ -105,6 +112,7 @@ fn load_member(root: &Path, dir: &str, workspace: &toml::Value) -> Result<Member
         orphans,
         bins,
         inherits_workspace_lints: cargo_targets::inherits_workspace_lints(&manifest),
+        upward_paths,
     })
 }
 

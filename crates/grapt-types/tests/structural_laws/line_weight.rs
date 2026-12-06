@@ -24,8 +24,9 @@ const RUST_TAGS: [&str; 11] = [
 pub(crate) struct Lines {
     pub(crate) code: BTreeSet<usize>,
     pub(crate) doctest: BTreeSet<usize>,
-    /// Inside a doc code fence: whether it is a doctest.
-    fence: Option<bool>,
+    /// Inside a doc code fence: its character, length, and whether it is a
+    /// doctest.
+    fence: Option<(char, usize, bool)>,
 }
 
 pub(crate) fn weigh(tokens: TokenStream) -> Lines {
@@ -75,16 +76,28 @@ impl Lines {
         };
         for (offset, line) in text.value().lines().enumerate() {
             let trimmed = line.trim();
-            if let Some(info) = trimmed.strip_prefix("```") {
-                self.fence = match self.fence {
-                    Some(_) => None,
-                    None => Some(
-                        info.split(',')
-                            .map(str::trim)
-                            .all(|tag| tag.is_empty() || RUST_TAGS.contains(&tag)),
-                    ),
-                };
-            } else if self.fence == Some(true) && !trimmed.is_empty() {
+            let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+            let run = marker.map_or(0, |m| trimmed.chars().take_while(|c| *c == m).count());
+            match (self.fence, marker) {
+                // A closing fence: the same character, at least as long, no info.
+                (Some((open, length, _)), Some(m))
+                    if m == open && run >= length && trimmed[run..].trim().is_empty() =>
+                {
+                    self.fence = None;
+                    continue;
+                }
+                (None, Some(m)) if run >= 3 => {
+                    let info = &trimmed[run * m.len_utf8()..];
+                    let runs = info
+                        .split(',')
+                        .map(str::trim)
+                        .all(|tag| tag.is_empty() || RUST_TAGS.contains(&tag));
+                    self.fence = Some((m, run, runs));
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(self.fence, Some((_, _, true))) && !trimmed.is_empty() {
                 self.doctest.insert(first + offset);
             }
         }

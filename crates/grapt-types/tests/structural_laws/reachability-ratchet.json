@@ -26,6 +26,10 @@
       "impl NameResolver for DeterministicNameResolver": 1,
       "struct DeterministicNameResolver": 1
     },
+    "crates/grapt-api/src/location/listener.rs": {
+      "impl BindReceipt::fn requested_host": 1,
+      "impl BindReceipt::fn requested_port": 1
+    },
     "crates/grapt-api/src/principal.rs": {
       "impl PresentedCredential::fn claiming": 1
     },
@@ -33,7 +37,9 @@
       "impl ApiRouter::fn route_set": 1
     },
     "crates/grapt-api/src/takeover.rs": {
+      "impl Acquisition::fn displaced": 1,
       "impl Acquisition::fn lease_ref": 1,
+      "impl Displacement::fn displaced_generation": 1,
       "impl MaxTakeoverSlots::fn try_new": 1,
       "impl MaxTakeoverSlots::fn value": 1,
       "impl RecipientConnectionRegistry::fn acquire": 1,
@@ -89,6 +95,7 @@
       "fn _join_is_send": 1
     },
     "crates/grapt-cli/src/client.rs": {
+      "impl AdvisoryStream::fn skipped_kinds": 1,
       "impl ApiClient::fn in_process_allowance": 1,
       "impl ApiClient::fn loopback_testkit": 1,
       "impl ApiClient::fn loopback_testkit_allowance": 1,
@@ -99,7 +106,9 @@
       "impl ApiClient::fn prompt_with_limits": 1
     },
     "crates/grapt-cli/src/convergence.rs": {
-      "impl CursorConvergence::fn admit_page": 1
+      "impl CursorConvergence::fn admit_page": 1,
+      "impl CursorPage::fn records": 1,
+      "impl CursorRecord::fn sequence": 1
     },
     "crates/grapt-cli/src/discovery.rs": {
       "impl DiscoveredService::fn loopback_testkit": 1
@@ -219,6 +228,7 @@
       "impl Client < C >::fn gap_reason": 1,
       "impl Client < C >::fn refresh_sessions": 1,
       "impl Client < C >::fn stream_state": 1,
+      "impl Client < C >::fn subagent_model": 1,
       "impl Client < C >::fn with_input_ids": 1,
       "impl Connection for crate :: double :: ContractDouble": 1
     },
@@ -231,8 +241,10 @@
       "impl Client < C >::fn send_permission_reply": 1
     },
     "crates/grapt-client/src/client/catalogs.rs": {
+      "impl Client < C >::fn default_model": 1,
       "impl Client < C >::fn offer_directory": 1,
       "impl Client < C >::fn offer_saved_directory": 1,
+      "impl Client < C >::fn projects": 1,
       "impl Client < C >::fn refresh_projects": 1,
       "impl Client < C >::fn select_agent": 1
     },
@@ -373,9 +385,11 @@
       "impl ContractDouble::fn end_block": 1,
       "impl ContractDouble::fn observe_state": 1,
       "impl ContractDouble::fn serve": 1,
+      "impl ExecutionState::fn dto": 1,
       "impl Positions::fn restart": 1,
       "impl Positions::fn resync": 1,
-      "impl Positions::fn served": 1
+      "impl Positions::fn served": 1,
+      "impl Positions::fn stamp": 1
     },
     "crates/grapt-client/src/double/producer.rs": {
       "impl ContractDouble::fn append": 1,
@@ -447,11 +461,16 @@
     },
     "crates/grapt-config/src/document.rs": {
       "impl ConfigNumber::fn as_f64_lossy": 1,
-      "impl ConfigValue::fn defines": 1
+      "impl ConfigValue::fn defines": 1,
+      "impl ValuePath::fn segments": 1
     },
     "crates/grapt-config/src/layer.rs": {
       "fn mint_layers": 1,
       "fn source_of": 1
+    },
+    "crates/grapt-config/src/ledger.rs": {
+      "impl IncompleteLedger::fn strongest_rank": 1,
+      "impl IncompleteLedger::fn strongest_slot": 1
     },
     "crates/grapt-config/src/source.rs": {
       "enum DeclaredFile": 1,
@@ -570,6 +589,7 @@
       "trait CredentialVault": 1
     },
     "crates/grapt-login/src/vault/sealed_file.rs": {
+      "fn removable": 1,
       "impl CredentialVault for SealedFileVault": 1
     },
     "crates/grapt-mcp/src/lib.rs": {
@@ -588,12 +608,22 @@
       "struct SessionPermissionRule": 1
     },
     "crates/grapt-permission/src/service/operations.rs": {
+      "impl PermissionService::fn append_reply_kind": 1,
       "impl PermissionService::fn attach_waiter": 1,
       "impl PermissionService::fn grant_always": 1,
-      "impl PermissionService::fn has_saved_rule": 1
+      "impl PermissionService::fn grant_session": 1,
+      "impl PermissionService::fn has_saved_rule": 1,
+      "impl PermissionService::fn is_recorded": 1,
+      "impl PermissionService::fn record_session_approval": 1,
+      "impl PermissionService::fn waiter": 1
+    },
+    "crates/grapt-platform/src/config.rs": {
+      "impl PublishedReload::fn retired_target": 1
     },
     "crates/grapt-platform/src/lib.rs": {
-      "impl PlatformOwner::fn prepare_with_authorities": 1
+      "impl PlatformOwner::fn first_contact": 1,
+      "impl PlatformOwner::fn prepare_with_authorities": 1,
+      "impl PlatformSettlement::fn first_contact": 1
     },
     "crates/grapt-platform/src/model_inventory.rs": {
       "impl ModelInventory::fn chatgpt_listing": 1
@@ -610,6 +640,7 @@
       "trait CommandEnvironment": 1
     },
     "crates/grapt-policy/src/graph.rs": {
+      "impl EffectiveGraphReceipt::fn digest_hex": 1,
       "impl SnapshotBuilder::fn config_layer": 1
     },
     "crates/grapt-policy/src/prefix_identity.rs": {
@@ -617,6 +648,19 @@
     },
     "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
       "fn main": 1
+    },
+    "crates/grapt-product/src/cache_accounting.rs": {
+      "impl CacheProfileScore::fn fresh_tokens": 1,
+      "impl CacheProfileScore::fn read_tokens": 1,
+      "impl CacheProfileScore::fn verified_hits": 1,
+      "impl CacheProfileScore::fn write_tokens": 1,
+      "impl CacheScorecard::fn billed_costs": 1,
+      "impl CacheScorecard::fn estimated_costs": 1,
+      "impl CacheScorecard::fn misses": 1,
+      "impl CacheScorecard::fn unattributed_positive_reads": 1,
+      "impl CacheScorecard::fn unavailable_costs": 1,
+      "impl CacheScorecard::fn unavailable_reads": 1,
+      "impl CacheScorecard::fn verified_hits": 1
     },
     "crates/grapt-product/src/checkpoint.rs": {
       "impl WorkspaceCheckpointProduct::fn negotiate": 1
@@ -690,7 +734,8 @@
       "struct PlainFixtureObserver": 1
     },
     "crates/grapt-product/src/checkpoint_fixture/git.rs": {
-      "fn describe": 1
+      "fn describe": 1,
+      "fn init": 1
     },
     "crates/grapt-product/src/dogfood/tools/catalog.rs": {
       "const SHELL_DESCRIPTION": 1,
@@ -723,6 +768,7 @@
     },
     "crates/grapt-provider/src/deterministic.rs": {
       "impl DeterministicAdapter::fn remaining_scripts": 1,
+      "impl Script::fn fragments": 1,
       "impl ScriptBuilder::fn fail": 1,
       "impl ScriptBuilder::fn finish": 1,
       "impl ScriptBuilder::fn hosted_failed": 1,
@@ -752,9 +798,11 @@
     },
     "crates/grapt-provider/src/normalize.rs": {
       "impl StreamValidator::fn no_visible_output": 1,
+      "impl StreamValidator::fn terminated": 1,
       "impl StreamValidator::fn unsettled_calls": 1
     },
     "crates/grapt-provider/src/opener.rs": {
+      "impl AttemptOpener::fn codex": 1,
       "impl AttemptOpener::fn deterministic": 1
     },
     "crates/grapt-provider/src/replay.rs": {
@@ -770,11 +818,17 @@
     "crates/grapt-provider/src/transport/capture.rs": {
       "fn capture_exchange": 1
     },
+    "crates/grapt-provider/src/transport/stream.rs": {
+      "impl ProviderStream::fn unmodeled_events": 1
+    },
     "crates/grapt-provider/src/web_search.rs": {
       "fn normalize_domains": 1,
       "impl WebSearchSpec::fn with_context": 1,
       "impl WebSearchSpec::fn with_domains": 1,
       "struct WebSearchDomainsError": 1
+    },
+    "crates/grapt-release/src/rehearsal.rs": {
+      "impl RehearsalReceipt::fn run_id": 1
     },
     "crates/grapt-runtime/src/application.rs": {
       "impl LocationRuntime for GovernedLocationRuntime < L , E , S >": 1,
@@ -792,8 +846,13 @@
     },
     "crates/grapt-runtime/src/durable_owner.rs": {
       "impl CommittedFactSink for NoLiveSubscribers": 1,
+      "impl DurableAttemptOwner < 'a , A , S >::fn peak_block_bytes": 1,
       "impl DurableAttemptOwner < 'static , A , S >::fn elect_owned": 1,
       "struct NoLiveSubscribers": 1
+    },
+    "crates/grapt-runtime/src/durable_owner/resume.rs": {
+      "impl ProcessLossReconciliation::fn lost_attempt": 1,
+      "impl ResumedMessage::fn reconciliation": 1
     },
     "crates/grapt-runtime/src/mailbox.rs": {
       "enum MailboxDrainError": 1,
@@ -813,8 +872,10 @@
       "const MAX_MAIL_STEP_BYTES": 1,
       "enum MailPresentationError": 1,
       "fn append_mail_page": 1,
+      "fn notification": 1,
       "impl MailWake::fn actionable_change": 1,
-      "struct MailPresentationPage": 1
+      "struct MailPresentationPage": 1,
+      "struct MailPresentationRow": 1
     },
     "crates/grapt-runtime/src/mailbox_advisory.rs": {
       "const DISCOVERED_DISCRIMINATOR": 1,
@@ -988,6 +1049,7 @@
       "impl UpgradeTransitionRefusal::fn label": 1
     },
     "crates/grapt-service/src/controller/registration.rs": {
+      "impl PreparedCandidate::fn expected_bytes": 1,
       "impl PreparedCandidate::fn minted_owner": 1,
       "impl PreparedCandidate::fn rollback": 1,
       "impl PreparedUpgrade::fn candidate_version": 1,
@@ -1001,6 +1063,8 @@
       "impl ServiceController < 'a >::fn commit_upgrade": 1,
       "impl ServiceController < 'a >::fn prepare_upgrade": 1,
       "impl SwitchReceipt::fn candidate_failed_after_commit": 1,
+      "impl SwitchReceipt::fn switched_at": 1,
+      "impl SwitchReceipt::fn unlock_warning": 1,
       "impl UpgradeReceipt::fn candidate_failed_after_commit": 1,
       "impl UpgradeReceipt::fn candidate_version": 1,
       "impl UpgradeReceipt::fn committed_owner": 1,
@@ -1163,6 +1227,9 @@
       "struct AdmittedDifferential": 1,
       "struct SelectionReceipt": 1
     },
+    "crates/grapt-service/src/registration.rs": {
+      "impl RegistrationRecord::fn registered_at": 1
+    },
     "crates/grapt-service/src/selection.rs": {
       "enum EngineSelection": 1,
       "impl EngineSelection::const ALL": 1,
@@ -1172,9 +1239,13 @@
     "crates/grapt-service/src/store.rs": {
       "const MAX_REGISTRATION_BYTES_U64": 1,
       "fn usize_as_u64": 1,
+      "impl ElectedControllerAuthority::fn election_path": 1,
       "impl ElectedControllerAuthority::fn fail_next_isolated_write": 1,
+      "impl ElectedControllerAuthority::fn fail_next_unlock": 1,
       "impl ElectedControllerAuthority::fn isolated": 1,
+      "impl ElectedControllerAuthority::fn lock_path": 1,
       "impl ElectedControllerAuthority::fn seed_isolated": 1,
+      "impl FileRegistrationStore::fn lock_path": 1,
       "impl FileRegistrationStore::fn read_unlocked": 1,
       "impl FileRegistrationStore::fn write_atomically": 1,
       "impl RegistrationStore for FileRegistrationStore": 1,
@@ -1267,7 +1338,8 @@
     },
     "crates/grapt-session/src/interrupted_turn/turn.rs": {
       "fn interrupted_turns": 1,
-      "fn pending_resume": 1
+      "fn pending_resume": 1,
+      "fn superseded": 1
     },
     "crates/grapt-session/src/lifecycle.rs": {
       "fn fork_session_before_call": 1
@@ -1377,6 +1449,7 @@
       "fn is_superseded_verified": 1,
       "fn mark_consumed_unreadable_within": 1,
       "fn mark_consumed_within": 1,
+      "fn next_seq": 1,
       "fn read_actionable": 1,
       "fn record_source_acknowledged_within": 1,
       "fn require_admitted": 1,
@@ -1431,6 +1504,9 @@
       "struct MailProgressRecovery": 1,
       "struct RecordMailPage": 1,
       "type ProgressHead": 1
+    },
+    "crates/grapt-store/src/mailbox/remote/read_budget.rs": {
+      "impl RecordByteBudget::fn used": 1
     },
     "crates/grapt-store/src/mailbox/remote/recent.rs": {
       "fn read_recent_open_remote_mailbox_for_binding": 1,
@@ -1645,8 +1721,11 @@
       "impl CheckpointCaptureOutcome::fn proves_exact_coverage": 1
     },
     "crates/grapt-types/src/checkpoint/restore_admission.rs": {
+      "impl PlanPreconditionObservation::fn satisfied": 1,
       "impl RestoreApplicationAdmission::fn external_effect": 1,
-      "impl RestoreRefusalReceipt::fn external_effect": 1
+      "impl RestoreApplicationAdmission::fn rescue": 1,
+      "impl RestoreRefusalReceipt::fn external_effect": 1,
+      "impl RestoreRefusalReceipt::fn rescue": 1
     },
     "crates/grapt-types/src/checkpoint/restore_plan.rs": {
       "impl RestoreRescue::fn waived_as_unsupported": 1,
@@ -1684,6 +1763,7 @@
       "impl InboxInputClass::fn is_user_speech": 1
     },
     "crates/grapt-types/src/mailbox.rs": {
+      "impl MailboxBody::fn len_bytes": 1,
       "impl MailboxCursor::const START": 1,
       "impl MailboxCursor::fn after": 1,
       "impl MailboxCursor::fn value": 1,
@@ -1722,6 +1802,11 @@
     "crates/grapt-types/src/permission.rs": {
       "impl PermissionReply::fn is_durable_rule": 1,
       "impl PermissionReply::fn is_grant": 1
+    },
+    "crates/grapt-types/src/prefix.rs": {
+      "impl ContextPrefixReceipt::fn total_source_bytes": 1,
+      "impl PrefixComponentDiagnostic::fn committed_bytes": 1,
+      "impl PrefixComponentDiagnostic::fn offered_bytes": 1
     },
     "crates/grapt-types/src/provider_tool.rs": {
       "impl AdapterCloseProof::fn account": 1,
@@ -1868,6 +1953,10 @@
       "impl TokenCount::fn as_contract_number": 1,
       "impl TokenCount::fn from_contract_number": 1,
       "impl TokenCount::fn from_legacy_column": 1
+    },
+    "crates/grapt-types/src/usage.rs": {
+      "impl LegacyAttemptUsage::fn input_tokens_ambiguous": 1,
+      "impl RecordedAttemptUsage::fn input_tokens_ambiguous": 1
     },
     "crates/grapt-types/src/usage_compat.rs": {
       "enum UsageCompatError": 1,
