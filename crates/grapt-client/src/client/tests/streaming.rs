@@ -590,6 +590,8 @@ impl StatusPeer {
     fn status(&mut self, session: &str, kind: &str, revision: u64) {
         let state = if kind == "busy" {
             serde_json::json!({"type": "running", "revision": revision, "executionID": "exe_status"})
+        } else if kind == "failed" {
+            serde_json::json!({"type": "failed", "revision": revision, "executionID": "exe_status"})
         } else {
             serde_json::json!({"type": "idle", "revision": revision})
         };
@@ -806,4 +808,38 @@ fn an_install_ending_on_an_early_failure_replaces_a_live_running_turn() {
     }
     assert_eq!(held[0], held[1], "the same tail is no newer terminal");
     assert!(held[0].is_some());
+}
+
+#[test]
+fn a_reported_failure_outlives_its_own_terminal_edge() {
+    use crate::projection::feedback::Feedback;
+    let mut client = Client::new(StatusPeer::new(), Bounds::PRODUCTION);
+    if let Err(error) = client.select_first_offer() {
+        panic!("the double must offer a selection: {error}");
+    }
+    let Ok(session) = client.create_session() else {
+        panic!("create")
+    };
+    prove(&mut client);
+    let failed = Some(Feedback::Failed {
+        message: "provider refused the request".into(),
+    });
+    if let Some(view) = client.views.get_mut(&session) {
+        view.feedback = failed.clone();
+    }
+    let mut feedback_after = |kind: &str, revision: u64| {
+        client
+            .connection
+            .status(session.as_inner().as_str(), kind, revision);
+        let Ok(_) = client.pump() else {
+            panic!("pump the {kind} edge")
+        };
+        client.view().and_then(|view| view.feedback.clone())
+    };
+    assert_eq!(
+        feedback_after("failed", 1_000),
+        failed,
+        "its terminal keeps it"
+    );
+    assert_eq!(feedback_after("busy", 1_001), None, "a new run retires it");
 }

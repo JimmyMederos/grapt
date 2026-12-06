@@ -54,6 +54,12 @@ impl Sending {
                 .is_some_and(|entry| entry.session != self.selected)
     }
 
+    /// The held head entry was typed before any Session existed and none
+    /// accepted it: it is sent nowhere until the operator edits it.
+    pub(crate) fn held_unbound(&self) -> bool {
+        self.held_elsewhere() && self.waiting.front().is_some_and(|e| e.session.is_none())
+    }
+
     /// Removes the held head entry, for a refusal that resending cannot cure.
     pub(crate) fn take_held(&mut self) -> Option<String> {
         if !self.held {
@@ -103,13 +109,27 @@ impl Sending {
 
     /// Records the outcome of `text`; returns it when this queue sent it and
     /// the service refused it, so the caller can give it back.
-    pub(crate) fn settle(&mut self, text: &str, accepted: bool) -> Option<Waiting> {
+    /// `accepted` names the Session that accepted it; none when refused.
+    pub(crate) fn settle(
+        &mut self,
+        text: &str,
+        accepted: Option<&SessionWireId>,
+    ) -> Option<Waiting> {
         if self.in_flight.as_ref().map(|(sent, _)| sent.as_str()) != Some(text) {
             return None;
         }
         let sent = self.in_flight.take();
         self.revision = self.revision.wrapping_add(1);
-        if accepted {
+        if let Some(made) = accepted {
+            // A prompt typed while no Session was known, as in a new
+            // directory or a resync, was accepted in this Session: text
+            // queued behind it while none was known belongs here too, never
+            // to whatever Session is shown by the time this is heard.
+            if matches!(sent, Some((_, None))) {
+                for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
+                    entry.session = Some(made.clone());
+                }
+            }
             return None;
         }
         self.held = true;
@@ -160,7 +180,9 @@ impl Sending {
             lines.push(format!("Sending · {}", one_line(text)));
         }
         if !self.waiting.is_empty() {
-            let state = if self.held_elsewhere() {
+            let state = if self.held_unbound() {
+                "held · typed before a Session existed · Alt+↑ edits · Alt+Delete discards"
+            } else if self.held_elsewhere() {
                 "held for another Session · switch back to send · Alt+Delete discards it"
             } else if self.held {
                 "held · Enter on an empty draft sends it · Alt+↑ edits · Alt+Delete discards · both act before follow-ups"
@@ -184,4 +206,25 @@ impl Sending {
 
 fn one_line(text: &str) -> String {
     crate::transcript::markdown::literal(text).replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unbound_text_follows_the_session_that_accepted_or_waits_unbound(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let made = grapt_client::wire::session_id("ses_made")?;
+        for accepted in [Some(&made), None] {
+            let mut sending = super::Sending::default();
+            sending.start("makes the session".into());
+            sending.queue("typed meanwhile".into())?;
+            sending.observe(Some(grapt_client::wire::session_id("ses_other")?));
+            if let Some(refused) = sending.settle("makes the session", accepted) {
+                sending.requeue(refused);
+            }
+            assert!(!sending.resume() && sending.next().is_none());
+            assert_eq!(sending.held_unbound(), accepted.is_none());
+        }
+        Ok(())
+    }
 }

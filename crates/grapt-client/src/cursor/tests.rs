@@ -105,6 +105,12 @@ fn the_next_contiguous_sequence_applies_and_advances() {
     let mut cursor = live_cursor(SES, 7);
     let frame = durable_frame(EventMember::TextStarted, SES, 8);
     assert_eq!(cursor.admit(&frame), Admission::Apply);
+    assert_eq!(
+        cursor.watermark(&sid(SES)),
+        Some(7),
+        "admission alone moves nothing: a frame the projection refuses stays new"
+    );
+    cursor.applied(&frame);
     assert_eq!(cursor.watermark(&sid(SES)), Some(8));
     assert!(cursor.state().is_live());
 }
@@ -155,6 +161,7 @@ fn a_forward_jump_is_applied_because_sequences_are_monotonic_with_gaps() {
         Admission::Apply,
         "a legal forward jump must be applied, not called loss"
     );
+    cursor.applied(&frame);
     assert_eq!(
         cursor.watermark(&sid(SES)),
         Some(9),
@@ -315,6 +322,7 @@ fn watermarks_are_per_aggregate_and_do_not_interfere() {
     cursor.adopt_baseline(&sid(SES_OTHER), 100);
     let frame = durable_frame(EventMember::TextStarted, SES, 6);
     assert_eq!(cursor.admit(&frame), Admission::Apply);
+    cursor.applied(&frame);
     assert_eq!(cursor.watermark(&sid(SES)), Some(6));
     assert_eq!(
         cursor.watermark(&sid(SES_OTHER)),
@@ -331,6 +339,7 @@ fn a_re_list_never_rewinds_a_watermark_that_live_frames_moved_further() {
     let mut cursor = live_cursor(SES, 7);
     let frame = durable_frame(EventMember::TextStarted, SES, 8);
     assert_eq!(cursor.admit(&frame), Admission::Apply);
+    cursor.applied(&frame);
     assert_eq!(cursor.watermark(&sid(SES)), Some(8));
 
     cursor.adopt_baseline(&sid(SES), 7);
@@ -354,6 +363,7 @@ fn a_long_contiguous_run_stays_live_throughout() {
             Admission::Apply,
             "contiguous seq {seq} must apply"
         );
+        cursor.applied(&frame);
     }
     assert_eq!(cursor.watermark(&sid(SES)), Some(200));
     assert!(cursor.state().is_live());

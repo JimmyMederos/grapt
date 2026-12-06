@@ -7,6 +7,8 @@ use ratatui::{backend::TestBackend, Terminal};
 use std::{sync::mpsc, time::Duration};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+use crate::test_support::backend;
+
 #[test]
 fn a_single_call_has_one_disclosure_and_keeps_its_intent_when_the_group_grows() -> Result {
     let mut ui = Ui::new(false);
@@ -102,17 +104,6 @@ fn click(ui: &mut Ui, x: u16, y: u16) -> Result {
     assert!(parser.idle());
     Ok(())
 }
-fn backend() -> Backend {
-    let (commands, _) = mpsc::channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    Backend {
-        commands,
-        updates,
-        wake,
-    }
-}
-
 #[test]
 fn fragmented_clicks_cover_folded_summaries_and_preserve_composer_ownership() -> Result {
     for width in [40, 80] {
@@ -138,7 +129,7 @@ fn fragmented_clicks_cover_folded_summaries_and_preserve_composer_ownership() ->
         keys::handle_key(
             KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
             &mut ui,
-            &backend(),
+            &backend().0,
         )?;
         assert_eq!(ui.composer.lines(), ["UNSENT_DRAFT "]);
     }
@@ -190,7 +181,7 @@ fn keyboard_focus_is_explicit_and_f8_never_discloses_a_tool() -> Result {
     ui.transcript.update(true, 0, vec![tool(0)?, tool(1)?]);
     let mut terminal = Terminal::new(TestBackend::new(100, 28))?;
     terminal.draw(|f| ui.draw(f))?;
-    let backend = backend();
+    let (backend, ..) = backend();
     keys::handle_key(
         KeyEvent::new(KeyCode::F(8), KeyModifiers::NONE),
         &mut ui,

@@ -35,7 +35,7 @@ pub(super) struct Submissions {
     /// A prompt ready to send, waiting for the command lane.
     ready: Option<Delivery>,
     /// Each result names the command that started the work it settles.
-    pub outcome: Option<(CommandId, (String, bool, bool))>,
+    pub outcome: Option<(CommandId, super::Submitted)>,
     pub command: Option<(CommandId, commands::Completion)>,
     operator: Option<OperatorCommand>,
     pub image_result: Option<(CommandId, Settlement)>,
@@ -195,7 +195,7 @@ impl Submissions {
                     {
                         // The request owns its later completion; release the
                         // composer now so commands and Session changes stay live.
-                        self.outcome = Some((origin, (done.text.clone(), false, false)));
+                        self.outcome = Some((origin, (done.text.clone(), None, false)));
                         self.operator = Some(OperatorCommand {
                             done,
                             location: client.form_location(),
@@ -250,7 +250,7 @@ impl Submissions {
     /// A prompt that will not be sent, and its image, settled for the
     /// command that sent it.
     fn refuse(&mut self, origin: CommandId, (text, human): (String, bool), image: bool) {
-        self.outcome = Some((origin, (text, false, human)));
+        self.outcome = Some((origin, (text, None, human)));
         self.reject_image(image, origin);
     }
 
@@ -446,7 +446,7 @@ impl Submissions {
         }
         if client.mcp_content_pending() {
             // The request owns its later completion; release the composer.
-            self.outcome = Some((origin, (done.text.clone(), false, false)));
+            self.outcome = Some((origin, (done.text.clone(), None, false)));
             let notice = done.notice.clone();
             self.operator = Some(OperatorCommand {
                 done,
@@ -583,7 +583,7 @@ impl Submissions {
     fn refuse_draft(&mut self, draft: Draft) {
         self.reject_image(draft.image, draft.origin);
         let text = draft.command.map_or(draft.prompt, |done| done.text);
-        self.outcome = Some((draft.origin, (text, false, !draft.startup)));
+        self.outcome = Some((draft.origin, (text, None, !draft.startup)));
     }
 
     /// A held or ready prompt that will not be sent, settled for the
@@ -651,7 +651,10 @@ impl Submissions {
             }
             self.command = Some((origin, done));
         } else {
-            self.outcome = Some((origin, (prompt, result.is_ok(), !startup)));
+            // The Session that accepted it, which owns what was queued behind
+            // it, whatever is selected by the time the UI hears of it.
+            let accepted = result.is_ok().then_some(session);
+            self.outcome = Some((origin, (prompt, accepted, !startup)));
         }
         (notice, started)
     }
@@ -759,7 +762,7 @@ impl Submissions {
         self.retry_result(session.as_ref(), result.is_ok());
         let result = match result {
             Ok(clear) => {
-                self.outcome = Some((origin, (text, clear, clear)));
+                self.outcome = Some((origin, (text, session.clone().filter(|_| clear), clear)));
                 if clear {
                     Ok(())
                 } else {
@@ -767,7 +770,7 @@ impl Submissions {
                 }
             }
             Err(error) => {
-                self.outcome = Some((origin, (text, false, true)));
+                self.outcome = Some((origin, (text, None, true)));
                 Err(error)
             }
         };

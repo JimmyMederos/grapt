@@ -290,7 +290,8 @@ impl Default for FormReads {
 
 #[derive(Debug, Default)]
 struct UndoState {
-    uncertain: bool,
+    /// The Session whose last restore went unconfirmed.
+    uncertain: Option<SessionWireId>,
     review_open: bool,
     preview: Option<crate::wire::UndoSelection>,
 }
@@ -313,6 +314,9 @@ pub struct Client<C: Connection> {
     /// two, so a key that admitted two spellings of one identity would render
     /// one session twice and reconcile neither.
     views: BTreeMap<SessionWireId, SessionView>,
+    /// The Sessions whose views were installed, least recent first; it
+    /// decides which view a long run lets go of.
+    view_order: std::collections::VecDeque<SessionWireId>,
     sessions: Vec<SessionSummary>,
     catalog_reach: CatalogReach,
     permissions: Vec<PermissionAsk>,
@@ -416,6 +420,7 @@ impl<C: Connection> Client<C> {
             observations: BTreeMap::new(),
             history_window: None,
             views: BTreeMap::new(),
+            view_order: std::collections::VecDeque::new(),
             sessions: Vec::new(),
             catalog_reach: CatalogReach::Read,
             permissions: Vec::new(),
@@ -971,6 +976,7 @@ mod workspace_diff;
 
 mod offloop;
 pub use offloop::{PeriodicRead, PreparedRead};
+pub use paged_history::PreparedPreview;
 mod offloop_commands;
 mod offloop_forms;
 pub use offloop_forms::FormCall;

@@ -216,21 +216,47 @@ impl Ui {
         }
     }
 
+    /// The open overlay that takes keys, in the order `keys` routes them.
+    /// Only this one is drawn, so no overlay paints over another that is
+    /// still taking its keys.
+    pub fn overlay(&self) -> Option<Overlay> {
+        [
+            (self.command_palette.is_some(), Overlay::Palette),
+            (self.settings.is_some(), Overlay::Settings),
+            (self.grants_pane.is_some(), Overlay::Grants),
+            (self.usage_pane.is_some(), Overlay::Usage),
+            (self.command_pane.is_some(), Overlay::Command),
+            (self.agent_picker.is_some(), Overlay::Agents),
+            (self.models.is_some(), Overlay::Models),
+            (self.picker.is_some(), Overlay::Sessions),
+            (self.forms.focused, Overlay::Questions),
+        ]
+        .into_iter()
+        .find_map(|(open, overlay)| open.then_some(overlay))
+    }
+
+    /// Whether anything above the conversation owns input: a permission ask,
+    /// the connect screen, an overlay or the recall search.
+    pub fn input_owned(&self) -> bool {
+        self.connect.visible()
+            || self.permission.is_some()
+            || self.overlay().is_some()
+            || self.recall.searching()
+    }
+
+    /// Close every pane and picker before another opens in their place.
+    fn dismiss_panes(&mut self) {
+        self.mcp_verbose = None;
+        self.usage_pane = None;
+        self.command_pane = None;
+        self.grants_pane = None;
+        self.agent_picker = None;
+        self.picker = None;
+        self.models = None;
+    }
+
     pub fn mentions_enabled(&self) -> bool {
-        !self.connect.visible()
-            && self.command_palette.is_none()
-            && self.settings.is_none()
-            && self.permission.is_none()
-            && self.picker.is_none()
-            && self.agent_picker.is_none()
-            && self.models.is_none()
-            && self.usage_pane.is_none()
-            && self.command_pane.is_none()
-            && self.grants_pane.is_none()
-            && !self.forms.focused
-            && !self.recall.searching()
-            && !self.launch.has_intent()
-            && self.pending.is_none()
+        !self.input_owned() && !self.launch.has_intent() && self.pending.is_none()
     }
 
     pub fn permission_update(&mut self, permission: Option<PermissionAsk>) -> bool {
@@ -343,11 +369,7 @@ impl Ui {
     }
 
     fn show_notice_text(&mut self, notice: String, rows: Vec<String>) {
-        self.mcp_verbose = None;
-        self.usage_pane = None;
-        self.agent_picker = None;
-        self.picker = None;
-        self.models = None;
+        self.dismiss_panes();
         self.command_notice = Some(notice);
         self.command_pane = Some(crate::command_pane::Pane::safety(rows));
     }
@@ -366,13 +388,7 @@ impl Ui {
         }
 
         if done.view.is_some() {
-            self.mcp_verbose = None;
-            self.usage_pane = None;
-            self.command_pane = None;
-            self.grants_pane = None;
-            self.agent_picker = None;
-            self.picker = None;
-            self.models = None;
+            self.dismiss_panes();
         }
         match done.view {
             Some(View::Grants(snapshot)) => {
@@ -578,10 +594,13 @@ impl Ui {
         }
         self.transcript
             .draw_scrollbar(frame, self.scrollbar_area, self.palette);
+        // The canvas still holds the previous label; a reserved row with no
+        // label now is painted blank rather than left showing it.
+        let label = self.activity_label();
         crate::composer::status(
             frame,
             self.composer_area,
-            self.activity_label().as_deref(),
+            label.as_deref().or(self.activity.active().then_some("")),
             self.palette,
         );
         self.draw_footer(frame, self.footer_area);
@@ -782,58 +801,57 @@ impl Ui {
             }
             return;
         }
-        if let Some(pane) = &mut self.usage_pane {
-            pane.draw(
-                frame,
-                center(area, 94, 90),
-                &self.usage,
-                self.policy.as_deref(),
-                p,
-            );
-        }
-        if let Some(pane) = &mut self.grants_pane {
-            pane.draw(frame, center(area, 94, 90), p);
-        }
-        if let Some(pane) = &mut self.command_pane {
-            pane.draw(frame, center(area, 94, 90), p);
-        }
-        if let Some(picker) = &mut self.picker {
-            picker.draw(
-                frame,
-                center(area, 80, 80),
-                &self.agents,
-                &self.session_pins,
-                self.catalog,
-                p,
-            );
-        }
-        if let Some(picker) = &mut self.agent_picker {
-            picker.draw(frame, center(area, 80, 80), p);
-        }
-        if let Some(picker) = &mut self.models {
-            picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
-        }
-        if self.forms.focused
-            && self.command_pane.is_none()
-            && self.grants_pane.is_none()
-            && self.picker.is_none()
-            && self.models.is_none()
-            && self.usage_pane.is_none()
-        {
-            if self.forms.input_band() {
-                self.forms.draw_ask(frame, self.composer_area, p);
-            } else {
-                self.forms.draw(frame, center(area, 94, 90), p);
-            }
-        }
         if !self.forms.input_band() {
             self.slash.draw(frame, self.composer_area, p);
         }
-        crate::command_palette::draw(self, frame, center(area, 94, 85));
-        if let Some(picker) = &self.settings {
-            let mut values = self.preferences.values;
-            values.light = self.palette.light;
-            picker.draw(frame, center(area, 80, 65), values, p);
+        match self.overlay() {
+            Some(Overlay::Palette) => {
+                crate::command_palette::draw(self, frame, center(area, 94, 85));
+            }
+            Some(Overlay::Settings) => {
+                if let Some(picker) = &self.settings {
+                    let mut values = self.preferences.values;
+                    values.light = self.palette.light;
+                    picker.draw(frame, center(area, 80, 65), values, p);
+                }
+            }
+            Some(Overlay::Grants) => {
+                if let Some(pane) = &mut self.grants_pane {
+                    pane.draw(frame, center(area, 94, 90), p);
+                }
+            }
+            Some(Overlay::Usage) => {
+                if let Some(pane) = &mut self.usage_pane {
+                    let policy = self.policy.as_deref();
+                    pane.draw(frame, center(area, 94, 90), &self.usage, policy, p);
+                }
+            }
+            Some(Overlay::Command) => {
+                if let Some(pane) = &mut self.command_pane {
+                    pane.draw(frame, center(area, 94, 90), p);
+                }
+            }
+            Some(Overlay::Agents) => {
+                if let Some(picker) = &mut self.agent_picker {
+                    picker.draw(frame, center(area, 80, 80), p);
+                }
+            }
+            Some(Overlay::Models) => {
+                if let Some(picker) = &mut self.models {
+                    picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
+                }
+            }
+            Some(Overlay::Sessions) => {
+                if let Some(picker) = &mut self.picker {
+                    let (agents, pins) = (&self.agents, &self.session_pins);
+                    picker.draw(frame, center(area, 80, 80), agents, pins, self.catalog, p);
+                }
+            }
+            Some(Overlay::Questions) if self.forms.input_band() => {
+                self.forms.draw_ask(frame, self.composer_area, p);
+            }
+            Some(Overlay::Questions) => self.forms.draw(frame, center(area, 94, 90), p),
+            None => {}
         }
         self.connect.draw(frame, center(area, 90, 85), p);
         crate::chrome::draw_bypass(self, frame, self.footer_area);
@@ -854,6 +872,20 @@ fn short_elapsed(elapsed: std::time::Duration) -> String {
         n if n >= 60 => format!("{}m {}s", n / 60, n % 60),
         n => format!("{n}s"),
     }
+}
+
+/// An overlay that takes keys while it is open; see [`Ui::overlay`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Palette,
+    Settings,
+    Grants,
+    Usage,
+    Command,
+    Agents,
+    Models,
+    Sessions,
+    Questions,
 }
 
 fn center(area: Rect, width: u16, height: u16) -> Rect {

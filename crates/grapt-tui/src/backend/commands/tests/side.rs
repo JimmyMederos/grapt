@@ -96,7 +96,7 @@ fn side_question_keeps_controls_live_and_discards_foreign_or_failed_answers() ->
     assert!(client.side_question_pending());
     assert_eq!(
         submissions.outcome.take().map(|(_, outcome)| outcome),
-        Some(("/side why?".into(), false, false)),
+        Some(("/side why?".into(), None, false)),
         "pending generation must release composer submission without consuming its draft"
     );
     assert!(submissions.advance(&mut client).is_none());

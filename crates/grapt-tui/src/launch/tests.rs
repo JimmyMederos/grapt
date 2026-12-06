@@ -10,25 +10,14 @@ use grapt_client::{
     wire::{SessionWireId, Spelled},
     Bounds, ContractDouble, Operation, Transport, TransportError, WireRequest, WireResponse,
 };
-use std::sync::mpsc;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn fixture() -> (Ui, Backend, crate::Commands) {
-    let (commands, rx) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
+    let (backend, rx, _) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.launch.start(Some("/literal\r\nsecond\tline\n".into()));
-    (
-        ui,
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        rx,
-    )
+    (ui, backend, rx)
 }
 
 #[test]

@@ -301,12 +301,28 @@ impl DurableCursor {
             // invented invariant that the contract contradicts, and it cost
             // this client every live execution terminal it ever received.
             Some(applied) if durable.seq <= applied => Admission::Duplicate,
-            Some(_) => {
-                self.applied
-                    .insert(durable.aggregate_id.clone(), durable.seq);
-                Admission::Apply
-            }
+            // Admitted, not yet applied: the watermark moves only once the
+            // projection accepts the frame (see `applied`), so a frame it
+            // refuses is never later skipped as a duplicate.
+            Some(_) => Admission::Apply,
         }
+    }
+
+    /// The projection applied `envelope`, which `admit` admitted: its
+    /// durable position becomes the aggregate's watermark. Never rewinds.
+    pub fn applied(&mut self, envelope: &EventEnvelope) {
+        let Some(durable) = envelope.durable.as_ref() else {
+            return;
+        };
+        if let Some(watermark) = self.applied.get_mut(&durable.aggregate_id) {
+            *watermark = (*watermark).max(durable.seq);
+        }
+    }
+
+    /// Let go of an aggregate's watermark. A later frame for it is a gap
+    /// that re-reads its baseline, never an unknown position adopted.
+    pub fn forget(&mut self, aggregate: &SessionWireId) {
+        self.applied.remove(aggregate);
     }
 }
 
