@@ -265,20 +265,3 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
     assert!(producer.pending()?.is_empty());
     Ok(())
 }
-
-#[tokio::test]
-async fn empty_schema_without_a_live_recipient_declines_instead_of_accepting() -> TestResult {
-    let bounds = grapt_mcp::McpBounds::conservative()?;
-    let frame = br#"{"jsonrpc":"2.0","id":"rpc-e","method":"elicitation/create","params":{"message":"Proceed?","requestedSchema":{"type":"object","properties":{}}}}"#;
-    let request = grapt_mcp::incoming::server_request(bounds, frame)?.ok_or("request")?;
-    let producer = producer()?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let answer = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        live.answer(&request, None),
-    )
-    .await??;
-    assert_eq!(answer, json!({"action":"decline"}));
-    assert!(producer.pending()?.is_empty());
-    Ok(())
-}

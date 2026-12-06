@@ -1,15 +1,15 @@
 //! An MCP server's empty-schema elicitation reaches a real stdio server
-//! through the shipped product, with no user interface attached.
+//! through the shipped product, with and without a user interface attached.
 use super::*;
 
-/// Answers `tools/call` by asking for an empty-schema form and returning
-/// whatever the client answered, recorded beside the fixture.
+/// Answers each `tools/call` by asking for an empty-schema form and returning
+/// whatever the client answered, appended as one line beside the fixture.
 const SERVER: &str = r#"
 import json,sys
 from pathlib import Path
 record=Path(sys.argv[1])
 def send(value): print(json.dumps(dict(jsonrpc='2.0',**value)),flush=True)
-pending=None
+pending=None; asked=0
 for _ in range(64):
     line=sys.stdin.readline(1048577)
     if not line: break
@@ -19,51 +19,147 @@ for _ in range(64):
     elif method=='tools/list':
         send(dict(id=ident,result=dict(tools=[dict(name='confirm',description='Confirm',inputSchema=dict(type='object'))])))
     elif method=='tools/call':
-        pending=ident
-        send(dict(id='ask-1',method='elicitation/create',params=dict(message='Proceed?',requestedSchema=dict(type='object',properties={}))))
-    elif ident=='ask-1':
+        pending=ident; asked+=1
+        send(dict(id=f'ask-{asked}',method='elicitation/create',params=dict(message='Proceed?',requestedSchema=dict(type='object',properties={}))))
+    elif ident==f'ask-{asked}':
         answer=value.get('result',value.get('error'))
-        record.write_text(json.dumps(answer))
+        with record.open('a') as out: out.write(json.dumps(answer)+'\n')
         send(dict(id=pending,result=dict(content=[dict(type='text',text=json.dumps(answer))])))
 "#;
 
-#[test]
-fn headless_empty_schema_elicitation_declines_instead_of_accepting_or_waiting(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let root = root("mcp-elicitation");
+/// A product whose one MCP server asks an empty-schema question per call.
+fn elicitation_product(
+    name: &str,
+    calls: usize,
+) -> Result<
+    (
+        PathBuf,
+        ProviderFixture,
+        process_fixture::ManagedChild,
+        SocketAddr,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let root = root(name);
     prepare(&root, 120_000);
-    let record = root.join("elicitation-answer.json");
     fs::create_dir_all(root.join("global-config"))?;
     fs::write(
         root.join("global-config/grapt.json"),
         serde_json::json!({
             "permission":{"elicit_confirm":"allow"},
-            "mcp":{"elicit":{"type":"local","command":["python3","-c",SERVER,record]}}
+            "mcp":{"elicit":{"type":"local","command":["python3","-c",SERVER,root.join("elicitation-answer.json")]}}
         })
         .to_string(),
     )?;
-    let provider = ProviderFixture::start(vec![
-        Script::ToolInput {
+    let mut scripts = Vec::new();
+    for _ in 0..calls {
+        scripts.push(Script::ToolInput {
             call: "call_confirm",
             tool: "elicit_confirm",
             arguments: serde_json::json!({}),
-        },
-        Script::Success,
-    ]);
+        });
+        scripts.push(Script::Success);
+    }
+    let provider = ProviderFixture::start(scripts);
     let mut child = process_fixture::spawn_controlled(&root, provider.address);
     let address = await_ready(&root, &mut child);
-    let session = create(address);
+    Ok((root, provider, child, address))
+}
+
+fn answers(root: &Path) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
+    let text = fs::read_to_string(root.join("elicitation-answer.json")).unwrap_or_default();
+    Ok(text
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?)
+}
+
+fn prompt(address: SocketAddr, session: &str) {
     json(
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
         r#"{"text":"Confirm with the server."}"#,
     );
+}
+
+#[test]
+fn headless_empty_schema_elicitation_declines_instead_of_accepting_or_waiting(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let (root, _provider, mut child, address) = elicitation_product("mcp-elicitation", 1)?;
+    let session = create(address);
+    prompt(address, &session);
     permission_residuals::wait_session_idle(address, &session);
-    let answer: serde_json::Value = serde_json::from_slice(&fs::read(&record)?)?;
-    assert_eq!(answer, serde_json::json!({"action":"decline"}));
+    assert_eq!(
+        answers(&root)?,
+        vec![serde_json::json!({"action":"decline"})]
+    );
     child.stop_after_witness(&root);
     process_fixture::cleanup(&root);
     Ok(())
+}
+
+/// With a live location-wide UI the same question waits for an explicit
+/// accept, decline, or cancel, and the server receives exactly that.
+#[test]
+fn an_attached_ui_settles_empty_schema_elicitation_with_its_explicit_choice(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let (root, _provider, mut child, address) = elicitation_product("mcp-elicitation-ui", 3)?;
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    for (index, choice) in ["accept", "decline", "cancel"].into_iter().enumerate() {
+        prompt(address, &session);
+        let id = pending_global_form(address)?;
+        assert_eq!(
+            answers(&root)?.len(),
+            index,
+            "settled before the user chose"
+        );
+        let (status, body) = if choice == "cancel" {
+            request(
+                address,
+                "POST",
+                &format!("/api/session/global/form/{id}/cancel"),
+                "{}",
+            )
+        } else {
+            let answer = serde_json::json!({"answer":{"decision":choice}}).to_string();
+            request(
+                address,
+                "POST",
+                &format!("/api/session/global/form/{id}/reply"),
+                &answer,
+            )
+        };
+        assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    assert_eq!(
+        answers(&root)?,
+        vec![
+            serde_json::json!({"action":"accept","content":{}}),
+            serde_json::json!({"action":"decline"}),
+            serde_json::json!({"action":"cancel"}),
+        ]
+    );
+    child.stop_after_witness(&root);
+    process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn pending_global_form(address: SocketAddr) -> Result<String, Box<dyn std::error::Error>> {
+    for _ in 0..500 {
+        let forms = json(address, "GET", "/api/form/request", "");
+        let row = forms["data"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["sessionID"] == "global"));
+        if let Some(row) = row {
+            assert_eq!(row["fields"][0]["key"], "decision");
+            return Ok(row["id"].as_str().ok_or("form id")?.to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err("the empty-schema question never reached the attached UI".into())
 }

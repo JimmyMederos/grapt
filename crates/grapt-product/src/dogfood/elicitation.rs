@@ -347,13 +347,7 @@ impl LiveForms {
     }
 
     fn check_recipient(&self) -> Result<(), String> {
-        if self.startup
-            && !self
-                .producer
-                .hub
-                .has_global_form_recipient(&self.location)
-                .map_err(|error| error.to_string())?
-        {
+        if self.startup && !self.has_recipient()? {
             return Err("startup elicitation has no live location-wide UI recipient".into());
         }
         Ok(())
