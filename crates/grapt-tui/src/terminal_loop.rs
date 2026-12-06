@@ -265,20 +265,8 @@ impl TerminalLoop<'_> {
             self.dirty = true;
             return Ok(false);
         }
-        let composer_key = !self.ui.connect.visible()
-            && self.ui.command_palette.is_none()
-            && self.ui.settings.is_none()
-            && self.ui.permission.is_none()
-            && self.ui.picker.is_none()
-            && self.ui.agent_picker.is_none()
-            && self.ui.models.is_none()
-            && self.ui.usage_pane.is_none()
-            && !self.ui.forms.focused
-            && self.ui.command_pane.is_none()
-            && self.ui.grants_pane.is_none()
-            && !self.ui.recall.searching()
-            && !self.ui.transcript.tools_focused()
-            && edits_composer(key);
+        let composer_key =
+            !self.ui.input_owned() && !self.ui.transcript.tools_focused() && edits_composer(key);
         observed.edited |= composer_key;
         observed.other_input |= !composer_key;
         if keys::handle_at(
@@ -542,6 +530,24 @@ impl TerminalLoop<'_> {
         true
     }
 
+    /// The nearest deadline an idle loop must wake for with no other event:
+    /// the paused mail minute, a pending chord, a session search's debounce.
+    fn idle_timer(&self, now: std::time::Duration) -> Option<std::time::Duration> {
+        let search = self
+            .ui
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.search_wait(now));
+        [
+            self.ui.mail_recovery.wait(now),
+            self.ui.chords.wait(now, &self.ui.bindings),
+            search,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     fn wait_for_work(&mut self, now: Instant) {
         if self.ui.quit.closing() {
             let _ = self
@@ -575,11 +581,7 @@ impl TerminalLoop<'_> {
             let _ = self
                 .notification
                 .recv_timeout(std::time::Duration::from_millis(100));
-        } else if let Some(remaining) = self
-            .ui
-            .mail_recovery
-            .wait(now.duration_since(self.input_started))
-        {
+        } else if let Some(remaining) = self.idle_timer(now.duration_since(self.input_started)) {
             let _ = self.notification.recv_timeout(remaining);
         } else {
             // The wake channel closing means nothing can drive this loop again.

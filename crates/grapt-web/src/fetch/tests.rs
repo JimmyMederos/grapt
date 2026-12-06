@@ -241,3 +241,37 @@ fn fetched_page_debug_does_not_expose_query_credentials_or_payload() -> Result<(
     assert!(debug.contains("https://example.com"));
     Ok(())
 }
+
+#[tokio::test]
+async fn html_conversion_refuses_amplified_output_over_real_http(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut html = "<table><tr><th>".to_owned();
+    html.push_str(&"x".repeat(8 * 1024));
+    html.push_str("</th></tr>");
+    html.push_str(&"<tr><td>short</td></tr>".repeat(512));
+    html.push_str("</table>");
+    let suffix = "</pre>".to_owned() + &"</blockquote>".repeat(24);
+    html.push_str(&"<blockquote>".repeat(24));
+    html.push_str("<pre>");
+    while html.len() + suffix.len() + 2 <= MAX_BODY_BYTES {
+        html.push_str("x\n");
+    }
+    html.push_str(&suffix);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await?;
+        stream.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            html.len()
+        ).as_bytes()).await?;
+        stream.write_all(html.as_bytes()).await
+    });
+    let url = WebUrl::parse(&format!("http://example.com:{}/", address.port()))?;
+    let outcome = fetch_resolving(url, Duration::from_secs(5), async |_| Ok(vec![address])).await;
+    tokio::time::timeout(Duration::from_secs(5), server).await???;
+    assert_eq!(outcome.err(), Some(FetchError::HtmlComplexity));
+    Ok(())
+}

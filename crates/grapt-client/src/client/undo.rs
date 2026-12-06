@@ -12,7 +12,7 @@ impl<C: Connection> Client<C> {
     /// Build `/undo`: the preview of the files the last turn changed.
     /// Nothing is reviewed until the preview is answered.
     pub fn prepare_file_undo(&mut self) -> Result<PreparedCall, ClientError> {
-        if self.undo.uncertain {
+        if self.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
         if self.rewind_uncertain.is_some() {
@@ -99,7 +99,7 @@ impl<C: Connection> Client<C> {
         let bytes = match answer {
             Ok(bytes) => bytes,
             Err(error) if !restore.retried && submission::uncertain(&error) => {
-                self.undo.uncertain = true;
+                self.undo.uncertain = Some(restore.session.clone());
                 // No retry once another selection followed.
                 if !self.unmoved(restore.stamp) {
                     return Err(ClientError::UndoUnconfirmed);
@@ -108,8 +108,8 @@ impl<C: Connection> Client<C> {
                 return self.restore_step(restore).map(Accepted::Next);
             }
             Err(error) => {
-                if self.undo.uncertain || submission::uncertain(&error) {
-                    self.undo.uncertain = true;
+                if self.undo.uncertain.is_some() || submission::uncertain(&error) {
+                    self.undo.uncertain = Some(restore.session);
                     return Err(ClientError::UndoUnconfirmed);
                 }
                 return Err(error);
@@ -122,10 +122,10 @@ impl<C: Connection> Client<C> {
             .filter(|preview| preview.session == restore.session)
             .map(|preview| crate::wire::decode_undone(&bytes, preview));
         let Some(Ok(receipt)) = receipt else {
-            self.undo.uncertain = true;
+            self.undo.uncertain = Some(restore.session);
             return Err(ClientError::UndoUnconfirmed);
         };
-        self.undo.uncertain = false;
+        self.undo.uncertain = None;
         self.undo.review_open = false;
         // Retain the immutable preview so another explicit apply can reconcile
         // the same terminal journal receipt; it cannot restore another turn.

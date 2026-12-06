@@ -2231,6 +2231,7 @@ name = "grapt-web"
 version = "0.1.0"
 dependencies = [
  "htmd",
+ "markup5ever_rcdom",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",

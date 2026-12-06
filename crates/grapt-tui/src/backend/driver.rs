@@ -326,14 +326,24 @@ impl Driver<'_> {
             );
             self.previous = selected.clone();
             self.reconciliations = generation;
-            let context_pending = self.family.refresh(&mut self.client);
+            self.start_family_read();
             let update = self.snapshot(selected, reconcile, delta);
             self.updates.put(update)?;
             let _ = self.ui_wake.try_send(());
             self.published = tokio::time::Instant::now();
-            self.publish = context_pending;
+            // A preview read's answer publishes again when it settles.
+            self.publish = false;
         }
         Ok(())
+    }
+
+    /// Start the next family preview on the read worker; never waits on it.
+    fn start_family_read(&mut self) {
+        if let Some(prepared) = self.family.refresh(&self.client) {
+            if let Err(error) = self.reads.preview(&mut self.client, prepared) {
+                self.family.unsent(&error);
+            }
+        }
     }
 
     fn pause(&self) -> Result<(), String> {
@@ -498,6 +508,9 @@ impl Driver<'_> {
         self.publish |= settled;
         if let Some(notice) = notice {
             self.status = notice;
+        }
+        if let Some((prepared, answer)) = self.reads.previewed(&mut self.client) {
+            self.publish |= self.family.settle(&self.client, prepared, answer);
         }
         if !self.client.catalog_pending() {
             if self.catalog_needs.models {

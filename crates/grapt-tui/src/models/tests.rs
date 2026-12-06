@@ -7,7 +7,6 @@ use crate::{
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::wire::{decode_model_variant, model_id, provider_id};
 use ratatui::{backend::TestBackend, Terminal};
-use std::sync::mpsc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -28,23 +27,11 @@ fn row(index: usize, variant: &str) -> Result<ModelRow, Box<dyn std::error::Erro
     })
 }
 
-fn backend() -> (Backend, crate::Commands) {
-    let (tx, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands: tx,
-            updates,
-            wake,
-        },
-        commands,
-    )
-}
-
 fn press(ui: &mut Ui, backend: &Backend, key: KeyCode) -> Result<(), String> {
     handle_key(KeyEvent::new(key, KeyModifiers::NONE), ui, backend).map(|_| ())
 }
+
+use crate::test_support::backend;
 
 #[test]
 fn chip_keeps_effort_visible_and_renders_unavailable_without_a_default() -> TestResult {
@@ -67,7 +54,7 @@ fn chip_keeps_effort_visible_and_renders_unavailable_without_a_default() -> Test
 
 #[test]
 fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestResult {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("unsent 中👩‍💻 draft");
     press(&mut ui, &backend, KeyCode::F(3))?;
@@ -100,7 +87,7 @@ fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestRes
 
 #[test]
 fn disabled_choices_are_visible_and_refused_and_a_command_burst_keeps_the_draft() -> TestResult {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("draft");
     press(&mut ui, &backend, KeyCode::F(3))?;
@@ -135,7 +122,7 @@ fn disabled_choices_are_visible_and_refused_and_a_command_burst_keeps_the_draft(
 #[test]
 fn catalog_paging_search_efforts_and_cancel_preserve_the_editor() -> TestResult {
     for light in [false, true] {
-        let (backend, commands) = backend();
+        let (backend, commands, _) = backend();
         let mut ui = Ui::new(light);
         ui.composer.insert_str("saved draft");
         press(&mut ui, &backend, KeyCode::F(3))?;
@@ -199,7 +186,7 @@ fn inherited_effort_is_visible_without_overwriting_explicit_selection() -> TestR
 #[test]
 fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> TestResult {
     for light in [false, true] {
-        let (backend, commands) = backend();
+        let (backend, commands, _) = backend();
         let mut ui = Ui::new(light);
         ui.composer.insert_str("saved 👩‍💻 draft");
         let cursor = ui.composer.cursor();

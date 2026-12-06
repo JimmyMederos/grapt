@@ -66,7 +66,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
     {
         return false;
     }
-    if key.code == KeyCode::Up && ui.sending.held_elsewhere() {
+    if key.code == KeyCode::Up && ui.sending.held_elsewhere() && !ui.sending.held_unbound() {
         ui.status = "The held draft belongs to another Session; switch back to edit it".into();
         return true;
     }
@@ -100,18 +100,18 @@ pub fn key(key: KeyEvent, ui: &mut Ui) -> bool {
 /// the screen changed.
 pub fn submission(
     ui: &mut Ui,
-    (text, accepted, human): (String, bool, bool),
+    (text, accepted, human): crate::backend::Submitted,
     current: bool,
 ) -> bool {
     ui.pending = None;
-    let dirty = accepted
+    let dirty = accepted.is_some()
         && human
         && if current {
             ui.submission_accepted(&text)
         } else {
             ui.recall.submitted(&text, &mut ui.composer)
         };
-    if let Some(refused) = ui.sending.settle(&text, accepted) {
+    if let Some(refused) = ui.sending.settle(&text, accepted.as_ref()) {
         ui.sending.requeue(refused);
     }
     dirty

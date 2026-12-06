@@ -10,7 +10,7 @@ impl<C: Connection> Client<C> {
     /// then the cut it selects. Nothing changes before the cut is answered.
     pub fn prepare_rewind(&mut self, prompts: u64) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo.uncertain {
+        if self.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
         if self.rewind_uncertain.is_some() {

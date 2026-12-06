@@ -355,12 +355,7 @@ impl Entry {
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         lock(&self.input).take();
-        if let Some(control) = lock(&self.control).as_ref() {
-            let result = lock(control).cancel();
-            if let Err(error) = result {
-                lock(&self.observation).cleanup_error = Some(error);
-            }
-        }
+        // The supervisor owns signalling and reaping, including platform waits.
         self.cancel.notify_one();
     }
 
@@ -714,10 +709,14 @@ impl TerminalRegistry {
             let control = lock(&entry.control)
                 .clone()
                 .ok_or_else(|| mcp_call::EffectFailure::from("terminal has no process handle"))?;
-            lock(&control)
-                .interrupt()
-                .map_err(mcp_call::EffectFailure::from)?;
             delivery.cancel_on_drop = true;
+            tokio::task::spawn_blocking(move || lock(&control).interrupt())
+                .await
+                .map_err(|error| mcp_call::EffectFailure {
+                    reason: ToolFailureReason::EffectUnknown,
+                    detail: format!("terminal interrupt delivery could not be observed: {error}"),
+                })?
+                .map_err(mcp_call::EffectFailure::from)?;
         } else if !spec.chars.is_empty() {
             // Another write delivered since this one was decided would change
             // the line it completes.

@@ -85,7 +85,7 @@ impl EventRows {
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut self.current, &mut self.rows, self.width);
                 let complete = !matches!(&kind, CodeBlockKind::Fenced(_))
-                    || fence::OpenFence::detect(&text[range.clone()], range.end).is_none();
+                    || text.get(range).is_some_and(fence::OpenFence::closed);
                 let language = match kind {
                     CodeBlockKind::Fenced(s) => {
                         s.split_whitespace().next().unwrap_or("").to_owned()

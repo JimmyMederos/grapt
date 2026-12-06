@@ -339,3 +339,54 @@ fn dedicated_reader_keeps_every_byte_across_long_quiet_periods() -> TestResult {
     assert_eq!(second?, FramePoll::Frame("next".into()));
     Ok(())
 }
+
+#[test]
+fn a_later_subscribe_clears_an_old_refusal_and_retiring_closes_a_cancellable_socket() -> TestResult
+{
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> TestResult<usize> {
+        let answer = |reply: &[u8]| -> TestResult<TcpStream> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8_192 {
+                let mut byte = [0];
+                stream.read_exact(&mut byte)?;
+                request.push(byte[0]);
+            }
+            stream.write_all(reply)?;
+            Ok(stream)
+        };
+        drop(answer(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n",
+        )?);
+        let mut open = answer(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")?;
+        // A retired subscription must end its connection; a duplicate socket
+        // kept alive by the cancellation handle would hold it open.
+        open.set_read_timeout(Some(Duration::from_secs(2)))?;
+        Ok(open.read(&mut [0; 16])?)
+    });
+    let mut connection = HttpConnection::attach(
+        address,
+        BasicCredential::new("test", "test")?,
+        Bounds::PRODUCTION,
+    );
+    connection.resubscribe();
+    connection.resubscribe();
+    assert!(connection.subscribed());
+    assert_eq!(
+        connection.poll_frame()?,
+        FramePoll::Idle,
+        "the open stream reports itself, not the first attempt's refusal"
+    );
+    let cancel = connection.stream_cancellation()?;
+    connection.retire_stream();
+    let closed = server.join().map_err(|_| "server panicked")?;
+    drop(cancel);
+    assert_eq!(
+        closed?, 0,
+        "the retired connection reached the service as EOF"
+    );
+    Ok(())
+}

@@ -86,9 +86,7 @@ impl PendingHttp {
                         })
                     }
                     Ok(count) => self.written += count,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        return Ok(None)
-                    }
+                    Err(error) if retry_later(&error) => return Ok(None),
                     Err(error) => return Err(TransportError::from_io("write request", error)),
                 }
                 continue;
@@ -106,7 +104,7 @@ impl PendingHttp {
             let mut chunk = [0; 8_192];
             let count = match self.stream.read(&mut chunk) {
                 Ok(count) => count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) if retry_later(&error) => return Ok(None),
                 Err(error) => return Err(TransportError::from_io("read response", error)),
             };
             self.reads += 1;
@@ -159,6 +157,15 @@ impl PendingHttp {
         }
         Ok(None)
     }
+}
+
+/// A nonblocking socket with nothing ready, or a call a signal interrupted
+/// before it moved a byte: the next poll tries again.
+fn retry_later(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+    )
 }
 
 #[cfg(test)]

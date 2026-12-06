@@ -166,6 +166,11 @@ impl Matcher {
         self.hint = None;
         changed
     }
+    /// How long until a pending chord expires; an idle loop wakes for it.
+    pub fn wait(&self, now: Duration, bindings: &Bindings) -> Option<Duration> {
+        self.pending
+            .map(|(_, _, at)| bindings.timeout.saturating_sub(now.saturating_sub(at)))
+    }
     pub fn expire(&mut self, context: Context, now: Duration, bindings: &Bindings) -> bool {
         if self.pending.is_some_and(|(_, old, at)| {
             old != context || now.saturating_sub(at) >= bindings.timeout

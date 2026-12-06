@@ -51,6 +51,8 @@ fn command(cwd: &Path) -> Command {
             "-c",
             "core.fsmonitor=",
             "-c",
+            "protocol.allow=never",
+            "-c",
             "attr.tree=",
             "-c",
             "core.attributesFile=",
@@ -67,6 +69,10 @@ fn command(cwd: &Path) -> Command {
             "-c",
             "commit.gpgSign=false",
         ])
+        // A per-protocol repository setting can override protocol.allow.
+        // An empty environment allowlist also covers these specific settings.
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")

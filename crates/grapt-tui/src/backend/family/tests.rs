@@ -73,10 +73,9 @@ fn saved_child_completion_retires_without_live_events_and_keeps_transcript_acces
     client.select(&main)?;
     client.refresh_sessions()?;
     let mut family = Family::default();
-    for _ in 0..client.sessions().len() {
-        if !family.refresh(&mut client) {
-            break;
-        }
+    while let Some(prepared) = family.refresh(&client) {
+        let answer = client.peer_mut().call(&prepared.request);
+        assert!(family.settle(&client, prepared, Some(answer)));
     }
     let rows: Vec<_> = client
         .sessions()
@@ -126,5 +125,29 @@ fn saved_child_completion_retires_without_live_events_and_keeps_transcript_acces
             ..
         }
     ));
+    Ok(())
+}
+
+#[test]
+fn a_preview_answered_after_the_family_changed_warms_nothing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut inner = ContractDouble::new();
+    let first = inner.create_session("first").ok_or("first")?;
+    let child = inner.create_child_session("child", &first).ok_or("child")?;
+    let other = inner.create_session("other").ok_or("other")?;
+    let finished = vec![(child.clone(), DurableFinish::Stop)];
+    let mut client = Client::new(Peer { inner, finished }, Bounds::PRODUCTION);
+    client.enable_paged_history();
+    client.select(&first)?;
+    client.refresh_sessions()?;
+    let mut family = Family::default();
+    let prepared = family.refresh(&client).ok_or("the child's preview")?;
+    let answer = client.peer_mut().call(&prepared.request);
+    client.select(&other)?;
+    assert!(
+        family.settle(&client, prepared, Some(answer)),
+        "asked again"
+    );
+    assert!(family.take_previews().is_empty() && !family.entries.contains_key(&child));
     Ok(())
 }

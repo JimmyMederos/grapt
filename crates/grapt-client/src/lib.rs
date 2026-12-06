@@ -71,8 +71,8 @@ pub mod vt;
 pub use bounds::{Bounds, BoundsError};
 pub use client::{
     Accepted, CatalogReach, Client, ClientError, Connection, Diagnostics, Done, FormAt, FormCall,
-    PeriodicRead, PermissionAsk, PreparedCall, PreparedRead, SelectionStamp, SessionSearch,
-    SessionSummary,
+    PeriodicRead, PermissionAsk, PreparedCall, PreparedPreview, PreparedRead, SelectionStamp,
+    SessionSearch, SessionSummary,
 };
 // `EVENT_ID_PREFIX` and `SESSION_ID_PREFIX` are DELETED rather than deprecated.
 //

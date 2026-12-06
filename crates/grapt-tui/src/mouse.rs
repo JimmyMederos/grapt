@@ -71,7 +71,7 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Event>, String> {
 /// Returns whether the report changed anything worth painting.
 pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     // Modal views and native Shift-selection own input before either pointer region.
-    if blocked(ui) || event.modifiers.contains(KeyModifiers::SHIFT) {
+    if ui.input_owned() || event.modifiers.contains(KeyModifiers::SHIFT) {
         cancel(ui);
         let cleared = ui.selection.clear();
         return cleared || event.kind != MouseEventKind::Moved;
@@ -163,21 +163,6 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
 pub fn cancel(ui: &mut crate::ui::Ui) {
     ui.scrollbar_grab = None;
     ui.transcript.end_scrollbar_drag();
-}
-
-fn blocked(ui: &crate::ui::Ui) -> bool {
-    ui.connect.visible()
-        || ui.settings.is_some()
-        || ui.command_palette.is_some()
-        || ui.permission.is_some()
-        || ui.picker.is_some()
-        || ui.agent_picker.is_some()
-        || ui.models.is_some()
-        || ui.usage_pane.is_some()
-        || ui.command_pane.is_some()
-        || ui.grants_pane.is_some()
-        || ui.forms.focused
-        || ui.recall.searching()
 }
 
 #[cfg(windows)]
