@@ -149,14 +149,14 @@ fn worker_panic_closes_results_before_waking_an_idle_ui() -> Result<(), String> 
 }
 
 #[test]
-fn lazy_grammar_closures_preserve_the_full_bundle_colors_and_language_aliases() -> Result<(), String>
-{
+fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases() -> Result<(), String> {
     let full = two_face::syntax::extra_newlines();
     let themes = ThemeSet::load_defaults();
     let packed = theme(false)?;
     assert_eq!(packed.themes.len(), 1);
     assert_eq!(theme(true)?.themes.len(), 1);
-    let mut grammars = grammars::Grammars::new()?;
+    let grammars = grammars()?;
+    assert_eq!(grammars.syntaxes().len(), full.syntaxes().len());
     let cases = [
         (
             "python",
@@ -195,9 +195,8 @@ fn lazy_grammar_closures_preserve_the_full_bundle_colors_and_language_aliases() 
                 source: source.into(),
                 light,
             };
-            let loaded = grammars.get(language)?;
             assert_eq!(
-                render(&key, loaded, &packed),
+                render(&key, &grammars, &packed),
                 render(&key, &full, &themes),
                 "{language} light={light}"
             );
@@ -210,16 +209,11 @@ fn lazy_grammar_closures_preserve_the_full_bundle_colors_and_language_aliases() 
             light: false,
         };
         assert_eq!(
-            render(&key, grammars.get(language)?, &packed),
+            render(&key, &grammars, &packed),
             render(&key, &full, &themes),
             "language {language}"
         );
     }
-    assert!(
-        grammars.get("python")?.syntaxes().len() < 16,
-        "one small language does not load unrelated grammars"
-    );
-    assert_eq!(grammars.get("unknown-language")?.syntaxes().len(), 1);
     Ok(())
 }
 

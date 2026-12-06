@@ -2,6 +2,8 @@
 //! Bundled model catalog seeding.
 // Copyright 2025 OpenAI. See licenses/openai-codex/.
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
+#[cfg(test)]
+mod bundled_tests;
 mod compatible;
 #[cfg(test)]
 mod listing_tests;
@@ -16,16 +18,30 @@ use serde_json::Value;
 use std::sync::OnceLock;
 pub mod cloudflare;
 
-pub const BUNDLED: &[u8] = include_bytes!("catalog/models.dev-2026-11-03.json");
+/// The bundled public catalog, gzip-compressed by the build script.
+const BUNDLED_GZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/models.dev.json.gz"));
+const MAX_BUNDLED_BYTES: u64 = 16 * 1024 * 1024;
 static SNAPSHOT: OnceLock<Result<Value, String>> = OnceLock::new();
+
+/// The bundled public catalog's exact JSON bytes, decompressed on demand so
+/// the image carries only the compressed form and no copy stays resident.
+pub fn bundled() -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(BUNDLED_GZIP)
+        .take(MAX_BUNDLED_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("bundled model catalog cannot be decompressed: {error}"))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BUNDLED_BYTES {
+        return Err("bundled model catalog exceeds its byte bound".into());
+    }
+    Ok(bytes)
+}
 
 fn snapshot() -> Result<&'static Value, String> {
     let parsed = SNAPSHOT.get_or_init(|| {
-        if BUNDLED.len() > 16 * 1024 * 1024 {
-            return Err("bundled model catalog exceeds its byte bound".into());
-        }
         let mut value: Value =
-            serde_json::from_slice(BUNDLED).map_err(|_| "bundled model catalog is invalid")?;
+            serde_json::from_slice(&bundled()?).map_err(|_| "bundled model catalog is invalid")?;
         supplement::merge_into(&mut value)?;
         let providers = value
             .as_object()

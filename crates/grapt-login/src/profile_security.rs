@@ -16,6 +16,7 @@ use std::io;
 use std::path::Path;
 
 mod private_read;
+pub(crate) use private_read::sync_owner_only_file;
 pub use private_read::{read_owner_only_file, verify_owner_only_file};
 mod batch;
 pub use batch::ProtectionBatch;
@@ -26,8 +27,9 @@ mod replace;
 mod request_budget;
 #[cfg(any(windows, test))]
 mod windows_protocol;
-pub use replace::replace_private_file;
 pub(crate) use replace::replace_sign_in_file;
+pub(crate) use replace::{rename_staged, stage_private_file};
+pub use replace::{replace_private_file, replace_private_snapshot};
 
 mod refusal;
 #[cfg(any(windows, test))]

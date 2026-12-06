@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 mod arguments;
 mod grants;
 pub(super) use grants::GrantLease;
@@ -120,6 +120,56 @@ struct Entries {
 impl Entries {
     fn prune_quarantine(&mut self) {
         self.quarantine.retain(|entry| !entry.evictable());
+    }
+
+    fn admit(
+        &mut self,
+        capacity: &Arc<Semaphore>,
+        session: &SessionId,
+    ) -> Result<OwnedSemaphorePermit, String> {
+        let unavailable = "terminal resources are still draining; capacity is unavailable";
+        let permit = match Arc::clone(capacity).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(TryAcquireError::NoPermits) => None,
+            Err(TryAcquireError::Closed) => return Err(unavailable.into()),
+        };
+        let session_full = self
+            .by_id
+            .values()
+            .filter(|entry| &entry.session == session)
+            .count()
+            >= SESSION_RESOURCES;
+        if !session_full && self.by_id.len() + self.quarantine.len() < GLOBAL_RESOURCES {
+            return permit.ok_or_else(|| unavailable.into());
+        }
+
+        // At capacity, an exclusively held finished entry can transfer its
+        // permit. A worker still holding it must leave the history intact.
+        let victim = self
+            .order
+            .iter()
+            .find(|id| {
+                self.by_id.get(*id).is_some_and(|entry| {
+                    (!session_full || &entry.session == session)
+                        && entry.evictable()
+                        && (permit.is_some() || Arc::strong_count(entry) == 1)
+                })
+            })
+            .cloned()
+            .ok_or("terminal resource limit reached; finish or stop an existing process")?;
+        let retired = self.by_id.remove(&victim).ok_or(unavailable)?;
+        let permit = match permit {
+            Some(permit) => permit,
+            None => match Arc::try_unwrap(retired) {
+                Ok(entry) => entry.resource,
+                Err(retired) => {
+                    self.by_id.insert(victim, retired);
+                    return Err(unavailable.into());
+                }
+            },
+        };
+        self.order.retain(|id| id != &victim);
+        Ok(permit)
     }
 }
 
@@ -256,7 +306,7 @@ struct Entry {
     interaction: AtomicBool,
     changed: Notify,
     cancel: Notify,
-    _resource: Arc<OwnedSemaphorePermit>,
+    resource: OwnedSemaphorePermit,
     history: Option<Arc<observed::History>>,
     ending: Semaphore,
 }
@@ -455,32 +505,7 @@ impl TerminalRegistry {
         if entries.by_id.contains_key(&operation) {
             return Err("duplicate terminal identity".into());
         }
-        loop {
-            let same = entries
-                .by_id
-                .values()
-                .filter(|entry| entry.session == session)
-                .count();
-            if same < SESSION_RESOURCES && entries.by_id.len() < GLOBAL_RESOURCES {
-                break;
-            }
-            let victim = entries
-                .order
-                .iter()
-                .find(|id| {
-                    entries.by_id.get(*id).is_some_and(|entry| {
-                        (same < SESSION_RESOURCES || entry.session == session) && entry.evictable()
-                    })
-                })
-                .cloned();
-            let victim = victim
-                .ok_or("terminal resource limit reached; finish or stop an existing process")?;
-            entries.by_id.remove(&victim);
-            entries.order.retain(|id| id != &victim);
-        }
-        let permit = Arc::clone(&self.capacity)
-            .try_acquire_owned()
-            .map_err(|_| "terminal resources are still draining; capacity is unavailable")?;
+        let permit = entries.admit(&self.capacity, &session)?;
         let write_resources = spec.environment.release_write_targets();
         let entry = Arc::new(Entry {
             operation: operation.clone(),
@@ -515,7 +540,7 @@ impl TerminalRegistry {
             interaction: AtomicBool::new(false),
             changed: Notify::new(),
             cancel: Notify::new(),
-            _resource: Arc::new(permit),
+            resource: permit,
             history: self.history.clone(),
             ending: Semaphore::new(1),
         });
@@ -846,12 +871,13 @@ async fn settle_spawn_failure(
     let mut detail = receipt
         .get("error")
         .and_then(serde_json::Value::as_str)
+        .filter(|detail| !detail.trim().is_empty())
         .or_else(|| {
             receipt
                 .pointer("/enforcement/reason")
                 .and_then(serde_json::Value::as_str)
         })
-        .unwrap_or("terminal startup failed")
+        .unwrap_or(&failure.detail)
         .to_owned();
     if let Some(error) = &lock(&entry.observation).persistence_error {
         detail = format!("{detail}; {error}; operation {}", entry.operation.as_str());

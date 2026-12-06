@@ -1,9 +1,9 @@
 use super::*;
 use std::path::PathBuf;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-struct Profile(PathBuf);
+pub(super) struct Profile(pub(super) PathBuf);
 impl Profile {
-    fn new(label: &str) -> TestResult<Self> {
+    pub(super) fn new(label: &str) -> TestResult<Self> {
         let path = std::env::temp_dir().join(format!("grapt-vault-{label}-{}", std::process::id()));
         std::fs::create_dir(&path)?;
         crate::profile_security::protect_directory(&path)?;

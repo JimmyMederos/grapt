@@ -388,9 +388,9 @@ impl Regex {
         let flags = flags.into();
         let mut ire = parse::try_parse(pattern, flags)?;
         if !flags.no_opt {
-            optimizer::optimize(&mut ire);
+            optimizer::optimize(&mut ire)?;
         }
-        let cr = emit::emit(&ire);
+        let cr = emit::emit(&ire)?;
         Ok(Regex { cr })
     }
 
@@ -735,7 +735,7 @@ impl FromStr for Regex {
 }
 
 // Pattern trait implementation for str::find, str::contains, etc.
-#[cfg(feature = "pattern")]
+#[cfg(all(feature = "pattern", not(feature = "prohibit-unsafe")))]
 mod pattern_impl {
     use super::*;
     use core::str::pattern::{Pattern, ReverseSearcher, SearchStep, Searcher};
@@ -902,7 +902,7 @@ mod pattern_impl {
     }
 }
 
-#[cfg(feature = "pattern")]
+#[cfg(all(feature = "pattern", not(feature = "prohibit-unsafe")))]
 pub use pattern_impl::*;
 
 // Support for using regress with different regex backends.

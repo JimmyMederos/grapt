@@ -353,7 +353,9 @@ impl Emitter {
 }
 
 /// Compile the given IR to a CompiledRegex.
-pub fn emit(n: &ir::Regex) -> CompiledRegex {
+pub fn emit(n: &ir::Regex) -> Result<CompiledRegex, crate::parse::Error> {
+    n.remaining_nodes()
+        .ok_or_else(crate::parse::Error::node_limit)?;
     let mut emitter = Emitter {
         next_loop_id: 0,
         group_names: Vec::new(),
@@ -380,5 +382,5 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
     debug_assert!(
         result.group_names.is_empty() || result.group_names.len() == result.groups as usize
     );
-    result
+    Ok(result)
 }

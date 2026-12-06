@@ -15,20 +15,7 @@ fn setup() -> (Ui, Backend, crate::Commands) {
         ["older alpha", "newer beta"]
             .into_iter()
             .enumerate()
-            .map(|(ordinal, text)| Slice {
-                compaction: None,
-                kind: SliceKind::User,
-                tool_id: None,
-                tool_phase: None,
-                ordinal,
-                text: text.into(),
-                read_detail_start: None,
-                tool_summary: None,
-                marks: Vec::new(),
-                closed: true,
-                footer: None,
-                truncated_bytes: 0,
-            })
+            .map(|(ordinal, text)| crate::test_support::slice(SliceKind::User, ordinal, text, true))
             .collect(),
     );
     let (tx, commands) = crate::command_channel();

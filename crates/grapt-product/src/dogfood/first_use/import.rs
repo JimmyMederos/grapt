@@ -53,7 +53,7 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
         super::write_new(
             &root.join("model-catalog.json"),
-            grapt_connections::catalog::BUNDLED,
+            &grapt_connections::catalog::bundled()?,
         )?;
         grapt_connections::store::Store::open(root)
             .and_then(|mut store| {

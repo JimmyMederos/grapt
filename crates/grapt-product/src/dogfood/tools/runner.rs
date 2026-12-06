@@ -34,7 +34,13 @@ impl PermissionToolRunner {
         reason: ToolFailureReason,
         detail: String,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        let detail = if reason == ToolFailureReason::EffectFailed {
+        let detail = if matches!(
+            reason,
+            ToolFailureReason::EffectFailed
+                | ToolFailureReason::InfrastructureFailed
+                | ToolFailureReason::ApprovalUnavailable
+        ) && sandbox::receipt(&detail).is_none()
+        {
             native_failure::format(tool, true, &detail, &self.credential_environment)
         } else {
             detail

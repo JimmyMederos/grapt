@@ -72,12 +72,7 @@ fn lookaround_recursion_is_charged() {
     assert!(matches!(re.find_from_ucs2_budgeted(&text, 0, 50_000), Err(BudgetExhausted)));
 }
 
-/// A backreference comparison is charged through the instruction loop.
-///
-/// Measured: `^(a+)\\1+$` against 60 `a`s and a `b` reaches its verdict in 1,435
-/// units. Starving it below that must exhaust; funding it above must produce the
-/// verdict. Both halves are asserted, because only the pair shows the charge is
-/// real rather than the pattern being unconditionally refused.
+/// Both dispatch and the size of the captured input are charged.
 #[test]
 fn backreference_work_is_charged() {
     let re = js(r"^(a+)\1+$");
@@ -152,4 +147,27 @@ fn exhaustion_is_never_translated_into_no_match() {
             .is_none(),
         "funded: a genuine no-match, distinguishable from exhaustion"
     );
+}
+
+#[test]
+fn a_backreference_charges_for_the_bytes_it_compares() -> Result<(), BudgetExhausted> {
+    let re = js(r"^(a{24})\1$");
+    let input = ucs2(&"a".repeat(48));
+    assert!(matches!(re.find_from_ucs2_budgeted(&input, 0, 48), Err(BudgetExhausted)));
+    assert!(re.find_from_ucs2_budgeted(&input, 0, 180)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn parse_and_evaluation_have_independent_nesting_limits() -> Result<(), Box<dyn std::error::Error>> {
+    fn nested(prefix: &str, depth: usize) -> String {
+        format!("{}a{}", prefix.repeat(depth), ")".repeat(depth))
+    }
+    let shallow = js(&nested("(?=", 4));
+    let input = ucs2("a");
+    assert!(shallow.find_from_ucs2_budgeted(&input, 0, 1000)?.is_some());
+    let deep = js(&nested("(?=", 34));
+    assert!(matches!(deep.find_from_ucs2_budgeted(&input, 0, 1_000_000), Err(BudgetExhausted)));
+    assert!(Regex::new(&nested("(?:", 50)).is_err());
+    Ok(())
 }

@@ -28,7 +28,7 @@ pub struct Session {
     profile: PathBuf,
     account: String,
     known_access: zeroize::Zeroizing<String>,
-    root_identity: same_file::Handle,
+    root_identity: Arc<same_file::Handle>,
     files: SignInFiles,
     lock_authority: Option<Arc<dyn SignInLockAuthority>>,
 }
@@ -62,7 +62,7 @@ impl Session {
             profile,
             account: current.account,
             known_access: zeroize::Zeroizing::new(current.access),
-            root_identity,
+            root_identity: Arc::new(root_identity),
             files,
             lock_authority: None,
         };
@@ -109,17 +109,7 @@ impl Session {
     }
 
     fn validate_root(&self) -> Result<(), SignInError> {
-        let metadata =
-            std::fs::symlink_metadata(&self.profile).map_err(|_| SignInError::ProfileChanged)?;
-        if !metadata.is_dir() || linked(&metadata) {
-            return Err(SignInError::ProfileChanged);
-        }
-        let current =
-            same_file::Handle::from_path(&self.profile).map_err(|_| SignInError::ProfileChanged)?;
-        if current != self.root_identity {
-            return Err(SignInError::ProfileChanged);
-        }
-        Ok(())
+        validate_root(&self.profile, &self.root_identity)
     }
 
     fn current(&self) -> Result<Tokens, SignInError> {
@@ -128,6 +118,10 @@ impl Session {
             .files
             .load(&self.profile)?
             .ok_or(SignInError::Unfinished)?;
+        self.validate_current(current)
+    }
+
+    fn validate_current(&self, current: Tokens) -> Result<Tokens, SignInError> {
         self.validate_root()?;
         if current.account != self.account {
             return Err(SignInError::AccountChanged);
@@ -135,11 +129,59 @@ impl Session {
         Ok(current)
     }
 
+    /// Transfer the signed-in generation and its locks to the grant owner
+    /// before dispatch. Cancelling a waiter does not cancel that owner.
+    async fn dispatch_refresh(
+        &self,
+        client: &reqwest::Client,
+        issuer: &str,
+        current: &Tokens,
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
+        writer: Option<crate::vault::OAuthRefreshWrite>,
+        owner: &mut Option<SessionLock>,
+    ) -> Result<RefreshOutcome, SignInError> {
+        self.validate_root()?;
+        let lock = owner.take().ok_or(SignInError::Unfinished)?;
+        let client = client.clone();
+        let issuer = issuer.to_owned();
+        let current = current.clone();
+        let profile = self.profile.clone();
+        let root_identity = Arc::clone(&self.root_identity);
+        let files = self.files.clone();
+        let (outcome, lock) = tokio::spawn(async move {
+            let renewed = match refresh(&client, &issuer, &current, clock.as_ref()).await {
+                Ok(renewed) => renewed,
+                Err(error) => return Ok((RefreshOutcome::Refused(error), lock)),
+            };
+            let updated = clock.now();
+            tokio::task::spawn_blocking(move || {
+                validate_root(&profile, &root_identity)?;
+                let access = zeroize::Zeroizing::new(renewed.access.clone());
+                if let Some(writer) = writer {
+                    // Admission checked the generation under this same sign-in
+                    // lock. Installation needs that lock to advance the fence.
+                    writer
+                        .finish(renewed, updated)
+                        .map_err(|error| SignInError::Store(error.to_string()))?;
+                } else {
+                    files.save(&profile, &renewed, updated)?;
+                }
+                Ok((RefreshOutcome::Rotated(access), lock))
+            })
+            .await
+            .map_err(refresh_task_failed)?
+        })
+        .await
+        .map_err(refresh_task_failed)??;
+        *owner = Some(lock);
+        Ok(outcome)
+    }
+
     pub async fn prepare(
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
     ) -> Result<Renewal, SignInError> {
         self.prepare_with(client, issuer, clock, true, |renewal| renewal)
             .await
@@ -154,14 +196,21 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
         allow_refresh: bool,
         capture: impl FnOnce(Renewal) -> T + Send,
     ) -> Result<T, SignInError> {
         self.validate_root()?;
-        let _owner = self.own().await?;
+        let mut owner = Some(self.own().await?);
         let renewal = self
-            .prepare_owned(client, issuer, clock, allow_refresh, LIVE_AHEAD_MILLIS)
+            .prepare_owned(
+                client,
+                issuer,
+                clock,
+                allow_refresh,
+                LIVE_AHEAD_MILLIS,
+                &mut owner,
+            )
             .await?;
         Ok(capture(renewal))
     }
@@ -170,7 +219,7 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
         allow_refresh: bool,
     ) -> Result<(), SignInError> {
         self.recover_with(client, issuer, clock, allow_refresh, || ())
@@ -182,13 +231,13 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
         allow_refresh: bool,
         capture: impl FnOnce() -> T + Send,
     ) -> Result<T, SignInError> {
         self.validate_root()?;
-        let _owner = self.own().await?;
-        self.recover_owned(client, issuer, clock, allow_refresh)
+        let mut owner = Some(self.own().await?);
+        self.recover_owned(client, issuer, clock, allow_refresh, &mut owner)
             .await?;
         Ok(capture())
     }
@@ -199,9 +248,10 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
         allow_refresh: bool,
         ahead_millis: i64,
+        owner: &mut Option<SessionLock>,
     ) -> Result<Renewal, SignInError> {
         let current = self.current()?;
         let now = clock.now().as_millis();
@@ -216,20 +266,42 @@ impl Session {
             return Ok(Renewal::Current);
         }
         self.files.check_refresh(issuer)?;
-        match refresh(client, issuer, &current, clock).await {
-            Ok(renewed) => {
-                self.validate_root()?;
-                self.files.save(&self.profile, &renewed, clock.now())?;
-                self.known_access = zeroize::Zeroizing::new(renewed.access);
+        let (writer, current) = match self.files.prepare_refresh(&self.profile).await {
+            Ok(Some((writer, current))) => (Some(writer), self.validate_current(current)?),
+            Ok(None) => (None, current),
+            Err(error) if current.expires_at.as_millis() > clock.now().as_millis() => {
+                self.files.project(&self.profile, &current)?;
+                self.known_access = zeroize::Zeroizing::new(current.access);
+                return Ok(Renewal::Deferred(error));
+            }
+            Err(error) => return Err(SignInError::Expired(Box::new(error))),
+        };
+        if current
+            .expires_at
+            .as_millis()
+            .saturating_sub(clock.now().as_millis())
+            > ahead_millis
+        {
+            self.known_access = zeroize::Zeroizing::new(current.access);
+            return Ok(Renewal::Current);
+        }
+        match self
+            .dispatch_refresh(client, issuer, &current, clock.clone(), writer, owner)
+            .await?
+        {
+            RefreshOutcome::Rotated(access) => {
+                self.known_access = access;
                 Ok(Renewal::Refreshed)
             }
-            Err(error) if current.expires_at.as_millis() > clock.now().as_millis() => {
+            RefreshOutcome::Refused(error)
+                if current.expires_at.as_millis() > clock.now().as_millis() =>
+            {
                 self.validate_root()?;
                 self.files.project(&self.profile, &current)?;
                 self.known_access = zeroize::Zeroizing::new(current.access);
                 Ok(Renewal::Deferred(error))
             }
-            Err(error) => Err(SignInError::Expired(Box::new(error))),
+            RefreshOutcome::Refused(error) => Err(SignInError::Expired(Box::new(error))),
         }
     }
 
@@ -240,10 +312,19 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
         allow_refresh: bool,
+        owner: &mut Option<SessionLock>,
     ) -> Result<(), SignInError> {
-        let current = self.current()?;
+        let prepared = if allow_refresh {
+            self.files.prepare_refresh(&self.profile).await?
+        } else {
+            None
+        };
+        let (writer, current) = match prepared {
+            Some((writer, current)) => (Some(writer), self.validate_current(current)?),
+            None => (None, self.current()?),
+        };
         if current.access.as_str() != self.known_access.as_str() {
             if current.expires_at.as_millis() <= clock.now().as_millis() {
                 return Err(SignInError::Expired(Box::new(SignInError::Malformed(
@@ -259,11 +340,16 @@ impl Session {
             return Ok(());
         }
         self.files.check_refresh(issuer)?;
-        let renewed = refresh(client, issuer, &current, clock).await?;
-        self.validate_root()?;
-        self.files.save(&self.profile, &renewed, clock.now())?;
-        self.known_access = zeroize::Zeroizing::new(renewed.access);
-        Ok(())
+        match self
+            .dispatch_refresh(client, issuer, &current, clock, writer, owner)
+            .await?
+        {
+            RefreshOutcome::Rotated(access) => {
+                self.known_access = access;
+                Ok(())
+            }
+            RefreshOutcome::Refused(error) => Err(error),
+        }
     }
 
     /// Direct service launches apply the same proactive margin as CLI starts.
@@ -271,10 +357,10 @@ impl Session {
         &mut self,
         client: &reqwest::Client,
         issuer: &str,
-        clock: &(dyn ClockAuthority + Sync),
+        clock: Arc<dyn ClockAuthority + Send + Sync>,
     ) -> Result<Renewal, SignInError> {
         self.validate_root()?;
-        let _owner = self.own().await?;
+        let mut owner = Some(self.own().await?);
         #[cfg(windows)]
         if self.files.is_legacy() {
             migration::recover(&self.profile).map_err(migration_error)?;
@@ -287,9 +373,31 @@ impl Session {
             clock,
             true,
             i64::try_from(REFRESH_AHEAD.as_millis()).unwrap_or(i64::MAX),
+            &mut owner,
         )
         .await
     }
+}
+
+enum RefreshOutcome {
+    Rotated(zeroize::Zeroizing<String>),
+    Refused(SignInError),
+}
+
+fn refresh_task_failed(error: tokio::task::JoinError) -> SignInError {
+    SignInError::Store(format!("rotated credential owner did not finish: {error}"))
+}
+
+fn validate_root(profile: &Path, identity: &same_file::Handle) -> Result<(), SignInError> {
+    let metadata = std::fs::symlink_metadata(profile).map_err(|_| SignInError::ProfileChanged)?;
+    if !metadata.is_dir() || linked(&metadata) {
+        return Err(SignInError::ProfileChanged);
+    }
+    let current = same_file::Handle::from_path(profile).map_err(|_| SignInError::ProfileChanged)?;
+    if &current != identity {
+        return Err(SignInError::ProfileChanged);
+    }
+    Ok(())
 }
 
 fn linked(metadata: &std::fs::Metadata) -> bool {
