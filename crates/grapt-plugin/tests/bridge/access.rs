@@ -253,6 +253,7 @@ fn native_plugin_policy_denies_io_without_node_permission_flags() -> Result<(), 
             protected_paths: vec![],
             denied_paths: vec![],
             network: grapt_sandbox::NetworkAccess::Off,
+            file_placeholders: Vec::new(),
         },
     };
     let (success, status, bytes, diagnostics) = run_native_policy_process(&request)?;

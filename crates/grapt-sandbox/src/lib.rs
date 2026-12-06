@@ -7,7 +7,7 @@ use grapt_types::RealizedEnforcement;
 use std::path::PathBuf;
 
 mod policy;
-pub use policy::{NetworkAccess, Policy};
+pub use policy::{FilePlaceholder, NetworkAccess, Policy};
 
 mod process;
 pub use process::ProcessRequest;
@@ -83,6 +83,14 @@ impl ShellRequest {
             })
         {
             return Err("sandbox policy needs at most 128 absolute Unicode paths");
+        }
+        if self.policy.file_placeholders.len() > 128
+            || self.policy.file_placeholders.iter().any(|placeholder| {
+                placeholder.contents.len() > 4096
+                    || !self.policy.protected_paths.contains(&placeholder.path)
+            })
+        {
+            return Err("sandbox file placeholders must be protected paths of at most 4096 bytes");
         }
         for path in &self.policy.writable_roots {
             let resolved =

@@ -1,5 +1,6 @@
 //! Shared leases for absent read-only mount targets. The last owner removes
-//! only the empty inode created by this adapter, including after helper death.
+//! only the empty directory or unchanged placeholder file this adapter
+//! created, including after helper death.
 //! Copyright 2025 OpenAI, Apache-2.0.
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
@@ -57,13 +58,35 @@ fn current(file: &File, path: &Path) -> bool {
     }
 }
 
+/// A placeholder file's record also names its length, so one whose bytes
+/// were changed in place is never taken for this adapter's.
 fn record(target: &Path, metadata: &fs::Metadata) -> String {
+    let length = if metadata.is_file() {
+        format!(" {}", metadata.len())
+    } else {
+        String::new()
+    };
     format!(
-        "{} {}\n{}",
+        "{} {}{length}\n{}",
         metadata.dev(),
         metadata.ino(),
         target.display()
     )
+}
+
+/// What a missing protected path is held by while a command runs.
+#[derive(Clone, Copy)]
+pub(super) enum Placeholder<'a> {
+    Directory,
+    /// A read-only file of these bytes, for a file other programs read
+    /// whenever it exists.
+    File(&'a [u8]),
+}
+
+/// Whether `target` is still the exact inode `contents` records, of an
+/// unchanged kind; only then may cleanup remove it.
+fn owned(target: &Path, metadata: &fs::Metadata, contents: &str) -> bool {
+    (metadata.is_dir() || metadata.is_file()) && contents == record(target, metadata)
 }
 
 fn exclusive(file: &File) -> Result<(), String> {
@@ -137,11 +160,15 @@ impl Target {
         &self.lease
     }
 
-    pub fn acquire(root: &Path, target: &Path, create: bool) -> Result<Option<Self>, String> {
+    pub fn acquire(
+        root: &Path,
+        target: &Path,
+        create: Option<Placeholder<'_>>,
+    ) -> Result<Option<Self>, String> {
         let (state, lease) = paths(root, target);
-        let mut guard = match open(&state, create) {
+        let mut guard = match open(&state, create.is_some()) {
             Ok(file) => file,
-            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if create.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None)
             }
             Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
@@ -153,8 +180,27 @@ impl Target {
         let file = open(&lease, true).map_err(|e| e.to_string())?;
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
-        if create {
-            fs::create_dir(target).map_err(|e| format!("sandbox missing target changed: {e}"))?;
+        if let Some(placeholder) = create {
+            let changed = |e: std::io::Error| format!("sandbox missing target changed: {e}");
+            match placeholder {
+                Placeholder::Directory => fs::create_dir(target).map_err(changed)?,
+                Placeholder::File(contents) => {
+                    let mut file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o444)
+                        .custom_flags(nix::libc::O_NOFOLLOW)
+                        .open(target)
+                        .map_err(changed)?;
+                    // A partial placeholder could misdirect its reader; never keep one.
+                    if let Err(error) = file.write_all(contents).and_then(|()| file.sync_data()) {
+                        let kept = fs::remove_file(target).err().map_or(String::new(), |e| {
+                            format!("; the partial placeholder remains: {e}")
+                        });
+                        return Err(format!("{}{kept}", changed(error)));
+                    }
+                }
+            }
             let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
             guard.set_len(0).map_err(|e| e.to_string())?;
             guard
@@ -167,7 +213,7 @@ impl Target {
                 .read_to_string(&mut contents)
                 .map_err(|e| e.to_string())?;
             let matches = fs::symlink_metadata(target)
-                .is_ok_and(|metadata| metadata.is_dir() && contents == record(target, &metadata));
+                .is_ok_and(|metadata| owned(target, &metadata, &contents));
             if !matches {
                 return Ok(None);
             }
@@ -232,10 +278,14 @@ impl Target {
             .read_to_string(&mut contents)
             .map_err(|e| e.to_string())?;
         match fs::symlink_metadata(&self.target) {
-            Ok(metadata) if metadata.is_dir() && contents == record(&self.target, &metadata) => {
+            Ok(metadata) if owned(&self.target, &metadata, &contents) => {
                 // Nonrecursive: real user data, replacements and aliases survive.
-                fs::remove_dir(&self.target)
-                    .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+                if metadata.is_dir() {
+                    fs::remove_dir(&self.target)
+                } else {
+                    fs::remove_file(&self.target)
+                }
+                .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Ok(()),
@@ -302,7 +352,7 @@ pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
             if depth >= 128 {
                 return Err("sandbox protected target exceeds 128 ancestors".into());
             }
-            if let Some(target) = Target::acquire(&root, ancestor, false)? {
+            if let Some(target) = Target::acquire(&root, ancestor, None)? {
                 target.clean()?;
             }
         }
