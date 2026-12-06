@@ -327,3 +327,56 @@ async fn reads_are_bounded_by_the_bytes_read_not_a_prior_size_check() -> TestRes
     assert!(read_text(&path).await.is_err());
     Ok(())
 }
+
+fn sso_cache_at_size(size: usize) -> serde_json::Map<String, serde_json::Value> {
+    let token = "x".repeat(size - r#"{"accessToken":""}"#.len());
+    serde_json::Map::from_iter([("accessToken".into(), token.into())])
+}
+
+#[tokio::test]
+async fn sso_cache_at_the_read_bound_is_published_and_readable() -> TestResult {
+    let home =
+        Home(std::env::temp_dir().join(format!("grapt-aws-sso-limit-{}", std::process::id())));
+    tokio::fs::create_dir_all(&home.0).await?;
+    let path = home.0.join("token.json");
+    let limit = usize::try_from(MAX_FILE_BYTES)?;
+    let cached = sso_cache_at_size(limit);
+
+    write_sso_cache(&path, &cached).await?;
+
+    let published = read_text(&path).await?;
+    assert_eq!(published.len(), limit);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&published)?,
+        serde_json::Value::Object(cached)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sso_cache_one_byte_over_the_read_bound_preserves_the_existing_file() -> TestResult {
+    let home =
+        Home(std::env::temp_dir().join(format!("grapt-aws-sso-oversize-{}", std::process::id())));
+    tokio::fs::create_dir_all(&home.0).await?;
+    let path = home.0.join("token.json");
+    let limit = usize::try_from(MAX_FILE_BYTES)?;
+    let original = serde_json::to_vec(&sso_cache_at_size(limit))?;
+    tokio::fs::write(&path, &original).await?;
+    let refreshed = sso_cache_at_size(limit + 1);
+    assert_eq!(serde_json::to_vec(&refreshed)?.len(), limit + 1);
+
+    let result = write_sso_cache(&path, &refreshed).await;
+
+    assert_eq!(tokio::fs::read(&path).await?, original);
+    assert_eq!(
+        result.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::InvalidData)
+    );
+    let mut entries = tokio::fs::read_dir(&home.0).await?;
+    assert_eq!(
+        entries.next_entry().await?.map(|entry| entry.path()),
+        Some(path)
+    );
+    assert!(entries.next_entry().await?.is_none());
+    Ok(())
+}

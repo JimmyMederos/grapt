@@ -612,6 +612,12 @@ async fn write_sso_cache(
 ) -> std::io::Result<()> {
     static STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let bytes = Zeroizing::new(serde_json::to_vec(cached).map_err(std::io::Error::other)?);
+    if u64::try_from(bytes.len()).map_or(true, |length| length > MAX_FILE_BYTES) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "SSO cache exceeds the read bound",
+        ));
+    }
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
