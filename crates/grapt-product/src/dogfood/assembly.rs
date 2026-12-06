@@ -39,7 +39,7 @@ pub(crate) enum Mode {
 struct InitializedProductionInbox {
     owner: Arc<InboxGatewayOwner>,
     gateway: InboxGateway,
-    readers: Option<grapt_store::read_pool::ReadPool>,
+    readers: Option<grapt_store::gateway::AdmittedReaders>,
     ids: Arc<OsRandomIds>,
     clock: Arc<SystemClock>,
 }
@@ -108,12 +108,11 @@ fn initialize_production_inbox(
         Arc::new(OsRandomIds::seed().map_err(|error| ServerRefusal::Compose(error.to_string()))?);
     let clock = Arc::new(SystemClock);
     recover_at_startup(service_root, &mut store, &ids, &clock)?;
-    let readers = store
-        .read_pool()
-        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let owner = InboxGatewayOwner::start(store, grapt_store::gateway::GatewayConfig::default())
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let gateway = owner.handle();
+    // Application reads pass the gateway's admission, so `close` fences them.
+    let readers = gateway.admitted_readers();
     Ok(InitializedProductionInbox {
         owner: Arc::new(owner),
         gateway,

@@ -150,7 +150,6 @@ fn decode_usage_payload(
                 kind: name.to_owned(),
                 class: HistoryOmissionClass::Undecodable,
                 detail: "usage data is not JSON".to_owned(),
-                message: None,
             });
             None
         }
@@ -171,7 +170,6 @@ fn decode_usage_event(
                 kind: name.to_owned(),
                 class: HistoryOmissionClass::Unclassified,
                 detail: "usage event identity is invalid".to_owned(),
-                message: None,
             });
             None
         }

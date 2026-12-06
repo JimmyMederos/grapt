@@ -11,7 +11,7 @@ use super::GatewayError;
 use crate::read_pool::ReadPool;
 use rusqlite::{Connection, OpenFlags};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -66,11 +66,11 @@ impl State {
             complete: self.complete.load(Ordering::Acquire),
             partial: self.partial.load(Ordering::Acquire),
             failures: self.failures.load(Ordering::Acquire),
-            last_error: self
-                .last_error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            // A poisoned record is reported as such, never as "no error".
+            last_error: match self.last_error.lock() {
+                Ok(last) => last.clone(),
+                Err(_) => Some("the checkpoint error record is poisoned".into()),
+            },
             cuts: self.cuts.load(Ordering::Acquire),
             cuts_held: self.cuts_held.load(Ordering::Acquire),
             stalled: self.stalled.load(Ordering::Acquire),
@@ -78,8 +78,10 @@ impl State {
     }
 
     /// The checkpoint lock, for one checkpoint at a time on this database.
-    pub(super) fn pass(&self) -> MutexGuard<'_, ()> {
-        self.pass.lock().unwrap_or_else(PoisonError::into_inner)
+    /// `None` once a checkpoint panicked under it: whether that checkpoint
+    /// finished is unknown, so no further pass or cut may assume it did.
+    pub(super) fn pass(&self) -> Option<MutexGuard<'_, ()>> {
+        self.pass.lock().ok()
     }
 
     /// The writer cut the WAL; `held` when a reader kept it from resetting.
@@ -97,10 +99,10 @@ impl State {
 
     fn fail(&self, error: &rusqlite::Error) {
         self.failures.fetch_add(1, Ordering::AcqRel);
-        *self
-            .last_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+        // A poisoned record already reports itself in `stats`.
+        if let Ok(mut last) = self.last_error.lock() {
+            *last = Some(error.to_string());
+        }
     }
 }
 
@@ -189,7 +191,11 @@ fn copy(connection: &Connection, state: &State) {
     while !state.stop.load(Ordering::Acquire) {
         let commits = state.commits.load(Ordering::Acquire);
         if state.copied.load(Ordering::Acquire) != commits {
-            let pass = state.pass();
+            let Some(pass) = state.pass() else {
+                // The writer's next cut sees the same poison and stops.
+                state.running.store(false, Ordering::Release);
+                break;
+            };
             let copied = passive(connection);
             drop(pass);
             match copied {

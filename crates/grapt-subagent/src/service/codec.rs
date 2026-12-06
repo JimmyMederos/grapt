@@ -250,7 +250,7 @@ impl StoredLifecycle {
                 let artifact_id = ArtifactId::new(
                     artifact_id.ok_or_else(|| corrupt("completed without artifact id".into()))?,
                 )
-                .ok_or_else(|| corrupt("completed with empty artifact id".into()))?;
+                .ok_or_else(|| corrupt("completed with an invalid artifact id".into()))?;
                 let artifact_length_raw = artifact_length
                     .ok_or_else(|| corrupt("completed without artifact length".into()))?;
                 let artifact_length = u64::try_from(artifact_length_raw).map_err(|_| {

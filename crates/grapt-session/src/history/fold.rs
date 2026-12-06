@@ -80,7 +80,7 @@ impl MessageHistory {
         row: HistoryRow<'_>,
         committed: Option<CommittedPosition>,
     ) -> Result<(), HistoryError> {
-        let (seq, kind_name, data) = (row.seq, row.kind_name, row.data);
+        let (seq, kind_name) = (row.seq, row.kind_name);
         let applied = match (row.kind_name, row.kind_version) {
             ("session.assistant-message.opened", 1 | 2) => self.open(row, committed),
             ("session.content-block.opened", 1) => self.open_block(row),
@@ -106,7 +106,7 @@ impl MessageHistory {
         // exactly the defect the fold exists to catch.
         match applied {
             Err(error) if matches!(error, HistoryError::Payload { .. }) => {
-                self.record_unreadable(seq, kind_name, data, &error);
+                self.record_unreadable(seq, kind_name, &error);
                 Ok(())
             }
             other => other,
@@ -662,39 +662,12 @@ impl MessageHistory {
     /// contradiction (two items at one ordinal, an attempt in two messages, a
     /// terminal that precedes its opening) still refuses, because degrading it
     /// would present an unreadable transcript as a merely shorter one.
-    fn record_unreadable(&mut self, seq: u64, kind_name: &str, data: &Value, error: &HistoryError) {
-        // Attribute the gap to a message where the payload proves one, so a
-        // replay can drop that message's tool pairs rather than send a provider
-        // an orphaned call or result.
-        let message = self.omitted_message(kind_name, data);
+    fn record_unreadable(&mut self, seq: u64, kind_name: &str, error: &HistoryError) {
         self.omit(HistoryOmission {
             seq,
             kind: kind_name.to_owned(),
             class: HistoryOmissionClass::Undecodable,
             detail: error.to_string(),
-            message,
         });
-    }
-
-    /// The message an unreadable row belongs to, when its payload still yields
-    /// the identity. A payload that cannot even name its message is unattached,
-    /// and a usage row is attached through the attempt it names.
-    fn omitted_message(&self, kind_name: &str, data: &Value) -> Option<MessageId> {
-        match kind_name {
-            "session.content-block.opened" => session_message::decode_block_opened(data)
-                .ok()
-                .map(|fact| fact.message().clone()),
-            "session.content.appended" => session_message::decode_appended(data)
-                .ok()
-                .map(|fact| fact.message().clone()),
-            "session.assistant-message.opened" => session_message::decode_opened_v2(data)
-                .or_else(|_| session_message::decode_opened(data))
-                .ok()
-                .map(|fact| fact.message().clone()),
-            "session.usage.observed" => session_message::decode_observed(data)
-                .ok()
-                .and_then(|fact| self.attempt_messages.get(fact.attempt()).cloned()),
-            _ => None,
-        }
     }
 }

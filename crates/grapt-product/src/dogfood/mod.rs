@@ -215,7 +215,7 @@ pub enum ServerRefusal {
 
 #[derive(Clone)]
 pub struct ServerApplication {
-    readers: Option<grapt_store::read_pool::ReadPool>,
+    readers: Option<grapt_store::gateway::AdmittedReaders>,
     #[cfg(test)]
     _test_provider: Arc<std::sync::OnceLock<test_provider::Server>>,
     external_host: bool,

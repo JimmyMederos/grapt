@@ -759,7 +759,6 @@ pub(crate) fn omission_of_row(
             kind: versioned.to_owned(),
             class: HistoryOmissionClass::Oversized,
             detail: format!("the stored data exceeds the {MAX_HISTORY_DATA_BYTES}-byte read bound"),
-            message: None,
         });
     };
     let row = match classify_row(versioned, i64::try_from(seq).unwrap_or(i64::MAX), data) {
@@ -771,7 +770,6 @@ pub(crate) fn omission_of_row(
                 kind,
                 class: HistoryOmissionClass::Unclassified,
                 detail,
-                message: None,
             })
         }
     };
@@ -786,7 +784,6 @@ pub(crate) fn omission_of_row(
             "the stored {} payload does not decode at version {}",
             row.name, row.version
         ),
-        message: None,
     })
 }
 
