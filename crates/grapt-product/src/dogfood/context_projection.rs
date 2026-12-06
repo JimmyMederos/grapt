@@ -68,6 +68,12 @@ fn is_user(item: &CodexInputItem) -> bool {
         }) | CodexInputItem::ImageUser { .. }
     )
 }
+/// Whether `items`, one user input up to the next, can be omitted whole.
+/// Reasoning, thinking and Gemini part replays go with the exchange that
+/// produced them: dropping the exchange drops each with the call or text it
+/// is paired to, and a later turn never refers back to them. A provider
+/// compaction item stands for all history before it, a system item or effort
+/// update governs what follows, so an exchange holding one is kept.
 fn complete_exchange(items: &[CodexInputItem]) -> bool {
     let mut calls = BTreeSet::new();
     let mut outputs = BTreeSet::new();
@@ -77,8 +83,10 @@ fn complete_exchange(items: &[CodexInputItem]) -> bool {
                 role: MessageRole::System,
                 ..
             })
-            | CodexInputItem::EffortUpdate(_)
-            | CodexInputItem::ProviderReplay(_) => return false,
+            | CodexInputItem::EffortUpdate(_) => return false,
+            CodexInputItem::ProviderReplay(replay) if replay.is_responses_compaction() => {
+                return false;
+            }
             CodexInputItem::ToolCall { call, .. } | CodexInputItem::TextToolCall { call, .. }
                 if !calls.insert(call) =>
             {
@@ -97,4 +105,147 @@ fn complete_exchange(items: &[CodexInputItem]) -> bool {
         && items
             .iter()
             .any(|item| matches!(item, CodexInputItem::AssistantResponseStart))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapt_provider::{CodexToolText, ProviderReplay};
+    use grapt_types::ToolCallId;
+
+    fn text(value: &str) -> Result<CodexToolText, String> {
+        CodexToolText::try_new(value.to_owned()).map_err(|error| format!("{error:?}"))
+    }
+
+    fn message(role: MessageRole, content: &str) -> CodexInputItem {
+        CodexInputItem::Message(InputMessage {
+            role,
+            content: content.to_owned(),
+        })
+    }
+
+    fn replay(
+        model: &grapt_types::ModelRef,
+        artifact: serde_json::Value,
+    ) -> Result<CodexInputItem, String> {
+        ProviderReplay::restore(
+            model.provider().clone(),
+            model.model().clone(),
+            model.variant().cloned(),
+            &artifact.to_string(),
+        )
+        .map(CodexInputItem::ProviderReplay)
+        .map_err(|error| error.to_string())
+    }
+
+    /// Instructions, the task, one older exchange carrying `older` replay
+    /// beside a large tool result, a newer exchange, and the current input.
+    fn history(older: CodexInputItem) -> Result<Vec<CodexInputItem>, String> {
+        let call = ToolCallId::new("call_older").ok_or("call")?;
+        Ok(vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, "the task"),
+            CodexInputItem::AssistantResponseStart,
+            message(MessageRole::Assistant, "started"),
+            message(MessageRole::User, "older input"),
+            CodexInputItem::AssistantResponseStart,
+            older,
+            CodexInputItem::ToolCall {
+                call: call.clone(),
+                tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
+                arguments: text("{}")?,
+            },
+            CodexInputItem::ToolOutput {
+                call,
+                output: text(&"o".repeat(64 * 1024))?,
+                is_error: false,
+            },
+            message(MessageRole::User, "newer input"),
+            CodexInputItem::AssistantResponseStart,
+            message(MessageRole::Assistant, "done"),
+            message(MessageRole::User, "current input"),
+        ])
+    }
+
+    /// A request carrying `messages`; what trim omits is family-independent.
+    fn request(model: &grapt_types::ModelRef, messages: Vec<CodexInputItem>) -> ProviderRequest {
+        ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
+            model: model.clone(),
+            input: messages,
+            prompt_cache_key: None,
+            max_output_tokens: None,
+            tools: Vec::new(),
+            web_search: None,
+            tool_choice: None,
+        })
+    }
+
+    /// Trim `request` below its size by most of its older tool result, and
+    /// check the older exchange went whole, or the request is untouched.
+    fn assert_trim(request: &ProviderRequest, omitted: bool) -> Result<(), String> {
+        let encoding = grapt_provider::RequestEncoding::default();
+        let rows = input(request).len();
+        let before = encoding.estimate(request)?;
+        let mut trimmed = request.clone();
+        let limit = before - 32 * 1024;
+        let after = trim(&mut trimmed, 1, rows - 1, "trimmed", &encoding, limit)?;
+        assert_eq!(after.is_some(), omitted, "{:?}", request.family());
+        if !omitted {
+            assert_eq!(&trimmed, request, "a refused trim changed the request");
+            return Ok(());
+        }
+        let kept = input(&trimmed);
+        assert!(!kept
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));
+        assert!(!kept
+            .iter()
+            .any(|item| matches!(item, CodexInputItem::ToolCall { .. })));
+        for content in ["instructions", "the task", "newer input", "current input"] {
+            assert!(
+                kept.iter()
+                    .any(|item| matches!(item, CodexInputItem::Message(m) if m.content == content)),
+                "trim lost {content}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Degraded trim omits an older exchange that carries thinking, reasoning
+    /// or a Gemini part whole, replay and all; it keeps refusing to omit a
+    /// provider compaction item, which stands for the history before it.
+    #[test]
+    fn trim_omits_whole_exchanges_carrying_reasoning_replay() -> Result<(), String> {
+        let model = crate::dogfood::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let binding = vec![0u8; 32];
+        let cases = [
+            (
+                serde_json::json!({"kind": "anthropic-thinking-v2", "thinking": "weigh the read",
+                    "signature": "signed", "binding": binding}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind": "openai-reasoning-v1", "binding": binding, "item": {
+                    "type": "reasoning", "id": "rs_older", "summary": [], "encrypted_content": "e"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind": "gemini-part-v1", "binding": binding,
+                    "item": {"text": "", "thoughtSignature": "signed"}}),
+                true,
+            ),
+            (
+                serde_json::json!({"kind": "openai-compaction-v1", "binding": binding, "item": {
+                    "type": "compaction", "id": "cmp_older", "encrypted_content": "c"}}),
+                false,
+            ),
+        ];
+        for (artifact, omitted) in cases {
+            let older = replay(&model, artifact)?;
+            assert_trim(&request(&model, history(older)?), omitted)?;
+        }
+        Ok(())
+    }
 }

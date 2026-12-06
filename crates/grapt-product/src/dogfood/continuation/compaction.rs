@@ -347,11 +347,6 @@ impl ProductCompactor {
         let (prepared, owner, plan) = self
             .summarize(&context, &id, budget, 1 + u32::from(server.is_some()))
             .await?;
-        if owner.text.len() >= prepared.removed_bytes {
-            return Err(CompactionFailure::NoProgress {
-                reason: "summary does not reduce retained context".to_owned(),
-            });
-        }
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
@@ -389,8 +384,10 @@ impl ProductCompactor {
 
     /// SE's own summary. A summary call the provider refuses as a context
     /// overflow is made again with less of the oldest history, as the
-    /// prior-art compactors drop the oldest item and retry; the runtime
-    /// bounds the calls. `calls` counts the calls already made.
+    /// prior-art compactors drop the oldest item and retry; a warm summary
+    /// that made no progress (empty, cut at its bound, or no smaller than what
+    /// it replaces) is made again cold and tool-free. The runtime bounds the
+    /// calls. `calls` counts the calls already made.
     async fn summarize(
         &mut self,
         context: &CompactionContext,
@@ -411,7 +408,12 @@ impl ProductCompactor {
             let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
             let rejected = match self.run_summary(context, id, planned).await {
-                Ok(owner) => return Ok((prepared, owner, plan)),
+                Ok(owner) if owner.text.len() < prepared.removed_bytes => {
+                    return Ok((prepared, owner, plan))
+                }
+                Ok(_) => summary_call::SummaryFailure::from(CompactionFailure::NoProgress {
+                    reason: "summary does not reduce retained context".to_owned(),
+                }),
                 Err(rejected) => rejected,
             };
             if calls >= plans::MAX_OVERFLOW_TRIES {
@@ -441,6 +443,15 @@ impl ProductCompactor {
             {
                 crate::diagnostics::report(format!(
                     "session {}: compaction {id}: the warm summary exhausted its output budget; retrying cold",
+                    self.continuation.session
+                ));
+            } else if let (retained::SummaryPlan::Warm, CompactionFailure::NoProgress { reason }) =
+                (plan, &rejected.failure)
+            {
+                // The warm request still offers the coding tools, and a model
+                // may answer it with a call alone; the cold request has none.
+                crate::diagnostics::report(format!(
+                    "session {}: compaction {id}: the warm summary made no progress ({reason}); retrying cold",
                     self.continuation.session
                 ));
             } else {
