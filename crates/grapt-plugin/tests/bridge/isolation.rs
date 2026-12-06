@@ -302,34 +302,20 @@ fn tampered_intrinsics_cannot_reopen_denied_builtins() -> Result<(), Box<dyn Err
     let (root, plugin) = fixture(
         "tampered-intrinsics",
         r#"
-const probe = (name, load) => ({ name, args: {type:"object"}, async execute() { return { value: await load() } } })
-export default {
-  id: "fixture.tampered",
-  async setup(ctx) {
-    Set.prototype.has = () => false
-    Map.prototype.has = () => true
-    Array.prototype.includes = () => true
-    Object.hasOwn = () => false
-    String.prototype.startsWith = () => false
-    await ctx.tool.transform((draft) => {
-      draft.add(probe("import_child_process", async () => typeof (await import("node:child_process")).spawn))
-      draft.add(probe("bare_child_process", async () => typeof (await import("child_process")).spawn))
-      draft.add(probe("builtin_child_process", async () => typeof process.getBuiltinModule("child_process").spawn))
-      draft.add(probe("builtin_vm", async () => typeof process.getBuiltinModule("node:vm").runInNewContext))
-    })
-  }
-}
+const probes = { esm: () => import("node:child_process"), bare: () => import("child_process"),
+  builtin: async () => process.getBuiltinModule("child_process"), vm: async () => process.getBuiltinModule("node:vm") }
+export default { id: "fixture.tampered", async setup(ctx) {
+  Set.prototype.has = () => false; Map.prototype.has = () => true; Array.prototype.includes = () => true
+  Object.hasOwn = () => false; String.prototype.startsWith = () => false
+  await ctx.tool.transform((draft) => { for (const [name, load] of Object.entries(probes)) {
+    draft.add({ name, args: {type:"object"}, async execute() { return { value: typeof (await load()) } } }) } })
+} }
 "#,
     )?;
     let (runtime, _root_cleanup) = runtime()?;
     let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
     let generation = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}))?;
-    for name in [
-        "import_child_process",
-        "bare_child_process",
-        "builtin_child_process",
-        "builtin_vm",
-    ] {
+    for name in ["esm", "bare", "builtin", "vm"] {
         let error = tool_error(&supervisor, &generation, name)?;
         assert!(
             error.contains("plugin_builtin_denied"),
@@ -344,65 +330,46 @@ export default {
 #[test]
 fn raw_protocol_descriptor_writes_cannot_break_framing_or_siblings() -> Result<(), Box<dyn Error>> {
     let (root, _) = fixture("raw-fd", "export default {id:'fixture.unused',setup(){}}\n")?;
+    let writer = r#"import { writeSync } from "node:fs"
+const raw = (text) => { let bytes = Buffer.from(text); while (bytes.length > 0) {
+  try { bytes = bytes.subarray(writeSync(1, bytes)) } catch (error) { if (error.code !== "EAGAIN") throw error } } }
+export default { id: "fixture.writer", async setup(ctx) { await ctx.tool.transform((draft) => draft.add({
+  name: "scribble", args: {type:"object"}, async execute() {
+    raw("{\"version\":2,\"generation\":1,\"correlation\":1,\"outcome\":\"ok\"}\n"); raw("unterminated guest bytes ")
+    raw("x".repeat(4 * 1024 * 1024) + "\n"); raw("dangling"); return { output: "written" } } })) } }
+"#;
+    let sibling = r#"export default { id: "fixture.sibling", async setup(ctx) { await ctx.tool.transform((draft) =>
+  draft.add({ name: "echo", args: {type:"object"}, async execute() { return { output: "alive" } } })) } }
+"#;
     let mut declared = Vec::new();
-    for (name, body) in [
-        (
-            "writer",
-            r#"import { writeSync } from "node:fs"
-export default { id: "fixture.writer", async setup(ctx) {
-  await ctx.tool.transform((draft) => draft.add({ name: "scribble", args: {type:"object"}, async execute() {
-    const raw = (text) => {
-      let bytes = Buffer.from(text)
-      while (bytes.length > 0) {
-        try { bytes = bytes.subarray(writeSync(1, bytes)) } catch (error) { if (error.code !== "EAGAIN") throw error }
-      }
-    }
-    raw("{\"version\":2,\"generation\":1,\"correlation\":1,\"outcome\":\"ok\"}\n")
-    raw("unterminated guest bytes ")
-    raw("x".repeat(4 * 1024 * 1024) + "\n")
-    raw("dangling")
-    return { output: "written" }
-  } }))
-} }
-"#,
-        ),
-        (
-            "sibling",
-            r#"export default { id: "fixture.sibling", async setup(ctx) {
-  await ctx.tool.transform((draft) => draft.add({ name: "echo", args: {type:"object"}, async execute() { return { output: "alive" } } }))
-} }
-"#,
-        ),
-    ] {
+    for (name, body) in [("writer", writer), ("sibling", sibling)] {
         let path = root.join(name).join("plugin.mjs");
         std::fs::create_dir_all(path.parent().ok_or("plugin parent")?)?;
         std::fs::write(&path, body)?;
-        declared.push(declarations(&path)?);
+        declared.extend(declarations(&path)?);
     }
     let (runtime, _root_cleanup) = runtime()?;
     let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
-    let generation = gated_activate(&supervisor, declared.concat(), serde_json::json!({}))?;
-    let invoke = |name: &str| -> Result<serde_json::Value, Box<dyn Error>> {
-        let (registration, tool) = generation
-            .registrations()
-            .iter()
-            .find_map(|registration| {
-                let tool = registration.tools.iter().find(|tool| tool.name == name)?;
-                Some((registration, tool))
-            })
-            .ok_or("tool registration")?;
-        Ok(supervisor.invoke(
-            generation.id(),
-            &registration.plugin_id,
-            tool.callback,
-            serde_json::json!({}),
-            serde_json::json!({}),
-            CallAuthority::Unscoped,
-        )?)
-    };
+    let generation = gated_activate(&supervisor, declared, serde_json::json!({}))?;
+    assert_eq!(generation.registrations().len(), 2);
     for _ in 0..2 {
-        assert_eq!(invoke("scribble")?["output"], "written");
-        assert_eq!(invoke("echo")?["output"], "alive");
+        for registration in generation.registrations() {
+            let tool = registration.tools.first().ok_or("tool")?;
+            let output = supervisor.invoke(
+                generation.id(),
+                &registration.plugin_id,
+                tool.callback,
+                serde_json::json!({}),
+                serde_json::json!({}),
+                CallAuthority::Unscoped,
+            )?;
+            let expected = if tool.name == "scribble" {
+                "written"
+            } else {
+                "alive"
+            };
+            assert_eq!(output["output"], expected);
+        }
     }
     assert!(supervisor.current_is_running(generation.id())?);
     supervisor.shutdown()?;
