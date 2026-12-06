@@ -67,6 +67,7 @@ enum StorageOperation {
     AcquireLock,
     ReadStaging,
     RemoveStaging,
+    RemoveLock,
     #[cfg(unix)]
     SyncDirectory,
     Seal,

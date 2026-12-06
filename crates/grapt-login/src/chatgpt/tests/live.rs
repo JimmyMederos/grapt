@@ -483,7 +483,10 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
             let submitted_while_locked = !issuer.seen().is_empty();
             drop(lock);
             tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
-            let competing = options.open(&lock_path)?;
+            let stage_lock = profile
+                .0
+                .join(format!(".{}.rotation.lock", files.state_file()));
+            let competing = options.open(stage_lock)?;
             let remains_locked =
                 matches!(competing.try_lock(), Err(std::fs::TryLockError::WouldBlock));
             release.notify_one();

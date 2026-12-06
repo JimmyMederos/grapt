@@ -123,6 +123,7 @@ impl SealedFileVault {
         match std::fs::symlink_metadata(&stage) {
             Ok(_) => {
                 let _lock = self.lock()?;
+                let _rotation = self.lock_rotation(key)?;
                 if let Some(staged) = self.read_oauth_stage(key, &stage, Some(binding))? {
                     // The synced rotation is usable even while another process
                     // still prevents its publication at the canonical path.
@@ -189,9 +190,23 @@ impl SealedFileVault {
     }
 
     fn lock(&self) -> Result<MutationLock, VaultError> {
+        self.lock_file(&self.root.join("credential-vault.lock"))
+    }
+
+    fn rotation_lock_path(&self, key: &VaultKey) -> PathBuf {
+        self.root.join(format!(".{}.rotation.lock", key.file))
+    }
+
+    fn lock_rotation(&self, key: &VaultKey) -> Result<Option<MutationLock>, VaultError> {
+        key.file
+            .ends_with(".oauth.json")
+            .then(|| self.lock_file(&self.rotation_lock_path(key)))
+            .transpose()
+    }
+
+    fn lock_file(&self, path: &Path) -> Result<MutationLock, VaultError> {
         self.check_root()?;
-        let path = self.root.join("credential-vault.lock");
-        let file = profile_security::open_private_lock(&path).map_err(|failure| match failure {
+        let file = profile_security::open_private_lock(path).map_err(|failure| match failure {
             LockFailure::Create(error) => unavailable(StorageOperation::CreateLock)(error),
             LockFailure::Protect(error) => unavailable(StorageOperation::ProtectLock)(error),
             LockFailure::Open(error) => unavailable(StorageOperation::OpenLock)(error),
@@ -217,7 +232,8 @@ impl SealedFileVault {
         if !binding.valid() || !binding.has_refresh() {
             return Err(VaultError::InvalidInput);
         }
-        let _lock = self.lock()?;
+        let _namespace = self.lock()?;
+        let rotation = self.lock_rotation(&key)?.ok_or(VaultError::InvalidInput)?;
         self.recover_oauth_stage(&key, &self.oauth_stage(&key), Some(&binding))?;
         let (current, _) = self
             .read_file(&key, &self.root.join(&key.file))?
@@ -231,7 +247,7 @@ impl SealedFileVault {
                 vault: self,
                 key,
                 binding,
-                _lock,
+                _lock: rotation,
             },
             current,
         ))
@@ -365,6 +381,7 @@ impl SealedFileVault {
             return Err(VaultError::InvalidInput);
         }
         let _lock = self.lock()?;
+        let _rotation = self.lock_rotation(key)?;
         // Never replace an entry belonging to another connection or silently
         // erase corrupt/legacy storage while trying to reconnect. An entry
         // whose sealing key is gone can only be replaced, so replacing it is
@@ -443,22 +460,29 @@ impl CredentialVault for SealedFileVault {
 
     fn remove(&mut self, key: &VaultKey) -> Result<bool, VaultError> {
         let _lock = self.lock()?;
+        let rotation = self.lock_rotation(key)?;
         self.recover_oauth_stage(key, &self.oauth_stage(key), None)?;
         self.discard_staged(&self.root.join(format!(".{}.new", key.file)))?;
         // An entry whose sealing key is gone cannot be read; removing the file
         // this key names is how it is cleared.
-        if !removable(
+        let present = removable(
             self.read_file(key, &self.root.join(&key.file))
                 .map(|entry| entry.map(|(document, _)| document)),
-        )? {
-            self.sync()?;
-            return Ok(false);
+        )?;
+        if present {
+            self.check_root()?;
+            std::fs::remove_file(self.root.join(&key.file))
+                .map_err(unavailable(StorageOperation::RemoveEntry))?;
         }
-        self.check_root()?;
-        std::fs::remove_file(self.root.join(&key.file))
-            .map_err(unavailable(StorageOperation::RemoveEntry))?;
+        if let Some(rotation) = rotation {
+            // Every opener takes the namespace lock before opening the slot
+            // lock. With no slot owner left, retirement can unlink it safely.
+            drop(rotation);
+            std::fs::remove_file(self.rotation_lock_path(key))
+                .map_err(unavailable(StorageOperation::RemoveLock))?;
+        }
         self.sync()?;
-        Ok(true)
+        Ok(present)
     }
 
     fn describe(
