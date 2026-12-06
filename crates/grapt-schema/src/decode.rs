@@ -1,5 +1,4 @@
 use serde::de::DeserializeOwned;
-use serde_path_to_error::Segment;
 use std::fmt;
 
 /// Total bound applied to a rendered target path, in characters.
@@ -221,10 +220,14 @@ where
     }
     preflight_depth(input, limits.max_nesting_depth)?;
 
+    // Deserializing straight from serde_json, rather than through a
+    // path-tracking wrapper, keeps one instantiation of each target's
+    // `Deserialize` per binary. The path is recovered afterwards from where
+    // serde_json stopped, by a scan that is not generic over the target.
     let mut deserializer = serde_json::Deserializer::from_slice(input);
-    let value = serde_path_to_error::deserialize(&mut deserializer).map_err(|error| {
-        let path = render_path(error.path(), limits.named_segments);
-        decode_error(path, error.into_inner(), false)
+    let value = T::deserialize(&mut deserializer).map_err(|error| {
+        let path = render_path(&target_path(input, &error), limits.named_segments);
+        decode_error(path, error, false)
     })?;
     deserializer
         .end()
@@ -272,7 +275,252 @@ fn preflight_depth(input: &[u8], limit: usize) -> Result<(), DecodeError> {
     Ok(())
 }
 
-/// Renders a serde target path under the boundary's named-segment policy, with a
+/// One step of a target path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Segment {
+    /// A sequence element, by index.
+    Seq(usize),
+    /// An object member or externally tagged variant, by the key the document used.
+    Named(String),
+}
+
+/// An open JSON container while scanning towards the failure.
+#[derive(Debug)]
+enum Frame {
+    Object {
+        key: Option<String>,
+        /// The `:` after `key` was read. A failure before it (an unknown
+        /// field, say) still belongs to that key.
+        colon: bool,
+    },
+    Array {
+        elements: usize,
+        /// An element has started and no `,` has followed it yet.
+        open: bool,
+    },
+}
+
+impl Frame {
+    fn segment(&self) -> Option<Segment> {
+        match self {
+            Frame::Object { key: Some(key), .. } => Some(Segment::Named(key.clone())),
+            Frame::Array {
+                elements,
+                open: true,
+            } => elements.checked_sub(1).map(Segment::Seq),
+            Frame::Object { .. } | Frame::Array { .. } => None,
+        }
+    }
+
+    /// A `,` ends the current member or element.
+    fn next_member(&mut self) {
+        match self {
+            Frame::Object { key, colon } => {
+                *key = None;
+                *colon = false;
+            }
+            Frame::Array { open, .. } => *open = false,
+        }
+    }
+
+    /// A value starts in this container.
+    fn begin_value(&mut self) {
+        if let Frame::Array { elements, open } = self {
+            *elements += 1;
+            *open = true;
+        }
+    }
+}
+
+/// The target path at the point serde_json reported `error`.
+///
+/// serde_json positions a failure at the byte where decoding stopped. The
+/// structural path to that byte is the target path, with one ambiguity: an
+/// error raised after a container's closing bracket was consumed. serde reports
+/// a container's own failures (a missing field, a wrong length, no matching
+/// variant) there, and those belong to the container. Any other error there was
+/// raised by the container's LAST member after its value was read — a
+/// validating newtype, say — and belongs to that member.
+fn target_path(input: &[u8], error: &serde_json::Error) -> Vec<Segment> {
+    let Some(mut offset) = byte_offset(input, error.line(), error.column()) else {
+        return Vec::new();
+    };
+    // A syntax error's column names the offending byte itself; it is not part
+    // of the document the target saw.
+    if error.classify() == serde_json::error::Category::Syntax {
+        offset = offset.saturating_sub(1);
+    }
+    let (mut stack, closed) = scan(input, offset);
+    let message = error.to_string();
+    // A variant name that selects no variant was never entered, so it is not
+    // a step of the path; an unknown FIELD name is, because it is the member
+    // the target refused.
+    if message.starts_with("unknown variant `")
+        && matches!(stack.last(), Some(Frame::Object { colon: false, .. }))
+    {
+        stack.pop();
+        stack.push(Frame::Object {
+            key: None,
+            colon: false,
+        });
+    }
+    let mut path: Vec<Segment> = stack.iter().filter_map(Frame::segment).collect();
+    if let Some(closed) = closed {
+        let container_level = [
+            "missing field `",
+            "invalid length ",
+            "unknown variant `",
+            "data did not match any variant",
+        ]
+        .iter()
+        .any(|prefix| message.starts_with(prefix));
+        if !container_level {
+            path.extend(closed.segment());
+        }
+    }
+    path
+}
+
+/// serde_json's one-based line and zero-based-per-line byte column, as an
+/// offset. `None` when serde_json attached no position.
+fn byte_offset(input: &[u8], line: usize, column: usize) -> Option<usize> {
+    if line == 0 {
+        return None;
+    }
+    let mut start = 0;
+    let mut current = 1;
+    for (index, byte) in input.iter().enumerate() {
+        if current == line {
+            break;
+        }
+        if *byte == b'\n' {
+            current += 1;
+            start = index + 1;
+        }
+    }
+    Some(start.saturating_add(column).min(input.len()))
+}
+
+/// The containers open at `offset`, and the container whose closing bracket
+/// was the last token before it, if any. Scanning stops early at the first
+/// token that cannot continue the document, which is where a syntax error is.
+fn scan(input: &[u8], offset: usize) -> (Vec<Frame>, Option<Frame>) {
+    let input = input.get(..offset).unwrap_or(input);
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut closed: Option<Frame> = None;
+    let mut index = 0;
+    while let Some(&byte) = input.get(index) {
+        if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
+            index += 1;
+            continue;
+        }
+        let expecting_key = matches!(stack.last(), Some(Frame::Object { key: None, .. }));
+        let expecting_colon = matches!(
+            stack.last(),
+            Some(Frame::Object {
+                key: Some(_),
+                colon: false
+            })
+        );
+        closed = None;
+        match byte {
+            b'"' if !expecting_colon => match string_token(&mut stack, input, index) {
+                Some(end) => index = end,
+                None => break,
+            },
+            b':' if expecting_colon => {
+                if let Some(Frame::Object { colon, .. }) = stack.last_mut() {
+                    *colon = true;
+                }
+                index += 1;
+            }
+            b',' if !expecting_key && !expecting_colon && !stack.is_empty() => {
+                if let Some(frame) = stack.last_mut() {
+                    frame.next_member();
+                }
+                index += 1;
+            }
+            b'{' | b'[' if !expecting_key && !expecting_colon => {
+                if let Some(frame) = stack.last_mut() {
+                    frame.begin_value();
+                }
+                stack.push(if byte == b'{' {
+                    Frame::Object {
+                        key: None,
+                        colon: false,
+                    }
+                } else {
+                    Frame::Array {
+                        elements: 0,
+                        open: false,
+                    }
+                });
+                index += 1;
+            }
+            b'}' if matches!(stack.last(), Some(Frame::Object { .. })) && !expecting_colon => {
+                closed = stack.pop();
+                index += 1;
+            }
+            b']' if matches!(stack.last(), Some(Frame::Array { .. })) => {
+                closed = stack.pop();
+                index += 1;
+            }
+            b'-' | b'0'..=b'9' | b't' | b'f' | b'n' if !expecting_key && !expecting_colon => {
+                if let Some(frame) = stack.last_mut() {
+                    frame.begin_value();
+                }
+                while input.get(index).is_some_and(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+                }) {
+                    index += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    (stack, closed)
+}
+
+/// A string token at `start`: the key an object is waiting for, or a value.
+/// Returns the index past it, or `None` if it does not close before the end.
+fn string_token(stack: &mut [Frame], input: &[u8], start: usize) -> Option<usize> {
+    let end = string_end(input, start);
+    match stack.last_mut() {
+        Some(Frame::Object {
+            key: slot @ None, ..
+        }) => {
+            *slot = Some(
+                end.and_then(|end| input.get(start..end))
+                    .map(decode_key)
+                    .unwrap_or_default(),
+            );
+        }
+        Some(frame) => frame.begin_value(),
+        None => {}
+    }
+    end
+}
+
+/// The index just past the string starting at `start`, or `None` if it does
+/// not close before the end of `input`.
+fn string_end(input: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    while let Some(&byte) = input.get(index) {
+        match byte {
+            b'\\' => index += 2,
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// A quoted JSON key as its decoded text.
+fn decode_key(quoted: &[u8]) -> String {
+    serde_json::from_slice::<String>(quoted).unwrap_or_default()
+}
+
+/// Renders a target path under the boundary's named-segment policy, with a
 /// total character bound.
 ///
 /// Segment *shape* — depth, ordering and sequence indices — is preserved
@@ -280,24 +528,19 @@ fn preflight_depth(input: &[u8], limit: usize) -> Result<(), DecodeError> {
 /// decoded content. A sequence index says which element of a schema-declared
 /// list failed; it is not a key the document chose. Named segments follow
 /// [`NamedSegmentPolicy`], which defaults to redaction.
-fn render_path(path: &serde_path_to_error::Path, policy: NamedSegmentPolicy) -> String {
+fn render_path(path: &[Segment], policy: NamedSegmentPolicy) -> String {
     let mut rendered = String::from("$");
-    for segment in path.iter() {
+    for segment in path {
         match segment {
-            Segment::Seq { index } => {
+            Segment::Seq(index) => {
                 rendered.push('[');
                 rendered.push_str(&index.to_string());
                 rendered.push(']');
             }
-            Segment::Map { key } => {
+            Segment::Named(key) => {
                 rendered.push('.');
                 rendered.push_str(&bound_segment(key, policy));
             }
-            Segment::Enum { variant } => {
-                rendered.push('.');
-                rendered.push_str(&bound_segment(variant, policy));
-            }
-            Segment::Unknown => rendered.push_str(".?"),
         }
         if rendered.chars().count() >= MAX_PATH_CHARS {
             return bound_total(rendered);

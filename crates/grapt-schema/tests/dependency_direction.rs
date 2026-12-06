@@ -4,7 +4,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const EXPECTED_EXTERNALS: &[&str] = &["serde", "serde_json", "serde_path_to_error"];
+const EXPECTED_EXTERNALS: &[&str] = &["serde", "serde_json"];
 
 fn normalize_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| {

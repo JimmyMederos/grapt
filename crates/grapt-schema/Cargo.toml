@@ -8,9 +8,10 @@ description = "Strict, bounded JSON decoding and explicit field-presence vocabul
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-serde_path_to_error = "0.1"
 
 [dev-dependencies]
+# The path oracle: decode paths must match the wrapper the decoder no longer uses.
+serde_path_to_error = "0.1"
 grapt-types = { path = "../grapt-types" }
 trybuild = { workspace = true }
 
