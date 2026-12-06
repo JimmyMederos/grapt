@@ -46,7 +46,7 @@ fn spawn_paused_worker(
         let endpoint = issuer.base.clone();
         return Ok(tokio::spawn(async move {
             session
-                .prepare_startup(&client, &endpoint, &Fixed)
+                .prepare_startup(&client, &endpoint, Arc::new(Fixed))
                 .await
                 .map(|_| ())
                 .map_err(|_| CredentialRenewalRefusal::Unavailable)

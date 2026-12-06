@@ -27,6 +27,7 @@ mod request_budget;
 #[cfg(any(windows, test))]
 mod windows_protocol;
 pub(crate) use replace::replace_sign_in_file;
+pub(crate) use replace::{rename_staged, stage_private_file};
 pub use replace::{replace_private_file, replace_private_snapshot};
 
 mod refusal;

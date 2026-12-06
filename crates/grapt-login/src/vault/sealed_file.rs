@@ -47,8 +47,10 @@ pub(crate) struct OAuthRefreshWrite {
 impl OAuthRefreshWrite {
     pub(crate) fn finish(self, tokens: Tokens, updated: Timestamp) -> Result<(), VaultError> {
         let secret = VaultSecret::oauth(tokens)?;
-        self.vault
-            .write_entry(&self.key, &[], &self.binding, secret, updated)
+        let stored = self
+            .vault
+            .seal_entry(&self.key, &[], &self.binding, secret, updated)?;
+        self.vault.commit_oauth_rotation(&self.key, &stored)
     }
 }
 
@@ -96,15 +98,37 @@ impl SealedFileVault {
         Ok(())
     }
 
-    fn read(&self, key: &VaultKey) -> Result<Option<Document>, VaultError> {
-        Ok(self.read_stored(key)?.map(|(document, _)| document))
+    /// The entry and how its file is protected.
+    fn read_stored(
+        &self,
+        key: &VaultKey,
+        binding: &DestinationBinding,
+    ) -> Result<Option<(Document, BackendKind)>, VaultError> {
+        self.check_root()?;
+        let stage = self.oauth_stage(key);
+        match std::fs::symlink_metadata(&stage) {
+            Ok(_) => {
+                let _lock = self.lock()?;
+                if let Some(staged) = self.read_oauth_stage(key, &stage, Some(binding))? {
+                    // The synced rotation is usable even while another process
+                    // still prevents its publication at the canonical path.
+                    return Ok(Some(staged));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unavailable(StorageOperation::ReadStaging)(error)),
+        }
+        self.read_file(key, &self.root.join(&key.file))
     }
 
-    /// The entry and how its file is protected.
-    fn read_stored(&self, key: &VaultKey) -> Result<Option<(Document, BackendKind)>, VaultError> {
+    fn read_file(
+        &self,
+        key: &VaultKey,
+        path: &Path,
+    ) -> Result<Option<(Document, BackendKind)>, VaultError> {
         self.check_root()?;
         let stored = match profile_security::read_owner_only_file(
-            &self.root.join(&key.file),
+            path,
             profile_security::stored_bound(BYTE_CAP),
         ) {
             Ok(bytes) => Zeroizing::new(bytes),
@@ -180,8 +204,14 @@ impl SealedFileVault {
             return Err(VaultError::InvalidInput);
         }
         let _lock = self.lock()?;
-        let current = self.get(&key, &binding)?.ok_or(VaultError::InvalidInput)?;
-        self.discard_staged(&key)?;
+        self.recover_oauth_stage(&key, &self.oauth_stage(&key), Some(&binding))?;
+        let (current, _) = self
+            .read_file(&key, &self.root.join(&key.file))?
+            .ok_or(VaultError::InvalidInput)?;
+        if current.binding != binding {
+            return Err(VaultError::BindingMismatch);
+        }
+        let current = VaultSecret(Secret::new(current.material));
         Ok((
             OAuthRefreshWrite {
                 vault: self,
@@ -193,12 +223,64 @@ impl SealedFileVault {
         ))
     }
 
-    fn discard_staged(&self, key: &VaultKey) -> Result<(), VaultError> {
-        let path = self.root.join(format!(".{}.new", key.file));
-        match profile_security::read_owner_only_file(
-            &path,
-            profile_security::stored_bound(BYTE_CAP),
-        ) {
+    fn oauth_stage(&self, key: &VaultKey) -> PathBuf {
+        self.root.join(format!(".{}.rotated", key.file))
+    }
+
+    fn commit_oauth_rotation(&self, key: &VaultKey, stored: &[u8]) -> Result<(), VaultError> {
+        let stage = self.oauth_stage(key);
+        self.check_root()?;
+        profile_security::stage_private_file(&self.root, &stage, stored)
+            .map_err(unavailable(StorageOperation::WriteEntry))?;
+        // Make the recovery entry durable before attempting to publish it.
+        self.sync()?;
+        self.publish_oauth_stage(key, &stage)
+    }
+
+    fn read_oauth_stage(
+        &self,
+        key: &VaultKey,
+        stage: &Path,
+        binding: Option<&DestinationBinding>,
+    ) -> Result<Option<(Document, BackendKind)>, VaultError> {
+        let Some((document, backend)) = self.read_file(key, stage)? else {
+            return Ok(None);
+        };
+        // A staged rotation can only succeed the same bound OAuth entry.
+        let (prior, _) = self
+            .read_file(key, &self.root.join(&key.file))?
+            .ok_or(VaultError::Corrupt)?;
+        if !document.binding.has_refresh()
+            || prior.binding != document.binding
+            || binding.is_some_and(|binding| binding != &document.binding)
+        {
+            return Err(VaultError::BindingMismatch);
+        }
+        Ok(Some((document, backend)))
+    }
+
+    fn recover_oauth_stage(
+        &self,
+        key: &VaultKey,
+        stage: &Path,
+        binding: Option<&DestinationBinding>,
+    ) -> Result<(), VaultError> {
+        if self.read_oauth_stage(key, stage, binding)?.is_some() {
+            self.publish_oauth_stage(key, stage)?;
+        }
+        Ok(())
+    }
+
+    fn publish_oauth_stage(&self, key: &VaultKey, stage: &Path) -> Result<(), VaultError> {
+        self.check_root()?;
+        profile_security::rename_staged(stage, &self.root.join(&key.file))
+            .map_err(unavailable(StorageOperation::WriteEntry))?;
+        self.sync()
+    }
+
+    fn discard_staged(&self, path: &Path) -> Result<(), VaultError> {
+        match profile_security::read_owner_only_file(path, profile_security::stored_bound(BYTE_CAP))
+        {
             Ok(bytes) => {
                 let _bytes = Zeroizing::new(bytes);
                 std::fs::remove_file(path).map_err(unavailable(StorageOperation::RemoveStaging))
@@ -273,19 +355,27 @@ impl SealedFileVault {
         // erase corrupt/legacy storage while trying to reconnect. An entry
         // whose sealing key is gone can only be replaced, so replacing it is
         // the way back.
-        replaceable(self.read(key))?;
-        self.discard_staged(key)?;
-        self.write_entry(key, predecessors, binding, secret, updated)
+        self.recover_oauth_stage(key, &self.oauth_stage(key), None)?;
+        replaceable(
+            self.read_file(key, &self.root.join(&key.file))
+                .map(|entry| entry.map(|(document, _)| document)),
+        )?;
+        self.discard_staged(&self.root.join(format!(".{}.new", key.file)))?;
+        let stored = self.seal_entry(key, predecessors, binding, secret, updated)?;
+        self.check_root()?;
+        profile_security::replace_private_file(&self.root, &key.file, &stored)
+            .map_err(unavailable(StorageOperation::WriteEntry))?;
+        self.sync()
     }
 
-    fn write_entry(
+    fn seal_entry(
         &self,
         key: &VaultKey,
         predecessors: &[VaultKey],
         binding: &DestinationBinding,
         secret: VaultSecret,
         updated: Timestamp,
-    ) -> Result<(), VaultError> {
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
         let document = Document {
             schema: SCHEMA.into(),
             connection: key.connection.as_str().into(),
@@ -306,19 +396,15 @@ impl SealedFileVault {
             .map(|entry| self.root.join(&entry.file))
             .collect();
         let targets: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-        let stored = Zeroizing::new(
-            profile_security::seal_replacing(&plaintext, &targets).map_err(|error| {
+        profile_security::seal_replacing(&plaintext, &targets)
+            .map(Zeroizing::new)
+            .map_err(|error| {
                 if profile_security::is_keystore_unavailable(&error) {
                     VaultError::KeystoreUnavailable
                 } else {
                     unavailable(StorageOperation::Seal)(error)
                 }
-            })?,
-        );
-        self.check_root()?;
-        profile_security::replace_private_file(&self.root, &key.file, &stored)
-            .map_err(unavailable(StorageOperation::WriteEntry))?;
-        self.sync()
+            })
     }
 }
 
@@ -338,7 +424,7 @@ impl CredentialVault for SealedFileVault {
         key: &VaultKey,
         binding: &DestinationBinding,
     ) -> Result<Option<VaultSecret>, VaultError> {
-        let Some(document) = self.read(key)? else {
+        let Some((document, _)) = self.read_stored(key, binding)? else {
             return Ok(None);
         };
         if &document.binding != binding {
@@ -349,10 +435,14 @@ impl CredentialVault for SealedFileVault {
 
     fn remove(&mut self, key: &VaultKey) -> Result<bool, VaultError> {
         let _lock = self.lock()?;
-        self.discard_staged(key)?;
+        self.recover_oauth_stage(key, &self.oauth_stage(key), None)?;
+        self.discard_staged(&self.root.join(format!(".{}.new", key.file)))?;
         // An entry whose sealing key is gone cannot be read; removing the file
         // this key names is how it is cleared.
-        if !removable(self.read(key))? {
+        if !removable(
+            self.read_file(key, &self.root.join(&key.file))
+                .map(|entry| entry.map(|(document, _)| document)),
+        )? {
             self.sync()?;
             return Ok(false);
         }
@@ -368,7 +458,7 @@ impl CredentialVault for SealedFileVault {
         key: &VaultKey,
         binding: &DestinationBinding,
     ) -> Result<Option<CredentialDescription>, VaultError> {
-        let Some((document, backend)) = self.read_stored(key)? else {
+        let Some((document, backend)) = self.read_stored(key, binding)? else {
             return Ok(None);
         };
         if &document.binding != binding {
@@ -379,5 +469,76 @@ impl CredentialVault for SealedFileVault {
             last4: document.material.last4(),
             updated: Timestamp::from_millis(document.updated_ms),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_rotation_publish_is_recovered_by_a_reopened_vault(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let profile = crate::vault::tests::Profile::new("rotated-publish")?;
+        let key = VaultKey::new(
+            ProviderId::new("oauth-fixture").ok_or("connection")?,
+            "account.oauth.json",
+        )?;
+        let binding = DestinationBinding::oauth(
+            ApiDestination::parse("https://api.example.test")?,
+            OAuthRefreshDestination::parse("https://auth.example.test")?,
+        );
+        let mut vault = SealedFileVault::open(&profile.0)?;
+        let mut tokens = Tokens {
+            access: "access-one".into(),
+            refresh: "refresh-one".into(),
+            account: "account".into(),
+            expires_at: Timestamp::from_millis(100),
+        };
+        vault.put(
+            &key,
+            &binding,
+            VaultSecret::oauth(tokens.clone())?,
+            Timestamp::from_millis(1),
+        )?;
+        tokens.refresh = "refresh-two".into();
+        let stored = vault.seal_entry(
+            &key,
+            &[],
+            &binding,
+            VaultSecret::oauth(tokens)?,
+            Timestamp::from_millis(2),
+        )?;
+        let canonical = profile.0.join(&key.file);
+        let backup = profile.0.join("committed-backup");
+        std::fs::rename(&canonical, &backup)?;
+        std::fs::create_dir(&canonical)?;
+        assert!(vault.commit_oauth_rotation(&key, &stored).is_err());
+        assert!(vault.oauth_stage(&key).is_file());
+        drop(vault);
+        std::fs::remove_dir(&canonical)?;
+        std::fs::rename(&backup, &canonical)?;
+        let vault = SealedFileVault::open(&profile.0)?;
+        let material = vault
+            .get(&key, &binding)?
+            .ok_or("missing recovered credentials")?;
+        assert!(matches!(
+            material.expose(),
+            CredentialView::OAuth {
+                refresh: "refresh-two",
+                ..
+            }
+        ));
+        let (next_writer, current) = vault.prepare_oauth_refresh(key.clone(), binding.clone())?;
+        assert!(matches!(
+            current.expose(),
+            CredentialView::OAuth {
+                refresh: "refresh-two",
+                ..
+            }
+        ));
+        drop(next_writer);
+        assert!(!profile.0.join(format!(".{}.rotated", key.file)).exists());
+        Ok(())
     }
 }

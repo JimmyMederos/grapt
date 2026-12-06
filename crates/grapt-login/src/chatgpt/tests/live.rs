@@ -1,5 +1,9 @@
 use super::*;
 
+fn clock_at(now: i64) -> Arc<dyn ClockAuthority + Send + Sync> {
+    Arc::new(Fixed(now))
+}
+
 #[tokio::test]
 async fn connection_file_pairs_renew_and_pin_accounts_independently(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -27,7 +31,7 @@ async fn connection_file_pairs_renew_and_pin_accounts_independently(
     .await;
     assert!(matches!(
         a_session
-            .prepare_startup(&client(), &issuer.base, &Fixed(NOW))
+            .prepare_startup(&client(), &issuer.base, clock_at(NOW))
             .await?,
         Renewal::Refreshed
     ));
@@ -36,7 +40,7 @@ async fn connection_file_pairs_renew_and_pin_accounts_independently(
     first_lock.try_lock()?;
     tokio::time::timeout(
         Duration::from_secs(1),
-        b_session.prepare(&client(), &issuer.base, &Fixed(NOW)),
+        b_session.prepare(&client(), &issuer.base, clock_at(NOW)),
     )
     .await??;
     drop(first_lock);
@@ -50,7 +54,7 @@ async fn connection_file_pairs_renew_and_pin_accounts_independently(
     complete_sign_in_with_files(&profile.0, &second, &b, Timestamp::from_millis(NOW)).await?;
     assert!(matches!(
         b_session
-            .prepare(&client(), &issuer.base, &Fixed(NOW))
+            .prepare(&client(), &issuer.base, clock_at(NOW))
             .await,
         Err(SignInError::AccountChanged)
     ));
@@ -72,9 +76,9 @@ async fn a_token_that_expires_while_renewal_waits_is_not_used_as_a_deferred_succ
     let mut session = running(&profile);
     let (issuer, entered, release) =
         Issuer::start_held(vec![("/oauth/token", 503, "{}".into())]).await;
-    let clock = MovingClock(std::sync::atomic::AtomicI64::new(NOW));
+    let clock = Arc::new(MovingClock(std::sync::atomic::AtomicI64::new(NOW)));
     let http = client();
-    let pending = session.prepare(&http, &issuer.base, &clock);
+    let pending = session.prepare(&http, &issuer.base, clock.clone());
     tokio::pin!(pending);
     tokio::time::timeout(Duration::from_secs(5), async {
         tokio::select! {
@@ -123,12 +127,14 @@ async fn a_running_session_refuses_a_replaced_profile_directory() {
     save(&profile.0, &signed_in(NOW + 12 * HOUR)).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
     assert!(matches!(
-        session.prepare(&client(), &issuer.base, &Fixed(NOW)).await,
+        session
+            .prepare(&client(), &issuer.base, clock_at(NOW))
+            .await,
         Err(SignInError::ProfileChanged)
     ));
     assert!(matches!(
         session
-            .recover(&client(), &issuer.base, &Fixed(NOW), true)
+            .recover(&client(), &issuer.base, clock_at(NOW), true)
             .await,
         Err(SignInError::ProfileChanged)
     ));
@@ -154,7 +160,9 @@ async fn an_already_expired_replacement_is_not_published_as_a_renewal() {
     )])
     .await;
     assert!(matches!(
-        session.prepare(&client(), &issuer.base, &Fixed(NOW)).await,
+        session
+            .prepare(&client(), &issuer.base, clock_at(NOW))
+            .await,
         Err(SignInError::Expired(_))
     ));
     assert_eq!(
@@ -183,11 +191,11 @@ async fn provider_snapshot_capture_stays_inside_the_profile_lock() {
         assert_eq!(profile.read(CREDENTIAL_FILE), current.access);
     };
     session
-        .prepare_with(&client(), &issuer.base, &Fixed(NOW), true, |_| capture())
+        .prepare_with(&client(), &issuer.base, clock_at(NOW), true, |_| capture())
         .await
         .unwrap_or_else(|error| panic!("prepare and capture: {error}"));
     session
-        .recover_with(&client(), &issuer.base, &Fixed(NOW), false, capture)
+        .recover_with(&client(), &issuer.base, clock_at(NOW), false, capture)
         .await
         .unwrap_or_else(|error| panic!("recover and capture: {error}"));
     let after = std::fs::OpenOptions::new()
@@ -212,8 +220,8 @@ async fn a_root_replaced_during_renewal_is_not_written_after_the_authority_repli
     )])
     .await;
     let http = client();
-    let clock = Fixed(NOW);
-    let pending = session.prepare(&http, &issuer.base, &clock);
+    let clock = clock_at(NOW);
+    let pending = session.prepare(&http, &issuer.base, clock.clone());
     tokio::pin!(pending);
     tokio::time::timeout(Duration::from_secs(5), async {
         tokio::select! {
@@ -253,13 +261,15 @@ async fn a_running_session_renews_after_its_injected_clock_passes_expiry() {
     )])
     .await;
     assert!(matches!(
-        session.prepare(&client(), &issuer.base, &Fixed(NOW)).await,
+        session
+            .prepare(&client(), &issuer.base, clock_at(NOW))
+            .await,
         Ok(Renewal::Current)
     ));
     assert!(issuer.seen().is_empty());
     assert!(matches!(
         session
-            .prepare(&client(), &issuer.base, &Fixed(NOW + 2 * HOUR))
+            .prepare(&client(), &issuer.base, clock_at(NOW + 2 * HOUR))
             .await,
         Ok(Renewal::Refreshed)
     ));
@@ -279,7 +289,7 @@ async fn rejection_adopts_an_external_generation_before_minting() {
     save(&profile.0, &rotated).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
     session
-        .recover(&client(), &issuer.base, &Fixed(NOW), true)
+        .recover(&client(), &issuer.base, clock_at(NOW), true)
         .await
         .unwrap_or_else(|error| panic!("reconcile: {error}"));
     assert!(
@@ -300,12 +310,14 @@ async fn another_account_cannot_be_adopted_by_a_running_session() {
     save(&profile.0, &foreign).unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
     assert!(matches!(
-        session.prepare(&client(), &issuer.base, &Fixed(NOW)).await,
+        session
+            .prepare(&client(), &issuer.base, clock_at(NOW))
+            .await,
         Err(SignInError::AccountChanged)
     ));
     assert!(matches!(
         session
-            .recover(&client(), &issuer.base, &Fixed(NOW), true)
+            .recover(&client(), &issuer.base, clock_at(NOW), true)
             .await,
         Err(SignInError::AccountChanged)
     ));
@@ -330,7 +342,7 @@ async fn no_mint_reconciliation_repairs_the_derived_file_from_authoritative_stat
     .unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
     session
-        .recover(&client(), &issuer.base, &Fixed(NOW), false)
+        .recover(&client(), &issuer.base, clock_at(NOW), false)
         .await
         .unwrap_or_else(|error| panic!("reconcile: {error}"));
     assert!(issuer.seen().is_empty());
@@ -353,10 +365,10 @@ async fn concurrent_rejections_submit_the_old_refresh_token_only_once() {
     )
     .await;
     let http = client();
-    let clock = Fixed(NOW);
+    let clock = clock_at(NOW);
     let (left, right) = tokio::join!(
-        first.recover(&http, &issuer.base, &clock, true),
-        second.recover(&http, &issuer.base, &clock, true),
+        first.recover(&http, &issuer.base, clock.clone(), true),
+        second.recover(&http, &issuer.base, clock.clone(), true),
     );
     left.unwrap_or_else(|error| panic!("first recovery: {error}"));
     right.unwrap_or_else(|error| panic!("second recovery: {error}"));
@@ -379,7 +391,7 @@ async fn a_running_owner_repairs_a_crash_between_state_and_projection() {
         .unwrap_or_else(|error| panic!("{error}"));
     let issuer = Issuer::start(Vec::new()).await;
     session
-        .prepare(&client(), &issuer.base, &Fixed(NOW))
+        .prepare(&client(), &issuer.base, clock_at(NOW))
         .await
         .unwrap_or_else(|error| panic!("crash reconciliation: {error}"));
     assert!(issuer.seen().is_empty());
@@ -398,7 +410,9 @@ async fn a_failed_live_renewal_of_expired_tokens_keeps_the_generation_and_stops(
         serde_json::json!({"error":"invalid_grant","token":current.refresh}).to_string(),
     )])
     .await;
-    let error = session.prepare(&client(), &issuer.base, &Fixed(NOW)).await;
+    let error = session
+        .prepare(&client(), &issuer.base, clock_at(NOW))
+        .await;
     assert!(matches!(error, Err(SignInError::Expired(_))));
     let rendered = format!("{error:?}");
     assert!(!rendered.contains(&current.access));
@@ -449,7 +463,7 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
     let mut session =
         Session::open_with_files(&profile.0, "account-a", files.clone())?.ok_or("sign-in")?;
     assert!(session
-        .prepare_startup(&client(), &foreign.base, &Fixed(NOW))
+        .prepare_startup(&client(), &foreign.base, clock_at(NOW))
         .await
         .is_err());
     assert!(foreign.seen().is_empty());
@@ -463,7 +477,7 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
     lock.try_lock()?;
     let renewal_client = client();
     let (renewal, observation) = tokio::join!(
-        session.prepare_startup(&renewal_client, &issuer.base, &Fixed(NOW)),
+        session.prepare_startup(&renewal_client, &issuer.base, clock_at(NOW)),
         async {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let submitted_while_locked = !issuer.seen().is_empty();
@@ -496,13 +510,13 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
 
     assert!(matches!(
         session
-            .prepare(&client(), &issuer.base, &Fixed(NOW))
+            .prepare(&client(), &issuer.base, clock_at(NOW))
             .await?,
         Renewal::Current
     ));
     assert!(!profile.0.join("subscription.credential").exists());
     assert!(session
-        .recover(&client(), &foreign.base, &Fixed(NOW), true)
+        .recover(&client(), &foreign.base, clock_at(NOW), true)
         .await
         .is_err());
     assert!(foreign.seen().is_empty());
@@ -510,5 +524,60 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
         files.load(&profile.0)?.ok_or("retained rotation")?.refresh,
         "vault-rotated"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancelled_waiter_cannot_drop_an_issued_refresh() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::vault::{ApiDestination, DestinationBinding, OAuthRefreshDestination};
+    let profile = Profile::new("cancelled-oauth");
+    crate::profile_security::protect_directory(&profile.0)?;
+    let (issuer, entered, release) = Issuer::start_held(vec![(
+        "/oauth/token",
+        200,
+        token_answer("account-a", NOW + 72 * HOUR, Some("issued-once")),
+    )])
+    .await;
+    let files = SignInFiles::new("subscription.oauth.json", "subscription.credential")?
+        .with_vault(
+            grapt_types::ProviderId::new("subscription").ok_or("connection")?,
+            DestinationBinding::oauth(
+                ApiDestination::parse("https://chatgpt.com")?,
+                OAuthRefreshDestination::parse(&issuer.base)?,
+            ),
+        )?;
+    complete_sign_in_with_files(
+        &profile.0,
+        &files,
+        &signed_in(NOW - HOUR),
+        Timestamp::from_millis(NOW),
+    )
+    .await?;
+    let mut session =
+        Session::open_with_files(&profile.0, "account-a", files.clone())?.ok_or("sign-in")?;
+    let http = client();
+    let mut pending = Box::pin(session.prepare(&http, &issuer.base, clock_at(NOW)));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = entered.notified() => Ok(()),
+            _ = &mut pending => Err("refresh completed before the issuer released its reply"),
+        }
+    })
+    .await??;
+    drop(pending);
+    drop(session);
+    release.notify_one();
+    let mut reopened = Session::open_with_files(&profile.0, "account-a", files.clone())?
+        .ok_or("reopened sign-in")?;
+    assert!(matches!(
+        reopened.prepare(&http, &issuer.base, clock_at(NOW)).await?,
+        Renewal::Current
+    ));
+    assert_eq!(
+        files.load(&profile.0)?.ok_or("rotation was lost")?.refresh,
+        "issued-once"
+    );
+    assert_eq!(issuer.seen().len(), 1);
     Ok(())
 }
