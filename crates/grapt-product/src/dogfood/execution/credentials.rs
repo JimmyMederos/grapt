@@ -223,13 +223,13 @@ impl LiveCredentials {
 
 async fn capture_recovery(
     state: &mut State,
-    clock: &(dyn ClockAuthority + Sync),
+    clock: &Arc<dyn ClockAuthority + Send + Sync>,
     allow_refresh: bool,
 ) -> Result<CurrentCredential, CredentialRenewalRefusal> {
     if let Some(cloud) = &mut state.cloud {
         cloud.current(&mut state.source)?;
         if allow_refresh {
-            cloud.prepare(clock, true, true).await?;
+            cloud.prepare(clock.as_ref(), true, true).await?;
         }
         return cloud.current(&mut state.source);
     }
@@ -242,7 +242,7 @@ async fn capture_recovery(
             .recover_with(
                 &sign_in.client,
                 &sign_in.issuer,
-                clock,
+                clock.clone(),
                 allow_refresh,
                 || source.current(),
             )
@@ -285,7 +285,7 @@ impl CredentialOwner for LiveCredentials {
                                 .prepare_with(
                                     &sign_in.client,
                                     &sign_in.issuer,
-                                    clock.as_ref(),
+                                    clock.clone(),
                                     allow_refresh,
                                     |renewal| (renewal, source.current()),
                                 )
@@ -321,7 +321,7 @@ impl CredentialOwner for LiveCredentials {
                     .as_mut()
                     .ok_or(CredentialRenewalRefusal::Unavailable)?;
                 state.source.validate_dispatch().map_err(source_error)?;
-                let current = capture_recovery(state, clock.as_ref(), false).await?;
+                let current = capture_recovery(state, &clock, false).await?;
                 if current.revision != rejected {
                     if state.accepted_revision != Some(current.revision) {
                         state.unaccepted_refresh = Some(current.revision);
@@ -333,7 +333,7 @@ impl CredentialOwner for LiveCredentials {
                 {
                     return Ok(false);
                 }
-                let replacement = capture_recovery(state, clock.as_ref(), true).await?;
+                let replacement = capture_recovery(state, &clock, true).await?;
                 let changed = replacement.revision != rejected;
                 state.unaccepted_refresh = Some(replacement.revision);
                 Ok(changed)

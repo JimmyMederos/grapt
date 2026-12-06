@@ -1,5 +1,5 @@
 use super::{Presenter, Ui};
-use grapt_client::{Slice, SliceKind};
+use grapt_client::SliceKind;
 use ratatui::{backend::TestBackend, Terminal};
 
 #[test]
@@ -14,20 +14,12 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
         target.transcript.update(
             true,
             0,
-            vec![Slice {
-                compaction: None,
-                kind: SliceKind::Text,
-                tool_id: None,
-                tool_phase: None,
-                ordinal: 0,
-                text: text.clone(),
-                read_detail_start: None,
-                tool_summary: None,
-                marks: Vec::new(),
-                closed: true,
-                footer: None,
-                truncated_bytes: 0,
-            }],
+            vec![crate::test_support::slice(
+                SliceKind::Text,
+                0,
+                text.clone(),
+                true,
+            )],
         );
         for _ in 0..80 {
             if !target.transcript.draining() {

@@ -228,7 +228,7 @@ async fn service_startup_renews_a_non_primary_connection_without_cli_setup() -> 
         None,
         &client(Some(Duration::from_secs(3)))?,
         &issuer.base,
-        &Fixed,
+        std::sync::Arc::new(Fixed),
     )
     .await?;
     assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
@@ -253,7 +253,7 @@ async fn a_changed_handover_build_refuses_before_startup_renewal() -> TestResult
         Some("retained-old-build"),
         &client(Some(Duration::from_secs(3)))?,
         &issuer.base,
-        &Fixed,
+        std::sync::Arc::new(Fixed),
     )
     .await
     .err()

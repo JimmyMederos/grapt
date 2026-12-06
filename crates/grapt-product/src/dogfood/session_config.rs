@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::path::Path;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) fn identity<S: grapt_inbox::ExposedStore>(
     inbox: &grapt_inbox::Inbox<S>,

@@ -200,6 +200,7 @@ pub(super) enum Script {
     /// Text, a pause past the checkpoint interval, more text, then silence
     /// until the server's connection closes: a process lost mid-answer.
     TextThenStall,
+    StreamWithMissingTerminal,
     /// A burst of small numbered text deltas, more at a fixed pace, then
     /// completion: a fast streaming model. A closed connection ends the stream quietly, since an
     /// interrupt or a service restart closes it on purpose.
@@ -650,6 +651,9 @@ fn respond_to_remaining_scripts(mut stream: TcpStream, script: Option<Script>) {
             stall_before_first_fragment(&mut stream);
         }
         Some(Script::TextThenStall) => stream_text_then_stall(&mut stream),
+        Some(Script::StreamWithMissingTerminal) => {
+            responses::stream_with_missing_terminal(&mut stream);
+        }
         Some(Script::Paced {
             label,
             burst,

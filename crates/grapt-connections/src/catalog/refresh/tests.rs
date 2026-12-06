@@ -28,7 +28,10 @@ fn the_cache_round_trips_through_the_profile() -> TestResult {
     std::fs::create_dir(&root)?;
     assert_eq!(Cached::read(&root)?, None);
     let cached = Cached::fetched(FETCHED.as_bytes(), Some("\"v1\""), 5)?;
+    let abandoned_stage = root.join(format!(".{CACHE_FILE}.new"));
+    std::fs::write(&abandoned_stage, b"incomplete cache")?;
     cached.write(&root)?;
+    assert_eq!(std::fs::read(&abandoned_stage)?, b"incomplete cache");
     let read = Cached::read(&root)?.ok_or("cache absent after write")?;
     assert_eq!(read, cached);
     assert_eq!((read.etag(), read.fetched_ms()), (Some("\"v1\""), 5));

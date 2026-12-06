@@ -25,7 +25,7 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
     let mut system = Vec::new();
     for item in input {
         let (role, content) = match item {
-            CodexInputItem::AssistantResponseStart => continue,
+            CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => continue,
             CodexInputItem::Message(message) if message.role == MessageRole::System => {
                 system.push(json!({"text":message.content}));
                 continue;
@@ -67,8 +67,11 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
                 ],
             ),
             CodexInputItem::ImageUser { text, images } => {
-                let mut content = vec![json!({"text":text.as_str()})];
-                content.extend(image_content(images));
+                let content = (!text.as_str().trim().is_empty())
+                    .then(|| json!({"text":text.as_str()}))
+                    .into_iter()
+                    .chain(image_content(images))
+                    .collect();
                 ("user", content)
             }
             CodexInputItem::ImageToolOutput {

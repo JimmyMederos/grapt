@@ -37,7 +37,7 @@ async fn direct_startup_finishes_interrupted_protection_before_another_generatio
         .prepare_startup(
             &super::super::production_client()?,
             super::super::ISSUER,
-            &Fixed,
+            std::sync::Arc::new(Fixed),
         )
         .await?;
     assert!(

@@ -124,8 +124,10 @@ impl HttpConnection {
         }
         self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
-        self.push_stream_bytes(&response.body)?;
-        self.install_stream(attempt.request.stream);
+        let (stream, framing) = attempt.request.into_stream();
+        let framing = framing.ok_or(TransportError::NotConnected)?;
+        self.push_stream_body(&response.body)?;
+        self.install_stream(stream, framing);
         Ok(Some(true))
     }
 }

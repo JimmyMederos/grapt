@@ -308,32 +308,29 @@ fn capture_stream(address: SocketAddr, query: &str) -> (TcpStream, Vec<u8>) {
     );
 }
 
-fn collect(stream: TcpStream, observed: Vec<u8>, terminal: &str) -> String {
-    collect_until(stream, observed, terminal, 1)
+const EXECUTION_SUCCEEDED: &str = "session.execution.succeeded";
+
+fn collect(mut stream: TcpStream, mut observed: Vec<u8>, terminal: &str, count: usize) -> String {
+    read_until(&mut stream, &mut observed, terminal, count);
+    String::from_utf8_lossy(&observed).into_owned()
 }
 
-fn collect_successes(stream: TcpStream, observed: Vec<u8>, count: usize) -> String {
-    collect_until(stream, observed, "session.execution.succeeded", count)
-}
-
-fn collect_until(
-    mut stream: TcpStream,
-    mut observed: Vec<u8>,
-    terminal: &str,
-    count: usize,
-) -> String {
+fn read_until(stream: &mut TcpStream, observed: &mut Vec<u8>, terminal: &str, count: usize) {
+    let marker = format!(r#""type":"{terminal}""#);
     let mut chunk = [0u8; 8_192];
+    let mut complete_frames = 0;
     for _ in 0..4096 {
         assert!(
             observed.len() <= 4 * 1024 * 1024,
             "capture witness exceeded its byte bound"
         );
-        if terminal_frame_complete(&observed, terminal)
-            && String::from_utf8_lossy(&observed)
-                .rsplit_once("\n\n")
-                .is_some_and(|(complete, _)| complete.matches(terminal).count() >= count)
-        {
-            return String::from_utf8_lossy(&observed).into_owned();
+        // A frame can cross TCP segments. Count only type markers before
+        // the last SSE frame terminator, so a partial frame cannot finish a wait.
+        if let Some((complete, _)) = String::from_utf8_lossy(observed).rsplit_once("\n\n") {
+            complete_frames = complete.matches(&marker).count();
+            if complete_frames >= count {
+                return;
+            }
         }
         match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -350,27 +347,9 @@ fn collect_until(
         }
     }
     panic!(
-        "capture stream carried no {terminal}: {}",
+        "capture stream carried {complete_frames} of {count} expected {terminal} frames: {}",
         String::from_utf8_lossy(&observed[observed.len().saturating_sub(4096)..])
     );
-}
-
-/// The terminal only counts once its SSE frame has fully arrived. A large
-/// frame crosses TCP segment boundaries, so the marker can sit in an early
-/// segment while the frame's closing newlines are still in flight; returning
-/// then would hand the witness a truncated event. The first raw newline pair
-/// after the marker is that frame's own terminator: serialized event data
-/// never carries a raw newline.
-fn terminal_frame_complete(observed: &[u8], terminal: &str) -> bool {
-    let Some(marker) = observed
-        .windows(terminal.len())
-        .position(|window| window == terminal.as_bytes())
-    else {
-        return false;
-    };
-    observed[marker..]
-        .windows(2)
-        .any(|window| window == b"\n\n")
 }
 
 fn data_frames(observed: &str) -> Vec<serde_json::Value> {
@@ -392,18 +371,6 @@ fn first_frame(observed: &str) -> serde_json::Value {
         Some(value) => value,
         None => panic!("stream carried no frame"),
     }
-}
-
-fn wait_capture_idle(address: SocketAddr, session: &str) {
-    let idle = (0..3000).any(|_| {
-        let active = json(address, "GET", "/api/session/active", "");
-        if active["data"].get(session).is_none() {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(10));
-        false
-    });
-    assert!(idle, "capture execution did not settle");
 }
 
 fn assert_continuing(observed: &str) {
@@ -696,7 +663,7 @@ fn capture_replay_and_restart_journey() {
     // exact state; releasing it settles the turn under the stream.
     let (stream, observed) = capture_stream(address, "");
     release.wait();
-    let stream_a = collect(stream, observed, "session.execution.succeeded");
+    let stream_a = collect(stream, observed, EXECUTION_SUCCEEDED, 1);
     child.stop_after_witness(&root);
 
     let truth_a = durable_rows(&root.join("database.sqlite3"));
@@ -737,7 +704,7 @@ fn capture_replay_and_restart_journey() {
         "restart prompt: {}",
         String::from_utf8_lossy(&body)
     );
-    let stream_b = collect_successes(stream, observed, 2);
+    let stream_b = collect(stream, observed, EXECUTION_SUCCEEDED, 2);
     child.stop_after_witness(&root);
 
     let truth_b = durable_rows(&root.join("database.sqlite3"));
@@ -759,6 +726,7 @@ fn capture_replay_and_restart_journey() {
 
 #[test]
 fn capture_replay_crosses_live_and_resumes_exactly_once() {
+    const CHECKPOINT_TURNS: usize = 6;
     let _journey = process_journey_custody();
     let root = root("capture-cross");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
@@ -766,7 +734,7 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     // Turn one holds its provider response between the two latches, so the
     // first stream opens mid-turn on a deterministic page: everything the
     // step committed is replay, everything the turn still owes is live.
-    // The second turn runs normally on the resumed stream.
+    // The final turn runs normally on the resumed stream.
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
     let mut scripts = vec![Script::HeldOutput {
@@ -774,7 +742,7 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
     }];
-    scripts.extend((0..6).map(|_| Script::Success));
+    scripts.extend((0..CHECKPOINT_TURNS).map(|_| Script::Success));
     let provider = ProviderFixture::start(scripts);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
@@ -791,18 +759,25 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         String::from_utf8_lossy(&body)
     );
     entered.wait();
-    let (stream, observed) = capture_stream(address, "");
+    let (mut stream, mut observed) = capture_stream(address, "");
     release.wait();
-    // Small ordinary turns reach the protocol's periodic live checkpoint
-    // without causing a public-frame refusal or changing the cursor format.
-    for ordinal in 1..6 {
-        wait_capture_idle(address, &session);
+    // Small ordinary turns reach the periodic live checkpoint. Wait for each
+    // execution's success before submitting another input. A wake admitted
+    // but not yet executing is absent from /api/session/active, and several
+    // queued inputs can run within one execution.
+    for ordinal in 1..CHECKPOINT_TURNS {
+        read_until(&mut stream, &mut observed, EXECUTION_SUCCEEDED, ordinal);
         let body = serde_json::json!({"id":format!("msg_capture_checkpoint_{ordinal}"),
             "text":"checkpoint turn","delivery":"queue","resume":true});
         json(address, "POST", &prompt_path, &body.to_string());
     }
-    wait_capture_idle(address, &session);
-    let stream_1 = collect(stream, observed, "capture.cursor");
+    read_until(
+        &mut stream,
+        &mut observed,
+        EXECUTION_SUCCEEDED,
+        CHECKPOINT_TURNS,
+    );
+    let stream_1 = collect(stream, observed, "capture.cursor", 1);
     // A read can carry frames past the checkpoint. Resume from exactly the
     // prefix the token covers, rather than claiming its tail was checkpointed.
     let marker = stream_1
@@ -828,24 +803,27 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         "stream one carried no projected rows: {rows_1:?}"
     );
 
-    // The first execution finishes after its live checkpoint. Its remaining
-    // rows are owed on resume alongside the second execution's new rows.
+    // Resume from the live checkpoint. Rows after it are still owed on
+    // resume alongside the final execution's new rows.
     let (stream, observed) =
         capture_stream(address, &format!("cursor={}", percent_encode(cursor_1)));
     let prompt =
         r#"{"id":"msg_capture_cross_2","text":"second turn","delivery":"queue","resume":true}"#;
-    let (status, body) = request(address, "POST", &prompt_path, prompt);
-    assert_eq!(
-        status,
-        200,
-        "prompt two: {}",
-        String::from_utf8_lossy(&body)
-    );
+    json(address, "POST", &prompt_path, prompt);
     let completed = rows_1
         .iter()
-        .filter(|row| row.kind == "session.execution.succeeded")
+        .filter(|row| row.kind == EXECUTION_SUCCEEDED)
         .count();
-    let stream_2 = collect_successes(stream, observed, 7 - completed);
+    assert!(
+        completed <= CHECKPOINT_TURNS,
+        "unexpected execution before resume"
+    );
+    let stream_2 = collect(
+        stream,
+        observed,
+        EXECUTION_SUCCEEDED,
+        CHECKPOINT_TURNS + 1 - completed,
+    );
     assert_continuing(&stream_2);
     let rows_2 = capture_rows(&stream_2);
     assert!(!rows_2.is_empty(), "the resumed stream carried no rows");
@@ -963,7 +941,7 @@ fn capture_location_interest_presents_only_its_own_location() {
         prompt,
     );
     assert_eq!(status, 200, "prompt a: {}", String::from_utf8_lossy(&body));
-    let stream_a = collect(stream, observed, "session.execution.succeeded");
+    let stream_a = collect(stream, observed, EXECUTION_SUCCEEDED, 1);
     release.wait();
     // A's terminal reached the continuing stream; B now completes and its remaining
     // rows commit, so the ground truth below spans both locations.

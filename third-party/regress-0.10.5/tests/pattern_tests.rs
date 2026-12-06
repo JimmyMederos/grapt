@@ -1,6 +1,6 @@
 //! Tests for Pattern trait implementation
 
-#![cfg(feature = "pattern")]
+#![cfg(all(feature = "pattern", not(feature = "prohibit-unsafe")))]
 #![feature(pattern)]
 
 use regress::Regex;

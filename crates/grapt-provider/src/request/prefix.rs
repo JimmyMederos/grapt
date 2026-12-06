@@ -134,6 +134,7 @@ fn digest_item(item: &CodexInputItem, field: &mut impl FnMut(&[u8])) {
             field(call.as_str().as_bytes());
             field(output.as_str().as_bytes());
         }
+        CodexInputItem::UserTurnStart => field(b"user_turn_start"),
         CodexInputItem::AssistantResponseStart => field(b"assistant_response_start"),
         CodexInputItem::CompactionTrigger => field(b"compaction_trigger"),
     }

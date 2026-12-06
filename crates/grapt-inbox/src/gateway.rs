@@ -115,6 +115,12 @@ impl InboxGatewayOwner {
 }
 
 impl InboxGateway {
+    /// Reader checkouts under the gateway's admission; see
+    /// [`GatewayHandle::admitted_readers`]. `None` for a memory store.
+    pub fn admitted_readers(&self) -> Option<gateway::AdmittedReaders> {
+        self.handle.admitted_readers()
+    }
+
     /// Run `work` alone on the writer thread with the inbox. Inbox methods
     /// open and commit their own transactions, under the durability each
     /// one requires. [`Inbox::store_mut`] reaches the other writers that

@@ -4,6 +4,8 @@
 //! profile directory, a local HTTP peer that can rotate its credential or flood
 //! its event stream, and the poll loops that settle a reconnect. Keeping one copy
 //! here gives those tests one interface instead of three near-copies.
+pub(crate) mod hyper_peer;
+
 use crate::bridge::Bridge;
 use crate::config::Config;
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
@@ -19,6 +21,49 @@ use std::{
     },
     time::Duration,
 };
+
+/// Give a test peer its wrapped `inner` connection's `Connection` behavior.
+macro_rules! delegate_connection {
+    ($peer:ty) => {
+        impl grapt_client::Connection for $peer {
+            fn poll_frame(
+                &mut self,
+            ) -> std::result::Result<grapt_client::FramePoll, grapt_client::TransportError> {
+                grapt_client::Connection::poll_frame(&mut self.inner)
+            }
+            fn subscribed(&self) -> bool {
+                grapt_client::Connection::subscribed(&self.inner)
+            }
+            fn resubscribe(&mut self) {
+                grapt_client::Connection::resubscribe(&mut self.inner);
+            }
+        }
+    };
+}
+pub(crate) use delegate_connection;
+
+/// A transcript row with no tool, marks, footer or truncation.
+pub(crate) fn slice(
+    kind: grapt_client::SliceKind,
+    ordinal: usize,
+    text: impl Into<String>,
+    closed: bool,
+) -> grapt_client::Slice {
+    grapt_client::Slice {
+        compaction: None,
+        kind,
+        text: text.into(),
+        closed,
+        ordinal,
+        tool_id: None,
+        tool_phase: None,
+        tool_summary: None,
+        read_detail_start: None,
+        marks: Vec::new(),
+        footer: None,
+        truncated_bytes: 0,
+    }
+}
 
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -49,16 +94,25 @@ impl Profile {
         })
     }
     pub(crate) fn publish(&self, peer: &Peer, foreign: bool) -> Result {
+        self.publish_at(peer.address, peer.secret, foreign)
+    }
+    /// Publish a service at `address` whose credential and instance are `secret`.
+    pub(crate) fn publish_at(
+        &self,
+        address: std::net::SocketAddr,
+        secret: &str,
+        foreign: bool,
+    ) -> Result {
         fs::write(
             self.0.join("basic.credential"),
-            format!("fixture:{}\n", peer.secret),
+            format!("fixture:{secret}\n"),
         )?;
         fs::write(
             self.0.join("serve-ready.json"),
             serde_json::to_vec(&serde_json::json!({
                 "schema":"secode.product.ready.v2", "operation":"serve", "pid":12345,
-                "build":"r-restart", "environment":"fixture", "service_instance":if foreign { "foreign" } else { peer.secret },
-                "observed_endpoint":format!("http://{}", peer.address)
+                "build":"r-restart", "environment":"fixture", "service_instance":if foreign { "foreign" } else { secret },
+                "observed_endpoint":format!("http://{address}")
             }))?,
         )?;
         Ok(())
@@ -283,14 +337,18 @@ impl Drop for Peer {
     }
 }
 
-pub(crate) fn until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..2000 {
+pub(crate) fn until(ready: impl FnMut() -> bool) {
+    assert!(settled(ready), "restart fixture did not settle");
+}
+/// Whether `ready` holds within about five seconds.
+pub(crate) fn settled(mut ready: impl FnMut() -> bool) -> bool {
+    for _ in 0..5_000 {
         if ready() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    panic!("restart fixture did not settle");
+    false
 }
 /// Drains the handoff until the bridge has seen its stream close: the
 /// connection state changes in delivery order, never behind the queue.
@@ -405,17 +463,7 @@ impl Drop for Flood {
 }
 impl Profile {
     pub(crate) fn publish_flood(&self, server: &Flood, foreign: bool) -> Result {
-        fs::write(self.0.join("basic.credential"), "fixture:flood\n")?;
-        fs::write(
-            self.0.join("serve-ready.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "schema":"secode.product.ready.v2", "operation":"serve", "pid":12345,
-                "build":"r-restart", "environment":"fixture",
-                "service_instance":if foreign { "foreign" } else { "flood" },
-                "observed_endpoint":format!("http://{}", server.address)
-            }))?,
-        )?;
-        Ok(())
+        self.publish_at(server.address, "flood", foreign)
     }
 }
 pub(crate) fn gapped(bridge: &mut Bridge) {

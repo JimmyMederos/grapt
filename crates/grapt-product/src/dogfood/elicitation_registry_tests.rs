@@ -66,6 +66,7 @@ async fn server(stream: tokio::io::DuplexStream) -> Result<Option<Value>, String
 
 struct CallFixture {
     inbox: crate::dogfood::test_gateway::TestGateway,
+    _ui: (grapt_api::RunningApiHost, tokio::net::TcpStream),
     registry: Arc<mcp::McpRegistry>,
     server: tokio::task::JoinHandle<Result<Option<Value>, String>>,
     call: tokio::task::JoinHandle<Result<grapt_mcp::ToolCallOutcome, mcp::McpCallRefusal>>,
@@ -86,6 +87,7 @@ async fn start_call(
         clock: Arc::new(grapt_store::SystemClock),
         hub: super::event_hub()?,
     };
+    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
     let registry = Arc::new(mcp::registry(std::sync::Arc::new(
         grapt_store::SystemClock,
     ))?);
@@ -128,6 +130,7 @@ async fn start_call(
     });
     Ok(CallFixture {
         inbox,
+        _ui,
         registry,
         server,
         call,
@@ -161,6 +164,7 @@ async fn registry_call_consumes_the_form_reply_once_and_retirement_cannot_resume
     for retire in [false, true] {
         let CallFixture {
             inbox,
+            _ui,
             registry,
             server,
             call,
@@ -244,6 +248,7 @@ async fn committed_elicitation_answer_reaches_the_caller_while_all_readers_are_h
     let held = HeldReaders::new(store.read_pool()?.ok_or("reader pool")?)?;
     let CallFixture {
         inbox,
+        _ui,
         registry: _registry,
         server,
         call,

@@ -1,6 +1,6 @@
 use super::super::mcp::channel::ServerRequestHandler;
 use super::*;
-use crate::dogfood::test_gateway::TestGateway;
+use crate::dogfood::{session_config::tests::ingress::form_approver, test_gateway::TestGateway};
 use grapt_form::global_catalog::GlobalFormRecord;
 use grapt_types::{CasOutcome, EventId, FormId};
 
@@ -33,31 +33,34 @@ impl Fixture {
         })?
     }
 
-    fn answer(
+    fn settle(
         &self,
         event: EventId,
         row: &GlobalFormRecord,
-        value: Value,
+        answer: Option<Value>,
         at: i64,
     ) -> Result<CasOutcome, String> {
         let (id, binding) = (row.id.clone(), row.binding.clone());
         self.inbox.on_writer(move |inbox| {
-            FormService::answer_global_on(inbox.store_mut(), &event, &id, &binding, &value, at)
-                .map_err(|error| error.to_string())
+            match answer {
+                Some(value) => FormService::answer_global_on(
+                    inbox.store_mut(),
+                    &event,
+                    &id,
+                    &binding,
+                    &value,
+                    at,
+                ),
+                None => FormService::cancel_global_on(inbox.store_mut(), &event, &id, &binding, at),
+            }
+            .map_err(|error| error.to_string())
         })?
     }
 
-    fn cancel(
-        &self,
-        event: EventId,
-        row: &GlobalFormRecord,
-        at: i64,
-    ) -> Result<CasOutcome, String> {
-        let (id, binding) = (row.id.clone(), row.binding.clone());
-        self.inbox.on_writer(move |inbox| {
-            FormService::cancel_global_on(inbox.store_mut(), &event, &id, &binding, at)
-                .map_err(|error| error.to_string())
-        })?
+    fn assert_not_suspended(&self, id: &FormId) -> Result<(), String> {
+        let state = self.form(id)?.ok_or("form")?.state;
+        assert!(!matches!(state, FormState::Suspended(_)));
+        Ok(())
     }
 
     fn recover(&self) -> Result<Vec<String>, String> {
@@ -67,65 +70,58 @@ impl Fixture {
     }
 }
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[tokio::test]
-async fn startup_suspends_an_orphaned_durable_form_without_recreating_its_wait() -> TestResult {
-    let producer = producer()?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    let mut wait = live.answer(&request, None);
+async fn pending_wait<'a>(
+    live: &'a mut LiveForms,
+    request: &'a grapt_mcp::incoming::ServerRequest,
+) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+    let mut wait = live.answer(request, None);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
             .await
             .is_err()
     );
-    drop(wait);
-    // Discard volatile ownership without a finalizer, leaving the durable
-    // input the startup reconciler must consume.
-    let id = live.pending.take().ok_or("no pending form to orphan")?;
-    drop(live);
-    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
-    producer.recover()?;
-    assert_eq!(
-        producer.form(&id)?.ok_or("form")?.state,
-        FormState::Suspended(FormSuspensionReason::ProcessLoss)
-    );
-    let next = producer.connect("/elicitation-witness", "greeter")?;
-    assert!(next.pending.is_none());
-    Ok(())
+    wait
 }
 
-/// The database failing under a form's settlement fails startup instead of
-/// leaving the form unsettled behind a warning.
 #[tokio::test]
-async fn a_database_failure_settling_a_lost_form_fails_startup() -> TestResult {
-    let path = std::env::temp_dir().join(format!(
-        "grapt-form-storage-failure-{}.sqlite",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&path);
-    let producer = producer_on(grapt_store::EventStore::open(&path, "form-storage")?)?;
-    let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    let mut wait = live.answer(&request, None);
-    let _pending = tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait).await;
-    drop(wait);
-    let id = live.pending.take().ok_or("no pending form to orphan")?;
-    drop(live);
-    // An engine error on the settling UPDATE, from outside the store.
-    rusqlite::Connection::open(&path)?.execute_batch(
-        "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
-         BEGIN SELECT * FROM absent_table; END;",
-    )?;
-    let result = producer.recover();
-    assert!(
-        result.is_err(),
-        "startup passed over a database failure: {result:?}"
-    );
-    assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
-    drop(producer);
-    std::fs::remove_file(&path)?;
+async fn startup_settles_orphaned_forms_and_surfaces_storage_failures() -> TestResult {
+    for fail_storage in [false, true] {
+        let profile = tempfile::tempdir()?;
+        let path = profile.path().join("forms.sqlite");
+        let producer = producer_on(grapt_store::EventStore::open(&path, "form-storage")?)?;
+        let _ui = form_approver(&producer.hub).await?;
+        let mut live = producer.connect("/elicitation-witness", "greeter")?;
+        let request = form_request(false)?;
+        drop(pending_wait(&mut live, &request).await);
+        // Lose volatile ownership without running its normal finalizer.
+        let id = live.pending.take().ok_or("no pending form to orphan")?;
+        drop(live);
+        assert_eq!(producer.form(&id)?.ok_or("form")?.state, FormState::Pending);
+        if fail_storage {
+            rusqlite::Connection::open(&path)?.execute_batch(
+                "CREATE TRIGGER fail_form_settlement BEFORE UPDATE ON form_request
+                 BEGIN SELECT * FROM absent_table; END;",
+            )?;
+        }
+        let recovery = producer.recover();
+        let state = if fail_storage {
+            assert!(
+                recovery.is_err(),
+                "startup passed over a database failure: {recovery:?}"
+            );
+            FormState::Pending
+        } else {
+            recovery?;
+            assert!(producer
+                .connect("/elicitation-witness", "greeter")?
+                .pending
+                .is_none());
+            FormState::Suspended(FormSuspensionReason::ProcessLoss)
+        };
+        assert_eq!(producer.form(&id)?.ok_or("form")?.state, state);
+    }
     Ok(())
 }
 
@@ -146,42 +142,70 @@ fn producer_on(mut store: grapt_store::EventStore) -> Result<Fixture, Box<dyn st
     Ok(Fixture { producer, inbox })
 }
 
-fn request() -> Result<grapt_mcp::incoming::ServerRequest, Box<dyn std::error::Error>> {
-    grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?,
-        br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#)?
+fn form_request(empty: bool) -> TestResult<grapt_mcp::incoming::ServerRequest> {
+    let frame: &[u8] = if empty {
+        br#"{"jsonrpc":"2.0","id":"confirm","method":"elicitation/create","params":{"message":"Confirm?","requestedSchema":{"type":"object","properties":{}}}}"#
+    } else {
+        br#"{"jsonrpc":"2.0","id":"ask-name","method":"elicitation/create","params":{"message":"Name for the greeting","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#
+    };
+    grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?, frame)?
         .ok_or_else(|| "request missing".into())
 }
 
 #[tokio::test]
 async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
-    for cancel in [false, true] {
+    for (reply, wire) in [
+        (
+            Some(json!({"name":"Ada"})),
+            json!({"action":"accept","content":{"name":"Ada"}}),
+        ),
+        (None, json!({"action":"cancel"})),
+        (
+            Some(json!({"decision":"accept"})),
+            json!({"action":"accept","content":{}}),
+        ),
+        (
+            Some(json!({"decision":"decline"})),
+            json!({"action":"decline"}),
+        ),
+    ] {
         let producer = producer()?;
-        let mut live = producer.connect("/elicitation-witness", "greeter")?;
-        let request = request()?;
-        let mut wait = live.answer(&request, None);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-                .await
-                .is_err()
-        );
+        let (host, socket) = form_approver(&producer.hub).await?;
+        let directory = "/elicitation-witness";
+        let mut live = producer.connect(directory, "greeter")?;
+        let empty = reply
+            .as_ref()
+            .is_some_and(|value| value.get("decision").is_some());
+        let request = form_request(empty)?;
+        let mut wait = pending_wait(&mut live, &request).await;
+        let _ui = if reply
+            .as_ref()
+            .is_some_and(|value| value.get("name").is_some())
+        {
+            drop(socket);
+            host.stop().await;
+            assert!(!producer
+                .hub
+                .has_global_form_recipient(&LocationRef::new(directory, None)?)?);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(75), &mut wait)
+                    .await
+                    .is_err()
+            );
+            form_approver(&producer.hub).await?
+        } else {
+            (host, socket)
+        };
         let rows = producer.pending()?;
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
         assert_eq!(row.info["sessionID"], "global");
         let event = producer.event()?;
-        let outcome = if cancel {
-            producer.cancel(event, row, 1)?
-        } else {
-            producer.answer(event, row, json!({"name":"Ada"}), 1)?
-        };
-        assert_eq!(outcome, grapt_types::CasOutcome::Applied);
+        assert_eq!(producer.settle(event, row, reply, 1)?, CasOutcome::Applied);
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
-        assert_eq!(answer["action"], if cancel { "cancel" } else { "accept" });
+        assert_eq!(answer, wire);
         drop(live);
-        assert!(!matches!(
-            producer.form(&row.id)?.ok_or("form")?.state,
-            FormState::Suspended(_)
-        ));
+        producer.assert_not_suspended(&row.id)?;
     }
     Ok(())
 }
@@ -189,15 +213,10 @@ async fn durable_reply_and_cancel_resume_only_the_live_wait() -> TestResult {
 #[tokio::test]
 async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> TestResult {
     let producer = producer()?;
+    let _ui = form_approver(&producer.hub).await?;
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
-    let request = request()?;
-    let mut wait = live.answer(&request, None);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-            .await
-            .is_err()
-    );
-    drop(wait);
+    let request = form_request(false)?;
+    drop(pending_wait(&mut live, &request).await);
     drop(live);
     let rows = producer.pending()?;
     assert_eq!(rows.len(), 1);
@@ -207,7 +226,7 @@ async fn dropping_the_live_call_suspends_without_inventing_a_user_cancel() -> Te
     );
     let event = producer.event()?;
     assert_eq!(
-        producer.answer(event, &rows[0], json!({"name":"late"}), 2)?,
+        producer.settle(event, &rows[0], Some(json!({"name":"late"})), 2)?,
         grapt_types::CasOutcome::Applied
     );
     let replacement = producer.connect("/elicitation-witness", "greeter")?;
@@ -223,14 +242,10 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
     let request = grapt_mcp::incoming::server_request(bounds, frame)?.ok_or("request")?;
     for decision in ["accept", "decline", "cancel"] {
         let producer = producer()?;
+        let _ui = form_approver(&producer.hub).await?;
         let mut live = producer.connect("/elicitation-witness", "greeter")?;
         live.protocol("2025-11-25");
-        let mut wait = live.answer(&request, None);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)
-                .await
-                .is_err()
-        );
+        let wait = pending_wait(&mut live, &request).await;
         let row = producer
             .pending()?
             .into_iter()
@@ -240,28 +255,23 @@ async fn url_consent_uses_global_ownership_and_distinct_content_free_actions() -
         assert_ne!(row.binding.elicitation.as_str(), "external-9");
         assert_eq!(row.info["metadata"]["elicitationId"], "external-9");
         let event = producer.event()?;
-        if decision == "cancel" {
-            producer.cancel(event, &row, 1)?;
-        } else {
-            producer.answer(event, &row, json!({"decision":decision}), 1)?;
-        }
+        let reply = (decision != "cancel").then(|| json!({"decision":decision}));
+        producer.settle(event, &row, reply, 1)?;
         let answer = tokio::time::timeout(std::time::Duration::from_secs(1), wait).await??;
         assert_eq!(answer, json!({"action":decision}));
         let wire: Value = serde_json::from_slice(&request.result(bounds, answer)?)?;
         assert_eq!(wire["id"], "rpc-7");
         drop(live);
-        assert!(!matches!(
-            producer.form(&row.id)?.ok_or("form")?.state,
-            FormState::Suspended(_)
-        ));
+        producer.assert_not_suspended(&row.id)?;
     }
     let producer = producer()?;
     let mut live = producer.connect("/elicitation-witness", "greeter")?;
     live.protocol("2025-06-18");
     assert!(live.answer(&request, None).await.is_err());
-    assert!(producer.pending()?.is_empty());
     let mut startup = producer.connect_startup("/elicitation-witness", "greeter")?;
     assert!(startup.answer(&request, None).await.is_err());
+    let empty = form_request(true)?;
+    assert_eq!(startup.answer(&empty, None).await?["action"], "decline");
     assert!(producer.pending()?.is_empty());
     Ok(())
 }

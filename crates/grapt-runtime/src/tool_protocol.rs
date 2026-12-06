@@ -10,7 +10,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, CaptureError, Sensitivity};
 use grapt_types::{
     CapabilityId, InterruptionSource, ToolCallId, ToolFailureReason, ToolTerminalArtifact,
     ToolTerminalOutcome,
@@ -226,6 +226,13 @@ impl ToolExecutionTerminal {
         Self(ToolTerminalOutcome::ResultMissing)
     }
 
+    /// Keep the storage cause observable even when the failing store cannot
+    /// hold a detail artifact for the terminal outcome.
+    pub fn capture_failed(error: CaptureError) -> Self {
+        grapt_diagnostics::report(format!("tool artifact capture failed: {error}"));
+        Self::failed(ToolFailureReason::CaptureFailed, None)
+    }
+
     fn into_durable(self) -> ToolTerminalOutcome {
         self.0
     }
@@ -245,7 +252,7 @@ impl<S: ArtifactStore> BoundedArtifactWriter<S> {
         }
     }
 
-    pub fn capture<R: Read>(&self, source: R) -> Result<CapturedToolArtifact, ToolFailureReason> {
+    pub fn capture<R: Read>(&self, source: R) -> Result<CapturedToolArtifact, CaptureError> {
         self.capture_with_sensitivity(source, self.sensitivity)
     }
 
@@ -254,7 +261,7 @@ impl<S: ArtifactStore> BoundedArtifactWriter<S> {
     pub fn capture_sensitive<R: Read>(
         &self,
         source: R,
-    ) -> Result<CapturedToolArtifact, ToolFailureReason> {
+    ) -> Result<CapturedToolArtifact, CaptureError> {
         self.capture_with_sensitivity(source, Sensitivity::SecretBearing)
     }
 
@@ -262,14 +269,13 @@ impl<S: ArtifactStore> BoundedArtifactWriter<S> {
         &self,
         source: R,
         sensitivity: Sensitivity,
-    ) -> Result<CapturedToolArtifact, ToolFailureReason> {
+    ) -> Result<CapturedToolArtifact, CaptureError> {
         let captured = self
             .store
-            .capture(source, self.bound, self.kind, sensitivity)
-            .map_err(|_| ToolFailureReason::CaptureFailed)?;
+            .capture(source, self.bound, self.kind, sensitivity)?;
         ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())
             .map(CapturedToolArtifact)
-            .ok_or(ToolFailureReason::CaptureFailed)
+            .ok_or(CaptureError::UnusableIdentity)
     }
 }
 
@@ -514,7 +520,7 @@ mod tests {
             Box::pin(async move {
                 match captured {
                     Ok(captured) => ToolExecutionTerminal::completed(Some(captured)),
-                    Err(reason) => ToolExecutionTerminal::failed(reason, None),
+                    Err(error) => ToolExecutionTerminal::capture_failed(error),
                 }
             })
         }
@@ -537,7 +543,7 @@ mod tests {
                         ToolFailureReason::EffectFailed,
                         Some(captured),
                     ),
-                    Err(reason) => ToolExecutionTerminal::failed(reason, None),
+                    Err(error) => ToolExecutionTerminal::capture_failed(error),
                 }
             })
         }
@@ -562,7 +568,7 @@ mod tests {
             Box::pin(async move {
                 match captured {
                     Ok(captured) => ToolExecutionTerminal::completed(Some(captured)),
-                    Err(reason) => ToolExecutionTerminal::failed(reason, None),
+                    Err(error) => ToolExecutionTerminal::capture_failed(error),
                 }
             })
         }

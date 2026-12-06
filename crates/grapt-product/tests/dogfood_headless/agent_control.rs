@@ -200,10 +200,16 @@ impl RunningPair {
 #[test]
 fn a_second_forked_child_runs_one_task_after_a_completed_exchange() {
     let _journey = process_journey_custody();
-    for model in [None, Some("claude-haiku-5-5"), Some("claude-sonnet-5")] {
-        for seeds in [1, 2] {
-            fork_history::case(seeds, model);
-        }
+    fork_history::case(1, None, false);
+    fork_history::case(2, None, true);
+}
+
+#[test]
+fn an_anthropic_fork_reuses_the_parent_wire_prefix() {
+    let _journey = process_journey_custody();
+    for model in ["claude-haiku-5-5", "claude-sonnet-5"] {
+        fork_history::case(1, Some(model), false);
+        fork_history::case(2, Some(model), true);
     }
 }
 

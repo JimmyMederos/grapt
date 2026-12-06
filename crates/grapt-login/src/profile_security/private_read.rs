@@ -1,11 +1,20 @@
 //! Capture one bounded private configuration, keeping the opened object stable.
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Read},
     path::Path,
 };
 
-pub fn read_owner_only_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
+enum Access {
+    Read,
+    Sync,
+}
+
+pub(crate) fn sync_owner_only_file(path: &Path, bound: usize) -> io::Result<()> {
+    open_owner_only_file(path, bound, Access::Sync)?.sync_all()
+}
+
+fn open_owner_only_file(path: &Path, bound: usize, access: Access) -> io::Result<File> {
     let before = std::fs::symlink_metadata(path)?;
     if !before.is_file() || before.file_type().is_symlink() || before.len() > bound as u64 {
         return Err(io::Error::other(
@@ -13,7 +22,7 @@ pub fn read_owner_only_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
         ));
     }
     let mut options = OpenOptions::new();
-    options.read(true);
+    options.read(true).write(matches!(access, Access::Sync));
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -22,10 +31,19 @@ pub fn read_owner_only_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000).share_mode(1);
+        let sharing = match access {
+            Access::Read => 1,
+            Access::Sync => 3,
+        };
+        options.custom_flags(0x0020_0000).share_mode(sharing);
     }
     let file = options.open(path)?;
     verify_owner_only_file(path, &file)?;
+    Ok(file)
+}
+
+pub fn read_owner_only_file(path: &Path, bound: usize) -> io::Result<Vec<u8>> {
+    let file = open_owner_only_file(path, bound, Access::Read)?;
     let opened = file.metadata()?;
     let mut bytes = Vec::new();
     let capture = (bound as u64).checked_add(1).ok_or_else(|| {

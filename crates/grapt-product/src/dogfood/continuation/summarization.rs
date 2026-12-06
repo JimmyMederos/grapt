@@ -1062,6 +1062,7 @@ fn item_data(item: &CodexInputItem) -> serde_json::Value {
         CodexInputItem::AssistantResponseStart => {
             serde_json::json!({"kind":"assistant-response-start"})
         }
+        CodexInputItem::UserTurnStart => serde_json::json!({"kind":"user-turn-start"}),
         CodexInputItem::CompactionTrigger => serde_json::json!({"kind":"compaction-trigger"}),
         CodexInputItem::Message(message) => {
             serde_json::json!({"role":match message.role { MessageRole::System => "system", MessageRole::User => "user", MessageRole::Assistant => "assistant" },"content":message.content})

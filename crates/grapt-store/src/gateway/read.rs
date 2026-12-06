@@ -4,9 +4,10 @@
 //! checked before it waits for a reader and again once it holds one.
 //! Closing waits for every admitted read, so none runs after `close` returns.
 use super::{Admission, GatewayError};
-use crate::read_pool::{ReadLease, ReadPool};
+use crate::read_pool::{ReadLease, ReadPool, ReadPoolError, READ_WAIT};
 use crate::EventStore;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 
 #[derive(Debug, Clone)]
@@ -47,12 +48,25 @@ impl Readers {
     }
 
     pub(super) fn project<R>(&self, work: impl FnOnce(ReadLease) -> R) -> Result<R, GatewayError> {
+        // The callback holds its own reference: admission stays taken until
+        // it returns, even after it drops the lease.
         let permit = Arc::new(self.bound.admit()?);
-        let lease = self.pool.checkout()?.hold_admission(Arc::clone(&permit));
+        Ok(work(self.lease(Arc::clone(&permit), || READ_WAIT)?))
+    }
+
+    /// A reader held under `permit`, so `close` waits until it is returned.
+    fn lease(
+        &self,
+        permit: Arc<OwnedSemaphorePermit>,
+        remaining: impl Fn() -> Duration,
+    ) -> Result<ReadLease, ReadPoolError> {
+        let lease = self.pool.checkout_within(remaining)?.hold_admission(permit);
         if self.bound.admission.closing() {
-            return Err(GatewayError::Closed);
+            // No work ran on it; return the capacity, not the connection.
+            lease.discard();
+            return Err(ReadPoolError::Closed);
         }
-        Ok(work(lease))
+        Ok(lease)
     }
 
     pub(super) async fn fence(&self) {
@@ -65,6 +79,38 @@ impl Readers {
         R: Send + 'static,
     {
         self.bound.read(self.pool.clone(), work).await
+    }
+}
+
+/// Reader checkouts that pass the gateway's admission.
+///
+/// The raw [`ReadPool`] knows nothing of the gateway, so a lease from it can
+/// start after [`super::StoreGateway::close`] has returned. These take an
+/// admission permit first: none is lent once closing begins, and `close`
+/// waits until every lease lent before that has been finished or dropped.
+#[derive(Debug, Clone)]
+pub struct AdmittedReaders(Readers);
+
+impl AdmittedReaders {
+    pub(super) fn new(readers: Readers) -> Self {
+        Self(readers)
+    }
+
+    pub fn checkout(&self) -> Result<ReadLease, ReadPoolError> {
+        self.checkout_within(|| READ_WAIT)
+    }
+
+    /// See [`ReadPool::checkout_within`]. A full admission is
+    /// [`ReadPoolError::Busy`]; a closing gateway is [`ReadPoolError::Closed`].
+    pub fn checkout_within(
+        &self,
+        remaining: impl Fn() -> Duration,
+    ) -> Result<ReadLease, ReadPoolError> {
+        let permit = self.0.bound.admit().map_err(|error| match error {
+            GatewayError::Closed => ReadPoolError::Closed,
+            _ => ReadPoolError::Busy,
+        })?;
+        self.0.lease(Arc::new(permit), remaining)
     }
 }
 

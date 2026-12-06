@@ -1,7 +1,9 @@
 //! Session names use the existing lifecycle event and list projection.
 //! Automatic naming is a separate commit after human prompt admission.
 use crate::{SessionListProjector, SessionStore, SessionStoreError};
-use grapt_store::{AggregateId, AppendInput, Appended, EventStore, WriteError};
+use grapt_store::{
+    AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction, WriteError,
+};
 use grapt_types::{DeterministicAuthorities, EventId, EventVersion, SessionId};
 use serde_json::{json, Value};
 
@@ -87,10 +89,20 @@ fn rename(
     manual: Option<&str>,
 ) -> Result<Option<u64>, TitleError> {
     let aggregate = AggregateId::Session(session.clone());
-    store.elect_writer(&aggregate)?;
-    let writer = store.fencing_token(&aggregate)?;
-    let tx = store.governed_transaction().map_err(WriteError::from)?;
-    let current = SessionStore::new(&tx).record(session)?;
+    crate::selection::elect_for_change(store, &aggregate, |tx, writer| {
+        rename_within(tx, writer, authorities, session, manual)
+    })
+}
+
+fn rename_within(
+    tx: &GovernedTransaction<'_>,
+    writer: FencedWriter,
+    authorities: &DeterministicAuthorities<'_>,
+    session: &SessionId,
+    manual: Option<&str>,
+) -> Result<Option<u64>, TitleError> {
+    let aggregate = AggregateId::Session(session.clone());
+    let current = SessionStore::new(tx).record(session)?;
     let read_error = |source| SessionStoreError::Store {
         session: session.as_str().to_owned(),
         source,
@@ -111,7 +123,7 @@ fn rename(
         None => {
             // Admission, not promotion, defines the first human input. A
             // crash before naming can therefore retry from the same input.
-            let Some(title) = first_human_title(&tx, session)? else {
+            let Some(title) = first_human_title(tx, session)? else {
                 return Ok(None);
             };
             title
@@ -126,7 +138,7 @@ fn rename(
     let version = EventVersion::new(1).ok_or(TitleError::Invalid)?;
     let data = json!({"sessionID":session.as_str(),"title":title});
     let appended = EventStore::append_within(
-        &tx,
+        tx,
         AppendInput {
             id: &event,
             aggregate,
@@ -142,7 +154,6 @@ fn rename(
         Appended::Committed { seq } => seq,
         Appended::Idempotent { .. } => return Err(TitleError::RepeatedEvent),
     };
-    tx.commit().map_err(WriteError::from)?.discard();
     Ok(Some(seq))
 }
 

@@ -17,18 +17,7 @@ async fn cr_mixed_v1_v2_descriptors_rebuild_after_restart() -> Result<(), String
     fixture.artifacts = Some(Arc::new(open_artifacts(&fixture.artifact_root)?));
     let continuation = fixture.continuation(fixture.input.clone())?;
     assert!(continuation.request_input("use the tool", false).is_ok());
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("cr-second-epoch").ok_or("attempt")?,
@@ -136,18 +125,7 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
         .map_err(|error: grapt_types::IdError| error.to_string())?;
     let prompt = "Supersede RED with BLUE. Invoice effect UNKNOWN; do not repeat it.";
     promote_test_input(fixture.inbox()?, &fixture.session, &next, prompt)?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("hr-large-overflow").ok_or("attempt")?,
@@ -273,18 +251,7 @@ async fn call_tool_after_compaction(
     fixture: &Fixture,
     outcome: &str,
 ) -> Result<ToolCallId, String> {
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("scc-after-cut").ok_or("attempt")?,
@@ -403,18 +370,7 @@ async fn scc_review_retained_older_tool_exchange_survives_budget_cut() -> Result
         .parse()
         .map_err(|e: grapt_types::IdError| e.to_string())?;
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "continue work")?;
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("scc-review-overflow").ok_or("attempt")?,
@@ -484,18 +440,7 @@ async fn scc_summary_selection_keeps_tool_pairs_and_requires_removable_history(
     let settled = continuation.prepare_summary("use the tool", &compaction, 128_000)?;
     assert!(settled.text.contains("fixture output"));
     assert!(settled.text.contains("fixture.txt"));
-    let mut owner = DurableAttemptOwner::elect_owned(
-        fixture.inbox()?.clone(),
-        open_artifacts(&fixture.artifact_root)?,
-        Arc::new(FixedClock),
-        Arc::new(CountingIds(AtomicU64::new(100))),
-        NoLiveSubscribers,
-        fixture.session.clone(),
-        StepNumber::new(2).ok_or("step")?,
-        None,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(100))).await?;
     owner
         .commit(DurableFact::AttemptStarted {
             attempt: PhysicalAttemptId::new("scc-overflow").ok_or("attempt")?,

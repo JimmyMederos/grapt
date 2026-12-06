@@ -330,11 +330,20 @@ impl PluginProcess {
                     return Err(error);
                 }
             };
+        let channel = match Channel::new(spawned.input, generation, limits) {
+            Ok(channel) => channel,
+            Err(error) => {
+                if spawned.control.terminate().is_err() {
+                    containment.settle_failed_start(instance, budget);
+                }
+                return Err(error);
+            }
+        };
         let process = Arc::new(Self {
             instance,
             generation,
             plugin: OnceLock::new(),
-            channel: Channel::new(spawned.input, generation, limits),
+            channel,
             control: spawned.control,
             calls: CallSlots::new(),
             health: Arc::clone(health),

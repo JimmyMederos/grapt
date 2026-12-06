@@ -6,6 +6,7 @@
 //! unknown, late, or duplicate reply is transport corruption.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{SyncSender, TrySendError};
 
 use super::owned::PluginProcess;
@@ -13,10 +14,18 @@ use super::*;
 use crate::protocol::{HostRequest, Response};
 
 type Reply = Result<Response, PluginError>;
+const WRITE_BUDGET: Duration = Duration::from_secs(5);
+
+struct WriteFrame {
+    bytes: Vec<u8>,
+    deadline: tokio::time::Instant,
+    result: SyncSender<Result<(), PluginError>>,
+}
 
 pub(super) struct Channel {
     generation: PluginGenerationId,
-    input: Mutex<BridgeInput>,
+    input: Mutex<Option<SyncSender<WriteFrame>>>,
+    input_closed: Arc<AtomicBool>,
     state: Mutex<ChannelState>,
     frame_bytes: usize,
     pending_limit: usize,
@@ -30,13 +39,40 @@ struct ChannelState {
 
 impl Channel {
     pub(super) fn new(
-        input: BridgeInput,
+        mut input: BridgeInput,
         generation: PluginGenerationId,
         limits: BridgeLimits,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, PluginError> {
+        let (sender, receiver) =
+            mpsc::sync_channel::<WriteFrame>(limits.pending_responses.clamp(1, 8));
+        let input_closed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::clone(&input_closed);
+        thread::Builder::new()
+            .name("plugin-bridge-writer".to_owned())
+            .spawn(move || {
+                while let Ok(frame) = receiver.recv() {
+                    if closed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if tokio::time::Instant::now() >= frame.deadline {
+                        let _ = frame
+                            .result
+                            .try_send(Err(PluginError::Timeout("bridge input")));
+                        break;
+                    }
+                    let result = input.write(&frame.bytes);
+                    let failed = result.is_err();
+                    let _ = frame.result.try_send(result);
+                    if failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| PluginError::Spawn(error.to_string()))?;
+        Ok(Self {
             generation,
-            input: Mutex::new(input),
+            input: Mutex::new(Some(sender)),
+            input_closed,
             state: Mutex::new(ChannelState {
                 next: 1,
                 pending: BTreeMap::new(),
@@ -44,7 +80,7 @@ impl Channel {
             }),
             frame_bytes: limits.frame_bytes,
             pending_limit: limits.pending_responses,
-        }
+        })
     }
 
     /// Send one request and wait for its own reply. A timeout leaves the
@@ -56,6 +92,9 @@ impl Channel {
         timeout: Duration,
         stage: &'static str,
     ) -> Result<Value, PluginError> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or(PluginError::Timeout(stage))?;
         let (sender, receiver) = mpsc::sync_channel(1);
         let correlation = {
             let mut state = self.state.lock().map_err(|_| PluginError::Poisoned)?;
@@ -82,14 +121,16 @@ impl Channel {
             operation,
             payload,
         };
+        let write_deadline = deadline.min(tokio::time::Instant::now() + WRITE_BUDGET);
         let written = serde_json::to_vec(&request)
             .map_err(|error| PluginError::Protocol(error.to_string()))
-            .and_then(|bytes| self.write_frame(bytes, "bridge request"));
+            .and_then(|bytes| self.write_frame(bytes, "bridge request", write_deadline, stage));
         if let Err(error) = written {
             self.forget(correlation);
             return Err(error);
         }
-        match receiver.recv_timeout(timeout) {
+        match receiver.recv_timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        {
             Ok(Ok(response)) => {
                 if response.outcome != "ok" {
                     return Err(PluginError::Invocation(
@@ -136,6 +177,10 @@ impl Channel {
             }
             Err(_) => return,
         };
+        self.input_closed.store(true, Ordering::Release);
+        if let Ok(mut input) = self.input.lock() {
+            input.take();
+        }
         for (_, waiter) in pending {
             let _ = waiter.try_send(Err(PluginError::Protocol(reason.to_owned())));
         }
@@ -188,26 +233,57 @@ impl Channel {
         };
         let bytes = serde_json::to_vec(&response)
             .map_err(|error| PluginError::Protocol(error.to_string()))?;
-        if bytes.len().saturating_add(1) > self.frame_bytes {
+        if response.payload.outcome == "ok" && bytes.len().saturating_add(1) > self.frame_bytes {
             return self.write_host_response(
                 correlation,
                 Err("plugin host response exceeds the frame bound".to_owned()),
             );
         }
-        self.write_frame(bytes, "plugin host response")
+        let stage = "plugin host response";
+        let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
+        self.write_frame(bytes, stage, deadline, stage)
     }
 
-    fn write_frame(&self, mut bytes: Vec<u8>, label: &str) -> Result<(), PluginError> {
+    fn write_frame(
+        &self,
+        mut bytes: Vec<u8>,
+        label: &str,
+        deadline: tokio::time::Instant,
+        stage: &'static str,
+    ) -> Result<(), PluginError> {
         if bytes.len().saturating_add(1) > self.frame_bytes {
             return Err(PluginError::Protocol(format!(
                 "{label} exceeds the frame bound"
             )));
         }
         bytes.push(b'\n');
+        let (result, receipt) = mpsc::sync_channel(1);
         self.input
             .lock()
             .map_err(|_| PluginError::Poisoned)?
-            .write(&bytes)
+            .as_ref()
+            .ok_or_else(|| PluginError::Protocol("plugin bridge input is closed".into()))?
+            .try_send(WriteFrame {
+                bytes,
+                deadline,
+                result,
+            })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => {
+                    PluginError::Protocol("plugin bridge write queue is full".into())
+                }
+                TrySendError::Disconnected(_) => {
+                    PluginError::Protocol("plugin bridge writer stopped".into())
+                }
+            })?;
+        receipt
+            .recv_timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => PluginError::Timeout(stage),
+                RecvTimeoutError::Disconnected => {
+                    PluginError::Protocol("plugin bridge write receipt was lost".into())
+                }
+            })?
     }
 }
 
@@ -404,5 +480,46 @@ impl PluginProcess {
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bridge_that_stops_reading_stdin_times_out_while_the_child_is_still_live(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut child = Command::new("sh")
+            .args(["-c", "exec sleep 10"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let result = (|| {
+            let input = child.stdin.take().ok_or("child stdin is absent")?;
+            let generation = PluginGenerationId::new(1).ok_or("invalid plugin generation")?;
+            let channel = Channel::new(
+                BridgeInput::Direct(input),
+                generation,
+                crate::protocol::DEFAULT_BRIDGE_LIMITS,
+            )?;
+            let reply = channel.exchange(
+                "fixture",
+                serde_json::Value::String("x".repeat(768 * 1024)),
+                Duration::from_millis(200),
+                "fixture exchange",
+            );
+            if !matches!(reply, Err(PluginError::Timeout("fixture exchange")))
+                || child.try_wait()?.is_some()
+            {
+                return Err(format!(
+                    "expected a write timeout with the child still live, got {reply:?}"
+                )
+                .into());
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })();
+        let _ = child.kill();
+        child.wait()?;
+        result
     }
 }

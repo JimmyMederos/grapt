@@ -21,13 +21,20 @@ pub(super) fn project(
             updates: false,
         },
     )
+    .map(|projection| (projection.system, projection.messages))
+}
+
+pub(super) struct ProjectedInput<'a> {
+    pub(super) system: Vec<&'a str>,
+    pub(super) messages: Vec<Value>,
+    pub(super) cache_prefix_end: Option<usize>,
 }
 
 pub(super) fn project_with_effort<'a>(
     input: &'a [CodexInputItem],
     system_updates: bool,
     effort: &crate::request_effort::Projection,
-) -> Result<(Vec<&'a str>, Vec<Value>), &'static str> {
+) -> Result<ProjectedInput<'a>, &'static str> {
     let mut established = effort.baseline;
     let mut projection = MessageProjection::default();
     for item in input {
@@ -54,7 +61,11 @@ pub(super) fn project_with_effort<'a>(
         return Err("Anthropic history has unresolved tool calls");
     }
     release_updates(&mut projection.messages, &mut projection.updates)?;
-    Ok((projection.system, projection.messages))
+    Ok(ProjectedInput {
+        system: projection.system,
+        messages: projection.messages,
+        cache_prefix_end: projection.cache_prefix_end,
+    })
 }
 
 #[derive(Default)]
@@ -66,6 +77,7 @@ struct MessageProjection<'a> {
     calls: BTreeSet<&'a grapt_types::ToolCallId>,
     results_started: bool,
     boundary: bool,
+    cache_prefix_end: Option<usize>,
 }
 
 impl<'a> MessageProjection<'a> {
@@ -76,6 +88,15 @@ impl<'a> MessageProjection<'a> {
     ) -> Result<Option<(&'static str, Value)>, &'static str> {
         let block = match item {
             CodexInputItem::EffortUpdate(_) => return Err("unexpected effort control"),
+            CodexInputItem::UserTurnStart => {
+                if !self.pending.is_empty() {
+                    return Err("Anthropic user turn starts before its preceding results");
+                }
+                release_updates(&mut self.messages, &mut self.updates)?;
+                self.cache_prefix_end = Some(self.messages.len());
+                self.boundary = true;
+                return Ok(None);
+            }
             CodexInputItem::AssistantResponseStart => {
                 if !self.pending.is_empty() {
                     return Err("Anthropic response starts before its preceding results");

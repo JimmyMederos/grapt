@@ -55,7 +55,6 @@ libc = { workspace = true }
 x11rb = "=0.13.2"
 
 [build-dependencies]
-serde_json = { workspace = true }
 syntect = { workspace = true, features = ["dump-create", "default-themes", "parsing", "regex-onig"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
 
@@ -63,3 +62,9 @@ two-face = { workspace = true, features = ["syntect-onig"] }
 # Unit tests drive the contract double; the product build never has it.
 grapt-client = { path = "../grapt-client", features = ["test-double"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
+# A real HTTP/1.1 service on loopback, so the wire framing a production
+# service writes reaches the transport in tests. All already in the lock.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false, features = ["channel"] }
+bytes = { workspace = true }

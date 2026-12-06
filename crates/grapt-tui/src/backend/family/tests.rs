@@ -1,9 +1,9 @@
 use super::*;
 use crate::ids::Agent;
 use grapt_client::{
-    transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
+    transport::{Transport, TransportError, WireRequest, WireResponse},
     wire::{assistant_message, encode_messages, DurableFinish, MessageItem, Spelled},
-    Bounds, Connection, ContractDouble, Operation,
+    Bounds, ContractDouble, Operation,
 };
 
 #[derive(Debug)]
@@ -46,17 +46,7 @@ impl Transport for Peer {
     }
 }
 
-impl Connection for Peer {
-    fn poll_frame(&mut self) -> Result<FramePoll, TransportError> {
-        self.inner.poll_frame()
-    }
-    fn resubscribe(&mut self) {
-        self.inner.resubscribe();
-    }
-    fn subscribed(&self) -> bool {
-        self.inner.subscribed()
-    }
-}
+crate::test_support::delegate_connection!(Peer);
 
 #[test]
 fn saved_child_completion_retires_without_live_events_and_keeps_transcript_access(

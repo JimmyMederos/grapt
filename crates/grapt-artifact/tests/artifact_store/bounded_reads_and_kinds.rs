@@ -140,9 +140,11 @@ fn a_page_never_returns_more_payload_than_the_budget_allows() {
     let scratch = Scratch::new("budget-respected");
     let store = store(&scratch, 1);
     let body = vec![5_u8; 160 * 1024];
+    // A generous bound must not inflate the page: chunk size follows the
+    // captured length, so an ordinary budget still pages this artifact.
     let captured = match store.capture(
         body.as_slice(),
-        bound(256 * 1024, 4096),
+        bound(1024 * 1024 * 1024, 4096),
         ArtifactKind::CapturedOutput,
         Sensitivity::Ordinary,
     ) {

@@ -113,7 +113,9 @@ fn align_page(page: &mut Page, total: u64, head_end: u64, tail_start: u64, final
     {
         return;
     }
-    let mut offset = 0;
+    // Decode each side of a gap independently. A partial scalar at the
+    // retained head cannot be completed by bytes from the retained tail.
+    let mut offset = page.omitted_at.unwrap_or(0);
     while offset < page.bytes.len() {
         match std::str::from_utf8(&page.bytes[offset..]) {
             Ok(_) => break,
@@ -155,6 +157,22 @@ mod tests {
         assert!(output.page(0, 0, true).is_err());
         Ok(())
     }
+    #[test]
+    fn a_partial_scalar_cannot_span_the_omission_marker() -> Result<(), &'static str> {
+        let mut output = OutputBuffer::default();
+        output.append(&vec![b'a'; HEAD - 2])?;
+        output.append(&[0xf0, 0x9f])?;
+        output.append(&vec![b'x'; TAIL])?;
+        output.append(&[0x98])?;
+        output.append(&vec![b'b'; TAIL - 1])?;
+        let page = output.page((HEAD - 3) as u64, 4, false)?;
+        assert_eq!(page.bytes, [b'a', 0xf0, 0x9f, 0x98]);
+        assert_eq!(page.omitted_at, Some(3));
+        assert_eq!(page.cursor, (HEAD + TAIL + 1) as u64);
+        assert_eq!(output.page(page.cursor, 4, true)?.bytes, b"bbbb");
+        Ok(())
+    }
+
     #[test]
     fn ordinary_pages_wait_for_and_preserve_complete_utf8_scalars() -> Result<(), &'static str> {
         let mut output = OutputBuffer::default();

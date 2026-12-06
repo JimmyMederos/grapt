@@ -70,10 +70,41 @@ fn request(
         .ok_or("request line")?
         .split_whitespace();
     let method = first.next().ok_or("method")?;
-    let url = url::Url::parse(&format!(
-        "http://localhost{}",
-        first.next().ok_or("target")?
-    ))?;
+    let target = first.next().ok_or("target")?;
+    let wire = wire_request(method, target, &raw[head + 4..head + 4 + size])?;
+    let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
+    if wire.operation() == Operation::MessageList && response.status == 200 {
+        let page: grapt_api::u3a::SessionMessagesResponseDto =
+            serde_json::from_slice(&response.body)?;
+        let mut rows = page.data().get().as_slice().to_vec();
+        with_tool(&mut rows)?;
+        // A page keeps its continuation, so a paged read goes on as served.
+        let next = page
+            .cursor()
+            .get()
+            .next()
+            .as_value()
+            .map(|next| next.as_str().to_owned());
+        response.body = grapt_client::wire::encode_messages(rows, next.as_deref())?;
+    }
+    if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
+        response.body = snapshot_with_tool(&response.body)?;
+    }
+    // A held answer may still be dropped once it is released, and the client
+    // cancels a read it no longer wants, such as a catalog a gap superseded.
+    let held = gate.answer(wire.operation())?;
+    let abandonable = held || wire.operation().method().as_str() == "GET";
+    if gate.dropping(wire.operation())? {
+        return Ok(());
+    }
+    reply(socket, response, abandonable)
+        .map_err(|error| format!("{:?} reply: {error}", wire.operation()).into())
+}
+
+/// The contract request a fixture service received as `method target`
+/// with `body`, resolved against the frozen operation table.
+pub(super) fn wire_request(method: &str, target: &str, body: &[u8]) -> Result<WireRequest> {
+    let url = url::Url::parse(&format!("http://localhost{target}"))?;
     let session = url
         .path()
         .strip_prefix("/api/session/")
@@ -94,33 +125,10 @@ fn request(
     for (key, value) in url.query_pairs() {
         wire = wire.with_query(&key, &value);
     }
-    if size > 0 {
-        wire = wire.with_body(raw[head + 4..head + 4 + size].to_vec());
+    if !body.is_empty() {
+        wire = wire.with_body(body.to_vec());
     }
-    let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
-    if wire.operation() == Operation::MessageList && response.status == 200 {
-        let page: grapt_api::u3a::SessionMessagesResponseDto =
-            serde_json::from_slice(&response.body)?;
-        let mut rows = page.data().get().as_slice().to_vec();
-        with_tool(&mut rows)?;
-        // A page keeps its continuation, so a paged read goes on as served.
-        let next = page
-            .cursor()
-            .get()
-            .next()
-            .as_value()
-            .map(|next| next.as_str().to_owned());
-        response.body = grapt_client::wire::encode_messages(rows, next.as_deref())?;
-    }
-    if wire.operation() == Operation::SessionSnapshot && response.status == 200 {
-        response.body = snapshot_with_tool(&response.body)?;
-    }
-    // A held answer may still be dropped once it is released.
-    let allow_expired = gate.answer(wire.operation())?;
-    if gate.dropping(wire.operation())? {
-        return Ok(());
-    }
-    reply(socket, response, allow_expired)
+    Ok(wire)
 }
 
 /// The most rows one message page carries.
@@ -167,7 +175,7 @@ fn snapshot_with_tool(body: &[u8]) -> Result<Vec<u8>> {
 fn reply(
     socket: &mut std::net::TcpStream,
     response: grapt_client::WireResponse,
-    allow_expired: bool,
+    abandonable: bool,
 ) -> Result {
     let sent = write!(
         socket,
@@ -177,9 +185,9 @@ fn reply(
     )
     .and_then(|()| socket.write_all(&response.body));
     match sent {
-        // Only a deliberately expired held request may have been abandoned.
+        // Only a released hold or a cancelled read may have been abandoned.
         Err(error)
-            if allow_expired
+            if abandonable
                 && matches!(
                     error.kind(),
                     std::io::ErrorKind::ConnectionReset

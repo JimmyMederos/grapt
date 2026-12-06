@@ -443,6 +443,8 @@ fn borrowed_public_failure_detail<'a>(
             grapt_types::ToolFailureReason::EffectFailed
                 | grapt_types::ToolFailureReason::EffectUnknown
                 | grapt_types::ToolFailureReason::AuthorityUnavailable
+                | grapt_types::ToolFailureReason::InfrastructureFailed
+                | grapt_types::ToolFailureReason::ApprovalUnavailable
         )
     ) {
         if let Some(detail) = tools::native_failure::public_detail(

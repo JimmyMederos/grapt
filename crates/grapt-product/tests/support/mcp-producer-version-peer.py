@@ -26,6 +26,11 @@ for _ in range(64):
     if method == 'initialize':
         value = dict(protocolVersion=request['params']['protocolVersion'], capabilities={'tools': {}},
                      serverInfo=dict(name='producer-version-fixture', version=generation))
+    elif method == 'tools/list' and generation.startswith('cache-order-'):
+        names = ['sort_fixture_a', 'sort_fixture_z']
+        if generation.endswith('-z'):
+            names.reverse()
+        value = dict(tools=[dict(name=name, inputSchema={'type': 'object'}) for name in names])
     elif method == 'tools/list':
         value = dict(tools=[dict(name=name, inputSchema={
             'type': 'object', 'properties': {'idempotency_key': {'type': 'string'}}

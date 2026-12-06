@@ -4,20 +4,7 @@ use ratatui::{backend::TestBackend, Terminal};
 
 // Synthetic rows, duplicated from the transcript crate's scrollbar unit tests.
 fn row(text: String, kind: SliceKind, closed: bool) -> Slice {
-    Slice {
-        compaction: None,
-        kind,
-        tool_id: None,
-        tool_phase: None,
-        ordinal: 0,
-        text,
-        read_detail_start: None,
-        tool_summary: None,
-        marks: Vec::new(),
-        closed,
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(kind, 0, text, closed)
 }
 
 /// One update carrying a page move, applied as the frame loop applies it.

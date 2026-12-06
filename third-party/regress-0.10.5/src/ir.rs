@@ -6,6 +6,10 @@ use crate::types::{BracketContents, CaptureGroupID, CaptureGroupName};
 use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::fmt;
 
+// Unicode sets can materialize thousands of multi-codepoint alternatives
+// from one bounded property escape.
+pub const MAX_IR_NODES: usize = 32_768;
+
 #[derive(Debug, Copy, Clone)]
 pub enum AnchorType {
     StartOfLine, // ^
@@ -165,11 +169,12 @@ impl Node {
     /// Duplicate a node, perhaps assigning new loop IDs. Note we must never
     /// copy a capture group.
     ///
-    /// Returns None if the depth is too high.
-    pub fn try_duplicate(&self, mut depth: usize) -> Option<Node> {
+    /// Returns None if the depth or the remaining node budget is exhausted.
+    pub fn try_duplicate(&self, mut depth: usize, remaining: &mut usize) -> Option<Node> {
         if depth > 100 {
             return None;
         }
+        *remaining = remaining.checked_sub(1)?;
         depth += 1;
         Some(match self {
             Node::Empty => Node::Empty,
@@ -179,15 +184,15 @@ impl Node {
             Node::ByteSet(bytes) => Node::ByteSet(bytes.clone()),
             Node::CharSet(chars) => Node::CharSet(chars.clone()),
             Node::Cat(nodes) => {
-                let mut new_nodes = Vec::with_capacity(nodes.len());
+                let mut new_nodes = Vec::with_capacity(nodes.len().min(*remaining));
                 for n in nodes {
-                    new_nodes.push(n.try_duplicate(depth)?);
+                    new_nodes.push(n.try_duplicate(depth, remaining)?);
                 }
                 Node::Cat(new_nodes)
             }
             Node::Alt(left, right) => Node::Alt(
-                Box::new(left.try_duplicate(depth)?),
-                Box::new(right.try_duplicate(depth)?),
+                Box::new(left.try_duplicate(depth, remaining)?),
+                Box::new(right.try_duplicate(depth, remaining)?),
             ),
             Node::MatchAny => Node::MatchAny,
             Node::MatchAnyExceptLineTerminator => Node::MatchAnyExceptLineTerminator,
@@ -209,14 +214,14 @@ impl Node {
                     "Cannot duplicate a loop with enclosed groups"
                 );
                 Node::Loop {
-                    loopee: Box::new(loopee.as_ref().try_duplicate(depth)?),
+                    loopee: Box::new(loopee.as_ref().try_duplicate(depth, remaining)?),
                     quant: *quant,
                     enclosed_groups: enclosed_groups.clone(),
                 }
             }
 
             Node::Loop1CharBody { loopee, quant } => Node::Loop1CharBody {
-                loopee: Box::new(loopee.as_ref().try_duplicate(depth)?),
+                loopee: Box::new(loopee.as_ref().try_duplicate(depth, remaining)?),
                 quant: *quant,
             },
 
@@ -243,7 +248,7 @@ impl Node {
                     backwards: *backwards,
                     start_group: *start_group,
                     end_group: *end_group,
-                    contents: Box::new((*contents).try_duplicate(depth)?),
+                    contents: Box::new((*contents).try_duplicate(depth, remaining)?),
                 }
             }
         })
@@ -460,7 +465,15 @@ pub struct Regex {
     pub flags: api::Flags,
 }
 
-impl Regex {}
+impl Regex {
+    pub(crate) fn remaining_nodes(&self) -> Option<usize> {
+        let mut count = 0_usize;
+        walk(false, self.flags.unicode, &self.node, &mut |_, _| {
+            count = count.saturating_add(1);
+        });
+        MAX_IR_NODES.checked_sub(count)
+    }
+}
 
 fn display_node(node: &Node, depth: usize, f: &mut fmt::Formatter) -> fmt::Result {
     for _ in 0..depth {

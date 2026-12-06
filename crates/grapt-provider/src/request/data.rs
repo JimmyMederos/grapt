@@ -112,6 +112,8 @@ pub enum CodexInputItem {
     /// Request-local boundary of one durable assistant response. Never emitted
     /// as a vendor item; keeps adjacent responses distinct during projection.
     AssistantResponseStart,
+    /// Start a new User message after a complete prefix (a fork or summary).
+    UserTurnStart,
     /// Trusted, request-local generation selection before its originating input.
     EffortUpdate(crate::ReasoningEffort),
     ProviderReplay(crate::replay::ProviderReplay),
@@ -248,17 +250,14 @@ pub struct ChatGptCodexRequest {
     pub turn: CodexTurn,
 }
 
-/// The Codex route's sticky-routing token for one execution (Codex 0.155.1
-/// client.rs, `x-codex-turn-state`): the first response of a turn carries it
-/// and every later request of that turn sends it back, so the turn's requests
-/// reach the backend holding its cache. One handle is shared by an
-/// execution's requests and never by another execution's; the token is sent
-/// only for the account that received it. The stable thread identity is kept
-/// separately from the prompt cache bucket, which may be shared by a project.
-/// Never displayed.
+/// The ChatGPT/Codex transport's sticky-routing state. The latest valid
+/// `x-codex-turn-state` is echoed on later requests that share the handle and
+/// account. The opener can share a handle across turns of a Session. The
+/// request's own handle also carries independent thread identity. The token is
+/// never displayed.
 #[derive(Clone, Default)]
 pub struct CodexTurn {
-    state: std::sync::Arc<std::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
+    state: std::sync::Arc<tokio::sync::Mutex<Option<(grapt_types::AccountId, String)>>>,
     thread: Option<SessionId>,
 }
 
@@ -280,31 +279,39 @@ impl CodexTurn {
 
     /// The token to send for `account`, once this turn received one for it.
     pub(crate) fn header_for(&self, account: &grapt_types::AccountId) -> Option<String> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.try_lock().ok()?;
         state
             .as_ref()
             .filter(|(owner, _)| owner == account)
             .map(|(_, token)| token.clone())
     }
 
-    /// Keep the token a response carried, unless this turn already holds one
-    /// for the same account. A bounded, visible-ASCII token only.
-    pub(crate) fn capture(&self, account: &grapt_types::AccountId, token: &str) {
+    /// Update routing from a response carrying a bounded, visible-ASCII token.
+    pub(crate) async fn capture(&self, account: &grapt_types::AccountId, token: &str) {
         if token.is_empty()
             || token.len() > MAX_TURN_STATE_BYTES
             || !token.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return;
         }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.as_ref().is_none_or(|(owner, _)| owner != account) {
+        let mut state = self.state.lock().await;
+        if state
+            .as_ref()
+            .is_none_or(|(owner, held)| owner != account || held != token)
+        {
             *state = Some((account.clone(), token.to_owned()));
+        }
+    }
+
+    /// Clear only the token the backend rejected. A concurrent response may
+    /// already have rotated it.
+    pub(crate) async fn reject(&self, account: &grapt_types::AccountId, sent: &str) {
+        let mut state = self.state.lock().await;
+        if state
+            .as_ref()
+            .is_some_and(|(owner, held)| owner == account && held == sent)
+        {
+            *state = None;
         }
     }
 }

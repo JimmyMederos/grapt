@@ -1977,6 +1977,7 @@ name = "grapt-artifact"
 version = "0.1.0"
 dependencies = [
  "grapt-types",
+ "libc",
  "sha2 0.10.9",
 ]
 
@@ -2076,6 +2077,7 @@ dependencies = [
 name = "grapt-connections"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "grapt-config",
  "grapt-connections-catalog",
  "grapt-login",
@@ -2441,6 +2443,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "signal-hook",
+ "tokio",
  "winapi-util",
  "winreg 0.56.0",
 ]
@@ -2564,6 +2567,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
+ "bytes",
  "clipboard-win",
  "crossterm",
  "crossterm_winapi",
@@ -2575,6 +2579,9 @@ dependencies = [
  "grapt-plugin-prompt",
  "grapt-schema",
  "grapt-types",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "onig",
  "onig_sys",
@@ -2806,6 +2813,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

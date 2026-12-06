@@ -6,7 +6,6 @@
 //! never be reported as a complete one, so every gap is carried with enough
 //! evidence to find its writer and, when the payload still proves one, the
 //! message it belonged to.
-use grapt_types::MessageId;
 
 /// Why one durable row or replay step could not be part of the fold.
 ///
@@ -36,12 +35,7 @@ impl HistoryOmissionClass {
 }
 
 /// One durable fact the fold left out, with enough evidence to find its
-/// writer.
-///
-/// The sequence locates the row. `message` is present when the omission is
-/// attributable to one assistant message, so a projection can coalesce its
-/// markers and a replay can drop that message's tool pairs rather than send a
-/// provider an orphaned call or result.
+/// writer. The sequence locates the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryOmission {
     pub seq: u64,
@@ -50,5 +44,4 @@ pub struct HistoryOmission {
     /// The reason, for a server log only. Never displayed and never sent on the
     /// wire: it is a decoder's own text and can name internals.
     pub detail: String,
-    pub message: Option<MessageId>,
 }

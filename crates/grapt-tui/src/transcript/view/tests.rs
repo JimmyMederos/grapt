@@ -7,19 +7,13 @@ fn transcript() -> Transcript {
         true,
         0,
         (0..200)
-            .map(|ordinal| Slice {
-                compaction: None,
-                kind: SliceKind::Text,
-                tool_id: None,
-                tool_phase: None,
-                ordinal,
-                text: format!("row {ordinal} **bold** 中👩🏽‍💻\n\ncontinued\n"),
-                read_detail_start: None,
-                tool_summary: None,
-                marks: Vec::new(),
-                closed: true,
-                footer: None,
-                truncated_bytes: 0,
+            .map(|ordinal| {
+                crate::test_support::slice(
+                    SliceKind::Text,
+                    ordinal,
+                    format!("row {ordinal} **bold** 中👩🏽‍💻\n\ncontinued\n"),
+                    true,
+                )
             })
             .collect(),
     );
@@ -67,20 +61,7 @@ fn borrowed_rows_match_paragraph_cells_and_paging_through_resize_and_empty_recta
 }
 
 fn text_slice(text: &str, closed: bool) -> Slice {
-    Slice {
-        compaction: None,
-        kind: SliceKind::Text,
-        tool_id: None,
-        tool_phase: None,
-        ordinal: 0,
-        text: text.to_owned(),
-        read_detail_start: None,
-        tool_summary: None,
-        marks: Vec::new(),
-        closed,
-        footer: None,
-        truncated_bytes: 0,
-    }
+    crate::test_support::slice(SliceKind::Text, 0, text, closed)
 }
 
 #[test]

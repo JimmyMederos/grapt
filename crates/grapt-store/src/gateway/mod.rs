@@ -29,7 +29,7 @@ use crate::notify::CommittedNotices;
 use crate::read_pool::{ReadPoolError, READ_CAPACITY};
 use crate::{EventStore, GovernedTransaction};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, RwLock};
 use std::thread::{self, ThreadId};
 use tokio::sync::{mpsc, oneshot};
 
@@ -46,6 +46,7 @@ pub use checkpoint::CheckpointStats;
 pub use job::project_read_only;
 pub(crate) use job::savepoint_name;
 use job::{Exclusive, ExclusiveReply, Job, Write};
+pub use read::AdmittedReaders;
 use read::Readers;
 
 /// How a write's transaction commits.
@@ -176,6 +177,7 @@ impl From<ReadPoolError> for GatewayError {
     fn from(error: ReadPoolError) -> Self {
         match error {
             ReadPoolError::Busy => Self::Busy,
+            ReadPoolError::Closed => Self::Closed,
             error => Self::Read(error.to_string()),
         }
     }
@@ -217,19 +219,23 @@ pub struct GatewayHandle {
     admission: Arc<Admission>,
 }
 
-/// Whether the gateway still admits work. Admission and closing take the
-/// same lock, so no write or read enters after `close` begins. Closing is
-/// never undone: every handle refuses new work from then on, even if the
-/// `close` call itself is cancelled.
+/// Whether the gateway still admits work. Admissions share the lock and
+/// closing takes it alone, so no write or read enters after `close` begins.
+/// Closing is never undone: every handle refuses new work from then on, even
+/// if the `close` call itself is cancelled, or the writer thread died.
+///
+/// A poisoned lock is closed. Nothing the gateway runs under it can panic,
+/// so poison means its state is unknown, and unknown admits nothing.
 #[derive(Debug, Default)]
 struct Admission {
-    closed: Mutex<bool>,
+    closed: RwLock<bool>,
     closing: AtomicBool,
 }
 
 impl Admission {
     /// Hand `item` to `admit` unless closing, holding the lock while it
-    /// runs. A refused item comes back to the caller, so it is dropped only
+    /// runs. `admit` is the gateway's own non-blocking hand-off, never caller
+    /// code. A refused item comes back to the caller, so it is dropped only
     /// after the lock is released: its captures are caller code, and their
     /// `Drop` may re-enter the gateway.
     fn admit<I, T>(
@@ -237,16 +243,20 @@ impl Admission {
         item: I,
         admit: impl FnOnce(I) -> Result<T, (GatewayError, I)>,
     ) -> Result<T, (GatewayError, I)> {
-        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
-        if *closed {
-            return Err((GatewayError::Closed, item));
-        }
-        admit(item)
+        let closed = match self.closed.read() {
+            Ok(closed) if !*closed => closed,
+            Ok(_) | Err(_) => return Err((GatewayError::Closed, item)),
+        };
+        let admitted = admit(item);
+        drop(closed);
+        admitted
     }
 
     fn close(&self) {
-        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
-        *closed = true;
+        // A poisoned lock already refuses every admission.
+        if let Ok(mut closed) = self.closed.write() {
+            *closed = true;
+        }
         self.closing.store(true, Ordering::Release);
     }
 
@@ -319,6 +329,17 @@ impl StoreGateway {
     }
 }
 
+/// Run a blocking wait without parking a multi-thread runtime's worker. A
+/// current-thread runtime cannot move its tasks, so there it waits in place.
+fn off_worker<T>(wait: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 impl GatewayHandle {
     /// Commit `work` with [`Durability::Full`].
     pub async fn write_full<R, E, F>(&self, work: F) -> Result<Committed<R>, WriteFailure<E>>
@@ -377,6 +398,10 @@ impl GatewayHandle {
 
     /// Run an exclusive job from a synchronous port. The caller blocks until
     /// the dedicated writer replies, using the same bounded job queue.
+    ///
+    /// Called on a multi-thread Tokio worker, the wait first hands that
+    /// worker's other tasks to another thread, so a synchronous port reached
+    /// from async code never parks the runtime under the writer's queue.
     pub fn exclusive_blocking<R, F>(&self, work: F) -> Result<R, GatewayError>
     where
         F: FnOnce(&mut EventStore) -> R + Send + 'static,
@@ -387,7 +412,7 @@ impl GatewayHandle {
             work,
             ExclusiveReply::Blocking(reply),
         ))))?;
-        answer.recv().map_err(|_| GatewayError::Closed)?
+        off_worker(|| answer.recv()).map_err(|_| GatewayError::Closed)?
     }
 
     /// Run `work` against an independent WAL snapshot on Tokio's blocking
@@ -417,6 +442,13 @@ impl GatewayHandle {
             .as_ref()
             .ok_or_else(|| GatewayError::Read("no independent read snapshot is available".into()))?
             .project(project)
+    }
+
+    /// Reader checkouts under this gateway's admission, for synchronous
+    /// projections that wait on their own deadline. `None` for a memory
+    /// store, which has no independent readers.
+    pub fn admitted_readers(&self) -> Option<AdmittedReaders> {
+        self.readers.clone().map(AdmittedReaders::new)
     }
 
     /// What the checkpoint thread has done so far.

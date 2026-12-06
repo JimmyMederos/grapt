@@ -1,8 +1,7 @@
 //! A ready marker caches completed namespace durability, never pending mkdirs.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use super::commit::sync_directory;
 
@@ -10,7 +9,6 @@ use super::commit::sync_directory;
 // one-stat path and the content written before publication. Older versions
 // therefore reinitialize without trusting their different durability contract.
 const VERSION: &str = "1";
-const TEMP_ATTEMPTS: usize = 64;
 
 fn ready_path(root: &Path) -> PathBuf {
     root.join(format!(".secode-artifact-ready-v{VERSION}"))
@@ -67,31 +65,12 @@ fn initialize(
     publish_ready(root, &mut sync, flush_marker)
 }
 
-fn temporary(root: &Path) -> io::Result<(PathBuf, File)> {
-    for _ in 0..TEMP_ATTEMPTS {
-        let ordinal = super::TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = root
-            .join("tmp")
-            .join(format!("init-{}-{ordinal}", std::process::id()));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            // A dead initializer may have used the same PID and ordinal.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "artifact initialization temporary names are occupied",
-    ))
-}
-
 fn publish_ready(
     root: &Path,
     sync: &mut impl FnMut(&Path) -> io::Result<()>,
     flush_marker: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (path, mut file) = temporary(root)?;
+    let (path, mut file) = super::create_temporary(root, "init")?;
     let published = ready_path(root);
     let result = (|| {
         file.write_all(content().as_bytes())?;

@@ -5,24 +5,28 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use super::{io, PrefixError};
+use super::{io, LockLifetime, PrefixError};
 
 const REPARSE_POINT: u32 = 0x0000_0400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const SHARE_READ_WRITE: u32 = 0x0000_0003;
+const SHARE_DELETE: u32 = 0x0000_0004;
 const MAX_COMPONENTS: usize = 64;
 
 pub(super) fn reparse(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink() || metadata.file_attributes() & REPARSE_POINT != 0
 }
 
-pub(super) fn lock_options(options: &mut OpenOptions) {
+pub(super) fn lock_options(options: &mut OpenOptions, lifetime: LockLifetime) {
     // Preserve other holders' read/write access, but never share deletion of
-    // the named lock. Metadata is checked before any kernel lock operation.
-    options
-        .custom_flags(OPEN_REPARSE_POINT)
-        .share_mode(SHARE_READ_WRITE);
+    // a persistent installation lock. A temporary context unlinks its own
+    // lock while holding it, after publishing or cleaning the generation.
+    let sharing = match lifetime {
+        LockLifetime::Persistent => SHARE_READ_WRITE,
+        LockLifetime::Temporary => SHARE_READ_WRITE | SHARE_DELETE,
+    };
+    options.custom_flags(OPEN_REPARSE_POINT).share_mode(sharing);
 }
 
 pub(super) fn optional_identity(path: &Path) -> Result<Option<same_file::Handle>, PrefixError> {

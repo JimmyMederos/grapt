@@ -65,13 +65,15 @@ pub(super) fn apply_session_context_hook(
         Ok((transformed, updated_tools(tools, value)?))
     };
     let mut skipped = Vec::new();
-    let applied = hook.plugins.apply_checked_callbacks_blocking(
-        (&hook.generation, "session", "hook.context"),
-        value,
-        authority,
-        (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
-        &|value| project(value).map(drop),
-    )?;
+    let applied = crate::dogfood::read_projection::blocking(|| {
+        hook.plugins.apply_checked_callbacks_blocking(
+            (&hook.generation, "session", "hook.context"),
+            value,
+            authority,
+            (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
+            &|value| project(value).map(drop),
+        )
+    })?;
     // A plugin whose context hook failed is skipped; the turn goes on and the
     // model is told which context it lacks, after any transformed input.
     let notices = skipped.into_iter().map(|warning| {
@@ -85,11 +87,14 @@ pub(super) fn apply_session_context_hook(
         return Ok(());
     };
     let (transformed, updated_tools) = project(&value)?;
-    boundary.after_hook(
-        system_prefix_len(input),
-        system_prefix_len(&transformed),
-        structural,
-    );
+    let old_prefix = system_prefix_len(input);
+    let new_prefix = system_prefix_len(&transformed);
+    boundary.after_hook(old_prefix, new_prefix, structural);
+    boundary.turn_end = if value.get("messages") == Some(&original_messages) {
+        new_prefix + boundary.turn_end.saturating_sub(old_prefix)
+    } else {
+        transformed.len()
+    };
     *input = transformed;
     input.extend(notices);
     *tools = updated_tools;

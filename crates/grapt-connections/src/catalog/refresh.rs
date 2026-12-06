@@ -162,7 +162,7 @@ impl Cached {
         if bytes.len() > BYTE_CAP {
             return Err("model catalog cache exceeds its byte bound".into());
         }
-        grapt_login::profile_security::replace_private_file(root, CACHE_FILE, &bytes)
+        grapt_login::profile_security::replace_private_snapshot(root, CACHE_FILE, &bytes)
             .map_err(|error| format!("{CACHE_FILE} could not be written: {error}"))
     }
 

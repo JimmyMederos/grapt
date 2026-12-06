@@ -5,20 +5,14 @@ fn conversation() -> Transcript {
     transcript.update(
         true,
         0,
-        vec![Slice {
-            compaction: None,
-            kind: SliceKind::User,
-            tool_id: None,
-            tool_phase: None,
-            tool_summary: None,
-            ordinal: 0,
-            text: (0..60).map(|i| format!("BOUND_{i:03}\n")).collect(),
-            read_detail_start: None,
-            marks: Vec::new(),
-            closed: true,
-            footer: None,
-            truncated_bytes: 0,
-        }],
+        vec![crate::test_support::slice(
+            SliceKind::User,
+            0,
+            (0..60)
+                .map(|i| format!("BOUND_{i:03}\n"))
+                .collect::<String>(),
+            true,
+        )],
     );
     transcript
 }
