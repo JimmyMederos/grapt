@@ -124,6 +124,7 @@ pub(super) async fn redirect(
     binary: &Path,
     local: &Path,
     arguments: &[OsString],
+    environment: super::RedirectEnvironment,
 ) -> Result<Option<i32>, String> {
     let Some(prefix) = shim_prefix(binary) else {
         return Ok(None);
@@ -150,8 +151,12 @@ pub(super) async fn redirect(
     // Keep this physical file leased through spawn. The child will take its
     // own prefix guard; handles are not used as inherited lifetime authority.
     let binary_lease = io::regular(&selected)?;
-    let mut command =
-        tokio::process::Command::from(grapt_service::launcher_environment::command(&selected));
+    let mut command = tokio::process::Command::from(match environment {
+        super::RedirectEnvironment::Scrubbed => {
+            grapt_service::launcher_environment::command(&selected)
+        }
+        super::RedirectEnvironment::Inherited => std::process::Command::new(&selected),
+    });
     let mut interrupt = tokio::signal::windows::ctrl_c()
         .map_err(|error| format!("interrupt listener cannot start: {:?}", error.kind()))?;
     let mut child = command
@@ -266,6 +271,7 @@ mod tests {
             &prefix.join("bin/grapt.exe"),
             &root,
             &[OsString::from("--version")],
+            crate::installation::RedirectEnvironment::Scrubbed,
         )
         .await;
         assert!(refused.is_err_and(|message| message.contains("active build cannot start")));

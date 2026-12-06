@@ -204,6 +204,47 @@ async fn prepare(
     Ok(start.guard)
 }
 
+/// The status of the active build, when this process is the fixed Windows
+/// launcher started with a server verb: like every command line invocation,
+/// the server runs from the active build, whose server takes the installation
+/// guard itself. The environment passes unchanged, so that server applies its
+/// own launch checks. A volatile `serve-ephemeral` never takes the guard and
+/// runs here. Off Windows, and for any other binary, `None`.
+pub fn server_redirect(raw: &[OsString]) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        if raw.first().is_some_and(|verb| verb == "serve-ephemeral") {
+            return None;
+        }
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("grapt: the async runtime cannot start: {:?}", error.kind());
+                return Some(2);
+            }
+        };
+        let redirected = runtime.block_on(crate::installation::windows_redirect(
+            raw,
+            crate::installation::RedirectEnvironment::Inherited,
+        ));
+        match redirected {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("grapt: {error}");
+                Some(2)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw;
+        None
+    }
+}
+
 /// The bundled StateEngine command's status, when this program is it.
 #[cfg(any(target_os = "linux", windows))]
 async fn bundled(program: Option<&std::ffi::OsStr>, raw: &[OsString]) -> Option<i32> {
@@ -232,7 +273,12 @@ async fn redirect_installed(raw: &[OsString]) -> Option<i32> {
     {
         return Some(crate::installation::user_path_worker());
     }
-    match crate::installation::windows_redirect(raw).await {
+    match crate::installation::windows_redirect(
+        raw,
+        crate::installation::RedirectEnvironment::Scrubbed,
+    )
+    .await
+    {
         Ok(Some(code)) => Some(code),
         Ok(None) => None,
         Err(error) => {
