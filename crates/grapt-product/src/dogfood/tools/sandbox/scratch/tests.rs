@@ -15,6 +15,7 @@ fn test_plan_and_scratch(
         denied: Vec::new(),
         network: false,
         private_temp_parent: Some(canonical_parent),
+        git_pointers: Vec::new(),
         protected_scratch_anchor: None,
     };
     let mut policy = plan.policy();
@@ -110,6 +111,7 @@ fn write_search_only_0300_temp_parent_attaches_and_cleans_up() -> Result<(), Str
             denied: Vec::new(),
             network: false,
             private_temp_parent: Some(parent.clone()),
+            git_pointers: Vec::new(),
             protected_scratch_anchor: None,
         };
         let mut policy = plan.policy();

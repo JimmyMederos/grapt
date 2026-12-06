@@ -217,7 +217,10 @@ fn protected_paths(
                         .chain(requested_writable)
                         .any(|root| ancestor.starts_with(root) || entry.starts_with(root))
                     {
-                        return Err("Seatbelt protected path crosses a writable symlink".into());
+                        return Err(format!(
+                            "Seatbelt protected path crosses a writable symlink: {}; replace it with the file or directory it names",
+                            ancestor.display()
+                        ));
                     }
                 }
                 Ok(_) => {}

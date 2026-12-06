@@ -591,15 +591,19 @@ fn spawn_root_watcher_inner(
     // Publish the wait handle after registration. A process that was already
     // signaled may invoke the callback concurrently; the Condvar closes that
     // narrow race without spinning or reading a partially initialized handle.
-    // SAFETY: the context remains owned by the registered callback.
+    //
+    // Once the slot holds a handle, the cleanup owner may unregister and free
+    // the context as soon as it can take the lock. Notify while the guard is
+    // still held, so releasing the guard is this thread's last access.
+    // SAFETY: the context cannot be freed before this guard is released.
     let context_ref = unsafe { &*context };
     let mut slot = context_ref
         .wait_object
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     *slot = Some(wait_object);
-    drop(slot);
     context_ref.wait_object_ready.notify_all();
+    drop(slot);
 
     Ok(())
 }

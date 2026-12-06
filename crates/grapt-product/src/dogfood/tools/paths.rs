@@ -36,9 +36,9 @@ const PROTECTED: [&str; 8] = [
     PROJECT_DIRECTORIES[1],
     ".stateengine",
     ".codex",
-    "AGENTS.md",
-    "AGENTS.override.md",
-    "CLAUDE.md",
+    crate::dogfood::instructions::INSTRUCTION_FILES[0],
+    crate::dogfood::instructions::INSTRUCTION_FILES[1],
+    crate::dogfood::instructions::INSTRUCTION_FILES[2],
 ];
 
 pub(super) fn protected_paths(root: &Path) -> Vec<PathIdentity> {
@@ -62,7 +62,7 @@ pub(super) fn instruction_path(relative: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            ["AGENTS.md", "AGENTS.override.md"]
+            crate::dogfood::instructions::INSTRUCTION_FILES
                 .iter()
                 .any(|protected| name.eq_ignore_ascii_case(protected))
         })
@@ -99,9 +99,7 @@ pub(super) fn resolve_existing(
     if writable {
         let protected = relative.components().next().is_some_and(|component| {
             matches!(component, Component::Normal(name) if name.to_str().is_some_and(|name|
-                PROTECTED.iter().any(|protected|
-                    if cfg!(windows) { name.eq_ignore_ascii_case(protected) } else { name == *protected }
-                )
+                PROTECTED.iter().any(|protected| grapt_types::path::same_spelling(name, protected))
             ))
         });
         if protected || instruction_path(relative) {
