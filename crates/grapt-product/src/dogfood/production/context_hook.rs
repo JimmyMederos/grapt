@@ -138,7 +138,7 @@ fn updated_tools(
     Ok(updated_tools)
 }
 
-fn system_prefix_len(input: &[grapt_provider::CodexInputItem]) -> usize {
+pub(super) fn system_prefix_len(input: &[grapt_provider::CodexInputItem]) -> usize {
     input
         .iter()
         .take_while(|item| {

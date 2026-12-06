@@ -82,6 +82,10 @@ impl Wire {
             socket
                 .write_all(terminal.as_bytes())
                 .unwrap_or_else(|error| panic!("wire terminal: {error}"));
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+                "another attempt reached the provider socket"
+            );
         });
         Self {
             base,
@@ -97,7 +101,7 @@ impl Drop for Wire {
     }
 }
 
-async fn exercise(normalized: bool) {
+async fn exercise(normalized: bool, settle: bool) {
     let wire = Wire::start(normalized);
     let opener = Arc::new(
         AttemptOpener::loopback_testkit(
@@ -136,13 +140,41 @@ async fn exercise(normalized: bool) {
         }
         assert!(terminal, "wire holder never completed");
     };
-    let mut waiter = harness(
+    let waiter = harness(
         "ses_capacity_wire",
         opener,
         Box::new(RegistryPlan {
             registry: ModelRegistry::install(catalog("wire-waiter")),
         }),
     );
+    if settle {
+        let policy = StepPolicy::new(
+            PolicyVersion::new("wire-capacity").unwrap_or_else(|| panic!("policy version")),
+            1,
+            Duration::from_millis(1),
+            0,
+            Duration::from_millis(50),
+        )
+        .unwrap_or_else(|error| panic!("capacity policy: {error}"));
+        let ((), result) = tokio::join!(
+            holder,
+            tokio::time::timeout(Duration::from_millis(850), run(waiter, policy)),
+        );
+        let (_, report) = result.unwrap_or_else(|_| panic!("saturated Step did not settle"));
+        assert!(
+            matches!(
+                report.result,
+                StepResult::AdmissionRefused {
+                    refusal: AttemptAdmissionRefusal::Saturated { .. },
+                    ..
+                }
+            ),
+            "{report:?}"
+        );
+        assert!(report.receipts.is_empty());
+        return;
+    }
+    let mut waiter = waiter;
     let progress = waiter.source.capacity_progress();
     let wait = crate::step::capacity::until_stalled(
         waiter.source.reserve_capacity(),
@@ -160,10 +192,15 @@ async fn exercise(normalized: bool) {
 
 #[tokio::test]
 async fn decoded_provider_progress_extends_capacity_wait_until_acquisition() {
-    exercise(true).await;
+    exercise(true, false).await;
 }
 
 #[tokio::test]
 async fn comments_and_unknown_provider_frames_cannot_extend_capacity_wait() {
-    exercise(false).await;
+    exercise(false, false).await;
+}
+
+#[tokio::test]
+async fn sustained_saturation_settles_without_sending_a_second_wire_request() {
+    exercise(false, true).await;
 }

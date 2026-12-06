@@ -5,16 +5,13 @@
 //! and never replaces a confirmed prefix.
 
 use super::*;
-use grapt_provider::{InputMessage, MessageRole, PhysicalAttemptAuthoritySnapshot};
+use grapt_provider::{InputMessage, MessageRole};
 
 fn coding(content: &str) -> Result<ProviderRequest, String> {
     let target = crate::dogfood::production::tests::projection_target()?;
-    let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-    builder.model(target).map_err(|error| error.to_string())?;
-    let authority = builder.build().map_err(|error| error.to_string())?;
     Ok(ProviderRequest::ChatGptCodex(
         grapt_provider::ChatGptCodexRequest {
-            model: authority.model().model_ref().clone(),
+            model: target.model_ref().clone(),
             input: vec![CodexInputItem::Message(InputMessage {
                 role: MessageRole::User,
                 content: content.to_owned(),
@@ -49,83 +46,52 @@ fn session(name: &str) -> Result<grapt_types::SessionId, String> {
     name.parse().map_err(|_| "session".to_owned())
 }
 
-/// A request the provider charged about half its window for was judged at
-/// twice its confirmed count, so the window fit refused it and the warm
-/// summary was over budget. The admitted count is the observed ratio itself;
-/// the margin stays out of every judged number.
-#[test]
-fn cq_the_admitted_count_is_the_observed_ratio_not_the_packing_margin() -> Result<(), String> {
-    let target = crate::dogfood::production::tests::projection_target()?;
-    // 216 500 local units, provider-confirmed at 106 000 tokens: about 0.49
-    // tokens per unit, near the incident's confirmed-to-judged ratio.
-    let request = coding(&"x".repeat(216_180))?;
-    let units = estimate(&request).map_err(|error| format!("{error:?}"))?;
-    assert_eq!(units, 216_500);
-    const CONFIRMED: u64 = 106_000;
-    const WINDOW: u64 = 200_000;
-
-    let mut accounting = Accounting::default();
+fn admit_coding(
+    accounting: &mut Accounting,
+    request: &ProviderRequest,
+    target: &grapt_types::ResolvedModelTarget,
+    id: &str,
+) -> Result<(), String> {
     accounting
-        .estimate(&request, &target, None)
+        .estimate(request, target, None)
         .map_err(|error| format!("{error:?}"))?;
-    accounting.admitted(&attempt("cq-f17")?);
-    let counted = accounting
-        .estimate(&request, &target, Some(CONFIRMED))
-        .map_err(|error| format!("{error:?}"))?;
-    assert_eq!(counted.tokens, CONFIRMED);
-
-    // Half the window fits; the margin-doubled count the incident recorded
-    // did not, and that refusal is the defect this witness holds closed.
-    assert!(fits(counted.tokens, SUMMARY_OUTPUT_RESERVE, WINDOW));
-    let packing_margin = Calibration::new(TargetKey::new(&target), CONFIRMED, units)
-        .ok_or("calibration")?
-        .charge(units)
-        .map_err(|error| format!("{error:?}"))?;
-    assert!(!fits(packing_margin, SUMMARY_OUTPUT_RESERVE, WINDOW));
-
-    // The warm summary extends the admitted count, not the packing margin.
-    let slot = DiagnosisSlot::default();
-    slot.record_request(&request, 0)
-        .map_err(|error| format!("{error:?}"))?;
-    slot.record_calibration(Calibration::new(TargetKey::new(&target), CONFIRMED, units));
-    slot.record_tokens(counted.tokens, Some(CONFIRMED));
-    let warm = appended(&request, "summarize the conversation above".into())?;
-    assert_eq!(slot.warm_summary_overflow(&warm, WINDOW), Ok(None));
+    accounting.admitted(&attempt(id)?);
     Ok(())
 }
 
-/// The incident's own numbers: a request the provider confirmed at 104 503
-/// tokens in a 200 000-token window is 52% used. Judged at the observed ratio
-/// it fits; the doubled count the incident recorded does not, which is why the
-/// session compacted near half usage.
+/// A request confirmed at around half its window fits at the observed ratio,
+/// while the packing margin would have compacted it.
 #[test]
-fn cq_a_half_window_request_is_not_read_at_twice_its_confirmed_count() -> Result<(), String> {
+fn cq_the_admitted_count_is_the_observed_ratio_not_the_packing_margin() -> Result<(), String> {
     let target = crate::dogfood::production::tests::projection_target()?;
-    const CONFIRMED: u64 = 104_503;
-    const WINDOW: u64 = 200_000;
-    // The incident's local units for that request: about two units per charged
-    // token, the ratio an English history with framing measures at.
-    const UNITS: u64 = 209_006;
-    let calibration =
-        Calibration::new(TargetKey::new(&target), CONFIRMED, UNITS).ok_or("calibration")?;
-    let judged = calibration.tokens(UNITS).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(
-        judged, CONFIRMED,
-        "at the ratio, the count is what the provider charged"
-    );
-    assert!(
-        fits(judged, SUMMARY_OUTPUT_RESERVE, WINDOW),
-        "52% of the window fits with the summary reserve"
-    );
-    // The margin charges twice that ratio, capped at the uncalibrated
-    // estimate. That doubled reading is what compacted the session, and it is
-    // the number the incident logged as 213 254.
-    let packed = calibration.charge(UNITS).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(packed, CONFIRMED * 2, "the margin's doubled reading");
-    assert!(
-        !fits(packed, SUMMARY_OUTPUT_RESERVE, WINDOW),
-        "the incident's judged count did not fit, which is why it compacted"
-    );
+    for (units, confirmed) in [(216_500, 106_000), (209_006, 104_503)] {
+        let request = coding(&"x".repeat(units - 320))?;
+        let units = units as u64;
+        assert_eq!(estimate(&request), Ok(units));
+        let mut accounting = Accounting::default();
+        admit_coding(&mut accounting, &request, &target, "cq-f17")?;
+        let counted = accounting
+            .estimate(&request, &target, Some(confirmed))
+            .map_err(|error| format!("{error:?}"))?;
+        let calibration =
+            Calibration::new(TargetKey::new(&target), confirmed, units).ok_or("calibration")?;
+        assert_eq!(calibration.tokens(units), Ok(confirmed));
+        let packed = calibration
+            .charge(units)
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(packed, confirmed * 2);
+        assert_eq!(counted.tokens, confirmed);
+        assert!(fits(counted.tokens, SUMMARY_OUTPUT_RESERVE, 200_000));
+        assert!(!fits(packed, SUMMARY_OUTPUT_RESERVE, 200_000));
+
+        let slot = DiagnosisSlot::default();
+        slot.record_request(&request, 0)
+            .map_err(|error| format!("{error:?}"))?;
+        slot.record_calibration(Some(calibration));
+        slot.record_tokens(counted.tokens, Some(confirmed));
+        let warm = appended(&request, "summarize the conversation above".into())?;
+        assert_eq!(slot.warm_summary_overflow(&warm, 200_000), Ok(None));
+    }
     Ok(())
 }
 
@@ -144,10 +110,7 @@ fn cq_the_suffix_is_judged_at_the_confirmed_ratio_and_never_above_bytes() -> Res
     let raw = estimate(&prior).map_err(|error| format!("{error:?}"))?;
     assert_eq!(raw, 4384);
     let mut accounting = Accounting::default();
-    accounting
-        .estimate(&prior, &target, None)
-        .map_err(|error| format!("{error:?}"))?;
-    accounting.admitted(&attempt("cq-prior")?);
+    admit_coding(&mut accounting, &prior, &target, "cq-prior")?;
 
     let small = appended(&prior, "done".into())?;
     // 68 suffix units at 1200/4384 tokens per unit, rounded up.
@@ -194,45 +157,27 @@ fn cq_the_suffix_is_judged_at_the_confirmed_ratio_and_never_above_bytes() -> Res
 fn cq_a_changed_prefix_is_calibrated_but_not_discounted() -> Result<(), String> {
     let target = crate::dogfood::production::tests::projection_target()?;
     let prior = prior()?;
-    let mut accounting = Accounting::default();
-    accounting
-        .estimate(&prior, &target, None)
-        .map_err(|error| format!("{error:?}"))?;
-    accounting.admitted(&attempt("cq-rebuilt")?);
-    // A compaction rebuild: the next request no longer starts with the prior.
     let rebuilt = coding(&"z".repeat(2_000))?;
     let full = estimate(&rebuilt).map_err(|error| format!("{error:?}"))?;
-    let counted = accounting
-        .estimate(&rebuilt, &target, Some(PRIOR_CONFIRMED))
-        .map_err(|error| format!("{error:?}"))?;
-    assert_eq!(counted.basis, EstimateBasis::Calibrated);
-    assert_eq!(counted.tokens, (full * PRIOR_CONFIRMED).div_ceil(4384));
-    assert_eq!(EstimateBasis::Calibrated.name(), "estimated");
-    Ok(())
-}
-
-#[test]
-fn cq_implausible_or_absent_usage_leaves_the_byte_bound() -> Result<(), String> {
-    let target = crate::dogfood::production::tests::projection_target()?;
-    let prior = prior()?;
-    let rebuilt = coding(&"z".repeat(2_000))?;
-    let full = estimate(&rebuilt).map_err(|error| format!("{error:?}"))?;
-    for confirmed in [None, Some(0), Some(547)] {
+    for (confirmed, tokens, basis) in [
+        (None, full, EstimateBasis::Estimated),
+        (Some(0), full, EstimateBasis::Estimated),
+        (Some(547), full, EstimateBasis::Estimated),
+        (
+            Some(PRIOR_CONFIRMED),
+            (full * PRIOR_CONFIRMED).div_ceil(4384),
+            EstimateBasis::Calibrated,
+        ),
+    ] {
         let mut accounting = Accounting::default();
-        accounting
-            .estimate(&prior, &target, None)
-            .map_err(|error| format!("{error:?}"))?;
-        accounting.admitted(&attempt("cq-implausible")?);
+        admit_coding(&mut accounting, &prior, &target, "cq-rebuilt")?;
         assert_eq!(
             accounting.estimate(&rebuilt, &target, confirmed),
-            Ok(Estimate {
-                tokens: full,
-                basis: EstimateBasis::Estimated,
-            }),
+            Ok(Estimate { tokens, basis }),
             "{confirmed:?}"
         );
     }
-    // 548 * 8 >= 4384: the smallest plausible report does calibrate.
+    assert_eq!(EstimateBasis::Calibrated.name(), "estimated");
     assert!(Calibration::new(TargetKey::new(&target), 548, 4384).is_some());
     assert!(Calibration::new(TargetKey::new(&target), 547, 4384).is_none());
     Ok(())
@@ -245,10 +190,7 @@ fn cq_calibration_follows_its_session_and_target_into_the_next_execution() -> Re
     let owner = session("ses_cq_calibrated")?;
     let prior = prior()?;
     let mut first = Accounting::for_session(sessions.clone(), owner.clone());
-    first
-        .estimate(&prior, &target, None)
-        .map_err(|error| format!("{error:?}"))?;
-    first.admitted(&attempt("cq-first-execution")?);
+    admit_coding(&mut first, &prior, &target, "cq-first-execution")?;
     first
         .estimate(
             &appended(&prior, "done".into())?,
@@ -326,10 +268,7 @@ fn long_session(
     long: &ProviderRequest,
 ) -> Result<(), String> {
     let mut first = Accounting::for_session(sessions.clone(), owner.clone());
-    first
-        .estimate(long, target, None)
-        .map_err(|error| format!("{error:?}"))?;
-    first.admitted(&attempt("cq-long-execution")?);
+    admit_coding(&mut first, long, target, "cq-long-execution")?;
     Ok(())
 }
 
@@ -379,46 +318,31 @@ fn cq_a_new_execution_is_counted_from_the_confirmed_count_of_the_request_it_repe
 /// When the new request does not repeat the last one, the prior confirmed
 /// count no longer describes a prefix: the estimate falls back to the
 /// calibrated whole request.
-fn falls_back_to_calibration(label: &str, request: ProviderRequest) -> Result<(), String> {
+#[test]
+fn cq_changed_history_falls_back_to_calibration() -> Result<(), String> {
     let target = crate::dogfood::production::tests::projection_target()?;
     let long = coding(&"x".repeat(280_000))?;
     let prior = estimate(&long).map_err(|error| format!("{error:?}"))?;
-    let sessions = SessionCalibrations::default();
     let owner = session("ses_cq_fallback")?;
-    long_session(&sessions, &owner, &target, &long)?;
-    let mut next = Accounting::for_session(sessions, owner);
-    let full = estimate(&request).map_err(|error| format!("{error:?}"))?;
-    assert_eq!(
-        next.estimate(&request, &target, Some(LONG_CONFIRMED)),
-        Ok(Estimate {
-            tokens: (full * LONG_CONFIRMED).div_ceil(prior).min(full),
-            basis: EstimateBasis::Calibrated,
-        }),
-        "{label}"
-    );
+    for (label, prefix) in [
+        ("compacted", "summary of the earlier work".to_owned()),
+        ("edited", format!("y{}", "x".repeat(279_999))),
+    ] {
+        let sessions = SessionCalibrations::default();
+        long_session(&sessions, &owner, &target, &long)?;
+        let mut next = Accounting::for_session(sessions, owner.clone());
+        let request = appended(&coding(&prefix)?, "n".repeat(2_000))?;
+        let full = estimate(&request).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            next.estimate(&request, &target, Some(LONG_CONFIRMED)),
+            Ok(Estimate {
+                tokens: (full * LONG_CONFIRMED).div_ceil(prior).min(full),
+                basis: EstimateBasis::Calibrated,
+            }),
+            "{label}"
+        );
+    }
     Ok(())
-}
-
-/// A compaction replaced the history with its summary.
-#[test]
-fn cq_a_new_execution_after_compaction_falls_back_to_calibration() -> Result<(), String> {
-    falls_back_to_calibration(
-        "compacted",
-        appended(&coding("summary of the earlier work")?, "n".repeat(2_000))?,
-    )
-}
-
-/// An earlier message was edited or reverted: the same length, one byte
-/// different.
-#[test]
-fn cq_a_new_execution_after_an_edit_falls_back_to_calibration() -> Result<(), String> {
-    falls_back_to_calibration(
-        "edited",
-        appended(
-            &coding(&format!("y{}", "x".repeat(279_999)))?,
-            "n".repeat(2_000),
-        )?,
-    )
 }
 
 #[test]
@@ -429,28 +353,28 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
         return Err("fixture family".into());
     };
     let bound = |value| grapt_provider::MaxOutputTokens::new(value).ok_or("bound");
-    let anthropic = ProviderRequest::AnthropicMessages(grapt_provider::AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: grapt_provider::EffortPolicy::default(),
-        model: template.model.clone(),
-        messages: template.input.clone(),
-        max_tokens: bound(8192)?,
-        instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
-        tools: Vec::new(),
-        tool_choice: None,
-    });
+    let mut anthropic =
+        ProviderRequest::AnthropicMessages(grapt_provider::AnthropicMessagesRequest {
+            web_search: None,
+            uncached_system_suffix: None,
+            effort: grapt_provider::EffortPolicy::default(),
+            model: template.model.clone(),
+            messages: template.input.clone(),
+            max_tokens: bound(8192)?,
+            instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
+            thinking: None,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            tools: Vec::new(),
+            tool_choice: None,
+        });
     assert_eq!(output_reserve(&anthropic, u64::MAX), 8192);
     let before_suffix = estimate(&anthropic).map_err(|error| format!("{error:?}"))?;
-    let mut with_suffix = anthropic.clone();
-    let ProviderRequest::AnthropicMessages(request) = &mut with_suffix else {
+    let ProviderRequest::AnthropicMessages(request) = &mut anthropic else {
         return Err("fixture family".into());
     };
     request.uncached_system_suffix = Some("Session ID: cache04".into());
     assert_eq!(
-        estimate(&with_suffix).map_err(|error| format!("{error:?}"))?,
+        estimate(&anthropic).map_err(|error| format!("{error:?}"))?,
         before_suffix + "Session ID: cache04".len() as u64 + 64
     );
     for (max, reserve) in [(None, OUTPUT_RESERVE), (Some(bound(1000)?), 1000)] {
@@ -490,15 +414,22 @@ fn cq_output_reserve_is_the_bound_the_request_actually_asks_for() -> Result<(), 
 fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String> {
     let target = crate::dogfood::production::tests::projection_target()?;
     let slot = DiagnosisSlot::default();
-    slot.record_calibration(Calibration::new(TargetKey::new(&target), 1200, 4384));
-    slot.clear();
-    slot.record_request(&prior()?, 0)
+    let request = prior()?;
+    slot.record_request(&request, 0)
         .map_err(|error| format!("{error:?}"))?;
     let history = vec![CodexInputItem::Message(InputMessage {
         role: MessageRole::Assistant,
         content: "s".repeat(10_000),
     })];
-    let full: u64 = 256 + 10_000 + 64;
+    let full = 256u64 + 10_000 + 64;
+    assert_eq!(
+        slot.rebuilt_estimate(&history, u64::MAX),
+        Ok(Some((full, OUTPUT_RESERVE)))
+    );
+    slot.record_calibration(Calibration::new(TargetKey::new(&target), 1200, 4384));
+    slot.clear();
+    slot.record_request(&request, 0)
+        .map_err(|error| format!("{error:?}"))?;
     assert_eq!(
         slot.rebuilt_estimate(&history, u64::MAX),
         Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
@@ -518,33 +449,6 @@ fn a_new_plan_keeps_the_calibration_its_compaction_reads() -> Result<(), String>
         kept(&slot),
         Some(true),
         "another target's ratio was believed"
-    );
-    Ok(())
-}
-
-/// A rebuilt request is judged at the count ordinary admission gives the
-/// request it becomes, not at the packing margin: at twice the ratio, a
-/// summary leaving 60,000 tokens read as 120,000 against a 100,000 window.
-#[test]
-fn cq_rebuilt_request_is_judged_as_admission_judges_it() -> Result<(), String> {
-    let target = crate::dogfood::production::tests::projection_target()?;
-    let request = prior()?;
-    let slot = DiagnosisSlot::default();
-    slot.record_request(&request, 0)
-        .map_err(|error| format!("{error:?}"))?;
-    let history = vec![CodexInputItem::Message(InputMessage {
-        role: MessageRole::Assistant,
-        content: "s".repeat(10_000),
-    })];
-    let full = 256 + 10_000 + 64;
-    assert_eq!(
-        slot.rebuilt_estimate(&history, u64::MAX),
-        Ok(Some((full, OUTPUT_RESERVE)))
-    );
-    slot.record_calibration(Calibration::new(TargetKey::new(&target), 1200, 4384));
-    assert_eq!(
-        slot.rebuilt_estimate(&history, u64::MAX),
-        Ok(Some(((full * 1200).div_ceil(4384), OUTPUT_RESERVE)))
     );
     Ok(())
 }

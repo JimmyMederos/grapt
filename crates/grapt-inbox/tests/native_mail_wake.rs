@@ -199,7 +199,18 @@ fn native_mail_admission_and_recovery_preserve_a_large_pending_prompt() -> TestR
     mail(&mut inbox, "first", MailAttention::Wake, true)?;
     let frozen = claim(&inbox, &session)?;
     admit(&mut inbox, &frozen, "beside_large_prompt")?;
-    assert!(inbox.pending_native_mail_wake(&session)?.is_some());
+    let wake = inbox
+        .pending_native_mail_wake(&session)?
+        .ok_or("wake was not retained")?;
+    assert!(
+        inbox.pending_inputs(&session).is_err(),
+        "the display queue is over its bound"
+    );
+    assert_eq!(
+        Inbox::pending_input_within(inbox.store().connection(), &session, &wake.input)?,
+        Some(wake),
+        "notice custody remains readable beside a large prompt",
+    );
     Ok(())
 }
 

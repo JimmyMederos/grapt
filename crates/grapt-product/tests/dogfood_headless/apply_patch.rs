@@ -1,6 +1,8 @@
 //! A text patch reaches the existing permissions, effects and model continuation.
 use super::*;
 
+const HOSTED_SEARCH_ID: &str = "ws_0123456789abcdef0123456789abcdef0123456789abcdef";
+
 #[test]
 fn native_text_patch_edits_files_and_inspect_cannot_run_it(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -23,7 +25,8 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
     fs::create_dir_all(&workspace)?;
     fs::write(workspace.join("source.txt"), "old\n")?;
     let patch="*** Begin Patch\n*** Update File: source.txt\n@@\n-old\n+new\n*** Update File: source.txt\n@@\n-new\n+newer\n*** Add File: added.txt\n+added\n*** Add File: deep/new.txt\n+new parent\n*** End Patch";
-    let body = custom_patch_stream(patch);
+    let hosted = family == "openai-responses";
+    let body = custom_patch_stream(patch, hosted);
     fs::write(workspace.join("added.txt"), "previous content\n")?;
     let provider = ProviderFixture::start(vec![
         Script::Raw(body),
@@ -75,6 +78,13 @@ fn offered_text_patch_and_undo(family: &str) -> Result<(), Box<dyn std::error::E
     let bodies = locked(&provider.bodies).clone();
     assert_offered_interfaces(&bodies)?;
     assert_patch_continued(&bodies, patch)?;
+    if hosted {
+        for body in &bodies[1..=2] {
+            let body: serde_json::Value = serde_json::from_str(body)?;
+            assert!(body["input"].as_array().into_iter().flatten().any(|item|
+                item["type"] == "web_search_call" && item["id"] == HOSTED_SEARCH_ID), "{body}");
+        }
+    }
     child.stop_after_witness(&root);
     drop(child);
     process_fixture::cleanup(&root);
@@ -91,6 +101,7 @@ fn configure_family(root: &Path, family: &str) -> Result<(), Box<dyn std::error:
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     config["provider"]["protocol_family"] = serde_json::json!(family);
     if family == "openai-responses" {
+        config["web_search"] = serde_json::json!("cached");
         config["catalog"]["source"] = serde_json::json!("models.dev-openai");
         let inventory_path = root.join("model-catalog.json");
         let mut inventory: serde_json::Value = serde_json::from_slice(&fs::read(&inventory_path)?)?;
@@ -106,17 +117,21 @@ fn configure_family(root: &Path, family: &str) -> Result<(), Box<dyn std::error:
 }
 
 /// A streamed Responses turn whose custom `apply_patch` call carries `patch`.
-fn custom_patch_stream(patch: &str) -> String {
+fn custom_patch_stream(patch: &str, hosted: bool) -> String {
     let frames = [
         serde_json::json!({"type":"response.output_item.added","item":{"type":"custom_tool_call","id":"patch_item","call_id":"call_apply_patch_native","name":"apply_patch"}}),
         serde_json::json!({"type":"response.custom_tool_call_input.delta","item_id":"patch_item","delta":patch}),
         serde_json::json!({"type":"response.custom_tool_call_input.done","item_id":"patch_item","input":patch}),
         serde_json::json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}),
     ];
-    frames
-        .iter()
+    let search = serde_json::json!({"type":"response.output_item.done","item":{"type":"web_search_call",
+        "id":HOSTED_SEARCH_ID,"status":"completed","action":{"type":"search","queries":["fixture question"]}}});
+    hosted
+        .then_some(search)
+        .into_iter()
+        .chain(frames)
         .map(|value| format!("data: {value}\n\n"))
-        .collect::<String>()
+        .collect()
 }
 
 /// No effect runs while the overwrite approval is pending; once approved

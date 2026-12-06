@@ -9,7 +9,7 @@ fn stored_modes_survive_promotion_and_lookup_is_read_only() -> TestResult {
     ] {
         let (mut inbox, session) = fresh()?;
         let input = format!("msg_lookup_{suffix}").parse()?;
-        assert_eq!(inbox.admitted_delivery(&input)?, None);
+        assert_eq!(inbox.admitted_delivery(&session, &input)?, None);
         admit(
             &mut inbox,
             &format!("evt_lookup_{suffix}").parse()?,
@@ -25,7 +25,7 @@ fn stored_modes_survive_promotion_and_lookup_is_read_only() -> TestResult {
                 .query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))
         };
         let before = count(&inbox)?;
-        assert_eq!(inbox.admitted_delivery(&input)?, Some(mode));
+        assert_eq!(inbox.admitted_delivery(&session, &input)?, Some(mode));
         assert_eq!(count(&inbox)?, before);
         inbox.promote_next(
             &session,
@@ -34,14 +34,14 @@ fn stored_modes_survive_promotion_and_lookup_is_read_only() -> TestResult {
             1786060800001,
         )?;
         let before = count(&inbox)?;
-        assert_eq!(inbox.admitted_delivery(&input)?, Some(mode));
+        assert_eq!(inbox.admitted_delivery(&session, &input)?, Some(mode));
         assert_eq!(count(&inbox)?, before);
         inbox.store().connection().execute(
             "DELETE FROM session_message WHERE id = ?1",
             [input.as_str()],
         )?;
         assert!(matches!(
-            inbox.admitted_delivery(&input),
+            inbox.admitted_delivery(&session, &input),
             Err(InboxError::Corruption { .. })
         ));
     }
@@ -65,7 +65,7 @@ fn damaged_delivery_is_an_error_rather_than_an_absent_admission() -> TestResult 
         [input.as_str()],
     )?;
     assert!(matches!(
-        inbox.admitted_delivery(&input),
+        inbox.admitted_delivery(&session, &input),
         Err(InboxError::Corruption { .. })
     ));
     Ok(())

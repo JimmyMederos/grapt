@@ -1,7 +1,7 @@
 //! Bounded adapter replay, bound to the exact durable generating selection.
-use crate::fragment::AdapterState;
+use crate::fragment::{AdapterState, AttemptFragment};
 use crate::protocol::ProtocolFamily;
-use grapt_types::{EventSeq, ModelId, ModelRef, ModelVariantId, ProviderId};
+use grapt_types::{EventSeq, ModelId, ModelRef, ModelVariantId, ProviderId, ToolCallId};
 
 mod restore_error;
 pub use restore_error::ReplayError;
@@ -250,6 +250,20 @@ impl ProviderReplay {
             _ => None,
         }
     }
+    /// Recover the durable ID of an older Gemini call from its captured Tool item.
+    pub fn reconcile_gemini_call(
+        &mut self,
+        captured: Option<&ToolCallId>,
+    ) -> Result<(), &'static str> {
+        if let ReplayPayload::GeminiPart(part) = &mut self.payload {
+            if let Some(id) = part.pointer_mut("/functionCall/id") {
+                let call = captured.ok_or("Gemini call replay has no adjacent captured call")?;
+                *id = call.as_str().into();
+            }
+        }
+        Ok(())
+    }
+
     pub fn gemini_rendered_text(&self) -> Option<&str> {
         self.gemini_part()
             .filter(|part| part["thought"] != true)?
@@ -575,6 +589,60 @@ fn compaction_item(item: &serde_json::Value) -> Result<(serde_json::Value, usize
 #[cfg(test)]
 #[path = "replay_tests.rs"]
 mod tests;
+
+/// Assign a durable identity to the call and its adapter replay together.
+pub fn replace_tool_call(
+    fragment: &mut AttemptFragment,
+    replacement: ToolCallId,
+) -> Result<(), &'static str> {
+    let (call, state) = match fragment {
+        AttemptFragment::ToolInputOpened { call, state, .. }
+        | AttemptFragment::ToolInputClosed { call, state, .. }
+        | AttemptFragment::ToolCalled { call, state, .. }
+        | AttemptFragment::HostedToolResult { call, state, .. }
+        | AttemptFragment::HostedToolFailed { call, state, .. } => (call, Some(state)),
+        AttemptFragment::ToolInputDelta { call, .. }
+        | AttemptFragment::ToolInputInvalid { call, .. } => (call, None),
+        _ => return Err("fragment has no tool call identity"),
+    };
+    if *call != replacement {
+        if let Some(state) = state {
+            replace_call(state, call, &replacement)?;
+        }
+        *call = replacement;
+    }
+    Ok(())
+}
+
+/// Rewrite only identity fields in the replay envelopes owned by the adapters.
+fn replace_call(
+    state: &mut AdapterState,
+    original: &grapt_types::ToolCallId,
+    replacement: &grapt_types::ToolCallId,
+) -> Result<(), &'static str> {
+    let Some(mut replay) = state
+        .capture_bytes()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(raw).ok())
+    else {
+        return Ok(());
+    };
+    let paths: &[&str] = match replay["kind"].as_str() {
+        Some("gemini-part-v1") => &["/item/functionCall/id"],
+        Some("openai-web-search-v1") => &["/item/id"],
+        Some("anthropic-web-search-v1") => &["/item/0/id", "/item/1/tool_use_id"],
+        _ => return Ok(()),
+    };
+    for path in paths {
+        let identity = replay
+            .pointer_mut(path)
+            .filter(|identity| identity.as_str() == Some(original.as_str()))
+            .ok_or("adapter replay disagrees with the tool call identity")?;
+        *identity = replacement.as_str().into();
+    }
+    *state = AdapterState::retain(replay.to_string())
+        .map_err(|_| "renamed tool call replay exceeds its byte bound")?;
+    Ok(())
+}
 
 /// Native history stays opaque until it reaches its generating adapter again.
 pub(crate) fn search_state(
