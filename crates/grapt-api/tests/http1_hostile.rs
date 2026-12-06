@@ -10,7 +10,7 @@
 //! is not decoration: without it, a host that refused everything for any reason
 //! would satisfy every hostile case.
 
-mod host_support;
+use crate::host_support;
 
 use std::time::Duration;
 

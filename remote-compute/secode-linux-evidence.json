@@ -446,7 +446,8 @@
             "-p",
             "grapt-event",
             "--test",
-            "kind_fixture",
+            "integration",
+            "kind_fixture::",
             "--no-fail-fast"
           ],
           "timeout_ms": 1200000

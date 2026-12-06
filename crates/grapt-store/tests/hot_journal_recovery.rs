@@ -84,7 +84,7 @@ fn tear(database: &Path, root: &Path) -> TestResult<Vec<u8>> {
     let marker = root.join("tear.marker");
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--exact")
-        .arg("crf_torn_writer")
+        .arg(crate::exact(module_path!(), "crf_torn_writer"))
         .env("CRF_TORN_DB", database)
         .env("CRF_TORN_MARKER", &marker)
         .stdin(Stdio::null())

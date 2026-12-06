@@ -10,11 +10,6 @@ description = "Dogfood-0 platform bootstrap: first-contact store authority, publ
 name = "integration"
 path = "tests/integration/main.rs"
 
-# Mutation manifests and the mutation inventory select this target by name.
-[[test]]
-name = "platform_vertical"
-path = "tests/platform_vertical.rs"
-
 [dependencies]
 reqwest = { workspace = true }
 grapt-config = { path = "../grapt-config" }

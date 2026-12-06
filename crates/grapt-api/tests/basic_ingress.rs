@@ -1,6 +1,6 @@
 //! Witnesses for the one injected HTTP Basic ingress seam.
 
-mod host_support;
+use crate::host_support;
 
 #[path = "basic_ingress/stream_backpressure.rs"]
 mod stream_backpressure;

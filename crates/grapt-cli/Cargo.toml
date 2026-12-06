@@ -22,19 +22,6 @@ loopback-testkit = ["grapt-login/loopback-testkit"]
 name = "integration"
 path = "tests/integration/main.rs"
 
-# Mutation runs and docs select these targets by name.
-[[test]]
-name = "contracts"
-path = "tests/contracts.rs"
-
-[[test]]
-name = "ephemeral"
-path = "tests/ephemeral.rs"
-
-[[test]]
-name = "mcp_commands"
-path = "tests/mcp_commands.rs"
-
 [[test]]
 name = "public_seams"
 path = "tests/public_seams.rs"

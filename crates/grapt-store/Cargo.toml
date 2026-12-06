@@ -1,9 +1,22 @@
 [package]
 name = "grapt-store"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Durable event store for the Grapt Rust reconstruction: read-only audit and replay over real TS-era databases first, write path second."
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "compile_fail"
+path = "tests/compile_fail.rs"
+
+[[test]]
+name = "write_chokepoint"
+path = "tests/write_chokepoint.rs"
 
 [dependencies]
 sha2 = { workspace = true }

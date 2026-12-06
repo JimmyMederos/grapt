@@ -9,50 +9,50 @@
       "law": "A mailbox row preserved by production migration reaches the runtime handler and commits its durable consumed marker",
       "package": "grapt-runtime",
       "file": "crates/grapt-store/src/write.rs",
-      "test": "a_migrated_mailbox_row_reaches_the_handler_and_is_durably_consumed",
+      "test": "mailbox_drain::a_migrated_mailbox_row_reaches_the_handler_and_is_durably_consumed",
       "old": "        let tx = self.governed_transaction()?;\n        let consumed = Self::consume_mailbox_message_within(&tx, expected, id)?;\n        tx.commit()?.discard();\n        Ok(consumed)",
       "new": "        let migrated: i64 = self.conn.query_row(\n            \"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rust_migration'\",\n            [],\n            |row| row.get(0),\n        )?;\n        if migrated != 0 {\n            return Ok(crate::mailbox::MailboxConsumed::AlreadyConsumed);\n        }\n        let tx = self.governed_transaction()?;\n        let consumed = Self::consume_mailbox_message_within(&tx, expected, id)?;\n        tx.commit()?.discard();\n        Ok(consumed)",
-      "test_target": "mailbox_drain"
+      "test_target": "integration"
     },
     {
       "id": "F01",
       "law": "A mailbox row is consumed only after the caller handler succeeds",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "a_handler_failure_leaves_that_message_actionable",
+      "test": "mailbox_drain::a_handler_failure_leaves_that_message_actionable",
       "old": "        handler\n            .handle(message)\n            .map_err(|source| MailboxDrainError::Handler {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
       "new": "        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        handler\n            .handle(message)\n            .map_err(|source| MailboxDrainError::Handler {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
-      "test_target": "mailbox_drain"
+      "test_target": "integration"
     },
     {
       "id": "F02",
       "law": "The caller observes the store page in ascending admission order",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "one_invocation_handles_one_page_in_order_and_returns_its_exclusive_cursor",
+      "test": "mailbox_drain::one_invocation_handles_one_page_in_order_and_returns_its_exclusive_cursor",
       "old": "    for message in &page.messages {",
       "new": "    for message in page.messages.iter().rev() {",
-      "test_target": "mailbox_drain"
+      "test_target": "integration"
     },
     {
       "id": "F03",
       "law": "A full page returns the store's exclusive next_after cursor",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "one_invocation_handles_one_page_in_order_and_returns_its_exclusive_cursor",
+      "test": "mailbox_drain::one_invocation_handles_one_page_in_order_and_returns_its_exclusive_cursor",
       "old": "        next_after: page.next_after,",
       "new": "        next_after: None,",
-      "test_target": "mailbox_drain"
+      "test_target": "integration"
     },
     {
       "id": "F04",
       "law": "Handler success marks local consumption and is not confused with source acknowledgement",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "a_successful_handler_is_followed_by_consumption",
+      "test": "mailbox_drain::a_successful_handler_is_followed_by_consumption",
       "old": "            .consume_mailbox_message(recipient, message.id())",
       "new": "            .acknowledge_mailbox_source(recipient, message.id())",
-      "test_target": "mailbox_drain"
+      "test_target": "integration"
     },
     {
       "id": "U01",
@@ -307,90 +307,90 @@
       "law": "A recipient sink retains no more than 64 distinct stable keys",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "count_overflow_is_sticky_coalesced_and_does_not_block_consumption",
+      "test": "mailbox_advisory::count_overflow_is_sticky_coalesced_and_does_not_block_consumption",
       "old": "        if self.entries.len() >= MAX_RETAINED_MAILBOX_ADVISORIES {",
       "new": "        if self.entries.len() > MAX_RETAINED_MAILBOX_ADVISORIES {",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q05",
       "law": "The encoded-byte bound is independent of the retained-key count and caps hostile frames",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "hostile_byte_overflow_reserves_one_max_rescan_and_does_not_block_consumption",
+      "test": "mailbox_advisory::hostile_byte_overflow_reserves_one_max_rescan_and_does_not_block_consumption",
       "old": "        if with_rescan_reserve > MAX_RETAINED_MAILBOX_ADVISORY_BYTES {",
       "new": "        if false && with_rescan_reserve > MAX_RETAINED_MAILBOX_ADVISORY_BYTES {",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q06",
       "law": "A new key reserves the hostile maximum RescanRequired frame before byte admission",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "byte_limit_reserves_rescan_before_admitting_a_new_key",
+      "test": "mailbox_advisory::byte_limit_reserves_rescan_before_admitting_a_new_key",
       "old": "            match with_entry.checked_add(MAX_RESCAN_REQUIRED_MAILBOX_ADVISORY_BYTES) {",
       "new": "            match with_entry.checked_add(0) {",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q07",
       "law": "Handled advances a retained Discovered key in place instead of leaving a stale phase",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "stable_key_coalesces_and_advances_in_place_without_regression",
+      "test": "mailbox_advisory::stable_key_coalesces_and_advances_in_place_without_regression",
       "old": "            self.entries[index].phase = wanted;",
       "new": "            self.entries[index].phase = current;",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q08",
       "law": "A late Discovered offer cannot regress a stable key already retained as Handled",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "stable_key_coalesces_and_advances_in_place_without_regression",
+      "test": "mailbox_advisory::stable_key_coalesces_and_advances_in_place_without_regression",
       "old": "            if current == wanted || current == MailboxAdvisoryPhase::Handled {",
       "new": "            if current == wanted {",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q09",
       "law": "Handled is offered only after the local consumed marker commits",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "consume_failure_never_offers_handled",
+      "test": "mailbox_advisory::consume_failure_never_offers_handled",
       "old": "        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;\n        let _ = sink.offer(MailboxAdvisory::Handled {\n            recipient: message.recipient(),\n            message: message.id(),\n        });",
       "new": "        let _ = sink.offer(MailboxAdvisory::Handled {\n            recipient: message.recipient(),\n            message: message.id(),\n        });\n        store\n            .consume_mailbox_message(recipient, message.id())\n            .map_err(|source| MailboxDrainError::Consume {\n                message: message.id().clone(),\n                consumed_before_failure: consumed_messages,\n                source,\n            })?;",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q10",
       "law": "Discovered presentation is derived from the fixed typed kind and never body or headline parsing",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "handler_failure_retains_discovered_without_handled_or_consumption",
+      "test": "mailbox_advisory::handler_failure_retains_discovered_without_handled_or_consumption",
       "old": "            kind: message.kind(),",
       "new": "            kind: grapt_types::SeatMessageKind::TaskPointer,",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q11",
       "law": "Advisory sink loss never skips the handler or durable local consumption",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox.rs",
-      "test": "disconnected_sink_loss_never_changes_handler_or_consumption",
+      "test": "mailbox_advisory::disconnected_sink_loss_never_changes_handler_or_consumption",
       "old": "        let _ = sink.offer(MailboxAdvisory::Discovered {\n            recipient: message.recipient(),\n            message: message.id(),\n            sender: message.sender(),\n            kind: message.kind(),\n        });",
       "new": "        if !matches!(\n            sink.offer(MailboxAdvisory::Discovered {\n                recipient: message.recipient(),\n                message: message.id(),\n                sender: message.sender(),\n                kind: message.kind(),\n            }),\n            crate::mailbox_advisory::MailboxAdvisoryOffer::Retained\n        ) {\n            continue;\n        }",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "Q12",
       "law": "Overflow sets one sticky coalesced RescanRequired state until the consumer takes it",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/mailbox_advisory.rs",
-      "test": "count_overflow_is_sticky_coalesced_and_does_not_block_consumption",
+      "test": "mailbox_advisory::count_overflow_is_sticky_coalesced_and_does_not_block_consumption",
       "old": "    fn set_overflow(&mut self, outcome: MailboxAdvisoryOffer) -> MailboxAdvisoryOffer {\n        self.rescan_required = true;\n        outcome\n    }",
       "new": "    fn set_overflow(&mut self, outcome: MailboxAdvisoryOffer) -> MailboxAdvisoryOffer {\n        self.rescan_required = false;\n        outcome\n    }",
-      "test_target": "mailbox_advisory"
+      "test_target": "integration"
     },
     {
       "id": "TD01",
@@ -523,10 +523,10 @@
       "law": "A changed terminal retry under the same stable identity diverges",
       "package": "grapt-store",
       "file": "crates/grapt-store/src/tool_terminal.rs",
-      "test": "exact_retry_is_idempotent_changed_payload_diverges_and_replay_is_closed",
+      "test": "tool_terminal_fact::exact_retry_is_idempotent_changed_payload_diverges_and_replay_is_closed",
       "old": "    let payload = session_tool_terminal::encode(fact);",
       "new": "    let payload = serde_json::json!({\"attempt\":\"att_fixed\",\"call\":\"call_fixed\",\"outcome\":{\"kind\":\"result-missing\"}});",
-      "test_target": "tool_terminal_fact"
+      "test_target": "integration"
     },
     {
       "id": "TD17",
@@ -551,10 +551,10 @@
       "law": "Hostile Retry-After contribution is capped by the ruled ceiling",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/step.rs",
-      "test": "hostile_retry_after_is_capped_by_policy",
+      "test": "step_policy::hostile_retry_after_is_capped_by_policy",
       "old": "        desired.min(self.max_retry_delay)",
       "new": "        desired",
-      "test_target": "step_policy"
+      "test_target": "integration"
     },
     {
       "id": "TD20",
@@ -725,70 +725,70 @@
       "law": "A reconnecting subscriber re-lists strictly AFTER its own cursor, so the event at the watermark is never delivered a second time",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
+      "test": "durable_vs_live_fixture::a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
       "old": "        \"SELECT seq FROM event\n         WHERE aggregate_family = ?1 AND aggregate_id = ?2 AND seq > ?3\n         ORDER BY seq ASC\",",
       "new": "        \"SELECT seq FROM event\n         WHERE aggregate_family = ?1 AND aggregate_id = ?2 AND seq >= ?3\n         ORDER BY seq ASC\",",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL02",
       "law": "A from-scratch replay targets an EMPTY database, so every replayed row COMMITS instead of reconciling idempotently against the log it came from",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_from_scratch_replay_into_a_fresh_database_reproduces_the_log_and_the_fold",
+      "test": "durable_vs_live_fixture::a_from_scratch_replay_into_a_fresh_database_reproduces_the_log_and_the_fold",
       "old": "    // The replay target is a SECOND, EMPTY database. Pointing this at `source`\n    // would make the comparison below trivially true.\n    let (mut fresh, fresh_aggregate) = store_with_elected_writer(&session)?;",
       "new": "    // The replay target is a SECOND, EMPTY database. Pointing this at `source`\n    // would make the comparison below trivially true.\n    let (mut fresh, fresh_aggregate) = (source, source_aggregate);",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL03",
       "law": "The folded admission sequence is the durable event's OWN sequence, which is exactly what the oracle stores as session_pending.admitted_seq",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
+      "test": "durable_vs_live_fixture::a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
       "old": "            self.fold.apply(inbox, event.seq.value());",
       "new": "            self.fold.apply(inbox, event.seq.value().saturating_sub(1));",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL04",
       "law": "The disconnected batch publishes NO advisory notice, so the live-only consumer is genuinely missing the facts it never received",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
+      "test": "durable_vs_live_fixture::a_deaf_subscriber_converges_by_re_listing_while_the_live_path_stays_short",
       "old": "    for event in &log[3..] {\n        let (appended, notices) = append_frozen(&mut store, &aggregate, event)?;\n        assert!(matches!(appended, Appended::Committed { .. }));\n        notices.discard();\n    }",
       "new": "    for event in &log[3..] {\n        let (appended, notices) = append_frozen(&mut store, &aggregate, event)?;\n        assert!(matches!(appended, Appended::Committed { .. }));\n        notices.publish(&mut live);\n    }",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL05",
       "law": "The advisory buffer is driven PAST MAX_PENDING_NOTICES, so the bounded drop is observed rather than assumed",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "an_overflowed_advisory_buffer_reports_its_drops_and_durable_truth_still_converges",
+      "test": "durable_vs_live_fixture::an_overflowed_advisory_buffer_reports_its_drops_and_durable_truth_still_converges",
       "old": "    let total = MAX_PENDING_NOTICES + OVERFLOW;",
       "new": "    let total = MAX_PENDING_NOTICES - OVERFLOW;",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL06",
       "law": "SYNTHETIC tool terminal: a CHANGED payload at a committed coordinate is a typed divergence; an unchanged one would only reconcile and prove nothing",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_synthetic_tool_terminal_replays_by_strict_decode_into_a_fresh_database",
+      "test": "durable_vs_live_fixture::a_synthetic_tool_terminal_replays_by_strict_decode_into_a_fresh_database",
       "old": "    let changed = ToolTerminalFact::new(\n        attempt,\n        call,\n        ToolTerminalOutcome::Completed { output: None },\n    );",
       "new": "    let changed = ToolTerminalFact::new(attempt, call, ToolTerminalOutcome::ResultMissing);",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "DL07",
       "law": "SYNTHETIC tool terminal: serialization for replay is KIND-BLIND, so a from-scratch replay carries every durable fact and not only the kinds its own projector understands",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/tests/durable_vs_live_fixture.rs",
-      "test": "a_synthetic_tool_terminal_replays_by_strict_decode_into_a_fresh_database",
+      "test": "durable_vs_live_fixture::a_synthetic_tool_terminal_replays_by_strict_decode_into_a_fresh_database",
       "old": "        \"SELECT id, seq, created, type, data FROM event\n         WHERE aggregate_family = ?1 AND aggregate_id = ?2\n         ORDER BY seq ASC\",",
       "new": "        \"SELECT id, seq, created, type, data FROM event\n         WHERE aggregate_family = ?1 AND aggregate_id = ?2\n           AND type LIKE 'session.input.%'\n         ORDER BY seq ASC\",",
-      "test_target": "durable_vs_live_fixture"
+      "test_target": "integration"
     },
     {
       "id": "SE01",
@@ -867,8 +867,8 @@
       "law": "Unbounded-channel resurrection: an unbounded queue constructor reappearing beside the bounded provider handoff is caught by the architecture gate",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
-      "test": "no_unbounded_channel_constructor_appears_in_this_crate",
-      "test_target": "no_unbounded_channels",
+      "test": "no_unbounded_channels::no_unbounded_channel_constructor_appears_in_this_crate",
+      "test_target": "integration",
       "old": "    let (fragment_tx, fragment_rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);",
       "new": "    let (fragment_tx, fragment_rx) = mpsc::channel(PROVIDER_CHANNEL_CAPACITY);\n    let _resurrected = tokio::sync::mpsc::unbounded_channel::<AttemptFragment>();"
     },
@@ -966,9 +966,9 @@
       "id": "DR04",
       "law": "Acceptance-corpus counterexample: executing process-loss recovery has no provider boundary, so a runner that records a second provider call must disagree with the pinned no-replay outcome",
       "package": "grapt-runtime",
-      "test_target": "d1_recovery_corpus",
+      "test_target": "integration",
       "file": "crates/grapt-runtime/tests/d1_recovery_corpus.rs",
-      "test": "language_neutral_d1_scenarios_execute_and_match_durable_and_public_outcomes",
+      "test": "d1_recovery_corpus::language_neutral_d1_scenarios_execute_and_match_durable_and_public_outcomes",
       "old": "    let report = recover_process_loss_attempts(state.inbox.store_mut(), &clock, ceiling(row)?)\n        .map_err(|error| error.to_string())?;\n    state.recovery_reports.push(report);",
       "new": "    state.provider_call_count = state.provider_call_count.saturating_add(1);\n    let report = recover_process_loss_attempts(state.inbox.store_mut(), &clock, ceiling(row)?)\n        .map_err(|error| error.to_string())?;\n    state.recovery_reports.push(report);"
     },
@@ -976,9 +976,9 @@
       "id": "DR05",
       "law": "Acceptance-corpus resurrection: the second recovery observation must report the exact durable terminal count unchanged; inflating only the later observation to two terminals must redden the semantic comparison",
       "package": "grapt-runtime",
-      "test_target": "d1_recovery_corpus",
+      "test_target": "integration",
       "file": "crates/grapt-runtime/tests/d1_recovery_corpus.rs",
-      "test": "language_neutral_d1_scenarios_execute_and_match_durable_and_public_outcomes",
+      "test": "d1_recovery_corpus::language_neutral_d1_scenarios_execute_and_match_durable_and_public_outcomes",
       "old": "        \"terminal count\",\n    )?;\n    // This exact durable count is the resurrection witness. A semantic mutant",
       "new": "        \"terminal count\",\n    )?;\n    let terminal_count = terminal_count.saturating_add(\n        if state.recovery_reports.len() > 1 { 1 } else { 0 },\n    );\n    // This exact durable count is the resurrection witness. A semantic mutant"
     }

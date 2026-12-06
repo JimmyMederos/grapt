@@ -7,6 +7,8 @@ mod aws_credential_owner;
 mod connection_startup;
 #[path = "../google_adc_bootstrap.rs"]
 mod google_adc_bootstrap;
+#[path = "../platform_vertical.rs"]
+mod platform_vertical;
 #[path = "../profile_approval.rs"]
 mod profile_approval;
 #[path = "../profile_connection_migration.rs"]

@@ -3,7 +3,7 @@
 //! These need no principal: they are about the socket and the root task, not
 //! about who was allowed to talk to them.
 
-mod host_support;
+use crate::host_support;
 
 use std::sync::Arc;
 use std::time::Duration;

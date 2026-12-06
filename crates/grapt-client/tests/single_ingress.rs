@@ -20,28 +20,15 @@
 
 use std::path::PathBuf;
 
-const MAX_SOURCE_BYTES: u64 = 1_048_576;
-
 /// The Windows path separator, named so this file carries no escape that a
 /// rewriting tool can mangle.
 const BACKSLASH: char = '\u{5c}';
 
+/// One crate source, through the shared bounded LF-normalizing reader.
 fn read_normalized(relative: &str) -> String {
-    // Normalized to LF: this repository carries no `.gitattributes`, so a
-    // CRLF checkout would otherwise make this gate's result depend on the
-    // machine rather than on the source.
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
-    let metadata = std::fs::metadata(&path)
-        .unwrap_or_else(|error| panic!("source must be stattable at {path:?}: {error}"));
-    assert!(
-        metadata.len() <= MAX_SOURCE_BYTES,
-        "{path:?} exceeds the {MAX_SOURCE_BYTES}-byte read bound"
-    );
-    let bytes = std::fs::read(&path)
-        .unwrap_or_else(|error| panic!("source must be readable at {path:?}: {error}"));
-    String::from_utf8(bytes)
-        .unwrap_or_else(|error| panic!("source must be UTF-8 at {path:?}: {error}"))
-        .replace("\r\n", "\n")
+    crate::typed_identity::read_normalized(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative),
+    )
 }
 
 /// The source of `client.rs` with its `#[cfg(test)]` module removed.

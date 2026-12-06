@@ -301,7 +301,7 @@
     },
     "smoke": {
       "steps": [
-        {"id": "fixture-root", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-event", "--test", "fixture_root"], "timeout_ms": 600000}
+        {"id": "fixture-root", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-event", "--test", "integration", "fixture_root::"], "timeout_ms": 600000}
       ],
       "resource_class": "focused",
       "timeout_ms": 900000,
