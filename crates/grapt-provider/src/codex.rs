@@ -77,7 +77,7 @@ use std::time::Duration;
 use grapt_types::{AccountId, CredentialVersion, ModelRouteId, Secret};
 
 #[cfg(test)]
-use crate::fragment::{AdapterState, FinishReason};
+use crate::fragment::FinishReason;
 
 // The Codex ROUTE is now one arm of the general transport: its body builder is
 // `routes::body::codex_body`, its decoder is `routes::responses` (the Responses

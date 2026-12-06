@@ -85,7 +85,7 @@ fn native_restore_rejects_malformed_pairs_citations_and_opaque_bounds(
     let mut bad = result.clone();
     bad["content"][0]["encrypted_content"] = "".into();
     assert!(anthropic_search_state(&server_use, &bad, &binding).is_err());
-    for opaque in [json!("x".repeat(MAX_NATIVE_BYTES)), json!(vec![0; 1025])] {
+    for opaque in [json!("x".repeat(MAX_SEARCH_BYTES)), json!(vec![0; 1025])] {
         let mut bad = result.clone();
         bad["extension"] = opaque;
         let artifact = json!({"kind":"anthropic-web-search-v1",
