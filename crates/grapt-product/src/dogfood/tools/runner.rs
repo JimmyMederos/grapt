@@ -859,8 +859,8 @@ impl PermissionToolRunner {
         self.early_failure(tool, ToolFailureReason::EffectFailed, refusal.detail)
     }
 
-    /// Whether any builtin, internal effect, published MCP route or plugin
-    /// route answers for `tool` in this execution.
+    /// Whether any builtin, CodeMode, published MCP route or plugin route
+    /// answers for `tool` in this execution.
     fn serves(&self, tool: &str) -> bool {
         catalog::BUILTIN_TOOL_NAMES.contains(&tool)
             || tool == EXECUTE_TOOL
