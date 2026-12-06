@@ -1,10 +1,10 @@
 use super::*;
 use grapt_session::rewind::{self, RewindError};
+use grapt_store::history_visibility::HistoryVisibility;
 
 fn fixture() -> Result<(Inbox, [SessionId; 2]), Box<dyn std::error::Error>> {
-    let clock = FixedClock;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
     let seed = SessionSeed::new(
         ProjectId::new("prj_rewind_selection").ok_or("project identity")?,
@@ -61,6 +61,10 @@ fn promote_with_delivery(
     Ok(input)
 }
 
+fn cut_count(inbox: &Inbox, session: &SessionId) -> Result<usize, Box<dyn std::error::Error>> {
+    Ok(HistoryVisibility::read(inbox.store().connection(), session)?.count())
+}
+
 #[test]
 fn rw_cut_preserves_prior_and_new_work_without_erasing_the_ledger(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -68,9 +72,8 @@ fn rw_cut_preserves_prior_and_new_work_without_erasing_the_ledger(
     let first = promote(&mut inbox, &session, "kept")?;
     let removed = promote(&mut inbox, &session, "discarded")?;
     let selected = rewind::select(inbox.store(), &session, &removed)?;
-    let clock = FixedClock;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     let seq = rewind::commit(
         inbox.store_mut(),
         &authorities,
@@ -97,14 +100,7 @@ fn rw_cut_preserves_prior_and_new_work_without_erasing_the_ledger(
         rewind::commit(inbox.store_mut(), &authorities, &retry, &mut [])?,
         seq
     );
-    assert_eq!(
-        grapt_store::history_visibility::HistoryVisibility::read(
-            inbox.store().connection(),
-            &session
-        )?
-        .count(),
-        1
-    );
+    assert_eq!(cut_count(&inbox, &session)?, 1);
     let rows = inbox.promoted_messages(&session, 10)?;
     assert_eq!(
         rows.iter().map(|row| &row.input).collect::<Vec<_>>(),
@@ -132,9 +128,8 @@ fn rw_changed_tip_and_failed_projection_leave_no_cut() -> Result<(), Box<dyn std
     let first = promote(&mut inbox, &session, "first")?;
     let stale = rewind::select(inbox.store(), &session, &first)?;
     promote(&mut inbox, &session, "second")?;
-    let clock = FixedClock;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     assert!(matches!(
         rewind::commit(inbox.store_mut(), &authorities, &stale, &mut []),
         Err(RewindError::Stale)
@@ -149,14 +144,7 @@ fn rw_changed_tip_and_failed_projection_leave_no_cut() -> Result<(), Box<dyn std
     .is_err());
     assert_eq!(rewind::select(inbox.store(), &session, &first)?, selected);
     assert_eq!(inbox.promoted_messages(&session, 10)?.len(), 2);
-    assert_eq!(
-        grapt_store::history_visibility::HistoryVisibility::read(
-            inbox.store().connection(),
-            &session
-        )?
-        .count(),
-        0
-    );
+    assert_eq!(cut_count(&inbox, &session)?, 0);
     Ok(())
 }
 
@@ -175,9 +163,8 @@ fn rw_pending_input_and_unknown_projection_refuse_without_a_cut(
         created_ms: FixedClock.now().as_millis(),
     })?;
     let selected = rewind::select(inbox.store(), &session, &first)?;
-    let clock = FixedClock;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     assert!(matches!(
         rewind::commit(inbox.store_mut(), &authorities, &selected, &mut []),
         Err(RewindError::Pending)
@@ -190,14 +177,7 @@ fn rw_pending_input_and_unknown_projection_refuse_without_a_cut(
         rewind::previous(inbox.store(), &session, 1),
         Err(RewindError::Corrupt(_))
     ));
-    assert_eq!(
-        grapt_store::history_visibility::HistoryVisibility::read(
-            inbox.store().connection(),
-            &session
-        )?
-        .count(),
-        0
-    );
+    assert_eq!(cut_count(&inbox, &session)?, 0);
     Ok(())
 }
 
@@ -207,9 +187,8 @@ fn rw_multiple_cuts_preserve_only_survivors_and_new_work() -> Result<(), Box<dyn
     let (mut inbox, [session, _]) = fixture()?;
     let first = promote(&mut inbox, &session, "cut_one")?;
     let second = promote(&mut inbox, &session, "cut_two")?;
-    let clock = FixedClock;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     let selected = rewind::select(inbox.store(), &session, &second)?;
     rewind::commit(inbox.store_mut(), &authorities, &selected, &mut [])?;
     let third = promote(&mut inbox, &session, "cut_three")?;
@@ -223,14 +202,7 @@ fn rw_multiple_cuts_preserve_only_survivors_and_new_work() -> Result<(), Box<dyn
     ));
     let last = promote(&mut inbox, &session, "cut_survivor")?;
     assert_eq!(inbox.promoted_messages(&session, 10)?[0].input, last);
-    assert_eq!(
-        grapt_store::history_visibility::HistoryVisibility::read(
-            inbox.store().connection(),
-            &session
-        )?
-        .count(),
-        2
-    );
+    assert_eq!(cut_count(&inbox, &session)?, 2);
     Ok(())
 }
 
@@ -294,9 +266,8 @@ fn rw_steers_are_not_boundaries_but_a_new_execution_after_process_loss_is(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut inbox, [session, _]) = fixture()?;
     let initial = promote(&mut inbox, &session, "initial_execution")?;
-    let clock = FixedClock;
     let ids = CountingIds(AtomicU64::new(1000));
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
     let execution = grapt_types::ExecutionId::new("execution-before-process-loss")
         .ok_or("execution identity")?;
     grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)?;

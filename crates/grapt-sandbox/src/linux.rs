@@ -127,8 +127,17 @@ impl ContainedShellSpawner for Bwrap {
                 false,
             ));
         }
-        let mounts =
-            mounts::Mounts::prepare(&request.policy, targets).map_err(|e| refused(e, false))?;
+        let helper = std::fs::canonicalize(&self.helper).map_err(|error| {
+            refused(
+                format!(
+                    "Linux sandbox helper {} is unavailable: {error}",
+                    self.helper.display()
+                ),
+                false,
+            )
+        })?;
+        let mounts = mounts::Mounts::prepare(&request.policy, targets, &helper)
+            .map_err(|e| refused(e, false))?;
         let (mut info, info_write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)
             .map(|(read, write)| (std::fs::File::from(read), write))
             .map_err(|e| {
@@ -145,7 +154,7 @@ impl ContainedShellSpawner for Bwrap {
                 )
             })?;
         let mut startup_write = std::fs::File::from(startup_write);
-        let command = self.launch_command(&request, &mounts, &info_write, &startup_read);
+        let command = self.launch_command(&request, &mounts, &helper, &info_write, &startup_read);
         let (mut process, mut pipe) = spawn::start(
             &command,
             targets,
@@ -154,11 +163,22 @@ impl ContainedShellSpawner for Bwrap {
         .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
         drop(info_write);
         drop(startup_read);
+        let namespace = match interrupt::namespace_process(&mut info, &process, request.timeout_ms)
+        {
+            Ok(namespace) => namespace,
+            Err(error) => {
+                // Keep the startup pipe open until the launcher is stopped.
+                // Closing it early could release bubblewrap's startup block.
+                let cleanup = process.kill().and_then(|()| process.wait());
+                let diagnostic = startup_stderr(&mut pipe);
+                let mut detail = format!("Linux sandbox startup failed: {error}{diagnostic}");
+                if let Err(error) = &cleanup {
+                    detail.push_str(&format!("; launcher cleanup failed: {error}"));
+                }
+                return Err(refused(detail, cleanup.is_err()));
+            }
+        };
         let started = (|| {
-            let namespace = interrupt::namespace_process(&mut info, &process, request.timeout_ms)
-                .map_err(|e| {
-                refused(format!("Linux sandbox identity unavailable: {e}"), true)
-            })?;
             // PID 1 remains blocked before it can execute untrusted source
             // until its kernel process handle has been authenticated.
             startup_write.write_all(&[1]).map_err(|e| {
@@ -201,6 +221,7 @@ impl Bwrap {
         &self,
         request: &ShellRequest,
         mounts: &mounts::Mounts,
+        helper: &Path,
         info_write: &std::os::fd::OwnedFd,
         startup_read: &std::os::fd::OwnedFd,
     ) -> Command {
@@ -229,7 +250,7 @@ impl Bwrap {
             .args(["--cap-drop", "ALL", "--chdir"])
             .arg(&request.working_directory)
             .arg("--")
-            .arg(&self.helper)
+            .arg(helper)
             .arg(INNER_ARGUMENT)
             .arg(if request.policy.network == NetworkAccess::Off {
                 "off"
@@ -253,6 +274,39 @@ impl Bwrap {
                     }),
             );
         command
+    }
+}
+
+/// Read only stderr already available after startup failed. A surviving
+/// descendant holding the descriptor open cannot stall the refusal.
+fn startup_stderr(pipe: &mut std::fs::File) -> String {
+    use nix::poll::{poll, PollFd, PollFlags};
+
+    let mut bytes = Vec::new();
+    for _ in 0..8 {
+        let mut descriptors = [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut descriptors, 0_u8) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => return format!("; bubblewrap stderr could not be polled: {error}"),
+        }
+        let mut chunk = [0; 128];
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+            Err(error) => return format!("; bubblewrap stderr could not be read: {error}"),
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    if bytes.len() == 1024 {
+        format!(
+            "; bubblewrap stderr: {} [output bound reached]",
+            text.trim()
+        )
+    } else if !text.trim().is_empty() {
+        format!("; bubblewrap stderr: {}", text.trim())
+    } else {
+        String::new()
     }
 }
 

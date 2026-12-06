@@ -1,5 +1,25 @@
 use super::*;
 
+#[cfg(unix)]
+pub(super) struct TempTree(pub PathBuf);
+
+#[cfg(unix)]
+impl TempTree {
+    pub(super) fn new(parent: &std::path::Path) -> std::io::Result<Self> {
+        let template = parent.join("grapt-sandbox-test-XXXXXX");
+        let mut tree = Self(nix::unistd::mkdtemp(&template)?);
+        tree.0 = std::fs::canonicalize(&tree.0)?;
+        Ok(tree)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn write_targets_stay_exact_and_protected_resources_cannot_be_granted(
@@ -345,6 +365,75 @@ fn seatbelt_rejects_mutable_protected_aliases_before_running_source(
     }
     std::fs::remove_file(protected)?;
     std::fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_private_tmp_is_capped_and_keeps_selected_mounts() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let TempTree(root) = &TempTree::new(Path::new("/tmp"))?;
+    let helper = root.join("helper");
+    // The mount test needs only the helper's readiness receipt and shell entry.
+    fs::write(
+        &helper,
+        "#!/bin/sh\nprintf 'GRAPT_BWRAP_READY\\n' >&2\nexec /bin/sh -c \"$3\"\n",
+    )?;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace)?;
+    let protected = workspace.join("protected");
+    let denied = workspace.join("denied");
+    let grant = root.join("grant");
+    let host_only = root.join("host-only");
+    for path in [&protected, &denied, &grant, &host_only] {
+        fs::write(path, "original")?;
+    }
+    let mut request = ShellRequest {
+        command_line: r#"
+            set -e
+            test "$(df -Pk /tmp | awk 'NR == 2 { print $2 }')" = 524288
+            test ! -e ../host-only
+            test ! -e ../command-only
+            printf local > ../command-only
+            test "$(cat ../command-only)" = local
+            if (printf changed > protected) 2>/dev/null; then exit 1; fi
+            test "$(cat protected)" = original
+            test -c denied
+            test "$(cat ../grant)" = original
+            printf granted > ../grant
+        "#
+        .into(),
+        working_directory: workspace.clone(),
+        environment: vec!["PATH=/usr/bin:/bin".into()],
+        timeout_ms: 5000,
+        policy: Policy {
+            readable_roots: vec!["/".into()],
+            writable_roots: vec![workspace],
+            protected_paths: vec![protected.clone()],
+            denied_paths: vec![denied.clone()],
+            network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
+        },
+    };
+    let target = WriteTarget::resolve(&request.policy, &grant)?;
+    let backend = Bwrap::new(helper);
+    assert_eq!(
+        backend
+            .spawn_with_write_targets(&request, &[target])?
+            .wait()?,
+        0
+    );
+    assert_eq!(fs::read_to_string(grant)?, "granted");
+    assert_eq!(fs::read_to_string(protected)?, "original");
+    assert_eq!(fs::read_to_string(denied)?, "original");
+    assert!(!root.join("command-only").exists());
+    request.command_line = "test ! -e ../command-only && test ! -e ../host-only".into();
+    assert_eq!(backend.spawn(&request)?.wait()?, 0);
     Ok(())
 }
 

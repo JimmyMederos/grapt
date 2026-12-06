@@ -412,6 +412,7 @@ pub(super) struct PermissionToolRunner {
     ephemeral: bool,
     hooks: Option<Arc<super::hooks::HookRuntime>>,
     checkpoint_root: Option<PathBuf>,
+    edits: Arc<runner::EditQueue>,
     workers: Arc<codemode::Workers>,
     terminals: Arc<terminal::TerminalRegistry>,
     root: PathBuf,

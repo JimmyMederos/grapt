@@ -356,16 +356,14 @@ fn compile_search(args: &GrepArguments) -> Result<regex::Regex, String> {
         .map_err(|error| format!("grep regex is invalid or exceeds its compile bound: {error}"))
 }
 
-/// Coding tools use the session's placement directory; other local trees and
-/// remote worktrees remain accessible through the shell's existing permissions.
+/// Coding tools use the session's placement directory.
 fn outside_workspace(root: &Path) -> String {
     let root = root.to_string_lossy();
     let root = crate::dogfood::path_display::failure_text(&root);
     format!(
-        "coding path is outside the workspace rooted at {root}; use shell/exec_command for \
-         other local trees, or shell/exec_command with ssh for remote worktrees. To root \
-         coding tools elsewhere, run `grapt run --new` from a directory that contains the \
-         path, or open the project containing it in the TUI and start a new session there"
+        "coding path is outside the workspace rooted at {root}. To root coding tools elsewhere, \
+         run `grapt run --new` from a directory that contains the path, or open the project \
+         containing it in the TUI and start a new session there"
     )
 }
 

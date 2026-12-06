@@ -121,7 +121,11 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         .cloned()
         .collect::<Vec<_>>();
     #[cfg(unix)]
-    crate::aliases::check(&carveouts, &writable.keys().cloned().collect::<Vec<_>>())?;
+    crate::aliases::check(
+        &carveouts,
+        &writable.keys().cloned().collect::<Vec<_>>(),
+        None,
+    )?;
     let protected = protected_paths(&carveouts, &writable, &policy.writable_roots)?;
     let mut result = Profile {
         text: BASE.into(),

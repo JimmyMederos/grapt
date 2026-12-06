@@ -269,7 +269,8 @@ fn run(path: &str) -> Result<i32, String> {
         policy,
     };
     let backend = Bwrap::new(helper_exe);
-    let mut child = match backend.spawn_with_write_targets(&request, &targets) {
+    let launch = ContainedShellSpawner::spawn_with_write_targets(&backend, &request, &targets);
+    let mut child = match launch {
         Ok(child) => child,
         Err(error) => {
             let cleanup_err = super::scratch::cleanup_after_stop(scratch, !error.effects_possible);

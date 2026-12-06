@@ -8,6 +8,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
+
 /// How one path is carved out of the writable mounts.
 #[derive(Clone, Copy)]
 enum Carveout<'a> {
@@ -52,8 +54,12 @@ impl Mounts {
         self.targets.iter().map(Target::lease_path)
     }
 
-    pub fn prepare(policy: &Policy, grants: &[crate::WriteTarget]) -> Result<Self, String> {
-        Self::prepare_with_aliases(policy, grants, &[])
+    pub fn prepare(
+        policy: &Policy,
+        grants: &[crate::WriteTarget],
+        helper: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_with_aliases(policy, grants, &[], Some(helper))
     }
 
     /// Platform aliases point at canonical read roots already in the policy.
@@ -63,6 +69,7 @@ impl Mounts {
         policy: &Policy,
         grants: &[crate::WriteTarget],
         aliases: &[(PathBuf, PathBuf)],
+        shell_helper: Option<&Path>,
     ) -> Result<Self, String> {
         let mut mounts = Self {
             arguments: Vec::new(),
@@ -95,12 +102,21 @@ impl Mounts {
             .chain(&policy.denied_paths)
             .cloned()
             .collect::<Vec<_>>();
-        crate::aliases::check(&carveouts, &writable)?;
-        if readable.iter().any(|p| p == Path::new("/")) {
+        crate::aliases::check(&carveouts, &writable, shell_helper)?;
+        let private_tmp = shell_helper.is_some();
+        let host_root = readable.iter().any(|p| p == Path::new("/"));
+        if host_root {
             mounts.bind("--ro-bind", Path::new("/"), Path::new("/"));
         } else {
             mounts.arguments.extend(["--tmpfs".into(), "/".into()]);
-            for path in &readable {
+        }
+        if private_tmp {
+            mounts
+                .arguments
+                .extend(["--size", PRIVATE_TMP_BYTES, "--tmpfs", "/tmp"].map(OsString::from));
+        }
+        for path in &readable {
+            if !host_root || (private_tmp && path.starts_with("/tmp")) {
                 mounts.bind("--ro-bind", path, path);
             }
         }
@@ -120,6 +136,26 @@ impl Mounts {
             "/dev".into(),
         ]);
         mounts.bind_writable(&writable, grants)?;
+        if let Some(helper) = shell_helper.filter(|helper| helper.starts_with("/tmp")) {
+            if readable
+                .iter()
+                .chain(&writable)
+                .any(|root| helper.starts_with(root))
+            {
+                // Restore the launcher alone inside private temp. The policy's
+                // protected and denied mounts below still take precedence.
+                mounts.bind("--ro-bind", helper, helper);
+            }
+        }
+        mounts.bind_carveouts(policy, &writable)?;
+        // Commands may have temp write authority, but cannot forge target
+        // ownership or unlink leases belonging to another active namespace.
+        let registry = mounts.registry.clone();
+        mounts.bind("--ro-bind", &registry, &registry);
+        Ok(mounts)
+    }
+
+    fn bind_carveouts(&mut self, policy: &Policy, writable: &[PathBuf]) -> Result<(), String> {
         let mut protected = policy
             .protected_paths
             .iter()
@@ -135,7 +171,7 @@ impl Mounts {
             .iter()
             .map(|file| Ok((normalized(&file.path)?, file.contents.as_slice())))
             .collect::<Result<Vec<_>, String>>()?;
-        mounts.pin_parents(protected.iter().chain(&denied), &writable)?;
+        self.pin_parents(protected.iter().chain(&denied), writable)?;
         protected.sort_by_key(|p| p.components().count());
         let mut covered = Vec::<PathBuf>::new();
         for path in protected {
@@ -146,17 +182,13 @@ impl Mounts {
                 .iter()
                 .find(|(file, _)| *file == path)
                 .map(|(_, contents)| *contents);
-            mounts.mask(&path, &writable, Carveout::Protected { file })?;
+            self.mask(&path, writable, Carveout::Protected { file })?;
             covered.push(path);
         }
         for path in &denied {
-            mounts.mask(path, &writable, Carveout::Denied)?;
+            self.mask(path, writable, Carveout::Denied)?;
         }
-        // Commands may have temp write authority, but cannot forge target
-        // ownership or unlink leases belonging to another active namespace.
-        let registry = mounts.registry.clone();
-        mounts.bind("--ro-bind", &registry, &registry);
-        Ok(mounts)
+        Ok(())
     }
 
     fn bind_writable(
