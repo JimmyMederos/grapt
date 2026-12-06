@@ -5,7 +5,9 @@
     dead_code,
     reason = "targets are decoded only to observe failure paths"
 )]
-use grapt_schema::{decode_json, deserialize_from_str, DecodeLimits, Optional, Required};
+use grapt_schema::{
+    decode_json, deserialize_from_str, DecodeError, DecodeLimits, Optional, Required,
+};
 use grapt_types::SessionId;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -215,21 +217,11 @@ fn values_serde_buffers_whole_are_attributed_to_the_value() {
 /// never a step outside the document's real structure.
 #[test]
 fn the_known_residue_is_pinned_to_the_enclosing_container() {
-    let cases: &[(&str, &str, &str)] = &[
-        // A buffered variant missing a field, as an array's last element: a
-        // container whose last present member is nested and which misses a
-        // field reports at the same position, and is far more common.
-        (r#"[{"kind": "started"}]"#, "$.at", "$[0].at"),
-    ];
-    for (input, decoded, tracked) in cases {
-        assert_eq!(
-            oracle::<Vec<Event>>(input).as_deref(),
-            Some(*tracked),
-            "{input}"
-        );
-        let error = decode_json::<Vec<Event>>(input.as_bytes(), limits())
-            .err()
-            .unwrap_or_else(|| panic!("decoder accepted {input}"));
-        assert_eq!(error.path(), *decoded, "{input}");
-    }
+    // A buffered variant missing a field, as an array's last element: a
+    // container whose last present member is nested and which misses a field
+    // reports at the same position, and is far more common.
+    let input = r#"[{"kind": "started"}]"#;
+    assert_eq!(oracle::<Vec<Event>>(input).as_deref(), Some("$[0].at"));
+    let decoded = decode_json::<Vec<Event>>(input.as_bytes(), limits()).err();
+    assert_eq!(decoded.as_ref().map(DecodeError::path), Some("$.at"));
 }
