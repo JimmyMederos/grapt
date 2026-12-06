@@ -17,6 +17,7 @@ use grapt_client_transport::contract::Operation;
 use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::{PermissionWireId, Spelled};
 
+mod retry;
 mod terminals;
 
 /// Stream rebinds allowed in a row without an event for the prompt's
@@ -30,15 +31,6 @@ pub(crate) const COMPACT_NOTICE: &str = "Compaction will run before your next me
 
 /// What a client sees where a retried attempt starts its text again.
 const RESTARTED_NOTICE: &str = "\n\n[The provider retried; the response restarts here.]\n\n";
-
-/// A `session.status` naming a provider attempt being retried. A wait for a
-/// provider slot or capacity reports attempt 0: no attempt was discarded.
-fn is_attempt_retry(data: &BTreeMap<String, Value>) -> bool {
-    data.get("status").is_some_and(|status| {
-        status.get("type").and_then(Value::as_str) == Some("retry")
-            && status.get("attempt").and_then(Value::as_u64) > Some(0)
-    })
-}
 
 /// `/compact`, optionally followed by instructions for this summary.
 fn is_compact(text: &str) -> bool {
@@ -88,6 +80,7 @@ impl PromptEvents {
             .await
             .map_err(remote)?
         {
+            self.witness_queued(state, events).await;
             return service
                 .settled_response(state, input, self.usage.take(), &mut self.delivery)
                 .await
@@ -314,7 +307,7 @@ impl AcpService {
                     continue;
                 }
                 "session.status" => {
-                    if is_attempt_retry(event.data()) {
+                    if retry::is_attempt_retry(event.data()) {
                         prompt.delivery.witness_retry();
                     }
                     continue;

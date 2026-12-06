@@ -59,6 +59,20 @@ async fn binary_acp_retry_reported_during_a_rebind_restarts_its_block() -> TestR
     recover(GapScenario::RetriedDuringRebind).await
 }
 
+/// The session already settled when the rebind looked: the retry the new
+/// stream already holds is read before history is.
+#[tokio::test]
+async fn binary_acp_retry_queued_when_the_turn_settles_restarts_its_block() -> TestResult {
+    recover(GapScenario::RetryQueuedAtSettle).await
+}
+
+/// A context preparation retry discards no provider output, so history that
+/// disagrees with delivered text is still a fault.
+#[tokio::test]
+async fn binary_acp_preparation_retry_does_not_excuse_a_prefix_fault() -> TestResult {
+    recover(GapScenario::PreparationRetryDuringRebind).await
+}
+
 #[tokio::test]
 async fn binary_acp_pending_overflow_recovers_before_the_stream_reaches_eof() -> TestResult {
     recover(GapScenario::Overflow).await
@@ -144,14 +158,17 @@ async fn recover(scenario: GapScenario) -> TestResult {
         assert_refused_before_prompt(&response, &prompts, &requests);
         return Ok(());
     }
-    if scenario == GapScenario::CorruptHistory {
+    if matches!(
+        scenario,
+        GapScenario::CorruptHistory | GapScenario::PreparationRetryDuringRebind
+    ) {
         assert_prefix_fault(&response);
         return Ok(());
     }
     assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
     if matches!(
         scenario,
-        GapScenario::Retried | GapScenario::RetriedDuringRebind
+        GapScenario::Retried | GapScenario::RetriedDuringRebind | GapScenario::RetryQueuedAtSettle
     ) {
         assert_restart_notice(&updates);
         return Ok(());
@@ -275,6 +292,8 @@ enum GapScenario {
     InvalidPermission,
     Retried,
     RetriedDuringRebind,
+    RetryQueuedAtSettle,
+    PreparationRetryDuringRebind,
 }
 
 fn gap_script(
@@ -285,8 +304,15 @@ fn gap_script(
     flood_ready: &std::sync::Arc<tokio::sync::Notify>,
 ) -> TestResult<Vec<Script>> {
     let double = scenario == GapScenario::DoubleDrop;
-    let rebind_retry = scenario == GapScenario::RetriedDuringRebind;
-    let corrupt = scenario == GapScenario::CorruptHistory || rebind_retry;
+    // The retry reported on the stream after the rebind, if any, and whether
+    // the turn is still running there with its terminal still to come.
+    let (rebind_retry, live_terminal) = match scenario {
+        GapScenario::RetriedDuringRebind => (Some("transport"), true),
+        GapScenario::RetryQueuedAtSettle => (Some("transport"), false),
+        GapScenario::PreparationRetryDuringRebind => (Some("context_preparation"), true),
+        _ => (None, false),
+    };
+    let corrupt = scenario == GapScenario::CorruptHistory || rebind_retry.is_some();
     let overflow = scenario == GapScenario::Overflow;
     let completed_file = scenario == GapScenario::CompletedFile;
     let query = format!("?location%5Bdirectory%5D={}", encode_query_component(cwd));
@@ -295,8 +321,8 @@ fn gap_script(
     let session = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model","variant":"high"}}});
     let (first, mut second) = gap_streams(double, completed_file, scenario == GapScenario::Retried);
-    if rebind_retry {
-        second = rebind_retry_stream();
+    if let Some(reason) = rebind_retry {
+        second = rebind_retry_stream(reason, live_terminal);
     }
     let history = gap_history(corrupt, completed_file);
     let first_stream = if overflow {
@@ -352,7 +378,7 @@ fn gap_script(
         "GET",
         "/api/session/active",
         200,
-        if double || rebind_retry {
+        if double || live_terminal {
             r#"{"data":{"ses_1":{"type":"running"}}}"#
         } else {
             r#"{"data":{}}"#
@@ -374,7 +400,8 @@ fn gap_script(
         200,
         &history.to_string(),
     ));
-    if rebind_retry {
+    // The final message is read only by a turn that ends.
+    if scenario == GapScenario::RetriedDuringRebind {
         scripts.push(Script::json(
             "GET",
             "/api/session/ses_1/message/msg_1",
@@ -385,23 +412,29 @@ fn gap_script(
     Ok(scripts)
 }
 
-/// The stream after the rebind: the service's retry status, then the turn's
-/// terminal, and no restart of the block the client already holds.
-fn rebind_retry_stream() -> String {
-    sse(vec![
+/// The stream after the rebind: the service's retry status for `reason`,
+/// then, while the turn still runs, its terminal; never a restart of the
+/// block the client already holds.
+fn rebind_retry_stream(reason: &str, live_terminal: bool) -> String {
+    let mut events = vec![
         connected_event(),
         live(
             "session.status",
             json!({"sessionID":"ses_1","status":{"type":"retry","attempt":1,
-                "message":"Provider connection interrupted; retrying automatically.","next":1}}),
+                "message":"Retrying automatically.","next":1,
+                "action":{"reason":reason,"provider":"vendor","title":"Automatic retry",
+                    "message":"Wait automatically; Esc interrupts.","label":"Wait"}}}),
         ),
-        durable(
+    ];
+    if live_terminal {
+        events.push(durable(
             "session.execution.succeeded",
             5,
             1,
             json!({"sessionID":"ses_1","executionID":"exe_1"}),
-        ),
-    ])
+        ));
+    }
+    sse(events)
 }
 
 /// The service probes and catalogs an ACP session reads before it prompts.
