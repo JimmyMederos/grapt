@@ -479,20 +479,17 @@ where
                             .min(Duration::from_secs(10 * 60).saturating_sub(wait.paused_elapsed()))
                     })
                 });
-                let answer = match remaining {
-                    Some(remaining) => tokio::time::timeout(
-                        remaining,
-                        self.await_answer(handler, incoming, dispatch, progress),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ChannelError::Protocol(McpProtocolError::Malformed(
-                            "startup elicitation human wait expired".into(),
-                        ))
-                    })?,
-                    None => {
-                        self.await_answer(handler, incoming, dispatch, progress)
-                            .await
+                let budget = remaining.unwrap_or(Duration::from_secs(10 * 60));
+                let answer = match tokio::time::timeout(
+                    budget,
+                    self.await_answer(handler, incoming, dispatch, progress),
+                )
+                .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        handler.cancelled().map_err(ChannelError::Disconnected)?;
+                        Ok(Some(Ok(serde_json::json!({"action":"cancel"}))))
                     }
                 };
                 let elapsed = paused.elapsed();

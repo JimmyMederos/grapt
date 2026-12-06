@@ -72,7 +72,12 @@ impl ServerRequestHandler for NeverAnswers {
 async fn human_wait_outlives_the_active_budget_and_remains_cancellable(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bounds = McpBounds::conservative()?;
-    let (client, mut server) = tokio::io::duplex(8192);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let (client, server) = tokio::join!(
+        tokio::net::TcpStream::connect(listener.local_addr()?),
+        listener.accept(),
+    );
+    let (client, (mut server, _)) = (client?, server?);
     server.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"form-one\",\"method\":\"elicitation/create\",\"params\":{}}\n").await?;
     let (read, write) = tokio::io::split(client);
     let mut channel = McpChannel::new(read, write, bounds).with_elicitation_for_test();
@@ -80,16 +85,43 @@ async fn human_wait_outlives_the_active_budget_and_remains_cancellable(
     let mut handler = NeverAnswers;
     let mut exchange = Box::pin(channel.exchange_with(
         request,
-        Duration::from_millis(10),
+        Duration::from_millis(250),
         Some(&mut handler),
         None,
     ));
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut exchange)
+        tokio::time::timeout(Duration::from_millis(350), &mut exchange)
             .await
             .is_err()
     );
-    drop(exchange);
+    tokio::time::pause();
+    let peer = async {
+        let mut reader = BufReader::new(server);
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        let request: Value = serde_json::from_str(&line)?;
+        line.clear();
+        reader.read_line(&mut line).await?;
+        let cancelled: Value = serde_json::from_str(&line)?;
+        assert_eq!(
+            cancelled,
+            json!({"jsonrpc":"2.0","id":"form-one","result":{"action":"cancel"}})
+        );
+        let response =
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[]}}).to_string() + "\n";
+        tokio::time::resume();
+        reader.get_mut().write_all(response.as_bytes()).await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, result) = tokio::time::timeout(Duration::from_secs(605), async {
+        tokio::join!(peer, &mut exchange)
+    })
+    .await?;
+    served?;
+    assert_eq!(
+        result.map_err(|error| format!("{error:?}"))?,
+        json!({"tools":[]})
+    );
     Ok(())
 }
 

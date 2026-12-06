@@ -417,7 +417,10 @@ fn machine_result(
     for (bytes, media) in binary_blocks(outcome)? {
         let captured = artifacts
             .capture_sensitive(std::io::Cursor::new(bytes))
-            .map_err(|_| "MCP binary capture failed")?;
+            .map_err(|error| {
+                crate::diagnostics::report(format!("MCP binary capture failed: {error}"));
+                "MCP binary capture failed"
+            })?;
         if !captured.disposition().is_complete() {
             return Err("MCP binary capture is truncated".into());
         }

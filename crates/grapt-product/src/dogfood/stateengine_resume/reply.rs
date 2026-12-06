@@ -37,13 +37,26 @@ fn refused_tool(outcome: &ToolCallOutcome) -> bool {
         body.get("schema").and_then(Value::as_str) == Some(ERROR_SCHEMA)
             && body.get("code").and_then(Value::as_str) == Some(ERROR_CODE)
     };
-    match outcome.structured() {
-        Some(body) => typed(body),
-        None => {
-            text.len() <= MAX_REPLY
-                && serde_json::from_str::<Value>(text).is_ok_and(|body| typed(&body))
-        }
+    if let Some(body) = outcome.structured() {
+        return typed(body);
     }
+    if text.len() > MAX_REPLY {
+        return false;
+    }
+    let answer = match outcome.content() {
+        [body, notice]
+            if body.get("type").and_then(Value::as_str) == Some("text")
+                && notice.get("type").and_then(Value::as_str) == Some("text")
+                && notice
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.starts_with("StateEngine: ")) =>
+        {
+            body.get("text").and_then(Value::as_str)
+        }
+        _ => None,
+    };
+    serde_json::from_str::<Value>(answer.unwrap_or(text)).is_ok_and(|body| typed(&body))
 }
 
 /// A JSON-RPC refusal detail that refuses the capability before any tool ran.

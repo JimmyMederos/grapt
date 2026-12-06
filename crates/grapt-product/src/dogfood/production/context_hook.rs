@@ -65,13 +65,15 @@ pub(super) fn apply_session_context_hook(
         Ok((transformed, updated_tools(tools, value)?))
     };
     let mut skipped = Vec::new();
-    let applied = hook.plugins.apply_checked_callbacks_blocking(
-        (&hook.generation, "session", "hook.context"),
-        value,
-        authority,
-        (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
-        &|value| project(value).map(drop),
-    )?;
+    let applied = crate::dogfood::read_projection::blocking(|| {
+        hook.plugins.apply_checked_callbacks_blocking(
+            (&hook.generation, "session", "hook.context"),
+            value,
+            authority,
+            (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
+            &|value| project(value).map(drop),
+        )
+    })?;
     // A plugin whose context hook failed is skipped; the turn goes on and the
     // model is told which context it lacks, after any transformed input.
     let notices = skipped.into_iter().map(|warning| {

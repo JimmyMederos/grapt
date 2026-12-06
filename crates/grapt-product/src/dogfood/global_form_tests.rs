@@ -96,6 +96,7 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
         decode(json!({"location":{"directory":directory}}))?;
     let wrong: ProjectCurrentLocationQueryDto =
         decode(json!({"location":{"directory":other.0.to_str().ok_or("other path encoding")?}}))?;
+    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
     for cancelled in [false, true] {
         let mut live = producer.connect(directory, "greeter")?;
         let request = grapt_mcp::incoming::server_request(grapt_mcp::McpBounds::conservative()?,
@@ -214,6 +215,7 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
     };
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
 
+    let _ui = crate::dogfood::session_config::tests::ingress::form_approver(&producer.hub).await?;
     for dispatch in [
         Some(CallDispatch {
             call: grapt_types::ToolCallId::new("call_carried").ok_or("call")?,

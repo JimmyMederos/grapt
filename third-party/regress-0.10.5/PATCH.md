@@ -1,9 +1,11 @@
 # The exact change list
 
-Everything below is additive and marked in-source with
-`ADDED IN THIS VENDORED COPY`. No matching semantics are altered: upstream's own
-test suite passes unchanged (525 passed / 0 failed with `--features utf16`,
-514 / 0 with default features).
+The vendored patch bounds compile-time expansion and evaluation work. Loop
+unrolling shares a 16,384-node allocation ceiling and leaves loops in their
+compact form when an expansion exceeds it. Regex parsing permits at most 48
+nested productions, and evaluation permits 32 nested lookarounds. Evaluation
+limit exhaustion is reported by the budgeted entry point. The default features
+include `prohibit-unsafe`.
 
 ## Added files
 
@@ -19,7 +21,8 @@ The budget is charged wherever the evaluator performs work, not at one loop:
 
 | site | file | charged per |
 |---|---|---|
-| instruction dispatch (`'nextinsn`) | `classicalbacktrack.rs` | instruction — also covers **lookaround recursion**, which re-enters this same loop on the same attempter, and **backreference comparisons**, which are instructions |
+| instruction dispatch (`'nextinsn`) | `classicalbacktrack.rs` | instruction, including instructions inside lookarounds |
+| backreference comparison | `classicalbacktrack.rs` | byte in the captured span |
 | `try_backtrack` | `classicalbacktrack.rs` | backtrack-stack step |
 | `run_scm_loop_impl` | `classicalbacktrack.rs` | character examined, in both the min-drive and max-drive loops |
 | `compute_max_pos` | `classicalbacktrack.rs` | character examined (lazy non-greedy path) |
@@ -33,7 +36,7 @@ reach the scanning helpers, which are associated functions and do not see
 ## Plumbing
 
 - `MatchAttempter` gains a `budget` field, defaulting to `Budget::unlimited()`,
-  so every existing entry point behaves exactly as before.
+  so entry points without an explicit budget retain an unlimited work allowance.
 - `exec::MatchProducer` gains `exhausted_budget()` with a `false` default, so
   producers that carry no budget are unaffected.
 - `Regex::find_from_ucs2_budgeted(text, start, budget)` returns
@@ -54,7 +57,6 @@ Obtained by binary-searching the smallest budget that reaches a verdict:
 |---|---|
 | `^[0-9]+$` on `12345` | 11 |
 | `^(a+)+$` on 40 `a` (matches) | 58 |
-| `^(a+)\1+$` on 60 `a` + `b` | 1,435 |
 | `zzz` scanned across 100,000 `a` | 300,003 |
 | `^(a+)+$` on 18 `a` + `!` | 3,211,319 |
 | `^(a+)+$` on 22 `a` + `!` | exceeds 50,000,000 |

@@ -6,7 +6,6 @@ fn side_question_copies_context_and_never_saves_a_turn_or_runs_tools() {
     let _journey = process_journey_custody();
     let root = root("side-question");
     prepare(&root, 120_000);
-    prepare_model_inventory(&root, 128_000);
     // Both accounts must exist before the first startup migrates their authority.
     context_quality::configure_anthropic(&root, 200_000);
     fs::write(
@@ -187,4 +186,46 @@ fn assert_anthropic_side_question(root: &Path) {
     assert_eq!(json(address, "GET", &path, ""), before);
     child.stop_after_witness(root);
     drop(child);
+}
+
+#[test]
+fn side_question_times_out_a_stalled_stream_and_releases_the_provider_slot() {
+    let _journey = process_journey_custody();
+    let root = root("side-question-idle");
+    prepare(&root, 180_000);
+    provider_profile::one_provider_slot(&root);
+    let provider = ProviderFixture::start(vec![
+        Script::SuccessText("settled parent"),
+        Script::StreamWithMissingTerminal,
+        Script::SuccessText("next side answer"),
+    ]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_side_idle_parent","text":"establish parent context"}"#,
+    );
+    wait_calls(&provider.calls, 1);
+    permission_residuals::wait_session_idle(address, &session);
+    let path = format!("/api/session/{session}/side");
+    let (status, body) = request_with_read_timeout(
+        address,
+        "POST",
+        &path,
+        r#"{"prompt":"standalone question"}"#,
+        Duration::from_secs(70),
+    );
+    assert_eq!(status, 400);
+    assert!(String::from_utf8_lossy(&body).contains("made no progress"));
+    assert_eq!(
+        json(address, "POST", &path, r#"{"prompt":"next question"}"#)["text"],
+        "next side answer"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
 }

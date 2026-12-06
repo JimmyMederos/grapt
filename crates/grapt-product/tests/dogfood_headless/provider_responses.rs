@@ -327,6 +327,20 @@ pub(crate) fn stall_before_first_fragment(_stream: &mut TcpStream) {
     thread::sleep(Duration::from_secs(2));
 }
 
+pub(super) fn stream_with_missing_terminal(stream: &mut TcpStream) {
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap_or_else(|error| panic!("streaming provider head failed: {error}"));
+    write_chunk(
+        stream,
+        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial answer\"}\n\n",
+    );
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(75)));
+    let _ = std::io::Read::read(stream, &mut [0u8; 1]);
+}
+
 pub(crate) fn stream_text_then_stall(stream: &mut TcpStream) {
     stream
         .write_all(

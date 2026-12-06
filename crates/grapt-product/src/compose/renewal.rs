@@ -1,5 +1,5 @@
 //! Direct service starts own ChatGPT renewal, independently of CLI adapters.
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use grapt_login::chatgpt::{self, Renewal, Session};
 use grapt_store::SystemClock;
@@ -42,7 +42,7 @@ pub(crate) fn before_start(
         expected_build,
         &client,
         chatgpt::ISSUER,
-        &SystemClock,
+        Arc::new(SystemClock),
     ))
 }
 
@@ -52,7 +52,7 @@ pub(crate) async fn renew(
     expected_build: Option<&str>,
     client: &chatgpt::SignInClient,
     issuer: &str,
-    clock: &(dyn grapt_types::ClockAuthority + Sync),
+    clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
 ) -> Result<(), ProductRefusal> {
     config
         .check_build(expected_build)
@@ -60,7 +60,7 @@ pub(crate) async fn renew(
     for (grant, files) in config.chatgpt_sign_ins() {
         let mut session = open_session(root, grant, files)?;
         if let Renewal::Deferred(error) = session
-            .prepare_startup(client, issuer, clock)
+            .prepare_startup(client, issuer, clock.clone())
             .await
             .map_err(|error| ProductRefusal::Platform(error.to_string()))?
         {

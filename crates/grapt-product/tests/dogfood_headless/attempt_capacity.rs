@@ -14,18 +14,7 @@ use terminal_coordination::Phase;
 const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown inside <template>";
 
 fn one_slot(root: &Path) {
-    let config = root.join("service.conf");
-    let text = fs::read_to_string(&config)
-        .unwrap_or_else(|error| panic!("service config unreadable: {error}"));
-    assert!(text.contains("provider_active_attempts=64\n"));
-    fs::write(
-        &config,
-        text.replace(
-            "provider_active_attempts=64\n",
-            "provider_active_attempts=1\n",
-        ),
-    )
-    .unwrap_or_else(|error| panic!("service config failed: {error}"));
+    provider_profile::one_provider_slot(root);
     child_slots(root, 1);
 }
 

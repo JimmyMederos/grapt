@@ -9,6 +9,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 /// When unrolling a loop, the largest minimum count we will unroll.
 const LOOP_UNROLL_THRESHOLD: usize = 5;
+const MAX_UNROLLED_IR_NODES: usize = 16_384;
 
 /// Things that a Pass may do.
 pub enum PassAction {
@@ -326,15 +327,13 @@ fn unfold_icase_chars(n: &mut Node, w: &Walk) -> PassAction {
 }
 
 // Perform simple unrolling of loops that have a minimum.
-fn unroll_loops(n: &mut Node, _w: &Walk) -> PassAction {
+fn unroll_loops(n: &mut Node, remaining: &mut usize) -> PassAction {
     match n {
         Node::Loop {
             loopee,
             quant,
             enclosed_groups,
         } => {
-            // TODO: consider ignoring loops with nested sub-loops?
-
             // Do not unroll loops with enclosed groups.
             if enclosed_groups.start < enclosed_groups.end {
                 return PassAction::Keep;
@@ -344,10 +343,17 @@ fn unroll_loops(n: &mut Node, _w: &Walk) -> PassAction {
                 return PassAction::Keep;
             }
 
-            // We made it through. Replace us with a cat.
+            // Charge each duplicate before allocating it. Keep the original
+            // loop if an expansion cannot fit within the shared allowance.
             let mut unrolled = Vec::new();
+            if quant.max != Some(quant.min) {
+                let Some(available) = remaining.checked_sub(1) else {
+                    return PassAction::Keep;
+                };
+                *remaining = available;
+            }
             for _ in 0..quant.min {
-                let Some(node) = loopee.try_duplicate(0) else {
+                let Some(node) = loopee.try_duplicate(0, remaining) else {
                     return PassAction::Keep;
                 };
                 unrolled.push(node);
@@ -521,7 +527,11 @@ fn simplify_brackets(n: &mut Node, _walk: &Walk) -> PassAction {
     }
 }
 
-pub fn optimize(r: &mut Regex) {
+pub fn optimize(r: &mut Regex) -> Result<(), crate::parse::Error> {
+    let mut remaining = r
+        .remaining_nodes()
+        .ok_or_else(crate::parse::Error::node_limit)?
+        .saturating_sub(crate::ir::MAX_IR_NODES - MAX_UNROLLED_IR_NODES);
     run_pass(r, &mut simplify_brackets);
     loop {
         let mut changed = false;
@@ -529,7 +539,9 @@ pub fn optimize(r: &mut Regex) {
         if r.flags.icase {
             changed |= run_pass(r, &mut unfold_icase_chars);
         }
-        changed |= run_pass(r, &mut unroll_loops);
+        if remaining > 0 {
+            changed |= run_pass(r, &mut |node, _| unroll_loops(node, &mut remaining));
+        }
         changed |= run_pass(r, &mut promote_1char_loops);
         #[cfg(not(feature = "utf16"))]
         {
@@ -540,5 +552,51 @@ pub fn optimize(r: &mut Regex) {
         if !changed {
             break;
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_over_the_ir_limit_fails_with_or_without_optimization() {
+        let source = "a".repeat(crate::ir::MAX_IR_NODES);
+        for no_opt in [false, true] {
+            let flags = crate::Flags {
+                no_opt,
+                ..crate::Flags::default()
+            };
+            assert_eq!(
+                crate::Regex::with_flags(&source, flags).err(),
+                Some(crate::parse::Error::node_limit())
+            );
+        }
+    }
+
+    #[test]
+    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained()
+    -> Result<(), crate::parse::Error> {
+        let pattern = format!("{}abcdefghij{}", "(?:".repeat(5), "){5}".repeat(5));
+        let mut regex =
+            crate::parse::try_parse(pattern.chars().map(u32::from), crate::Flags::default())?;
+        optimize(&mut regex)?;
+
+        let mut count = 0;
+        let mut retained = false;
+        walk_mut(true, false, &mut regex.node, &mut |node, _| {
+            count += 1;
+            retained |= matches!(node, Node::Loop { .. });
+        });
+        assert!(
+            retained,
+            "the optimizer must keep a compact loop for this pattern"
+        );
+        assert!(
+            count <= MAX_UNROLLED_IR_NODES,
+            "the optimized IR has {count} nodes"
+        );
+        Ok(())
     }
 }

@@ -620,10 +620,10 @@ impl ShellOutcome {
         match (result, self.cleanup) {
             (Ok(()), Ok(())) => Ok(output),
             (result, Err(cleanup)) => Err(format!(
-                "{}shell cleanup unconfirmed: {cleanup}; captured output: {}",
+                "shell cleanup unconfirmed: {cleanup}{}; captured output: {}",
                 result
                     .err()
-                    .map_or(String::new(), |reason| format!("{reason}; ")),
+                    .map_or(String::new(), |reason| format!("; {reason}")),
                 String::from_utf8_lossy(&output)
             )),
             (Err(reason), Ok(())) => Err(format!(

@@ -163,8 +163,8 @@ mod native {
     impl mail::Source for IpcMailSource {
         type Feed = EventStream<NativeStream>;
 
-        /// Opening and subscribing share the call budget; the stream itself
-        /// waits as long as the host is quiet, since it sends heartbeats.
+        /// Opening and subscribing share the call budget. The stream owns a
+        /// separate per-frame deadline so a silent host can be reconnected.
         async fn subscribe(
             &mut self,
             agent: &AgentId,
