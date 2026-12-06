@@ -8,7 +8,11 @@ const STDERR_BYTES: usize = 1024;
 fn builtin(tool: &str) -> bool {
     matches!(
         tool,
-        SHELL_TOOL | READ_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
+        SHELL_TOOL
+            | READ_TOOL
+            | terminal::EXEC_COMMAND
+            | terminal::WRITE_STDIN
+            | sandbox_access::TOOL
     )
 }
 
@@ -55,7 +59,9 @@ fn diagnostic(
         "preparation"
     } else if raw.starts_with("shell timed out after ") {
         "timeout"
-    } else if raw.starts_with("shell exited with ") {
+    } else if raw.starts_with("shell exited with ")
+        || (raw.starts_with("shell cleanup unconfirmed: ") && raw.contains("; shell exited with "))
+    {
         "exit"
     } else if raw.contains("spawn failed") || raw.contains("startup") {
         "spawn"
@@ -154,11 +160,37 @@ pub(in crate::dogfood) fn public_detail<'a>(
     {
         return None;
     }
+    let owned = match (tool, action) {
+        (READ_TOOL, Some("read" | "list"))
+        | (
+            SHELL_TOOL | terminal::EXEC_COMMAND | terminal::WRITE_STDIN | sandbox_access::TOOL,
+            Some("shell"),
+        )
+        | (terminal::WRITE_STDIN, Some("shell.poll"))
+        | (SHELL_TOOL | terminal::EXEC_COMMAND, Some(grapt_permission::SANDBOX_MSYS_ACTION)) => {
+            true
+        }
+        (sandbox_access::TOOL, Some(grapt_permission::SANDBOX_WRITE_ACTION)) => true,
+        // Auto-allow does not create a permission-question fact. Dispatch owns
+        // these reserved builtin names before considering plugin/MCP routes.
+        (_, None) => true,
+        _ => false,
+    };
+    if !owned {
+        return None;
+    }
     if matches!(
         tool,
-        SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
+        SHELL_TOOL | terminal::EXEC_COMMAND | terminal::WRITE_STDIN | sandbox_access::TOOL
     ) && sandbox::receipt(detail).is_some()
     {
+        return Some(detail);
+    }
+    if matches!(
+        detail,
+        "approval unavailable (headless): no matching approver is attached; no effect ran"
+            | "approval connection lost: no matching approver remains; no effect ran"
+    ) {
         return Some(detail);
     }
     let header = detail.lines().next()?;
@@ -172,17 +204,7 @@ pub(in crate::dogfood) fn public_detail<'a>(
     ) {
         return None;
     }
-    let owned = match (tool, action) {
-        (READ_TOOL, Some("read" | "list"))
-        | (SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL, Some("shell")) => true,
-        (sandbox_access::TOOL, Some(grapt_permission::SANDBOX_WRITE_ACTION)) => true,
-        // Auto-allow does not create a permission-question fact. Dispatch owns
-        // these reserved builtin names before considering plugin/MCP routes.
-        (_, None) => true,
-        _ => false,
-    };
-    (owned
-        && detail.contains("\nCause: ")
+    (detail.contains("\nCause: ")
         && detail.contains("\nStderr tail: ")
         && detail.contains("\nNext: "))
     .then_some(detail)

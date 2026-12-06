@@ -74,6 +74,7 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
+    lookaround_depth: usize,
     /// ADDED IN THIS VENDORED COPY: the evaluator's work allowance.
     pub(crate) budget: crate::budget::Budget,
 }
@@ -87,6 +88,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
             },
+            lookaround_depth: 0,
             budget: crate::budget::Budget::unlimited(),
         }
     }
@@ -483,6 +485,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         end_group: CaptureGroupID,
         negate: bool,
     ) -> bool {
+        const MAX_LOOKAROUND_DEPTH: usize = 32;
+        if self.lookaround_depth >= MAX_LOOKAROUND_DEPTH {
+            self.budget.exhaust();
+            return false;
+        }
         // Copy capture groups, because if the match fails (or if we are inverted)
         // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
@@ -496,7 +503,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         core::mem::swap(&mut self.bts, &mut saved_bts);
 
         // Enter into the lookaround's instruction stream.
+        self.lookaround_depth += 1;
         let matched = self.try_at_pos(*input, ip, pos, Dir::new()).is_some();
+        self.lookaround_depth -= 1;
 
         // Put back our bts.
         core::mem::swap(&mut self.bts, &mut saved_bts);
@@ -515,7 +524,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         } else {
             self.s.groups.splice(range, saved_groups);
         }
-        matched != negate
+        !self.budget.is_exhausted() && matched != negate
     }
 
     /// Attempt to backtrack.
@@ -892,6 +901,16 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
+                            let width = input
+                                .pos_to_offset(orig_range.end)
+                                .abs_diff(input.pos_to_offset(orig_range.start))
+                                as u64;
+                            if !self
+                                .budget
+                                .charge(width.saturating_mul(Input::BYTES_PER_OFFSET))
+                            {
+                                return None;
+                            }
                             if re.flags.icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {

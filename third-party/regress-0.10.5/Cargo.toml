@@ -33,6 +33,7 @@ repository = "https://github.com/ridiculousfish/regress"
 backend-pikevm = []
 default = [
     "backend-pikevm",
+    "prohibit-unsafe",
     "std",
 ]
 index-positions = []

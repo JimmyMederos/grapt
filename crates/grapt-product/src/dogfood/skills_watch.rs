@@ -148,10 +148,10 @@ impl Watch {
                     if registered.len() >= MAX_WATCHES {
                         return Err("automatic skill refresh exceeds 4096 registrations".into());
                     }
-                    registrations_changed.set(true);
                     backend
                         .watch(path, RecursiveMode::NonRecursive)
                         .map_err(|e| format!("skill directory watch unavailable: {e}"))?;
+                    registrations_changed.set(true);
                     registered.insert(path.to_path_buf());
                     after_watch(path)?;
                 }

@@ -263,7 +263,14 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
                     crate::diagnostics::report(format!("session {session}: WaitingForInput hook failed after MCP form creation: {reason}"));
                 }
             }
-            let answer = self.wait_for_settlement(&id, &binding).await?;
+            let answer = match self.wait_for_settlement(&id, &binding).await {
+                Ok(answer) => answer,
+                Err(error) => {
+                    self.suspend()
+                        .map_err(|settlement| format!("{error}; {settlement}"))?;
+                    return Err(error);
+                }
+            };
             self.pending = None;
             match (answer, &url) {
                 (Some(answer), Some(url)) => url.response(&answer),
@@ -314,14 +321,13 @@ impl LiveForms {
     }
 
     fn check_recipient(&self) -> Result<(), String> {
-        if self.startup
-            && !self
-                .producer
-                .hub
-                .has_global_form_recipient(&self.location)
-                .map_err(|error| error.to_string())?
+        if !self
+            .producer
+            .hub
+            .has_global_form_recipient(&self.location)
+            .map_err(|error| error.to_string())?
         {
-            return Err("startup elicitation has no live location-wide UI recipient".into());
+            return Err("elicitation has no live location-wide UI recipient".into());
         }
         Ok(())
     }

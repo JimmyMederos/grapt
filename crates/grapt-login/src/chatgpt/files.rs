@@ -92,6 +92,37 @@ impl SignInFiles {
             .transpose()
     }
 
+    pub(super) async fn prepare_refresh(
+        &self,
+        profile: &Path,
+    ) -> Result<Option<crate::vault::OAuthRefreshWrite>, SignInError> {
+        let Some(vault) = self.vault.clone() else {
+            return Ok(None);
+        };
+        let profile = profile.to_owned();
+        let files = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                files.check_generation(&profile)?;
+                match vault.prepare_refresh(&profile) {
+                    Ok(writer) => {
+                        files.check_generation(&profile)?;
+                        return Ok(Some(writer));
+                    }
+                    Err(crate::vault::VaultError::Busy)
+                        if tokio::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(LOCK_POLL);
+                    }
+                    Err(error) => return Err(SignInError::Store(error.to_string())),
+                }
+            }
+        })
+        .await
+        .map_err(|error| SignInError::Store(format!("vault preparation did not finish: {error}")))?
+    }
+
     pub(super) fn save(
         &self,
         profile: &Path,

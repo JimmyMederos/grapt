@@ -13,7 +13,7 @@ use terminal_coordination::Phase;
 
 const SUMMARY_REQUEST: &str = "Output exactly the Markdown structure shown inside <template>";
 
-fn one_slot(root: &Path) {
+pub(super) fn one_slot(root: &Path) {
     let config = root.join("service.conf");
     let text = fs::read_to_string(&config)
         .unwrap_or_else(|error| panic!("service config unreadable: {error}"));

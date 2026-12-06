@@ -39,6 +39,13 @@ fn seat05_real_behind_and_unreadable_notices_keep_the_single_answer() -> Result<
 fn seat05_transport_prefix_never_supplies_a_body_or_displaces_ambiguity_checks() {
     let body = json!({"complete":true});
     let shout = "StateEngine: this MCP door warning includes private-DO-NOT-COPY";
+    let refusal = json!({"schema":"se.error/v1","code":"capability-invalid"});
+    assert_eq!(
+        decode_frame(json!({"isError":true,"content":[
+            {"type":"text","text":refusal.to_string()}, {"type":"text","text":shout}
+        ]})),
+        Err(E::Capability)
+    );
     for frame in [
         json!({"content":[{"type":"text","text":shout}]}),
         json!({"content":[{"type":"text","text":shout},{"type":"text","text":body.to_string()}]}),

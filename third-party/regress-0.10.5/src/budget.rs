@@ -68,12 +68,17 @@ impl Budget {
         }
         let remaining = self.remaining.get();
         if remaining < units {
-            self.remaining.set(0);
-            self.exhausted.set(true);
+            self.exhaust();
             return false;
         }
         self.remaining.set(remaining - units);
         true
+    }
+
+    /// Stop evaluation when a hard resource limit has been reached.
+    pub fn exhaust(&self) {
+        self.remaining.set(0);
+        self.exhausted.set(true);
     }
 
     /// Whether the allowance has been spent. Latches once set.

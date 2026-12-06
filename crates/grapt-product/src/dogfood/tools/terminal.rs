@@ -461,7 +461,9 @@ impl TerminalRegistry {
                 .values()
                 .filter(|entry| entry.session == session)
                 .count();
-            if same < SESSION_RESOURCES && entries.by_id.len() < GLOBAL_RESOURCES {
+            if same < SESSION_RESOURCES
+                && entries.by_id.len() + entries.quarantine.len() < GLOBAL_RESOURCES
+            {
                 break;
             }
             let victim = entries
@@ -846,7 +848,13 @@ async fn settle_spawn_failure(
     let mut detail = receipt
         .get("error")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("terminal startup failed")
+        .filter(|detail| !detail.trim().is_empty())
+        .or_else(|| {
+            receipt
+                .pointer("/enforcement/reason")
+                .and_then(serde_json::Value::as_str)
+        })
+        .unwrap_or(&failure.detail)
         .to_owned();
     if let Some(error) = &lock(&entry.observation).persistence_error {
         detail = format!("{detail}; {error}; operation {}", entry.operation.as_str());

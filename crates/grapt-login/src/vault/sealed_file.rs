@@ -36,6 +36,22 @@ pub struct SealedFileVault {
     root: PathBuf,
     identity: same_file::Handle,
 }
+/// Own the replacement slot before sending a single-use OAuth refresh token.
+pub(crate) struct OAuthRefreshWrite {
+    vault: SealedFileVault,
+    key: VaultKey,
+    binding: DestinationBinding,
+    _lock: MutationLock,
+}
+
+impl OAuthRefreshWrite {
+    pub(crate) fn finish(self, tokens: Tokens, updated: Timestamp) -> Result<(), VaultError> {
+        let secret = VaultSecret::oauth(tokens)?;
+        self.vault
+            .write_entry(&self.key, &[], &self.binding, secret, updated)
+    }
+}
+
 impl std::fmt::Debug for SealedFileVault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SealedFileVault(<private-profile>)")
@@ -155,6 +171,25 @@ impl SealedFileVault {
         Ok(MutationLock(file))
     }
 
+    pub(crate) fn prepare_oauth_refresh(
+        self,
+        key: VaultKey,
+        binding: DestinationBinding,
+    ) -> Result<OAuthRefreshWrite, VaultError> {
+        if !binding.valid() || !binding.has_refresh() {
+            return Err(VaultError::InvalidInput);
+        }
+        let _lock = self.lock()?;
+        self.get(&key, &binding)?.ok_or(VaultError::InvalidInput)?;
+        self.discard_staged(&key)?;
+        Ok(OAuthRefreshWrite {
+            vault: self,
+            key,
+            binding,
+            _lock,
+        })
+    }
+
     fn discard_staged(&self, key: &VaultKey) -> Result<(), VaultError> {
         let path = self.root.join(format!(".{}.new", key.file));
         match profile_security::read_owner_only_file(
@@ -237,6 +272,17 @@ impl SealedFileVault {
         // the way back.
         replaceable(self.read(key))?;
         self.discard_staged(key)?;
+        self.write_entry(key, predecessors, binding, secret, updated)
+    }
+
+    fn write_entry(
+        &self,
+        key: &VaultKey,
+        predecessors: &[VaultKey],
+        binding: &DestinationBinding,
+        secret: VaultSecret,
+        updated: Timestamp,
+    ) -> Result<(), VaultError> {
         let document = Document {
             schema: SCHEMA.into(),
             connection: key.connection.as_str().into(),

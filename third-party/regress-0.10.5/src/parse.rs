@@ -301,14 +301,21 @@ fn make_cat(nodes: ir::NodeList) -> ir::Node {
 }
 
 fn make_alt(nodes: ir::NodeList) -> ir::Node {
-    let mut mright = None;
-    for node in nodes.into_iter().rev() {
-        match mright {
-            None => mright = Some(node),
-            Some(right) => mright = Some(ir::Node::Alt(Box::new(node), Box::new(right))),
+    fn tree(nodes: &mut impl Iterator<Item = ir::Node>, count: usize) -> ir::Node {
+        match count {
+            0 => ir::Node::Empty,
+            1 => nodes.next().unwrap_or(ir::Node::Empty),
+            _ => {
+                let left = count / 2;
+                ir::Node::Alt(
+                    Box::new(tree(nodes, left)),
+                    Box::new(tree(nodes, count - left)),
+                )
+            }
         }
     }
-    mright.unwrap_or(ir::Node::Empty)
+    let count = nodes.len();
+    tree(&mut nodes.into_iter(), count)
 }
 
 /// \return a CodePointSet for a given character escape (positive or negative).
@@ -377,6 +384,9 @@ where
 
     /// Flags used.
     flags: api::Flags,
+
+    /// Active disjunctions and Unicode set expressions.
+    depth: usize,
 
     /// Number of loops.
     loop_count: u32,
@@ -464,8 +474,23 @@ where
         }
     }
 
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        const MAX_PARSE_DEPTH: usize = 48;
+        if self.depth >= MAX_PARSE_DEPTH {
+            return error("Regular expression nesting limit exceeded");
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
     /// ES6 21.2.2.3 Disjunction.
     fn consume_disjunction(&mut self) -> Result<ir::Node, Error> {
+        self.nested(Self::disjunction)
+    }
+
+    fn disjunction(&mut self) -> Result<ir::Node, Error> {
         let mut terms = vec![self.consume_term()?];
         while self.try_consume('|') {
             terms.push(self.consume_term()?)
@@ -990,6 +1015,10 @@ where
 
     // CharacterClass :: ClassContents :: ClassSetExpression
     fn consume_class_set_expression(&mut self, negate_set: bool) -> Result<ClassSet, Error> {
+        self.nested(|parser| parser.class_set_expression(negate_set))
+    }
+
+    fn class_set_expression(&mut self, negate_set: bool) -> Result<ClassSet, Error> {
         let mut result = ClassSet::new();
 
         let first = match self.peek() {
@@ -1931,6 +1960,7 @@ where
     let mut p = Parser {
         input: pattern.peekable(),
         flags,
+        depth: 0,
         loop_count: 0,
         group_count: 0,
         named_group_indices: HashMap::new(),

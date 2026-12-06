@@ -109,6 +109,9 @@ where
     /// \return the new position, or None if it would underflow 0.
     fn try_move_left(&self, pos: Self::Position, amt: usize) -> Option<Self::Position>;
 
+    /// Number of input bytes represented by one offset.
+    const BYTES_PER_OFFSET: u64 = 1;
+
     /// Convert a position to an offset.
     fn pos_to_offset(&self, pos: Self::Position) -> usize;
 
@@ -893,6 +896,7 @@ impl<'a> Utf16Input<'a> {
 impl<'a> InputIndexer for Utf16Input<'a> {
     type Position = IndexPosition<'a>;
     type Element = u32;
+    const BYTES_PER_OFFSET: u64 = 2;
     type CharProps = matchers::Utf16CharProperties;
     const CODE_UNITS_ARE_BYTES: bool = false;
 
@@ -1139,6 +1143,7 @@ impl<'a> Ucs2Input<'a> {
 impl<'a> InputIndexer for Ucs2Input<'a> {
     type Position = IndexPosition<'a>;
     type Element = u32;
+    const BYTES_PER_OFFSET: u64 = 2;
     type CharProps = matchers::Utf16CharProperties;
     const CODE_UNITS_ARE_BYTES: bool = false;
 

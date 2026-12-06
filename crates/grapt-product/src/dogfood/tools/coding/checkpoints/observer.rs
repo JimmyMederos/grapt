@@ -13,12 +13,31 @@ pub(super) struct Observer {
 }
 
 fn text(path: &Path, bound: u64) -> Result<Option<String>, String> {
-    let file = match std::fs::File::open(path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !super::manifest::linked(&metadata) => {}
+        Ok(_) => return Err("Git metadata must be a regular, unlinked file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000);
+    let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    if file.metadata().map_err(|error| error.to_string())?.len() > bound {
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if !opened.is_file() || super::manifest::linked(&opened) {
+        return Err("opened Git metadata is not a regular, unlinked file".into());
+    }
+    if opened.len() > bound {
         return Err("Git metadata exceeds its read bound".into());
     }
     let mut bytes = Vec::new();

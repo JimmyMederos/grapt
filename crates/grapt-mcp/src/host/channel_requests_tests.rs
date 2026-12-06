@@ -72,7 +72,12 @@ impl ServerRequestHandler for NeverAnswers {
 async fn human_wait_outlives_the_active_budget_and_remains_cancellable(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bounds = McpBounds::conservative()?;
-    let (client, mut server) = tokio::io::duplex(8192);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let (client, server) = tokio::join!(
+        tokio::net::TcpStream::connect(listener.local_addr()?),
+        listener.accept(),
+    );
+    let (client, (mut server, _)) = (client?, server?);
     server.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"form-one\",\"method\":\"elicitation/create\",\"params\":{}}\n").await?;
     let (read, write) = tokio::io::split(client);
     let mut channel = McpChannel::new(read, write, bounds).with_elicitation_for_test();
@@ -89,7 +94,13 @@ async fn human_wait_outlives_the_active_budget_and_remains_cancellable(
             .await
             .is_err()
     );
-    drop(exchange);
+    tokio::time::pause();
+    let result = tokio::time::timeout(Duration::from_secs(605), &mut exchange).await?;
+    assert!(matches!(
+        result,
+        Err(ChannelError::Protocol(McpProtocolError::Malformed(reason)))
+            if reason == "elicitation human wait expired"
+    ));
     Ok(())
 }
 

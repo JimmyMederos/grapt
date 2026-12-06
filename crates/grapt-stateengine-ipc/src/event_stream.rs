@@ -7,9 +7,12 @@ use crate::events::{frame, EventCursor, StreamFrame, STREAM_SCHEMA};
 use crate::frame::{announced_length, decode};
 use crate::wire::{IpcResponse, IpcResult};
 use crate::{IpcError, API_VERSION};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const READ_CHUNK_BYTES: usize = 8192;
+const INITIAL_FRAME_BUDGET: Duration = Duration::from_secs(10);
+const HEARTBEAT_BUDGET: Duration = Duration::from_secs(60);
 
 /// An open subscription.
 pub struct EventStream<S> {
@@ -21,6 +24,7 @@ pub struct EventStream<S> {
     /// Bytes read toward the next frame, kept across a cancelled `next`.
     pending: Vec<u8>,
     ended: bool,
+    next_budget: Duration,
 }
 
 impl<S> std::fmt::Debug for EventStream<S> {
@@ -51,6 +55,7 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
             resume,
             pending: Vec::new(),
             ended: false,
+            next_budget: INITIAL_FRAME_BUDGET,
         }
     }
 
@@ -61,10 +66,12 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
         if self.ended {
             return Err(IpcError::StreamEnded);
         }
-        let frame = self
-            .read_frame()
+        let budget = self.next_budget;
+        let frame = tokio::time::timeout(budget, self.read_frame())
             .await
-            .and_then(|bytes| self.accept(&bytes));
+            .map_err(|_| IpcError::StreamTimeout(budget))
+            .and_then(|bytes| self.accept(&bytes?));
+        self.next_budget = HEARTBEAT_BUDGET;
         self.ended = !matches!(
             frame,
             Ok(StreamFrame::Event(_) | StreamFrame::Heartbeat { .. })

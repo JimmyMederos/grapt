@@ -697,6 +697,12 @@ async fn a_subscription_asks_for_its_filter_and_reads_the_first_frame() -> TestR
         stream.next().await?,
         StreamFrame::Heartbeat { .. }
     ));
+    tokio::time::pause();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(65), stream.next()).await?;
+    assert!(matches!(result, Err(error) if error.to_string().contains("within 60s")));
+    assert!(matches!(stream.next().await, Err(IpcError::StreamEnded)));
+    tokio::time::resume();
+
     let (connection, _host) = negotiated(&fixture, &LIVE).await?;
     let small = SubscribeRequest {
         max_batch_bytes: 4095,
@@ -706,6 +712,22 @@ async fn a_subscription_asks_for_its_filter_and_reads_the_first_frame() -> TestR
         connection.subscribe(small).await,
         Err(IpcError::Invalid(_))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_subscription_times_out_before_its_first_frame() -> TestResult {
+    let fixture = Fixture::new("subscribe-silent")?;
+    let (connection, mut host) = negotiated(&fixture, &LIVE).await?;
+    let (request, stream) = tokio::join!(
+        receive(&mut host),
+        connection.subscribe(subscribed_request()),
+    );
+    assert_eq!(request?["request"]["kind"], "subscribe");
+    let mut stream = stream?;
+    tokio::time::pause();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), stream.next()).await?;
+    assert!(matches!(result, Err(error) if error.to_string().contains("within 10s")));
     Ok(())
 }
 

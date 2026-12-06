@@ -29,12 +29,22 @@ pub(crate) fn compose_prompt_extensions(
     if request.get("files").is_some_and(|value| !value.is_array()) {
         return Err("prompt files must be an array".to_owned());
     }
-    for file in request
+    let files = request
         .get("files")
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
+        .unwrap_or_default();
+    let image_only = text.trim().is_empty()
+        && !files.is_empty()
+        && files.iter().all(|file| {
+            file.get("uri")
+                .and_then(Value::as_str)
+                .is_some_and(|uri| uri.starts_with("data:image/"))
+        });
+    if image_only {
+        text.clear();
+    }
+    for file in files {
         let uri = file
             .get("uri")
             .and_then(Value::as_str)
@@ -46,9 +56,11 @@ pub(crate) fn compose_prompt_extensions(
                     "image attachment name exceeds its bound or contains control characters".into(),
                 );
             }
-            text.push_str("\n\n[Image attached: ");
-            text.push_str(name);
-            text.push(']');
+            if !image_only {
+                text.push_str("\n\n[Image attached: ");
+                text.push_str(name);
+                text.push(']');
+            }
             continue;
         }
         let name = file

@@ -28,6 +28,8 @@ TESTS = {
             'crates/grapt-cli/tests/public_seams/server_loss.rs',
     },
     'grapt-product': {
+        'side_question::side_question_times_out_a_stalled_stream_and_releases_the_provider_slot':
+            'crates/grapt-product/tests/dogfood_headless/side_question.rs',
         # Large durable histories exceed the per-test runtime bound.
         'message_page_bytes::api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows':
             'crates/grapt-product/tests/dogfood_headless/message_page_bytes.rs',

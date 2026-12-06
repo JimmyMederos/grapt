@@ -9,6 +9,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 /// When unrolling a loop, the largest minimum count we will unroll.
 const LOOP_UNROLL_THRESHOLD: usize = 5;
+const MAX_IR_NODES: usize = 16_384;
 
 /// Things that a Pass may do.
 pub enum PassAction {
@@ -326,15 +327,13 @@ fn unfold_icase_chars(n: &mut Node, w: &Walk) -> PassAction {
 }
 
 // Perform simple unrolling of loops that have a minimum.
-fn unroll_loops(n: &mut Node, _w: &Walk) -> PassAction {
+fn unroll_loops(n: &mut Node, remaining: &mut usize) -> PassAction {
     match n {
         Node::Loop {
             loopee,
             quant,
             enclosed_groups,
         } => {
-            // TODO: consider ignoring loops with nested sub-loops?
-
             // Do not unroll loops with enclosed groups.
             if enclosed_groups.start < enclosed_groups.end {
                 return PassAction::Keep;
@@ -344,10 +343,17 @@ fn unroll_loops(n: &mut Node, _w: &Walk) -> PassAction {
                 return PassAction::Keep;
             }
 
-            // We made it through. Replace us with a cat.
+            // Charge each duplicate before allocating it. Keep the original
+            // loop if an expansion cannot fit within the shared allowance.
             let mut unrolled = Vec::new();
+            if quant.max != Some(quant.min) {
+                let Some(available) = remaining.checked_sub(1) else {
+                    return PassAction::Keep;
+                };
+                *remaining = available;
+            }
             for _ in 0..quant.min {
-                let Some(node) = loopee.try_duplicate(0) else {
+                let Some(node) = loopee.try_duplicate(0, remaining) else {
                     return PassAction::Keep;
                 };
                 unrolled.push(node);
@@ -522,6 +528,11 @@ fn simplify_brackets(n: &mut Node, _walk: &Walk) -> PassAction {
 }
 
 pub fn optimize(r: &mut Regex) {
+    let mut nodes = 0_usize;
+    walk_mut(false, r.flags.unicode, &mut r.node, &mut |_, _| {
+        nodes = nodes.saturating_add(1);
+    });
+    let mut remaining = MAX_IR_NODES.saturating_sub(nodes);
     run_pass(r, &mut simplify_brackets);
     loop {
         let mut changed = false;
@@ -529,7 +540,9 @@ pub fn optimize(r: &mut Regex) {
         if r.flags.icase {
             changed |= run_pass(r, &mut unfold_icase_chars);
         }
-        changed |= run_pass(r, &mut unroll_loops);
+        if remaining > 0 {
+            changed |= run_pass(r, &mut |node, _| unroll_loops(node, &mut remaining));
+        }
         changed |= run_pass(r, &mut promote_1char_loops);
         #[cfg(not(feature = "utf16"))]
         {
@@ -540,5 +553,29 @@ pub fn optimize(r: &mut Regex) {
         if !changed {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained() -> Result<(), crate::parse::Error> {
+        let mut regex = crate::parse::try_parse(
+            "(?:ab){3}".chars().map(u32::from),
+            crate::Flags::default(),
+        )?;
+        let mut retained = false;
+        let mut remaining = 2;
+        walk_mut(true, false, &mut regex.node, &mut |node, _| {
+            if matches!(node, Node::Loop { .. }) {
+                assert!(matches!(unroll_loops(node, &mut remaining), PassAction::Keep));
+                retained = true;
+            }
+        });
+        assert!(retained);
+        assert_eq!(remaining, 0);
+        Ok(())
     }
 }

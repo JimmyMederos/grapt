@@ -428,7 +428,7 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
     use crate::vault::{ApiDestination, DestinationBinding, OAuthRefreshDestination};
     let profile = Profile::new("bound-vault-renewal");
     crate::profile_security::protect_directory(&profile.0)?;
-    let issuer = Issuer::start(vec![(
+    let (issuer, entered, release) = Issuer::start_held(vec![(
         "/oauth/token",
         200,
         token_answer("account-a", NOW + 72 * HOUR, Some("vault-rotated")),
@@ -454,12 +454,38 @@ async fn vaulted_connection_renews_one_bound_snapshot_and_refuses_foreign_refres
         .is_err());
     assert!(foreign.seen().is_empty());
     assert_eq!(std::fs::read(profile.0.join(files.state_file()))?, before);
-    assert!(matches!(
-        session
-            .prepare_startup(&client(), &issuer.base, &Fixed(NOW))
-            .await?,
-        Renewal::Refreshed
-    ));
+    let lock_path = profile.0.join("credential-vault.lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3);
+    let lock = options.open(&lock_path)?;
+    lock.try_lock()?;
+    let renewal_client = client();
+    let (renewal, observation) = tokio::join!(
+        session.prepare_startup(&renewal_client, &issuer.base, &Fixed(NOW)),
+        async {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let submitted_while_locked = !issuer.seen().is_empty();
+            drop(lock);
+            tokio::time::timeout(Duration::from_secs(5), entered.notified()).await?;
+            let competing = options.open(&lock_path)?;
+            let remains_locked =
+                matches!(competing.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+            release.notify_one();
+            assert!(
+                !submitted_while_locked,
+                "issuer received a token before the vault could save it"
+            );
+            assert!(
+                remains_locked,
+                "refresh lost custody of the vault slot before persistence"
+            );
+            Ok::<_, Box<dyn std::error::Error>>(())
+        },
+    );
+    observation?;
+    assert!(matches!(renewal?, Renewal::Refreshed));
     drop(session);
     let reopened = files.load(&profile.0)?.ok_or("rotated state")?;
     assert_eq!(reopened.refresh, "vault-rotated");

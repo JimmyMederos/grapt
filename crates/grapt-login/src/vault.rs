@@ -13,6 +13,7 @@ pub use destination::{
     localhost_as_loopback, ApiDestination, DestinationBinding, OAuthRefreshDestination,
 };
 pub use messages::MessagesDestination;
+pub(crate) use sealed_file::OAuthRefreshWrite;
 pub use sealed_file::SealedFileVault;
 
 #[derive(Debug, thiserror::Error)]

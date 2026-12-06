@@ -490,10 +490,20 @@ where
                             "startup elicitation human wait expired".into(),
                         ))
                     })?,
-                    None => {
-                        self.await_answer(handler, incoming, dispatch, progress)
-                            .await
-                    }
+                    None => match tokio::time::timeout(
+                        Duration::from_secs(10 * 60),
+                        self.await_answer(handler, incoming, dispatch, progress),
+                    )
+                    .await
+                    {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            handler.cancelled().map_err(ChannelError::Disconnected)?;
+                            Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                                "elicitation human wait expired".into(),
+                            )))
+                        }
+                    },
                 };
                 let elapsed = paused.elapsed();
                 self.human_paused = self.human_paused.saturating_add(elapsed);

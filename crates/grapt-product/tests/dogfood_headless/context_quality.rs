@@ -981,3 +981,58 @@ fn cq_confirmed_usage_calibrates_admission_so_fitting_reads_are_not_compacted(
     process_fixture::cleanup(&root);
     Ok(())
 }
+
+#[test]
+fn an_image_only_prompt_reaches_anthropic_without_a_text_block(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("anthropic-image-only");
+    prepare(&root, 120_000);
+    configure_anthropic(&root, 200_000);
+    let catalog = root.join("model-catalog.json");
+    let mut models: serde_json::Value = serde_json::from_slice(&fs::read(&catalog)?)?;
+    models["anthropic"]["models"]["claude-live"]["modalities"]["input"] =
+        serde_json::json!(["text", "image"]);
+    fs::write(catalog, models.to_string())?;
+
+    let image = root.join("input.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 255])).save(&image)?;
+    let encoded =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, fs::read(image)?);
+    let provider = ProviderFixture::start(vec![anthropic_text(
+        "image received",
+        serde_json::json!({"input_tokens":20}),
+    )]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    select_anthropic(address, &session);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        &serde_json::json!({"text":"","files":[{"uri":format!("data:image/png;base64,{encoded}")}]}).to_string(),
+    );
+    wait_calls(&provider.calls, 1);
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    let request: serde_json::Value =
+        serde_json::from_str(bodies.first().ok_or("no Anthropic request")?)?;
+    let blocks = request["messages"][0]["content"]
+        .as_array()
+        .ok_or("no user content")?;
+    assert_eq!(
+        blocks.len(),
+        1,
+        "expected one content block for the image-only prompt"
+    );
+    assert_eq!(
+        blocks.first().and_then(|block| block["type"].as_str()),
+        Some("image")
+    );
+    drop(bodies);
+    child.stop_after_witness(&root);
+    drop(child);
+    process_fixture::cleanup(&root);
+    Ok(())
+}

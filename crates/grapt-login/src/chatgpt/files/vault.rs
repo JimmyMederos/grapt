@@ -1,8 +1,8 @@
 //! One destination-bound OAuth snapshot per connection.
 use super::*;
 use crate::vault::{
-    CredentialVault, CredentialView, DestinationBinding, SealedFileVault, VaultError, VaultKey,
-    VaultSecret,
+    CredentialVault, CredentialView, DestinationBinding, OAuthRefreshWrite, SealedFileVault,
+    VaultError, VaultKey, VaultSecret,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +70,11 @@ impl VaultState {
             | CredentialView::WatsonxIam { .. } => Err(refused(VaultError::Corrupt)),
         }
     }
+    pub(super) fn prepare_refresh(&self, profile: &Path) -> Result<OAuthRefreshWrite, VaultError> {
+        SealedFileVault::open(profile)?
+            .prepare_oauth_refresh(self.key.clone(), self.binding.clone())
+    }
+
     pub(super) fn save(
         &self,
         profile: &Path,
