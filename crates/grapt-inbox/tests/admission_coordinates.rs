@@ -161,7 +161,11 @@ fn missing_or_duplicate_admission_in_another_session_refuses_the_whole_page() ->
 fn malformed_json_is_scoped_to_its_session_for_history_pages() -> Result {
     let f = Fixture::new("json")?;
     f.raw
-        .execute_batch("UPDATE event SET data='{broken', aggregate_family='foreign' WHERE id='evt_coordinate_other'")?;
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             UPDATE event SET data='{broken', aggregate_family='foreign' WHERE id='evt_coordinate_other';
+             PRAGMA foreign_keys=ON;",
+        )?;
     assert_eq!(
         f.inbox.admission_coordinate_page(&f.session, &f.inputs)?,
         f.expected

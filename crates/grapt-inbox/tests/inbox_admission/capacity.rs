@@ -15,7 +15,7 @@ fn prove_capacity(bytes: bool) -> TestResult {
     let (mut inbox, session) = fresh()?;
     let (count, text) = if bytes {
         // Eight UTF-8 prompts leave 32 bytes after counting eight-byte IDs.
-        (8, "\n".repeat(4 * 1024 * 1024 - 14) + "é")
+        (8, "é".repeat(2 * 1024 * 1024 - 6))
     } else {
         (128, "queued".to_owned())
     };
@@ -31,6 +31,15 @@ fn prove_capacity(bytes: bool) -> TestResult {
             DeliveryMode::Queue,
         )?)
     };
+    if bytes {
+        assert!(matches!(
+            submit(&mut inbox, 0, &"\n".repeat(4 * 1024 * 1024)),
+            Err(error) if matches!(error.downcast_ref(), Some(InboxError::PendingBound("encoded admission bytes")))
+        ));
+        assert!(inbox
+            .input_acceptance(&session, &"msg_b_00".parse()?)?
+            .is_none());
+    }
     for index in 0..count {
         submit(&mut inbox, index, &text)?;
     }

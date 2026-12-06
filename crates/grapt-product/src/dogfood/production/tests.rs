@@ -334,20 +334,24 @@ fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<()
                 "the preissued first target was not consumed exactly once or the retry was not fresh"
             );
             if family == ProtocolFamily::AnthropicMessages && ordinal == 2 {
-                let reserve = crate::dogfood::continuation::admission::output_reserve(
-                    &planned.request,
-                    u64::MAX,
-                );
-                assert_eq!(reserve, 32_000);
-                assert_eq!(plan.context_admission(&planned), Ok(None));
-                concrete
-                    .context_tokens
-                    .store(u64::from(reserve), Ordering::SeqCst);
-                assert_ne!(plan.context_admission(&planned), Ok(None));
+                assert_anthropic_reserve(&mut plan, &planned, &concrete);
             }
         }
     }
     Ok(())
+}
+
+fn assert_anthropic_reserve(
+    plan: &mut ProductPlan,
+    attempt: &grapt_runtime::PlannedAttempt,
+    target: &CountingTargets,
+) {
+    use crate::dogfood::continuation::admission::output_reserve;
+    let reserve = u64::from(output_reserve(&attempt.request, u64::MAX));
+    assert_eq!(reserve, 32_000);
+    assert_eq!(plan.context_admission(attempt), Ok(None));
+    target.context_tokens.store(reserve, Ordering::SeqCst);
+    assert_ne!(plan.context_admission(attempt), Ok(None));
 }
 
 fn catalog_model(vendor: &str, name: &str) -> grapt_types::ModelRef {

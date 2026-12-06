@@ -885,7 +885,8 @@ impl<S: InboxStore> Inbox<S> {
                 data: &data,
             },
             &mut [&mut InboxProjector],
-        )?;
+        )
+        .map_err(pending::admission_write_error)?;
         tx.commit()?.discard();
         let seq = match appended {
             Appended::Committed { seq } | Appended::Idempotent { seq } => seq,

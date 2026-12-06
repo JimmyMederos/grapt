@@ -123,7 +123,8 @@ impl Inbox {
                 data: &data,
             },
             &mut [&mut InboxProjector],
-        )?;
+        )
+        .map_err(super::pending::admission_write_error)?;
         let seq = match appended {
             Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
         };

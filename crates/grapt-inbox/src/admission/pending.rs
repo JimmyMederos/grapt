@@ -39,6 +39,15 @@ pub(super) fn check_admission_capacity(
     Ok(())
 }
 
+pub(super) fn admission_write_error(error: WriteError) -> InboxError {
+    match error {
+        WriteError::Decode(grapt_store::DecodeError::Legacy(
+            grapt_event::legacy::LegacyDecodeError::OversizedData { .. },
+        )) => InboxError::PendingBound("encoded admission bytes"),
+        other => other.into(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingInput {
     pub input: MessageId,
