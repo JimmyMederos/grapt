@@ -11,9 +11,18 @@ use std::path::{Path, PathBuf};
 
 mod file;
 
+/// One registry per user, shared by every Grapt process so leases on the same
+/// target meet. It lives under `/var/tmp`, which survives a reboot, so a
+/// placeholder left by a crash can still be proven ours and removed later;
+/// `/tmp` serves only a host without `/var/tmp`.
 pub(super) fn registry() -> Result<PathBuf, String> {
     let uid = nix::unistd::getuid().as_raw();
-    let root = PathBuf::from(format!("/tmp/grapt-bwrap-targets-{uid}"));
+    let base = if Path::new("/var/tmp").is_dir() {
+        "/var/tmp"
+    } else {
+        "/tmp"
+    };
+    let root = PathBuf::from(format!("{base}/grapt-bwrap-targets-{uid}"));
     let mut options = fs::DirBuilder::new();
     use std::os::unix::fs::DirBuilderExt;
     match options.mode(0o700).create(&root) {
