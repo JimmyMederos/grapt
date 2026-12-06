@@ -230,7 +230,11 @@
     "crates/grapt-types/src/checkpoint/restore_plan.rs": {
       "unused_imports": 1
     },
+    "crates/grapt-types/src/id.rs": {
+      "attribute from a macro variable: $doc": 2
+    },
     "crates/grapt-types/src/mailbox.rs": {
+      "attribute from a macro variable: $meta": 1,
       "clippy::too_many_arguments": 1
     },
     "crates/grapt-types/src/model/catalog.rs": {
@@ -243,11 +247,17 @@
       "dead_code": 3,
       "missing_debug_implementations": 1
     },
+    "crates/grapt-types/src/prefix.rs": {
+      "attribute from a macro variable: $doc": 1
+    },
     "crates/grapt-types/src/provider_tool.rs": {
       "dead_code": 1
     },
     "crates/grapt-types/src/recovery.rs": {
       "clippy::too_many_arguments": 1
+    },
+    "crates/grapt-types/src/remote_mail.rs": {
+      "attribute from a macro variable: $meta": 1
     },
     "crates/grapt-types/src/subagent.rs": {
       "dead_code": 2

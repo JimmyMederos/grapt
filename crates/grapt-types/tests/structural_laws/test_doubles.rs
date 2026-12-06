@@ -83,15 +83,20 @@ impl<'ast> Visit<'ast> for Items {
     }
 }
 
-/// `MockClock` and `MOCK_CLOCK` become `mock_clock`.
+/// `MockClock`, `MOCK_CLOCK` and `mock_clock` become `mock_clock`, and an
+/// acronym ends before a capitalised word: `HTTPMock` becomes `http_mock`.
 fn snake(name: &str) -> String {
+    let chars: Vec<char> = name.trim_start_matches("r#").chars().collect();
     let mut out = String::new();
-    let mut previous_lower = false;
-    for c in name.trim_start_matches("r#").chars() {
-        if c.is_uppercase() && previous_lower {
+    for (index, c) in chars.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|i| chars[i]);
+        let next = chars.get(index + 1);
+        let after_lower = previous.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit());
+        let acronym_end =
+            previous.is_some_and(char::is_uppercase) && next.is_some_and(|n| n.is_lowercase());
+        if c.is_uppercase() && (after_lower || acronym_end) {
             out.push('_');
         }
-        previous_lower = c.is_lowercase() || c.is_ascii_digit();
         out.extend(c.to_lowercase());
     }
     out
