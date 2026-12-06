@@ -309,3 +309,28 @@ fn prose_gutter_cold_warm_and_streamed_heights_match_painted_rows(
     }
     Ok(())
 }
+
+/// A reset replaces every cell, so the window painted over the old cells must
+/// not outlive them: F8 right after a reset toggles nothing rather than reading
+/// a cell that is gone.
+#[test]
+fn a_reset_forgets_the_window_painted_over_the_old_cells() {
+    let mut transcript = Transcript::new();
+    let slices = (0..3)
+        .map(|ordinal| {
+            let mut slice = text_slice("packet", true);
+            slice.kind = SliceKind::Automated;
+            slice.ordinal = ordinal;
+            slice
+        })
+        .collect();
+    transcript.update(true, 0, slices);
+    let palette = Palette::new(false);
+    assert_eq!(transcript.visible(120, 40, palette).len(), 3);
+    transcript.update(true, 0, vec![text_slice("fresh", true)]);
+    transcript.toggle_details();
+    assert!(transcript
+        .visible(120, 40, palette)
+        .iter()
+        .any(|row| row.to_string().contains("fresh")));
+}

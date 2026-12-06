@@ -11,6 +11,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(135);
 // platform that can report one: a Windows console event or a Unix signal.
 const CONSOLE_GRACE: Duration = Duration::from_secs(4);
 pub const HINT: &str = "Press Ctrl+C again to exit";
+const UNCONFIRMED: &str = "Exited before the session stop was confirmed";
 
 #[derive(Default)]
 pub struct Quit {
@@ -19,12 +20,18 @@ pub struct Quit {
     local_exit: bool,
     closing: Option<Duration>,
     stopping: Option<(Duration, mpsc::Receiver<Result<(), String>>)>,
+    /// A confirmed quit whose stop request never reached the service.
+    unsent: bool,
 }
 
 impl Quit {
     pub fn hint(&self) -> Option<&'static str> {
-        if self.waiting() {
+        if self.closing() || self.local_exit {
             Some("Stopping session before exit…")
+        } else if self.stopping.is_some() {
+            Some("Stopping session before exit… Ctrl+C exits now")
+        } else if self.unsent {
+            Some("Session stop not sent · Ctrl+C exits now")
         } else {
             self.armed.map(|_| HINT)
         }
@@ -36,6 +43,20 @@ impl Quit {
 
     pub fn disarm(&mut self) {
         self.armed = None;
+        self.unsent = false;
+    }
+
+    /// Whether the user may leave without the stop they asked for: one is
+    /// still waiting, or it could not even be sent. Nothing may keep the user
+    /// in a terminal they asked to leave.
+    pub fn can_force(&self) -> bool {
+        self.closing.is_none() && (self.stopping.is_some() || self.unsent)
+    }
+
+    /// Leave now, reporting that the stop was not confirmed.
+    pub fn force(&mut self, now: Duration) {
+        self.disarm();
+        self.closing = Some(self.closing.map_or(now, |until| until.min(now)));
     }
 
     pub fn tick(&mut self, now: Duration) -> bool {
@@ -77,7 +98,11 @@ impl Quit {
         }
         if self.stopping.is_none() {
             let (reply, result) = mpsc::sync_channel(1);
-            send_quit(reply)?;
+            if let Err(error) = send_quit(reply) {
+                self.disarm();
+                self.unsent = true;
+                return Err(error);
+            }
             self.disarm();
             self.stopping = Some((now.saturating_add(STOP_TIMEOUT), result));
         }
@@ -106,9 +131,7 @@ impl Quit {
         if let Some(until) = self.closing {
             if now >= until {
                 self.stopping = None;
-                return Some(Err(
-                    "Console closing: session stop acknowledgement timed out".into(),
-                ));
+                return Some(Err(UNCONFIRMED.into()));
             }
             if self.stopping.is_none() && self.request_with(now, send_quit).is_err() {
                 return None;

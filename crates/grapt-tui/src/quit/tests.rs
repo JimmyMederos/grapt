@@ -149,6 +149,26 @@ fn quit_waits_for_the_interrupt_acknowledgement_and_blocks_new_input() -> TestRe
     Ok(())
 }
 
+/// A stop that never answers cannot hold the terminal: Ctrl+C during the wait
+/// leaves at once and reports that the stop was not confirmed.
+#[test]
+fn control_c_leaves_a_quit_whose_stop_never_answers() -> TestResult {
+    let (mut ui, backend, _received, _ready) = fixture();
+    request(&mut ui.quit, &backend, Duration::ZERO)?;
+    let _unanswered = backend.updates.take_quits().pop().ok_or("missing quit")?;
+    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_secs(1)), None);
+    assert_eq!(
+        key(ctrl_c(), &mut ui, &backend, Duration::from_secs(1)),
+        Some(false)
+    );
+    assert!(ui.quit.closing());
+    assert!(matches!(
+        poll(&mut ui.quit, &backend, Duration::from_secs(1)),
+        Some(Err(_))
+    ));
+    Ok(())
+}
+
 #[test]
 fn failed_lost_and_timed_out_stop_acknowledgements_keep_the_terminal_open() -> TestResult {
     let (mut ui, backend, _received, _ready) = fixture();
@@ -373,6 +393,16 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
     ui.quit.backend_failed(false);
     assert!(request(&mut ui.quit, &backend, Duration::ZERO).is_err());
     assert!(!ui.quit.waiting());
+    // It cannot keep the user here either: one more Ctrl+C leaves, unconfirmed.
+    assert_eq!(
+        key(ctrl_c(), &mut ui, &backend, Duration::ZERO),
+        Some(false)
+    );
+    assert!(matches!(
+        poll(&mut ui.quit, &backend, Duration::ZERO),
+        Some(Err(_))
+    ));
+    ui.quit = Quit::default();
     ui.quit.backend_failed(true);
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),

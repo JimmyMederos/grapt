@@ -233,6 +233,10 @@ impl Transcript {
             self.tool_groups.clear();
             self.tool_focus = None;
             self.cells.clear();
+            // Paint state names cells by index: none of it may outlive them.
+            self.window.clear();
+            self.painted.clear();
+            self.painted_area = None;
             self.compaction_cell.set(None);
             self.pending.clear();
             self.cached.clear();

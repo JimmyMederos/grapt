@@ -106,7 +106,13 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     let _decoder = std::thread::Builder::new()
         .name("tui-r-console-decode".into())
-        .spawn(move || decode_console(input, output, wake, activity))
+        .spawn(move || {
+            let closed = wake.clone();
+            decode_console(input, output, wake, activity);
+            // The output sender is gone by now, so this wake shows the loop a
+            // closed input rather than an empty one.
+            let _ = closed.try_send(());
+        })
         .map_err(|e| e.to_string())?;
     Ok(receiver)
 }
