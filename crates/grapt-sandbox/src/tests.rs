@@ -184,6 +184,17 @@ fn malformed_requests_refuse_before_any_process_effect() -> Result<(), Box<dyn s
     assert!(!failure.effects_possible);
     assert!(failure.reason.contains("filesystem root"));
     request.policy.writable_roots.pop();
+    request
+        .policy
+        .denied_paths
+        .push(request.working_directory.clone());
+    let failure = Mxc
+        .spawn(&request)
+        .err()
+        .ok_or("private workdir was accepted")?;
+    assert!(!failure.effects_possible);
+    assert!(failure.reason.contains("workdir is private"));
+    request.policy.denied_paths.pop();
     request.environment.push("BAD\0=value".into());
     assert!(request.validate().is_err());
     request.environment.pop();
