@@ -24,6 +24,11 @@ pub(crate) struct Weight {
 }
 
 impl Weight {
+    /// Test lines over what `limit` per mille allows at this production size.
+    fn excess(self, limit: u64) -> u64 {
+        self.test.saturating_sub(limit * self.production / 1000)
+    }
+
     /// Rounded up, so a ratio just over the ceiling never reads as equal.
     fn per_mille(self) -> Option<u64> {
         (self.production > 0).then(|| (self.test * 1000).div_ceil(self.production))
@@ -70,10 +75,12 @@ pub(crate) fn evaluate(weights: &[(String, Weight)], ledger: &Inventory) -> Vec<
         );
         match recorded {
             None if now > CEILING => failures.push(format!(
-                "{owner}: {now} test lines per 1000 production lines ({lines}) exceeds {CEILING}"
+                "{owner}: {now} test lines per 1000 production lines ({lines}) exceeds {CEILING}; {}",
+                trim(weight.excess(CEILING))
             )),
             Some(was) if now > was => failures.push(format!(
-                "{owner}: test weight grew from {was} to {now} per 1000 ({lines})"
+                "{owner}: test weight grew from {was} to {now} per 1000 ({lines}); {}",
+                trim(weight.excess(was))
             )),
             Some(_) if now <= CEILING => failures.push(format!(
                 "{owner}: test weight is {now} per 1000, at or below {CEILING}; remove it from {LEDGER}"
@@ -90,6 +97,12 @@ pub(crate) fn evaluate(weights: &[(String, Weight)], ledger: &Inventory) -> Vec<
         }
     }
     failures
+}
+
+fn trim(lines: u64) -> String {
+    format!(
+        "trim {lines} test lines (redundant tests against doubles first; keep real-wire tests) or add that much production code"
+    )
 }
 
 /// The ledger a maintainer would write for `weights` today.

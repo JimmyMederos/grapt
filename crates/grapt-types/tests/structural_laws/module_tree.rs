@@ -8,7 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use proc_macro2::TokenStream;
-use syn::{Attribute, Item, Meta};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Item, Meta, Token};
 
 use super::source_tree::Role;
 use super::test_code::is_test_only;
@@ -92,6 +93,9 @@ pub(crate) struct Parsed {
 pub(crate) struct Walker {
     pub(crate) reached: BTreeMap<PathBuf, Role>,
     pub(crate) parsed: BTreeMap<PathBuf, Parsed>,
+    /// Production `#[path]` values that climb out of their directory, by
+    /// declaring file.
+    pub(crate) upward: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl Walker {
@@ -115,8 +119,12 @@ impl Walker {
         }
         self.reached.insert(path.clone(), role);
         let mut children = Vec::new();
-        collect_mods(&parsed.ast.items, role, &dir, &mut children)
+        let mut upward = Vec::new();
+        collect_mods(&parsed.ast.items, role, &dir, &mut children, &mut upward)
             .map_err(|error| format!("{}: {error}", path.display()))?;
+        if !upward.is_empty() {
+            self.upward.insert(path.clone(), upward);
+        }
         for (child, child_role, child_dir) in children {
             self.walk(&child, child_role, child_dir)?;
         }
@@ -163,6 +171,7 @@ fn collect_mods(
     role: Role,
     dir: &ModuleDir,
     out: &mut Vec<Child>,
+    upward: &mut Vec<String>,
 ) -> Result<(), String> {
     for item in items {
         let Item::Mod(module) = item else { continue };
@@ -173,25 +182,68 @@ fn collect_mods(
         };
         let name = module.ident.to_string();
         let name = name.trim_start_matches("r#");
-        let path_attr = path_attribute(&module.attrs)?;
+        let (plain, conditional) = path_attributes(&module.attrs)?;
+        if child_role != Role::Test {
+            upward.extend(
+                plain
+                    .iter()
+                    .chain(&conditional)
+                    .filter(|p| climbs(p))
+                    .cloned(),
+            );
+        }
         match &module.content {
             Some((_, inner)) => {
-                collect_mods(inner, child_role, &dir.inline(name, path_attr), out)?;
+                let path = plain.or_else(|| conditional.into_iter().next());
+                collect_mods(inner, child_role, &dir.inline(name, path), out, upward)?;
             }
             None => {
-                let (file, child_dir) = dir.resolve(name, path_attr)?;
-                out.push((file, child_role, child_dir));
+                // Every path some configuration compiles must exist; the
+                // default lookup may be absent only when a `cfg_attr` path
+                // stands in for it.
+                for path in &conditional {
+                    let (file, child_dir) = dir.resolve(name, Some(path.clone()))?;
+                    out.push((file, child_role, child_dir));
+                }
+                match dir.resolve(name, plain) {
+                    Ok((file, child_dir)) => out.push((file, child_role, child_dir)),
+                    Err(_) if !conditional.is_empty() => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
     }
     Ok(())
 }
 
-fn path_attribute(attrs: &[Attribute]) -> Result<Option<String>, String> {
-    let Some(attr) = attrs.iter().find(|a| a.path().is_ident("path")) else {
-        return Ok(None);
-    };
-    match &attr.meta {
+fn climbs(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|c| c == Component::ParentDir)
+}
+
+/// The plain `#[path = ".."]`, and every `path = ".."` inside a
+/// `#[cfg_attr(pred, ..)]`.
+fn path_attributes(attrs: &[Attribute]) -> Result<(Option<String>, Vec<String>), String> {
+    let mut plain = None;
+    let mut conditional = Vec::new();
+    for attr in attrs {
+        if attr.path().is_ident("path") {
+            plain = Some(path_value(&attr.meta)?);
+        } else if attr.path().is_ident("cfg_attr") {
+            let args = attr
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .map_err(|error| format!("unreadable cfg_attr: {error}"))?;
+            for meta in args.iter().skip(1).filter(|m| m.path().is_ident("path")) {
+                conditional.push(path_value(meta)?);
+            }
+        }
+    }
+    Ok((plain, conditional))
+}
+
+fn path_value(meta: &Meta) -> Result<String, String> {
+    match meta {
         Meta::NameValue(syn::MetaNameValue {
             value:
                 syn::Expr::Lit(syn::ExprLit {
@@ -199,7 +251,7 @@ fn path_attribute(attrs: &[Attribute]) -> Result<Option<String>, String> {
                     ..
                 }),
             ..
-        }) => Ok(Some(path.value())),
+        }) => Ok(path.value()),
         _ => Err("#[path] must be a string literal".to_owned()),
     }
 }

@@ -2,8 +2,13 @@
 //!
 //! A double in production code ships, and a test that only meets the double
 //! proves nothing about the real path. Files are recognised by a path
-//! segment word (`double`, `fake`, `fixture`, `mock`, `stub`, or a plural);
-//! each one recorded may only be removed.
+//! segment word (`double`, `fake`, `fixture`, `mock`, `stub`, or a plural),
+//! and inline doubles by the same word in a production item's name
+//! (`MockClock`, `mod fakes`, `fn stub_reply`); each one recorded may only
+//! be removed.
+
+use syn::visit::{self, Visit};
+use syn::Item;
 
 use super::ledger::{Counts, Inventory};
 use super::source_tree::{Role, Workspace};
@@ -21,19 +26,79 @@ pub(crate) fn inventory(workspace: &Workspace) -> Inventory {
             let Some(inner) = file.path.strip_prefix(&src) else {
                 continue;
             };
-            if let Some(word) = double_word(inner) {
-                out.insert(
-                    file.path.clone(),
-                    Counts::from([(format!("named {word}"), 1)]),
-                );
+            let mut counts = Counts::new();
+            if let Some(word) = double_word(&inner.trim_end_matches(".rs").to_ascii_lowercase()) {
+                counts.insert(format!("named {word}"), 1);
+            }
+            if let Some(ast) = &file.production {
+                let mut items = Items::default();
+                items.visit_file(ast);
+                for item in items.found {
+                    *counts.entry(item).or_default() += 1;
+                }
+            }
+            if !counts.is_empty() {
+                out.insert(file.path.clone(), counts);
             }
         }
     }
     out
 }
 
-fn double_word(path: &str) -> Option<&'static str> {
-    let lower = path.trim_end_matches(".rs").to_ascii_lowercase();
+/// Production items whose own name is a double word.
+#[derive(Default)]
+struct Items {
+    found: Vec<String>,
+}
+
+impl Items {
+    fn check(&mut self, kind: &str, ident: &syn::Ident) {
+        let name = ident.to_string();
+        if double_word(&snake(&name)).is_some() {
+            self.found.push(format!("inline {kind} {name}"));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Items {
+    fn visit_item(&mut self, item: &'ast Item) {
+        match item {
+            Item::Struct(i) => self.check("struct", &i.ident),
+            Item::Enum(i) => self.check("enum", &i.ident),
+            Item::Union(i) => self.check("union", &i.ident),
+            Item::Trait(i) => self.check("trait", &i.ident),
+            Item::Type(i) => self.check("type", &i.ident),
+            Item::Mod(i) => self.check("mod", &i.ident),
+            Item::Fn(i) => self.check("fn", &i.sig.ident),
+            Item::Const(i) => self.check("const", &i.ident),
+            Item::Static(i) => self.check("static", &i.ident),
+            _ => {}
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.check("fn", &item.sig.ident);
+        visit::visit_impl_item_fn(self, item);
+    }
+}
+
+/// `MockClock` and `MOCK_CLOCK` become `mock_clock`.
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    let mut previous_lower = false;
+    for c in name.trim_start_matches("r#").chars() {
+        if c.is_uppercase() && previous_lower {
+            out.push('_');
+        }
+        previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+/// The double word among `lower`'s `/`, `_`, `-` or `.` separated words.
+fn double_word(lower: &str) -> Option<&'static str> {
     let words: Vec<&str> = lower.split(['/', '_', '-', '.']).collect();
     WORDS.into_iter().find(|word| {
         words

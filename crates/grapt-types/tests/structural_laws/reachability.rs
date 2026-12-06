@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
+use syn::visit::{self, Visit};
 use syn::{ImplItem, Item, Type, UseTree};
 
 use super::ledger::Inventory;
@@ -75,6 +76,102 @@ struct Node {
     owner: Option<String>,
     root: bool,
     reported: bool,
+}
+
+impl Node {
+    /// Drops references that are only a local binding or a field name.
+    fn shadow(&mut self, locals: &BTreeSet<String>) {
+        self.refs.idents.retain(|ident| !locals.contains(ident));
+    }
+}
+
+/// Names that are only local bindings or field names in an item: a local
+/// `parse` or a field `len` names no function. A binding still counts when
+/// the item also calls the name (`parse(..)`, `x.parse()`, `a::parse`); a
+/// field name still counts when the item also uses it as a value
+/// (`.and_then(parse)`).
+#[derive(Default)]
+struct Locals {
+    bindings: BTreeSet<String>,
+    fields: BTreeSet<String>,
+    values: BTreeSet<String>,
+    called: BTreeSet<String>,
+}
+
+fn locals(visit: impl FnOnce(&mut Locals)) -> BTreeSet<String> {
+    let mut found = Locals::default();
+    visit(&mut found);
+    let Locals {
+        mut bindings,
+        mut fields,
+        values,
+        called,
+    } = found;
+    bindings.retain(|name| !called.contains(name));
+    fields.retain(|name| !called.contains(name) && !values.contains(name));
+    bindings.extend(fields);
+    bindings
+}
+
+fn segment_names(path: &syn::Path) -> impl Iterator<Item = String> + '_ {
+    path.segments.iter().map(|s| unraw(&s.ident.to_string()))
+}
+
+impl<'ast> Visit<'ast> for Locals {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        // `MAX => ..` and `Empty => ..` parse as bindings but name a const
+        // or a variant; only a snake_case name is a fresh binding.
+        let name = unraw(&pat.ident.to_string());
+        if name.starts_with(|c: char| c.is_lowercase() || c == '_') {
+            self.bindings.insert(name);
+        }
+        visit::visit_pat_ident(self, pat);
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if let Some(ident) = &field.ident {
+            self.fields.insert(unraw(&ident.to_string()));
+        }
+        visit::visit_field(self, field);
+    }
+
+    fn visit_member(&mut self, member: &'ast syn::Member) {
+        if let syn::Member::Named(ident) = member {
+            self.fields.insert(unraw(&ident.to_string()));
+        }
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        self.values.extend(segment_names(&path.path));
+        visit::visit_expr_path(self, path);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = &*call.func {
+            self.called.extend(segment_names(&path.path));
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        self.called.insert(unraw(&call.method.to_string()));
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if path.segments.len() > 1 {
+            self.called.extend(segment_names(path));
+        }
+        visit::visit_path(self, path);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        // Macro arguments may call anything; keep every name they mention.
+        let mut refs = Refs::default();
+        identifiers(mac.tokens.clone(), false, &mut refs);
+        self.called.extend(refs.idents);
+        visit::visit_macro(self, mac);
+    }
 }
 
 struct Graph {
@@ -421,7 +518,9 @@ impl Sink<'_> {
             vec![name]
         };
         let exported = has_attr(item, &["no_mangle", "export_name"]);
-        self.push(names, label, tokens).root = entry == Some(true) || exported;
+        let node = self.push(names, label, tokens);
+        node.root = entry == Some(true) || exported;
+        node.shadow(&locals(|l| l.visit_item(item)));
     }
 
     /// Generated items: the names introduced after an item keyword, or any
@@ -459,7 +558,9 @@ impl Sink<'_> {
                 };
                 let name = unraw(&name.to_string());
                 let label = format!("{scope}impl {self_ty}::{kind} {name}");
-                self.push(vec![name], label, tokens).owner = primary_ident(&block.self_ty);
+                let node = self.push(vec![name], label, tokens);
+                node.owner = primary_ident(&block.self_ty);
+                node.shadow(&locals(|l| l.visit_impl_item(item)));
             }
             return;
         };
@@ -469,7 +570,9 @@ impl Sink<'_> {
             .chain(primary_ident(&block.self_ty))
             .collect();
         let label = format!("{scope}impl {} for {self_ty}", normalized(trait_path));
-        self.push(Vec::new(), label, block.to_token_stream()).guard = Some(guard);
+        let node = self.push(Vec::new(), label, block.to_token_stream());
+        node.guard = Some(guard);
+        node.shadow(&locals(|l| l.visit_item_impl(block)));
     }
 
     /// `use a::b as c;` makes `c` a second name for `b`.

@@ -3,7 +3,8 @@
 //! A path that climbs two modules reaches past its parent's interface into
 //! a sibling's private layout. Name the item from the crate root
 //! (`crate::..`) or move it beside its user. Counts paths, `use` trees,
-//! `pub(in ..)` visibilities and macro tokens, once per path, per file.
+//! `pub(in ..)` visibilities and macro tokens, once per path, per file, and
+//! production `#[path]` attributes that climb with `..`.
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
@@ -31,6 +32,10 @@ pub(crate) fn inventory(workspace: &Workspace) -> Inventory {
                 Counts::from([(KEY.to_owned(), census.count)]),
             );
         }
+    }
+    for (file, path) in workspace.crates.iter().flat_map(|c| &c.upward_paths) {
+        let key = format!("upward #[path = {path:?}]");
+        *out.entry(file.clone()).or_default().entry(key).or_default() += 1;
     }
     out
 }
@@ -92,12 +97,29 @@ fn climbs_in_tokens(tokens: TokenStream) -> usize {
     let is_colon =
         |i: usize| matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == ':');
     let step = |i: usize| is_super(i) && is_colon(i + 1) && is_colon(i + 2) && is_super(i + 3);
+    // `super::{super::a, ..}`: a group right after `super::` whose items
+    // start with `super` again.
+    let grouped = |i: usize| -> usize {
+        let Some(TokenTree::Group(group)) = tokens.get(i + 3) else {
+            return 0;
+        };
+        if !(is_super(i) && is_colon(i + 1) && is_colon(i + 2)) {
+            return 0;
+        }
+        let items: Vec<TokenTree> = group.stream().into_iter().collect();
+        let starts = items.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','));
+        starts
+            .filter(|item| matches!(item.first(), Some(TokenTree::Ident(id)) if id == "super"))
+            .count()
+    };
     let mut count = 0;
     for (index, token) in tokens.iter().enumerate() {
         if let TokenTree::Group(group) = token {
             count += climbs_in_tokens(group.stream());
         } else if step(index) && !(index >= 3 && step(index - 3)) {
             count += 1;
+        } else {
+            count += grouped(index);
         }
     }
     count

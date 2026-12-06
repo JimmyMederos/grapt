@@ -2,7 +2,8 @@
 //!
 //! An `allow` silences a lint forever, even after its cause is gone. A
 //! justified exception is an `#[expect(.., reason = "..")]`, which fails
-//! the build once it is no longer needed. Counts `allow` and
+//! the build once it is no longer needed, so an `expect` without a reason
+//! and a lint level a macro variable supplies are counted as well. Counts `allow` and
 //! `cfg_attr(.., allow(..))`, in real attributes and inside macro bodies,
 //! per file and lint, plus `allow` levels in `[workspace.lints]` and lint
 //! flags in `.cargo/config*`; member manifests must inherit the workspace
@@ -72,7 +73,7 @@ impl Census {
 impl<'ast> Visit<'ast> for Census {
     fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
         let tokens: Vec<TokenTree> = attr.meta.to_token_stream().into_iter().collect();
-        self.record(allowed_lints(&tokens));
+        self.record(suppressions(&tokens));
         visit::visit_attribute(self, attr);
     }
 
@@ -84,8 +85,19 @@ impl<'ast> Visit<'ast> for Census {
     }
 }
 
-/// Lints named by `allow(..)` or by `cfg_attr(pred, .., allow(..))`.
-fn allowed_lints(meta: &[TokenTree]) -> Vec<String> {
+/// What one attribute's meta suppresses: each lint an `allow(..)` names, each
+/// lint of an `expect(..)` without `reason = ".."`, and a lint level taken
+/// from a macro variable (`#[$level(..)]`), which can expand to `allow`.
+/// `cfg_attr(pred, ..)` is searched too.
+fn suppressions(meta: &[TokenTree]) -> Vec<String> {
+    if let [TokenTree::Punct(dollar), TokenTree::Ident(_), TokenTree::Group(args), ..] = meta {
+        if dollar.as_char() == '$' && args.delimiter() == Delimiter::Parenthesis {
+            return vec![format!(
+                "lint level from a macro variable: {}",
+                compact(meta)
+            )];
+        }
+    }
     let (Some(TokenTree::Ident(head)), Some(TokenTree::Group(args))) = (meta.first(), meta.get(1))
     else {
         return Vec::new();
@@ -94,18 +106,27 @@ fn allowed_lints(meta: &[TokenTree]) -> Vec<String> {
         return Vec::new();
     }
     let parts = split_commas(args.stream());
-    if head == "allow" {
-        // `reason = ".."` documents the allow; it names no lint.
+    // `reason = ".."` documents the level; it names no lint.
+    let lints = || {
         parts
             .iter()
             .map(|part| compact(part))
             .filter(|l| !l.is_empty() && !l.contains('='))
+    };
+    let reasoned = parts.iter().any(|part| {
+        matches!(part.as_slice(), [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if key == "reason" && eq.as_char() == '=')
+    });
+    if head == "allow" {
+        lints().collect()
+    } else if head == "expect" && !reasoned {
+        lints()
+            .map(|lint| format!("expect without reason: {lint}"))
             .collect()
     } else if head == "cfg_attr" {
         parts
             .iter()
             .skip(1)
-            .flat_map(|part| allowed_lints(part))
+            .flat_map(|part| suppressions(part))
             .collect()
     } else {
         Vec::new()
@@ -127,7 +148,7 @@ fn attributes_in_tokens(tokens: TokenStream, out: &mut Vec<String>) {
             );
         if group.delimiter() == Delimiter::Bracket && after_hash {
             let meta: Vec<TokenTree> = group.stream().into_iter().collect();
-            out.extend(allowed_lints(&meta));
+            out.extend(suppressions(&meta));
         }
         attributes_in_tokens(group.stream(), out);
     }
