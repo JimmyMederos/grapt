@@ -197,7 +197,8 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             "permission":{"shell":"ask"},
             "execpolicy":[
                 {"pattern":["echo","prefix-granted"],"decision":"allow"},
-                {"pattern":["echo","prefix-denied"],"decision":"deny"}
+                {"pattern":["echo","prefix-denied"],"decision":"deny"},
+                {"pattern":["git","status"],"decision":"deny"}
             ]
         }"#,
         )?;
@@ -234,6 +235,21 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             json(address, "POST", &endpoint, denied)["data"]["effect"],
             "deny"
         );
+        for command in [
+            "git -P status",
+            "git -C . status",
+            "env -C . git status",
+            "setsid -w git status",
+            "chroot fixture git status",
+            "wsl --exec git status",
+        ] {
+            let request = serde_json::json!({"action":"shell", "resources":[command]});
+            assert_eq!(
+                json(address, "POST", &endpoint, &request.to_string())["data"]["effect"],
+                "deny",
+                "{command}"
+            );
+        }
         json(
             address,
             "POST",
