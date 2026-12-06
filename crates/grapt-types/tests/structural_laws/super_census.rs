@@ -119,11 +119,27 @@ fn climbs_in_tokens(tokens: TokenStream) -> usize {
     count
 }
 
-/// `use <tree> ;` at the start of `tokens`, and how many tokens it spans.
+/// A use tree at the start of `tokens`, and how many tokens it spans:
+/// `use <tree> ;`, or a bare `super :: { .. }` group passed to a macro that
+/// builds the `use` itself.
 fn use_tree_at(tokens: &[TokenTree]) -> Option<(UseTree, usize)> {
     let Some(TokenTree::Ident(keyword)) = tokens.first() else {
         return None;
     };
+    if keyword == "super" {
+        let [_, TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Group(group), ..] = tokens
+        else {
+            return None;
+        };
+        if a.as_char() != ':'
+            || b.as_char() != ':'
+            || group.delimiter() != proc_macro2::Delimiter::Brace
+        {
+            return None;
+        }
+        let tree: TokenStream = tokens[..4].iter().cloned().collect();
+        return syn::parse2::<UseTree>(tree).ok().map(|tree| (tree, 4));
+    }
     if keyword != "use" {
         return None;
     }
