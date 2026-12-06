@@ -592,8 +592,9 @@ unsafe fn callback_impl(
 
         log::trace!("FSEvent: path = `{}`, flag = {:?}", path.display(), flag);
 
+        let unknown_flags = raw_flags != flag.bits();
         let mut events = translate_flags(flag, true);
-        if raw_flags != flag.bits() {
+        if unknown_flags {
             events.push(Event::new(EventKind::Any));
         }
         for ev in events {
