@@ -680,5 +680,5 @@ fn assert_child_compacted(root: &Path, child: &str) {
 #[test]
 fn vertex_anthropic_fork_reaches_the_wire_with_a_user_role_boundary() {
     let _journey = process_journey_custody();
-    case(1, Some("claude-sonnet-4-5@20250929"));
+    case(1, Some("claude-sonnet-4-5@20250929"), true);
 }
