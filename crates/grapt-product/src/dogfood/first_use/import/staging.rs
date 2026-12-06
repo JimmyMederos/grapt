@@ -63,6 +63,10 @@ impl StagedProfile {
 
     fn finish(self) -> Result<(), String> {
         clean_claimed(&self.root)?;
+        self.remove_context()
+    }
+
+    fn remove_context(self) -> Result<(), String> {
         self.exclusion
             .remove_empty_context()
             .map_err(|error| format!("profile staging context cleanup refused: {error}"))
@@ -74,14 +78,28 @@ pub(super) fn initialize(
     provision: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
     let staged = StagedProfile::begin(requested)?;
-    let result = (|| {
-        absent_or_published(&staged.target)?;
-        clean_claimed(&staged.root)?;
-        private_directory(&staged.root, false)?;
-        provision(&staged.root)?;
-        staged.publish()
-    })();
-    match (result, staged.finish()) {
+    if let Err(error) = absent_or_published(&staged.target) {
+        // A refused destination never claims an earlier generation. Only
+        // retire the lock context if there is no staged profile inside it.
+        if fs::symlink_metadata(&staged.root)
+            .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound)
+        {
+            return with_cleanup(Err(error), staged.remove_context());
+        }
+        return Err(error);
+    }
+    clean_claimed(&staged.root)?;
+    let result = private_directory(&staged.root, false)
+        .and_then(|()| provision(&staged.root))
+        .and_then(|()| staged.publish());
+    with_cleanup(result, staged.finish())
+}
+
+fn with_cleanup(
+    result: Result<PathBuf, String>,
+    cleanup: Result<(), String>,
+) -> Result<PathBuf, String> {
+    match (result, cleanup) {
         (result, Ok(())) => result,
         (Ok(published), Err(cleanup)) => Err(format!(
             "Published profile {}. {cleanup}",

@@ -48,6 +48,25 @@ fn ir_markerless_half_profile_is_untouched_and_has_move_aside_advice() -> Result
 }
 
 #[test]
+fn ir_refused_destination_preserves_an_unclaimed_generation() -> Result<(), String> {
+    let scratch = Scratch::new("unclaimed-generation")?;
+    let target = scratch.0.join("profile");
+    let staged = StagedProfile::begin(&target)?;
+    let owned = staged.root.clone();
+    fs::create_dir(&owned).map_err(|error| error.to_string())?;
+    fs::write(owned.join("keep"), b"IR_UNCLAIMED").map_err(|error| error.to_string())?;
+    drop(staged);
+    fs::create_dir(&target).map_err(|error| error.to_string())?;
+    let refusal = initialize(&target, |_| Err("provisioning ran".into()));
+    assert!(refusal.is_err_and(|reason| reason.contains("already exists")));
+    assert_eq!(
+        fs::read(owned.join("keep")).map_err(|error| error.to_string())?,
+        b"IR_UNCLAIMED"
+    );
+    Ok(())
+}
+
+#[test]
 fn ir_cleanup_is_flat_bounded_and_validates_before_deleting() -> Result<(), String> {
     let scratch = Scratch::new("cleanup-bound")?;
     let root = scratch.0.join("claimed");
