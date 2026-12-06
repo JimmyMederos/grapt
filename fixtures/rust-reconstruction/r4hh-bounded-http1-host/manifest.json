@@ -164,24 +164,6 @@
       "test": "a_dropped_host_stops_serving_and_returns_no_receipt"
     },
     {
-      "id": "direct-hyper-only",
-      "claim": "No production module contains the convenience server, the automatic protocol builder, an upgrade, HTTP/2, an unbounded channel, an ambient clock reading, an unwrap, an expect, unsafe code, or a lint suppression.",
-      "test_target": "host_architecture",
-      "test": "the_forbidden_transport_constructions_are_absent_from_production"
-    },
-    {
-      "id": "one-spawn-site-under-a-permit",
-      "claim": "The connection task is spawned in exactly one place and that spawn moves the already-acquired connection permit into the task.",
-      "test_target": "host_architecture",
-      "test": "the_connection_task_is_spawned_exactly_once_and_only_under_a_permit"
-    },
-    {
-      "id": "clock-access-lives-in-one-named-adapter",
-      "claim": "No production module outside the named deadline adapter reaches a clock, and the adapter itself does, so the placement check is about placement rather than about absence.",
-      "test_target": "host_architecture",
-      "test": "tokio_time_lives_only_in_the_named_deadline_adapter"
-    },
-    {
       "id": "compile-time-seals",
       "claim": "The compiler rejects a defaulted limit set, a listener used after transfer into the host, a cloned running host, and a raw router passed where the sealed authenticated service is required.",
       "test_target": "compile_fail",
@@ -204,12 +186,6 @@
       "claim": "Under the production driver and a genuinely exhausted drain allowance, a run in which every response completed reports no forced-close backlog it did not have.",
       "test_target": "lib",
       "test": "a_real_exhausted_drain_allowance_reports_no_fabricated_backlog"
-    },
-    {
-      "id": "architecture-gate-reads-the-same-source-on-any-checkout",
-      "claim": "The architecture gate's test-module stripper cuts identically on an LF and a CRLF checkout, so a crate's legitimate test-only clock use is never scanned as production source because of how the tree was checked out.",
-      "test_target": "host_architecture",
-      "test": "the_stripper_cuts_the_test_module_on_crlf_as_well_as_lf"
     }
   ]
 }

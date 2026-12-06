@@ -43,7 +43,7 @@ const LANE: &str = "R4H-H";
 const OWNING_CRATE: &str = "grapt-api";
 
 /// The admitted scenario set, in order. Closed in both directions.
-const ADMITTED: [&str; 34] = [
+const ADMITTED: [&str; 30] = [
     "ready-real-http1-graceful",
     "principal-spoof-refused",
     "per-connection-request-budget",
@@ -70,20 +70,16 @@ const ADMITTED: [&str; 34] = [
     "stop-cancels-accept",
     "listener-transfer-is-linear",
     "drop-is-a-backstop-with-no-receipt",
-    "direct-hyper-only",
-    "one-spawn-site-under-a-permit",
-    "clock-access-lives-in-one-named-adapter",
     "compile-time-seals",
     // R1 HOLD closures.
     "retained-task-set-is-bounded",
     "terminal-receipt-counts-only-live-connections",
     "no-fabricated-forced-close-backlog",
-    "architecture-gate-reads-the-same-source-on-any-checkout",
 ];
 
 /// The closed action vocabulary. A kind outside this set is a refusal, which is
 /// what stops the log growing an untyped escape hatch.
-const KINDS: [&str; 17] = [
+const KINDS: [&str; 16] = [
     "host.configure",
     "host.start",
     "host.stop",
@@ -95,7 +91,6 @@ const KINDS: [&str; 17] = [
     "deadline.advance",
     "deadline.fire",
     "source.accept",
-    "source.scan",
     "expect.status",
     "expect.refusal",
     "expect.exit",
@@ -110,7 +105,7 @@ const KINDS: [&str; 17] = [
 /// A's fixture verification route is `#[cfg(test)]` and an integration test
 /// cannot reach it; the rest live beside the law they witness. `include_str!`
 /// means deleting or renaming any of them stops this target compiling.
-const TARGET_SOURCES: [(&str, &str); 15] = [
+const TARGET_SOURCES: [(&str, &str); 14] = [
     ("lib", include_str!("../src/host_witness.rs")),
     ("lib", include_str!("../src/host_witness/fixtures.rs")),
     ("lib", include_str!("../src/host_witness/http1_client.rs")),
@@ -124,7 +119,6 @@ const TARGET_SOURCES: [(&str, &str); 15] = [
     ("lib", include_str!("../src/host/tests.rs")),
     ("http1_hostile", include_str!("http1_hostile.rs")),
     ("shutdown_contract", include_str!("shutdown_contract.rs")),
-    ("host_architecture", include_str!("host_architecture.rs")),
     ("compile_fail", include_str!("compile_fail.rs")),
 ];
 

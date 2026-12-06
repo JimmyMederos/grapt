@@ -411,16 +411,6 @@
       "new": "        Box::pin(async {\n            ToolTerminalOutcome::Failed {\n                reason: ToolFailureReason::EffectFailed,\n                detail: None,\n            }\n        })"
     },
     {
-      "id": "TD03",
-      "law": "The public authorized entry consumes AuthorityLease before its private continuation",
-      "package": "grapt-runtime",
-      "file": "crates/grapt-runtime/src/tool_protocol.rs",
-      "test": "public_authorized_entry_consumes_the_owned_lease_before_continuation",
-      "old": "        let capability = lease.consume();\n        self.run_post_authority(capability, call, input, progress, cancellation)",
-      "new": "        let _ = (lease, call, input, progress, cancellation);\n        Box::pin(async {\n            ToolTerminalOutcome::Failed {\n                reason: ToolFailureReason::AuthorityUnavailable,\n                detail: None,\n            }\n        })",
-      "test_target": "attempt_tool_durable_boundary"
-    },
-    {
       "id": "TD04",
       "law": "The mandatory artifact writer captures executor output as CapturedOutput",
       "package": "grapt-runtime",

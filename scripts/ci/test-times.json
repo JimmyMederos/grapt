@@ -27,9 +27,6 @@
     "grapt-api::host_acceptance_corpus": {
       "total": 0.317
     },
-    "grapt-api::host_architecture": {
-      "total": 0.11499999999999999
-    },
     "grapt-api::http1_hostile": {
       "total": 0.07300000000000001
     },
@@ -2093,9 +2090,6 @@
     "grapt-runtime": {
       "total": 9.358999999999993
     },
-    "grapt-runtime::attempt_tool_durable_boundary": {
-      "total": 0.022000000000000002
-    },
     "grapt-runtime::coordinator": {
       "total": 0.12500000000000003
     },
@@ -2131,9 +2125,6 @@
     },
     "grapt-runtime::step_policy": {
       "total": 0.015
-    },
-    "grapt-runtime::witnesses": {
-      "total": 0.011
     },
     "grapt-sandbox": {
       "total": 0.22800000000000004

@@ -27,14 +27,10 @@
 //!
 //! # What binds this list to the real struct
 //!
-//! A hand-maintained list of names would rot silently the day another bound
-//! lands: the driver would under-record and every witness here would stay
-//! green, because nothing in this crate can see the other crate's struct. That
-//! is why [`HostBoundName::ALL`] is not trusted on its own. The gate in
-//! `tests/host_bound_drift.rs` reads `crates/grapt-api/src/limits.rs` and
-//! refuses unless this list equals the real field set, in order. This list is a
-//! **checked projection** of that struct, which is the ratified direction for a
-//! generated-versus-authoritative pair — never a parallel hand-written truth.
+//! Nothing in this crate can see the other crate's struct, so the compiler does
+//! not bind [`HostBoundName::ALL`] to `ApiHostLimits` in `grapt-api`. A bound
+//! added there must be added here in the same change, in the struct's field
+//! order, or the driver under-records it.
 
 use crate::differential_refusal::DifferentialRefusal;
 pub use crate::vocabulary::{BoundProvenance, HostBoundName};

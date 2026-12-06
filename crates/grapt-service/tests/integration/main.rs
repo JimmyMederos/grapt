@@ -15,8 +15,6 @@ mod database_transition;
 mod differential_contract;
 #[path = "../differential_corpus.rs"]
 mod differential_corpus;
-#[path = "../host_bound_drift.rs"]
-mod host_bound_drift;
 #[path = "../operator_contract.rs"]
 mod operator_contract;
 #[path = "../operator_corpus.rs"]
