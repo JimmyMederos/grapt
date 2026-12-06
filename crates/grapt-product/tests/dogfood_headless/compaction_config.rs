@@ -523,7 +523,8 @@ fn an_ignored_keep_tokens_is_named_once_per_session() {
             &serde_json::json!({"id": id, "text": text, "delivery": "queue", "resume": true})
                 .to_string(),
         );
-        permission_residuals::wait_session_idle(address, &session);
+        // Prompt admission can return before the execution is visible as active.
+        manual_compaction::assert_carried(&root, id, "session.execution.succeeded.1");
     }
     let history = json(
         address,
