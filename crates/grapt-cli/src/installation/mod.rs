@@ -77,6 +77,19 @@ pub async fn windows_redirect(
     windows_bootstrap::redirect(&binary, &local, arguments, environment).await
 }
 
+/// The binary a server verb is started from. For the fixed Windows launcher
+/// that is the active build, so the started process is the server whose
+/// readiness its parent waits on, not a launcher forwarding to it. Any other
+/// binary, or a launcher whose active build cannot be read, is returned as is;
+/// that launcher still forwards, and refuses with its reason.
+pub(crate) fn server_binary(product: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(active) = windows_bootstrap::active_binary(product) {
+        return active;
+    }
+    product.to_path_buf()
+}
+
 pub async fn run(arguments: &[String]) -> Result<String, String> {
     if arguments
         .first()

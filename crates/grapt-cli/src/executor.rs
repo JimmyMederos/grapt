@@ -499,7 +499,8 @@ async fn embedded_client_mode(
         // The service creates this profile, so no log exists yet.
         std::process::Stdio::piped()
     };
-    let mut launch = tokio::process::Command::new(&product_binary);
+    let mut launch =
+        tokio::process::Command::new(crate::installation::server_binary(&product_binary));
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch
         .arg(verb)
@@ -855,7 +856,8 @@ fn spawn_service_owner(
     ];
     #[cfg(windows)]
     {
-        let mut launch = windows_spawn::Command::new(product_binary);
+        let mut launch =
+            windows_spawn::Command::new(crate::installation::server_binary(product_binary));
         for (name, _) in std::env::vars_os() {
             if grapt_service::launcher_environment::is_launcher_identity(&name) {
                 launch.env_remove(name);

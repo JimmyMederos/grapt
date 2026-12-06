@@ -56,6 +56,19 @@ pub(super) fn installed_prefix(binary: &Path) -> Result<Option<&Path>, String> {
     Ok(None)
 }
 
+/// The active build's `grapt.exe`, when `binary` is the fixed launcher of an
+/// installation with an active build that carries one.
+pub(super) fn active_binary(binary: &Path) -> Option<PathBuf> {
+    let prefix = installed_prefix(binary).ok()??;
+    let identity = windows_pointer::read(prefix).ok()??;
+    let selected = prefix
+        .join("versions")
+        .join(identity)
+        .join("bin")
+        .join("grapt.exe");
+    selected.is_file().then_some(selected)
+}
+
 // Resolve through only real existing ancestors before creating anything. The
 // remaining suffix is bounded and contains only normal direct-disk components.
 pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, String> {
@@ -255,6 +268,29 @@ mod tests {
         ] {
             assert!(!mutation(&arguments));
         }
+    }
+
+    /// A server verb started through the fixed launcher runs the active build
+    /// directly, so its parent waits on the server's own process.
+    #[test]
+    fn the_fixed_launcher_resolves_to_its_active_build() -> Result<(), Box<dyn std::error::Error>> {
+        let root = crate::testfs::ScratchDir::new("shim-active")?;
+        let prefix = root.join("installation");
+        let identity = "2222222222222222222222222222222222222222";
+        let selected = prefix.join("versions").join(identity).join("bin");
+        std::fs::create_dir_all(&selected)?;
+        std::fs::create_dir(prefix.join("bin"))?;
+        let launcher = prefix.join("bin/grapt.exe");
+        super::io::write_new(&launcher, b"launcher")?;
+        assert_eq!(super::active_binary(&launcher), None, "no active build yet");
+        super::io::write_new(&selected.join("grapt.exe"), b"active build")?;
+        super::windows_pointer::publish(&prefix, identity)?;
+        assert_eq!(
+            super::active_binary(&launcher),
+            Some(selected.join("grapt.exe"))
+        );
+        assert_eq!(super::active_binary(&selected.join("grapt.exe")), None);
+        Ok(())
     }
 
     #[tokio::test]
