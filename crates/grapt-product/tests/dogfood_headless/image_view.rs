@@ -128,7 +128,7 @@ fn image_roundtrip(
 
 /// Select the Responses family, advertise image input, and set whether the
 /// account model supports original detail.
-fn configure_responses(
+pub(super) fn configure_responses(
     root: &Path,
     family: &str,
     original_supported: bool,

@@ -23,7 +23,11 @@
 //! guaranteed window, and [`StagedAttempt::send`] is the single line in this
 //! crate at which bytes leave the process for an attempt.
 
+use std::collections::VecDeque;
 use std::time::Duration;
+
+use grapt_types::{AccountId, CredentialVersion, SessionId};
+use tokio::sync::Mutex;
 
 use crate::classify::{classify_error, failure, parse_retry_after_at};
 use crate::codex::{CodexDeadlines, CodexError};
@@ -122,11 +126,50 @@ pub enum ProviderOpen {
     },
 }
 
+/// Session affinity is local to this opener's verified route and credential.
+#[derive(Default)]
+struct SessionRouting(Box<Mutex<VecDeque<(RoutingScope, crate::CodexTurn)>>>);
+
+#[derive(PartialEq, Eq)]
+struct RoutingScope {
+    session: SessionId,
+    account: AccountId,
+    credential: CredentialVersion,
+}
+
+impl SessionRouting {
+    fn for_session(
+        &self,
+        session: &SessionId,
+        lease: &CredentialLease,
+    ) -> Option<crate::CodexTurn> {
+        const MAX_SESSIONS: usize = 512;
+        let scope = RoutingScope {
+            session: session.clone(),
+            account: lease.account().clone(),
+            credential: lease.credential_version().clone(),
+        };
+        // Staging does not block the runtime to acquire a performance hint.
+        let mut held = self.0.try_lock().ok()?;
+        let previous = held.iter().position(|(key, _)| key == &scope);
+        let turn = previous
+            .and_then(|index| held.remove(index))
+            .map(|(_, turn)| turn)
+            .unwrap_or_default();
+        if held.len() == MAX_SESSIONS {
+            held.pop_front();
+        }
+        held.push_back((scope, turn.clone()));
+        Some(turn)
+    }
+}
+
 /// The provider adapter. One lazy transport pool per account and route origin;
 /// credentials are checked and placed independently for every attempt.
 pub struct ProviderAdapter {
     clients: ScopedClients,
     compatible_protocol: crate::CompatibleProtocol,
+    session_routing: SessionRouting,
     deadlines: CodexDeadlines,
     active: ActiveAttempts,
     children: ActiveAttempts,
@@ -156,6 +199,7 @@ impl ProviderAdapter {
         Self {
             clients: ScopedClients::new(factory, deadlines),
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
+            session_routing: SessionRouting::default(),
             deadlines,
             active,
             children,
@@ -238,7 +282,7 @@ impl ProviderAdapter {
     /// terminates or is dropped, the slot frees itself. There is no release call
     /// a caller can forget, which is what makes cancellation safe.
     pub(crate) fn stage(&self, input: AttemptInput) -> Result<StagedAttempt, CodexError> {
-        self.stage_reserved(input, None)
+        self.stage_reserved(input, None, None)
     }
 
     /// Wait for a free slot on this adapter and hold it for one attempt that
@@ -255,6 +299,7 @@ impl ProviderAdapter {
         &self,
         mut input: AttemptInput,
         reservation: Option<super::slot::SlotReservation>,
+        session: Option<&SessionId>,
     ) -> Result<StagedAttempt, CodexError> {
         input.prepare_replays()?;
         crate::routes::request_validation::validate(&input.request).map_err(|reason| {
@@ -286,16 +331,28 @@ impl ProviderAdapter {
 
         // Snapshot sticky routing once: diagnostics and the actual HTTP request
         // must describe the same header, even if a response captures a token.
-        let (session_header, turn_state) = match &input.request {
+        let session_turn = session
+            .filter(|_| {
+                matches!(
+                    family,
+                    ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+                )
+            })
+            .and_then(|session| self.session_routing.for_session(session, &input.lease));
+        let (session_header, turn) = match &input.request {
             ProviderRequest::ChatGptCodex(codex) => (
                 codex
                     .prompt_cache_key
                     .as_ref()
                     .map(|key| key.session_header()),
-                codex.turn.header_for(input.lease.account()),
+                session_turn.or_else(|| Some(codex.turn.clone())),
             ),
-            _ => (None, None),
+            _ => (None, session_turn),
         };
+        let turn = turn.map(|turn| (turn, input.lease.account().clone()));
+        let turn_state = turn
+            .as_ref()
+            .and_then(|(turn, account)| turn.header_for(account));
         let target_url = request_url(&input).map_err(|reason| CodexError::RequestBuild {
             reason: reason.into(),
         })?;
@@ -318,12 +375,6 @@ impl ProviderAdapter {
             .headers(&client, &input, family, turn_state.as_deref())?
             .body(body);
 
-        let turn = match &input.request {
-            ProviderRequest::ChatGptCodex(codex) => {
-                Some((codex.turn.clone(), input.lease.account().clone()))
-            }
-            _ => None,
-        };
         let error_lease = Some(input.lease);
         Ok(StagedAttempt {
             clients: self.clients.clone(),
@@ -393,6 +444,10 @@ impl ProviderAdapter {
             }
             _ => request,
         };
+        let request = match turn_state {
+            Some(token) => request.header(TURN_STATE_HEADER, token),
+            None => request,
+        };
         Ok(match family {
             ProtocolFamily::ChatGptCodex => {
                 let request = request
@@ -417,12 +472,7 @@ impl ProviderAdapter {
                     }
                     _ => request,
                 };
-                // Within one execution, the turn's sticky-routing token goes
-                // back on every later request (Codex's x-codex-turn-state).
-                match turn_state {
-                    Some(token) => request.header(TURN_STATE_HEADER, token),
-                    None => request,
-                }
+                request
             }
             ProtocolFamily::AnthropicMessages | ProtocolFamily::VertexAnthropic => {
                 let request = request.header("anthropic-version", ANTHROPIC_VERSION);

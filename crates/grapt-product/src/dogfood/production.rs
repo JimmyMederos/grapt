@@ -144,6 +144,7 @@ pub(super) struct ProductPlan {
     text_only: bool,
     initial_step: StepNumber,
     instructions: Option<super::instructions::EffectiveInstructions>,
+    instruction_notices: Option<Vec<grapt_provider::CodexInputItem>>,
     continuity_resume: Option<super::stateengine_resume::ResumeContext>,
     preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
     accounting: super::continuation::admission::Accounting,
@@ -172,6 +173,7 @@ pub(super) struct ProductPlan {
 struct RequestBoundary {
     history_start: usize,
     protected_from: usize,
+    turn_end: usize,
 }
 
 impl RequestBoundary {
@@ -220,6 +222,7 @@ fn exchange(item: &grapt_provider::CodexInputItem) -> bool {
             ..
         })
         | CodexInputItem::AssistantResponseStart
+        | CodexInputItem::UserTurnStart
         | CodexInputItem::ProviderReplay(_)
         | CodexInputItem::CompatibleReasoning(_)
         | CodexInputItem::ToolCall { .. }
@@ -329,6 +332,7 @@ impl ProductPlan {
             context: PlanContext::Durable(continuation),
             initial_step,
             instructions: None,
+            instruction_notices: None,
             continuity_resume: None,
             preparation_progress: tokio::sync::watch::channel(
                 grapt_runtime::step::ContextPreparationStage::Context,
@@ -378,6 +382,7 @@ impl ProductPlan {
             context: PlanContext::Transient(context),
             initial_step,
             instructions: None,
+            instruction_notices: None,
             continuity_resume: None,
             preparation_progress: tokio::sync::watch::channel(
                 grapt_runtime::step::ContextPreparationStage::Context,

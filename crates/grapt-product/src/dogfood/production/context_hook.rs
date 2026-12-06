@@ -85,11 +85,14 @@ pub(super) fn apply_session_context_hook(
         return Ok(());
     };
     let (transformed, updated_tools) = project(&value)?;
-    boundary.after_hook(
-        system_prefix_len(input),
-        system_prefix_len(&transformed),
-        structural,
-    );
+    let old_prefix = system_prefix_len(input);
+    let new_prefix = system_prefix_len(&transformed);
+    boundary.after_hook(old_prefix, new_prefix, structural);
+    boundary.turn_end = if value.get("messages") == Some(&original_messages) {
+        new_prefix + boundary.turn_end.saturating_sub(old_prefix)
+    } else {
+        transformed.len()
+    };
     *input = transformed;
     input.extend(notices);
     *tools = updated_tools;

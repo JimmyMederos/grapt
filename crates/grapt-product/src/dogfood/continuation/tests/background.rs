@@ -64,11 +64,12 @@ async fn detached_work_is_recovered_after_database_and_artifact_reopen_without_r
         "raw command leaked into recovery"
     );
     let recovered = continuation.with_background_recovery(Some(note.clone()));
-    let (items, _, _) = recovered
-        .share()
-        .request_with_instructions("use the tool", false, &[])?;
+    let (items, _, opening) =
+        recovered
+            .share()
+            .request_with_instructions("use the tool", false, &[])?;
     assert!(
-        matches!(items.first(), Some(CodexInputItem::Message(InputMessage { role: MessageRole::System, content })) if content == &note)
+        matches!(items.get(opening + 1), Some(CodexInputItem::Message(InputMessage { role: MessageRole::User, content })) if content == &note)
     );
     let foreign = "ses_recovery_foreign".parse().map_err(|_| "session")?;
     assert!(notice(

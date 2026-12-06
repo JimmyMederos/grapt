@@ -96,36 +96,24 @@ fn hosted_search_journey(
     (bodies, calls, summary_calls, stderr)
 }
 
-/// SC-CACHE-07: a Session with web search on
-/// compacts warm. The summary extends the coding request with its tools,
-/// hosted search included and granted, byte for byte, and `tool_choice:
-/// none`; the descriptor counts it warm.
-fn hosted_search_summary_is_warm(family: &'static str) {
+/// A summary keeps routing affinity while withholding upstream tool effects.
+fn hosted_search_summary_is_tool_free(family: &'static str) {
     let (bodies, calls, summary_calls, stderr) = hosted_search_journey(
         family,
         false,
-        &format!("warm-{family}"),
+        &format!("hosted-summary-{family}"),
         vec![
             Script::SuccessText("## Objective\n- read the seed files"),
             Script::SuccessText("answered after compaction"),
         ],
     );
     assert_eq!((calls, summary_calls), (3, 1), "product stderr:\n{stderr}");
-    let summary = &bodies[1];
-    assert!(
-        summary.to_string().contains(SUMMARY_REQUEST)
-            && !summary.to_string().contains(COLD_SUMMARY),
-        "the summary is not the warm request: {summary}"
-    );
-    assert_eq!(
-        summary["tools"], bodies[0]["tools"],
-        "the warm summary changed the offered tools"
-    );
-    assert!(offers_search(summary), "{summary}");
-    assert_eq!(summary["tool_choice"], "none", "{summary}");
+    assert!(bodies[1].to_string().contains(COLD_SUMMARY));
+    assert!(!offers_search(&bodies[1]));
+    assert_eq!(bodies[1]["prompt_cache_key"], bodies[0]["prompt_cache_key"]);
     assert_eq!(
         PLANS.with(|plans| plans.borrow().clone()),
-        vec![serde_json::json!("warm")]
+        vec![serde_json::json!("cold:hosted-tool-offered")]
     );
     assert_eq!(
         SERVER.with(|server| server.borrow().clone()),
@@ -134,13 +122,13 @@ fn hosted_search_summary_is_warm(family: &'static str) {
 }
 
 #[test]
-fn hosted_search_on_openai_responses_compacts_warm() {
-    hosted_search_summary_is_warm("openai-responses");
+fn hosted_search_on_openai_responses_keeps_cold_summary_affinity() {
+    hosted_search_summary_is_tool_free("openai-responses");
 }
 
 #[test]
-fn hosted_search_on_chatgpt_codex_compacts_warm() {
-    hosted_search_summary_is_warm("chatgpt-codex");
+fn hosted_search_on_chatgpt_codex_keeps_cold_summary_affinity() {
+    hosted_search_summary_is_tool_free("chatgpt-codex");
 }
 
 /// `prefix`, then `items` provider compaction items, then the completion.
@@ -195,7 +183,7 @@ fn hosted_search_rides_a_provider_compaction() {
 /// discarded. The text fallback retains the cached coding prefix, and both
 /// the rejected call's terminal usage and the warm fallback are recorded.
 #[test]
-fn a_rejected_hosted_compaction_keeps_usage_and_the_cached_summary_prefix() {
+fn a_rejected_hosted_compaction_keeps_usage_and_affinity_without_tool_effects() {
     let search = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws_hosted\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"queries\":[\"fixture question\"]}}}\n\n";
     let text = "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_hosted\",\"delta\":\"extra\"}\n\n";
     // Seventeen 4096-byte deltas pass the summary owner's 64 KiB bound.
@@ -238,23 +226,9 @@ fn a_rejected_hosted_compaction_keeps_usage_and_the_cached_summary_prefix() {
             2,
             "{label}: rejected provider output lost reported terminal usage"
         );
-        let summary = bodies[2].to_string();
-        assert_eq!(bodies[2]["tools"], bodies[0]["tools"]);
+        assert!(!offers_search(&bodies[2]));
         assert_eq!(bodies[2]["prompt_cache_key"], bodies[0]["prompt_cache_key"]);
-        let prefix = bodies[0]["input"]
-            .as_array()
-            .unwrap_or_else(|| panic!("coding input"));
-        let extended = bodies[2]["input"]
-            .as_array()
-            .unwrap_or_else(|| panic!("summary input"));
-        assert!(
-            extended.starts_with(prefix),
-            "{label}: summary changed conversation prefix"
-        );
-        assert!(
-            !summary.contains(COLD_SUMMARY) && warm(&summary),
-            "{label}: the fallback summary discarded its cached prefix: {summary}"
-        );
+        assert!(bodies[2].to_string().contains(COLD_SUMMARY), "{label}");
         assert_eq!(
             SERVER.with(|server| server.borrow().clone()),
             vec![
@@ -264,7 +238,7 @@ fn a_rejected_hosted_compaction_keeps_usage_and_the_cached_summary_prefix() {
         );
         assert_eq!(
             PLANS.with(|plans| plans.borrow().clone()),
-            vec![serde_json::json!("warm")],
+            vec![serde_json::json!("cold:hosted-tool-offered")],
             "{label}"
         );
     }

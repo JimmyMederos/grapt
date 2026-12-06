@@ -1141,7 +1141,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/continuation.rs",
-   "line": 597,
+   "line": 605,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -4265,7 +4265,7 @@
   },
   {
    "file": "crates/grapt-provider/src/request/data.rs",
-   "line": 286,
+   "line": 285,
    "function": "header_for",
    "guard": "self.state",
    "kind": "std-lock",
@@ -4282,7 +4282,7 @@
   },
   {
    "file": "crates/grapt-provider/src/request/data.rs",
-   "line": 305,
+   "line": 304,
    "function": "capture",
    "guard": "self.state",
    "kind": "std-lock",

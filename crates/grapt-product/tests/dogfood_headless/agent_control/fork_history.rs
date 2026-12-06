@@ -36,13 +36,13 @@ fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
 const FIRST_PARENT: &str = "Use spawn_agent exactly once with task_name fork_first, fork_turns none, and message: first-child-task. Then wait for it to finish.";
 const SECOND_PARENT: &str = "Use spawn_agent exactly once with task_name fork_second, fork_turns all, and message: second-child-task; do not spawn agents. Then wait for it to finish. Do not repeat the first child.";
 
-pub(super) fn case(seeds: usize, model: Option<&str>) {
+pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool) {
     let root = root(&format!(
         "second-child-history-{}-{seeds}",
         model.unwrap_or("responses")
     ));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare_fork_root(&root, model);
+    prepare_fork_root(&root, model, change_instructions);
     let vertex = model.filter(|model| provider_for_model(model) == "google-vertex-anthropic");
     let (provider, mut product, mut address) = start_provider(&root, vertex);
     let _approver = approval::Attachment::open(address, "*");
@@ -51,8 +51,10 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         select_anthropic_model(address, &parent, model);
     }
     seed_parent(address, &parent, seeds);
-    fs::write(root.join("AGENTS.md"), "current-fork-rule")
-        .unwrap_or_else(|error| panic!("updated parent instructions: {error}"));
+    if change_instructions {
+        fs::write(root.join("AGENTS.md"), "current-fork-rule")
+            .unwrap_or_else(|error| panic!("updated parent instructions: {error}"));
+    }
     let children: Vec<String> = ["call_first_child", "call_second_child"]
         .into_iter()
         .map(|call| spawn_child(&root, address, &provider, &parent, call))
@@ -64,8 +66,8 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         "",
     );
     let bodies = locked(&provider.bodies).clone();
-    if model.is_some() {
-        assert_native_child_identity(&bodies, &children[1], &parent);
+    if !change_instructions {
+        assert_fork_prefix(&bodies, &children[1], &parent);
     }
     if vertex.is_some() {
         assert!(bodies.iter().any(|body| body.contains("vertex-2023-10-16")));
@@ -79,7 +81,7 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         })
         .collect();
     assert_child_projection(&requests, &bodies, model, &child_history);
-    let initial_task = assert_parent_label_request_only(address, &children[1]);
+    let initial_task = assert_durable_fork_inputs(address, &children[1]);
     let own_inputs = [
         "second-child-task; do not spawn agents",
         "second-child-task later input",
@@ -123,13 +125,6 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
     product.stop_after_witness(&root);
 }
 
-/// The request-only label the child sees for one parent message.
-fn historical(text: &str) -> String {
-    format!(
-        "Historical user message to the parent session, before this child was created:\n<parent_message>\n{text}\n</parent_message>"
-    )
-}
-
 /// An attended root, optionally serving `model` over Anthropic, with the
 /// parent's original instructions.
 fn provider_for_model(model: &str) -> &'static str {
@@ -140,9 +135,13 @@ fn provider_for_model(model: &str) -> &'static str {
     }
 }
 
-fn prepare_fork_root(root: &Path, model: Option<&str>) {
+fn prepare_fork_root(root: &Path, model: Option<&str>, change_instructions: bool) {
     prepare(root, 200_000);
     attended(root);
+    if model.is_none() {
+        image_view::configure_responses(root, "openai-responses", true)
+            .unwrap_or_else(|error| panic!("fork Responses route: {error}"));
+    }
     if let Some(model) = model {
         context_quality::configure_anthropic(root, 200_000);
         for name in ["model-catalog.json", "anthropic-account-models.json"] {
@@ -167,7 +166,12 @@ fn prepare_fork_root(root: &Path, model: Option<&str>) {
         catalog["google-vertex-anthropic"] = vertex;
         fs::write(path, catalog.to_string()).unwrap_or_else(|error| panic!("catalog: {error}"));
     }
-    fs::write(root.join("AGENTS.md"), "old-fork-rule")
+    let rule = if change_instructions {
+        "old-fork-rule"
+    } else {
+        "current-fork-rule"
+    };
+    fs::write(root.join("AGENTS.md"), rule)
         .unwrap_or_else(|error| panic!("parent instructions: {error}"));
 }
 
@@ -399,61 +403,59 @@ fn spawn_child(
     child.to_owned()
 }
 
-/// A native child's last System block names it, uncached, and the shared
-/// cached prefix carries neither its id nor its role.
-fn assert_native_child_identity(bodies: &[String], child: &str, parent: &str) {
-    let raw = bodies
+/// Compare the actual parent and child wire bodies at the fork boundary.
+fn assert_fork_prefix(bodies: &[String], child: &str, parent: &str) {
+    let requests = bodies
         .iter()
         .map(|body| {
             serde_json::from_str::<serde_json::Value>(body)
                 .unwrap_or_else(|error| panic!("provider request: {error}"))
         })
-        .find(|request| {
-            fork_request_items(request).iter().any(|item| {
-                item["role"] == "user"
-                    && item["content"] == "second-child-task; do not spawn agents"
+        .collect::<Vec<_>>();
+    let find = |input: &str| {
+        requests
+            .iter()
+            .find(|request| {
+                fork_request_items(request)
+                    .iter()
+                    .any(|item| item["role"] == "user" && item["content"] == input)
             })
-        })
-        .unwrap_or_else(|| panic!("native child request absent: {bodies:?}"));
-    let system = raw["system"]
+            .unwrap_or_else(|| panic!("provider never received {input}"))
+    };
+    let coding = find(SECOND_PARENT);
+    let fork = find("second-child-task; do not spawn agents");
+    assert_eq!(fork["tools"], coding["tools"]);
+    assert_eq!(fork["prompt_cache_key"], coding["prompt_cache_key"]);
+    assert_eq!(fork["system"], coding["system"]);
+    let field = if coding["messages"].is_array() {
+        "messages"
+    } else {
+        "input"
+    };
+    let prefix = coding[field]
         .as_array()
-        .unwrap_or_else(|| panic!("native System blocks absent: {raw}"));
-    let identity = system
-        .last()
-        .unwrap_or_else(|| panic!("native identity absent: {raw}"));
-    let context = identity["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("native child context is not text: {raw}"));
-    let expected_identity = format!("Session ID: {child}");
-    assert_eq!(
-        context.lines().next(),
-        Some(expected_identity.as_str()),
-        "the child's uncached System identity still names an ancestor"
-    );
+        .unwrap_or_else(|| panic!("parent {field}"));
+    let items = fork[field]
+        .as_array()
+        .unwrap_or_else(|| panic!("child {field}"));
+    let changed = prefix
+        .iter()
+        .zip(items)
+        .position(|(parent, child)| parent != child);
     assert!(
-        context.contains(&format!("You are a subagent of Session {parent}."))
-            && context.contains("You have already been spawned")
-            && context.contains("Follow your own child task"),
-        "the top-level System context does not distinguish the child from its parent: {raw}"
+        items.starts_with(prefix),
+        "child changed inherited {field} at {changed:?}; parent {} items, child {}",
+        prefix.len(),
+        items.len()
     );
-    assert!(
-        identity.get("cache_control").is_none(),
-        "live identity became cached: {raw}"
-    );
-    assert!(
-        !system[0].to_string().contains(child),
-        "the live child identity rewrote the shared cached prefix: {raw}"
-    );
-    assert!(
-        !system[0]
-            .to_string()
-            .contains("You are a subagent of Session"),
-        "the per-child role entered the shared cached prefix: {raw}"
-    );
+    let tail = &items[prefix.len()..];
+    let text = serde_json::to_string(tail).unwrap_or_else(|error| panic!("child suffix: {error}"));
+    assert!(text.contains(&format!("Session ID: {child}")));
+    assert!(text.contains(&format!("subagent of Session {parent}")));
 }
 
 /// The second child's first request carries its task once, the current
-/// rules, the first spawn only, its parent message as labelled history, and
+/// rules, the first spawn only, its parent message verbatim, and
 /// the role boundary right after its own task.
 fn assert_child_projection(
     requests: &[Vec<serde_json::Value>],
@@ -503,19 +505,11 @@ fn assert_child_projection(
         .unwrap_or_else(|| panic!("the child's own task is absent: {text}"));
     let parent_position = items
         .iter()
-        .position(|item| item["role"] == "user" && item["content"] == historical(SECOND_PARENT))
-        .unwrap_or_else(|| {
-            panic!("the pending parent spawn is not marked as historical context: {text}")
-        });
+        .position(|item| item["role"] == "user" && item["content"] == SECOND_PARENT)
+        .unwrap_or_else(|| panic!("the inherited parent prompt is missing: {text}"));
     assert!(
         parent_position < task_position,
         "parent context followed the child's task: {text}"
-    );
-    assert!(
-        !items
-            .iter()
-            .any(|item| item["role"] == "user" && item["content"] == SECOND_PARENT),
-        "the unfinished parent spawn is still presented as a live User instruction: {text}"
     );
     let role = if matches!(model, None | Some("claude-haiku-5-5")) {
         "system"
@@ -528,7 +522,6 @@ fn assert_child_projection(
             item["role"] == role
                 && item["content"].as_str().is_some_and(|text| {
                     text.contains("newly spawned subagent")
-                        && text.contains("historical parent message")
                         && text.contains("inherited parent history")
                         && text.contains("already been carried out")
                 })
@@ -543,7 +536,7 @@ fn assert_child_projection(
 
 /// Durable history keeps the parent message unlabelled and the child's task
 /// once; returns that task's message id.
-fn assert_parent_label_request_only(address: SocketAddr, child: &str) -> serde_json::Value {
+fn assert_durable_fork_inputs(address: SocketAddr, child: &str) -> serde_json::Value {
     let page = json(
         address,
         "GET",
@@ -559,7 +552,7 @@ fn assert_parent_label_request_only(address: SocketAddr, child: &str) -> serde_j
             .filter(|row| row["type"] == "user" && row["text"] == SECOND_PARENT)
             .count(),
         1,
-        "the request-only parent label changed durable/public history: {page}"
+        "durable history lost the original parent prompt: {page}"
     );
     assert_eq!(
         turns
@@ -630,26 +623,26 @@ fn projected_followup(provider: &ProviderFixture, text: &str) -> Vec<serde_json:
         .unwrap_or_else(|| panic!("child followup never reached its provider: {text}"))
 }
 
-/// None of the child's own inputs is ever presented as parent history.
+/// The newest child input is always carried verbatim.
 fn assert_own_inputs_unlabelled(projected: &[serde_json::Value], own_inputs: &[&str]) {
-    for own in own_inputs {
-        let labelled = historical(own);
-        assert!(
-            !projected
-                .iter()
-                .any(|item| item["role"] == "user" && item["content"] == labelled),
-            "the child's own task became parent history after input/compaction: {projected:?}"
-        );
-    }
+    assert!(
+        !projected.iter().any(|item| {
+            item["content"].as_str().is_some_and(|text| {
+                own_inputs.iter().any(|own| {
+                    text.contains(&format!("<parent_message>\n{own}\n</parent_message>"))
+                })
+            })
+        }),
+        "the child's own task became parent history after input/compaction"
+    );
 }
 
 /// After rewind the parent boundary stays and the original task is gone.
 fn assert_rewound_projection(projected: &[serde_json::Value], original_task: &str) {
-    let parent = historical(SECOND_PARENT);
     assert!(
         projected
             .iter()
-            .any(|item| item["role"] == "user" && item["content"] == parent),
+            .any(|item| item["role"] == "user" && item["content"] == SECOND_PARENT),
         "rewind moved the parent-history boundary: {projected:?}"
     );
     assert!(
@@ -687,5 +680,5 @@ fn assert_child_compacted(root: &Path, child: &str) {
 #[test]
 fn vertex_anthropic_fork_reaches_the_wire_with_a_user_role_boundary() {
     let _journey = process_journey_custody();
-    case(1, Some("claude-sonnet-4-5@20250929"));
+    case(1, Some("claude-sonnet-4-5@20250929"), true);
 }
