@@ -233,7 +233,13 @@ fn a_discovered_local_effort_reaches_the_request() -> Result<(), Box<dyn std::er
     let root = root("local-reasoning-effort");
     prepare(&root, 120_000);
     configure(&root, Some(128_000))?;
-    let provider = ProviderFixture::start(vec![Script::CompatibleSuccess]);
+    let provider = ProviderFixture::start(vec![
+        Script::CompatibleSuccess,
+        Script::Refused {
+            status: 400,
+            body: r#"{"error":{"message":"the endpoint rejected max effort"}}"#,
+        },
+    ]);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
     let session = create(address);
@@ -264,10 +270,19 @@ fn a_discovered_local_effort_reaches_the_request() -> Result<(), Box<dyn std::er
     assert!(locked(&provider.bodies).is_empty());
     let valid = run("high");
     assert_eq!(valid.code, Some(0), "{}", valid.stderr);
+    let refused = run("max");
+    assert_eq!(refused.code, Some(12), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("the endpoint rejected max effort"),
+        "{}",
+        refused.stderr
+    );
     let bodies = locked(&provider.bodies);
-    assert_eq!(bodies.len(), 1);
-    let body: serde_json::Value = serde_json::from_str(&bodies[0])?;
-    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(bodies.len(), 2);
+    for (body, expected) in bodies.iter().zip(["high", "max"]) {
+        let body: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(body["reasoning_effort"], expected);
+    }
     drop(bodies);
     child.stop_after_witness(&root);
     drop(child);
