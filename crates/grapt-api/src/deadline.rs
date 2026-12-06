@@ -5,8 +5,7 @@
 //! ambient production time/UUID calls are adapter-only" (master spec L331).
 //! This module is that adapter. Nothing in `host.rs`, `http1.rs` or
 //! `admission.rs` calls `tokio::time`, `std::time::Instant::now` or
-//! `SystemTime::now`, and `tests/host_architecture.rs` is the machine gate that
-//! keeps it that way.
+//! `SystemTime::now`; the workspace `clippy.toml` bans both `std::time` readings.
 //!
 //! # Host deadlines
 //!

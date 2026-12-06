@@ -1,9 +1,19 @@
 [package]
 name = "grapt-tui"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 description = "Native terminal interface for Grapt"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+# Drives the built binary in a real pseudo-terminal and checks the restored modes.
+[[test]]
+name = "terminal_exit"
+path = "tests/terminal_exit.rs"
 
 [dependencies]
 grapt-cli = { path = "../grapt-cli" }
@@ -53,3 +63,9 @@ two-face = { workspace = true, features = ["syntect-onig"] }
 # Unit tests drive the contract double; the product build never has it.
 grapt-client = { path = "../grapt-client", features = ["test-double"] }
 two-face = { workspace = true, features = ["syntect-onig"] }
+# A real HTTP/1.1 service on loopback, so the wire framing a production
+# service writes reaches the transport in tests. All already in the lock.
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false, features = ["channel"] }
+bytes = { workspace = true }

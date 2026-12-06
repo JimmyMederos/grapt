@@ -122,3 +122,12 @@ fn pending_request_deadline_and_debug_are_bounded_and_redacted() -> Result<(), S
     assert!(request.poll().is_err_and(|error| error.is_transient()));
     Ok(())
 }
+
+#[test]
+fn interim_and_bodyless_heads_settle_as_their_final_reply() -> Result<(), TransportError> {
+    let hinted = acquire(crate::http::head_tests::EARLY_HINTS, 16)?;
+    assert_eq!((hinted.status, hinted.body.as_slice()), (200, &b"ok"[..]));
+    let unmodified = acquire(crate::http::head_tests::NOT_MODIFIED, 16)?;
+    assert_eq!((unmodified.status, unmodified.body.len()), (304, 0));
+    Ok(())
+}

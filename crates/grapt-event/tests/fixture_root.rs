@@ -57,7 +57,10 @@ fn missing_fixture_panics_instead_of_skipping() -> Result<(), Box<dyn std::error
     let selected = fixtures::fixture_path_from_roots(Some(root.as_os_str()), None, relative);
     assert!(!selected.exists(), "test precondition: missing path exists");
     let result = std::process::Command::new(std::env::current_exe()?)
-        .args(["--exact", "missing_fixture_panics_instead_of_skipping"])
+        .args([
+            "--exact",
+            &crate::exact(module_path!(), "missing_fixture_panics_instead_of_skipping"),
+        ])
         .env("SECODE_FIXTURES", &root)
         .env(CHILD, "1")
         .output();

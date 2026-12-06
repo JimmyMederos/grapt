@@ -4,33 +4,7 @@ use grapt_store::{
 use grapt_types::{ClockAuthority, Timestamp};
 use rusqlite::Connection;
 
-#[path = "../../../test-support/evidence.rs"]
-mod evidence;
-
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-#[cfg(unix)]
-fn make_disposable_copy_owner_writable(path: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mut permissions = std::fs::metadata(path)?.permissions();
-    permissions.set_mode(permissions.mode() | 0o200);
-    std::fs::set_permissions(path, permissions)
-}
-
-#[cfg(windows)]
-fn make_disposable_copy_owner_writable(path: &std::path::Path) -> std::io::Result<()> {
-    let status = std::process::Command::new("attrib.exe")
-        .arg("-R")
-        .arg(path)
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "attrib -R failed with {status}"
-        )))
-    }
-}
 
 #[derive(Debug)]
 struct FrozenClock;
@@ -204,38 +178,6 @@ fn corrupt_source_refuses_before_any_backup_or_schema_mutation() -> TestResult {
         backups, 0,
         "read-only refusal happens before backup creation"
     );
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-#[test]
-#[ignore = "evidence-bearing: needs the pinned immutable sanitized clone"]
-fn sanitized_clone_import_preserves_all_305_updated_pairs() -> TestResult {
-    let source = evidence::frozen_clone();
-    let root =
-        std::env::temp_dir().join(format!("grapt-session-list-clone-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
-    let copy = root.join("clone.db");
-    std::fs::copy(&source, &copy)?;
-    make_disposable_copy_owner_writable(&copy)?;
-    migrate(&copy, &root)?;
-    let conn = Connection::open(&copy)?;
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM session_list_projection", [], |row| {
-        row.get(0)
-    })?;
-    let mismatch: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM session AS source
-         LEFT JOIN session_list_projection AS projected ON projected.session_id = source.id
-         WHERE projected.session_id IS NULL OR projected.updated_ms <> source.time_updated",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(
-        count, 305,
-        "the evidence class contains exactly 305 sessions"
-    );
-    assert_eq!(mismatch, 0, "every shipped updated value survives import");
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

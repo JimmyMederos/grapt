@@ -1,0 +1,9 @@
+//! Share one link for this crate's integration tests.
+//! Source files stay in place so their relative fixtures and paths survive.
+
+#[path = "../clipboard_lifetime.rs"]
+mod clipboard_lifetime;
+#[path = "../launch_arguments.rs"]
+mod launch_arguments;
+#[path = "../launch_help.rs"]
+mod launch_help;

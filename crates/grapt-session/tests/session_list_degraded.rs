@@ -7,7 +7,7 @@ use grapt_session::{
 use grapt_store::EventStore;
 use grapt_types::SessionId;
 
-mod session_list_support;
+use crate::session_list_support;
 use session_list_support::{criteria, insert};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

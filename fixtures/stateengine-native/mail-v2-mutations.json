@@ -7,9 +7,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "tx.commit()?.discard();",
       "after": "drop(tx);",
-      "witness": "progress::nmv2_atomic_page_rollback_and_reopen_retains_original_debt_and_gap",
+      "witness": "remote_mailbox::progress::nmv2_atomic_page_rollback_and_reopen_retains_original_debt_and_gap",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Healthy rows and gap receipt commit before progress"
     },
     {
@@ -17,9 +17,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "Self::record_remote_mail_page_within(&tx, input, writer)?",
       "after": "Self::record_remote_mail_page_within(&tx, input, writer).unwrap_or_default()",
-      "witness": "progress::nmv2_event_failure_rolls_back_all_healthy_admissions",
+      "witness": "remote_mailbox::progress::nmv2_event_failure_rolls_back_all_healthy_admissions",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Recording failure rolls back whole page; never swallowed"
     },
     {
@@ -27,9 +27,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "crate::election::fence(tx, &aggregate, writer.epoch())?;",
       "after": "let _ = (&aggregate, writer);",
-      "witness": "progress::nmv2_foreign_scope_stale_writer_and_legacy_context_keep_no_effects",
+      "witness": "remote_mailbox::progress::nmv2_foreign_scope_stale_writer_and_legacy_context_keep_no_effects",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Fence before any attempted mailbox write"
     },
     {
@@ -37,9 +37,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if !duplicate && head.as_ref().map(|h| &h.checkpoint) != input.previous",
       "after": "if false && !duplicate && head.as_ref().map(|h| &h.checkpoint) != input.previous",
-      "witness": "progress::nmv2_progress_must_extend_exact_durable_prefix",
+      "witness": "remote_mailbox::progress::nmv2_progress_must_extend_exact_durable_prefix",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Durable page extends exact existing prefix"
     },
     {
@@ -47,9 +47,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "input.gaps.to_vec()",
       "after": "Vec::new()",
-      "witness": "progress::nmv2_atomic_page_rollback_and_reopen_retains_original_debt_and_gap",
+      "witness": "remote_mailbox::progress::nmv2_atomic_page_rollback_and_reopen_retains_original_debt_and_gap",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Named integrity observations cannot disappear"
     },
     {
@@ -57,9 +57,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if record.ack().local_admission() != reference.admission\n            || record.ack().canonical_message_digest() != &reference.digest",
       "after": "if false && (record.ack().local_admission() != reference.admission\n            || record.ack().canonical_message_digest() != &reference.digest)",
-      "witness": "progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
+      "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Original local digest/admission remain reference authority"
     },
     {
@@ -67,9 +67,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/read_budget.rs",
       "before": ".filter(|n| *n <= self.maximum)",
       "after": ".filter(|_| true)",
-      "witness": "progress::nmv2_recovery_charges_referenced_record_bytes_and_entry_count",
+      "witness": "remote_mailbox::progress::nmv2_recovery_charges_referenced_record_bytes_and_entry_count",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Recovery includes referenced body record bytes"
     },
     {
@@ -77,9 +77,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if legacy {",
       "after": "if false && legacy {",
-      "witness": "progress::nmv2_foreign_scope_stale_writer_and_legacy_context_keep_no_effects",
+      "witness": "remote_mailbox::progress::nmv2_foreign_scope_stale_writer_and_legacy_context_keep_no_effects",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "V1 ACK debt cannot be silently adopted into v2"
     },
     {
@@ -87,9 +87,9 @@
       "path": "crates/grapt-event/src/envelope.rs",
       "before": "&& !native.is_native_mail()",
       "after": "",
-      "witness": "nmv2_local_progress_roundtrip_is_not_a_message_or_session_fact",
+      "witness": "mail_progress::nmv2_local_progress_roundtrip_is_not_a_message_or_session_fact",
       "crate": "grapt-event",
-      "target": "mail_progress",
+      "target": "integration",
       "law": "Local mail aggregate is not canonical Session history"
     },
     {
@@ -97,9 +97,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if epoch.is_none_or(|epoch| epoch <= 0 || epoch > i64::from(u32::MAX))",
       "after": "if false && epoch.is_none_or(|epoch| epoch <= 0 || epoch > i64::from(u32::MAX))",
-      "witness": "progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
+      "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "New mail fact has positive bounded writer epoch"
     },
     {
@@ -107,9 +107,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if id != format!(\"evt_{}\", grapt_event::canonical_hash_hex(&data))",
       "after": "if false && id != format!(\"evt_{}\", grapt_event::canonical_hash_hex(&data))",
-      "witness": "progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
+      "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Canonical local payload and deterministic event identity agree"
     },
     {
@@ -117,9 +117,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "if grapt_event::canonical_string(&data) != text",
       "after": "if false && grapt_event::canonical_string(&data) != text",
-      "witness": "progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
+      "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Stored canonical representation is not silently normalized"
     },
     {
@@ -127,9 +127,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
       "before": "i64::try_from(seq.value())\n                .map_err(|_| refusal(\"mail progress recovery sequence exceeds SQL bound\"))?",
       "after": "i64::try_from(seq.value()).unwrap_or(-1)",
-      "witness": "progress::nmv2_recovery_charges_referenced_record_bytes_and_entry_count",
+      "witness": "remote_mailbox::progress::nmv2_recovery_charges_referenced_record_bytes_and_entry_count",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Unreadable recovery position is not absent/start; refuse out-of-range local sequence"
     },
     {

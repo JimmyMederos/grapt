@@ -638,7 +638,7 @@ fn model_id(value: &str) -> grapt_types::ModelId {
 /// contact any provider itself and reads no credential material.
 ///
 /// Run on the provisioning machine with:
-///   cargo test -p grapt-platform --test platform_vertical -- --include-ignored
+///   cargo test -p grapt-platform --test integration platform_vertical:: -- --include-ignored
 #[test]
 #[ignore = "requires the campaign's provisioned two-account service root"]
 fn the_provisioned_two_account_composition_connects_both_real_providers() -> TestResult {

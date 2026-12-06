@@ -16,6 +16,8 @@ use grapt_client::{
     WireRequest, WireResponse,
 };
 
+#[cfg(test)]
+mod chunked_tests;
 mod local;
 pub use local::LocalService;
 

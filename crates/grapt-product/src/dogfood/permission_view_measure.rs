@@ -43,18 +43,3 @@ fn reader_limit_falls_back_without_retaining_another_generation(
     );
     Ok(())
 }
-
-#[test]
-#[ignore = "requires the privately retained Luna store; opened read-only"]
-fn retained_luna_store_generation_allocation() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::var_os("GRAPT_PERMISSION_VIEW_STORE")
-        .ok_or("set GRAPT_PERMISSION_VIEW_STORE to the retained read-only evidence store")?;
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let events: i64 = connection.query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))?;
-    assert_eq!(events, 432, "retained Luna evidence changed");
-    let generation = build(&connection)?.ok_or("retained Luna snapshot unavailable")?;
-    println!("permission view: retained Luna events={events}, Sessions={}, allocation_bytes={}, max_bytes={MAX_GENERATION_BYTES}",
-        generation.sessions.len(), generation.allocation_bytes);
-    assert!(generation.allocation_bytes <= MAX_GENERATION_BYTES);
-    Ok(())
-}

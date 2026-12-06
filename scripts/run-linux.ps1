@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$StateEngineEntry,
-    [ValidateSet('desktop-recovery', 'desktop-history', 'dogfood-cli-convergence', 'retained-fixture-compat', 'retained-completion-gate-tail', 'retained-completion-compat', 'retained-completion-mutations', 'retained-repin-mutations', 'retained-compatibility-tail', 'retained-correction-checks', 'retained-compatibility-mutations', 'retained-decision-mutations', 'retained-product-readiness', 'retained-shell-focused', 'retained-tui-focused', 'smoke', 'evidence-smoke', 'release-evidence', 'full-gate', 'workspace-test-attribution', 'mutation-battery', 'final-composition-battery', 'provider-mutations', 'config-mutations', 'config-ledger-mutations', 'config-all-mutations', 'runtime-mutations', 'store-mutations', 'event-mutations', 'platform-mutations', 'service-mutations', 'release-mutations', 'permission-mutations', 'product-mutations', 'pcu-mutations', 'cache-usage-benchmark', 'r4ca-mutations')]
+    [ValidateSet('desktop-recovery', 'desktop-history', 'dogfood-cli-convergence', 'retained-fixture-compat', 'retained-completion-gate-tail', 'retained-completion-compat', 'retained-completion-mutations', 'retained-repin-mutations', 'retained-compatibility-tail', 'retained-correction-checks', 'retained-compatibility-mutations', 'retained-decision-mutations', 'retained-product-readiness', 'retained-shell-focused', 'retained-tui-focused', 'smoke', 'full-gate', 'workspace-test-attribution', 'mutation-battery', 'final-composition-battery', 'provider-mutations', 'config-mutations', 'config-ledger-mutations', 'config-all-mutations', 'runtime-mutations', 'store-mutations', 'event-mutations', 'platform-mutations', 'service-mutations', 'release-mutations', 'permission-mutations', 'product-mutations', 'pcu-mutations', 'cache-usage-benchmark', 'r4ca-mutations')]
     [string]$ComputeCommand = 'smoke',
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f]{40}$')]
@@ -59,7 +59,7 @@ if (-not (Test-Path -LiteralPath $ArtifactRoot -PathType Container)) {
     throw "Grapt immutable artifact source root is absent: $ArtifactRoot"
 }
 
-$profileName = if ($ComputeCommand -in @('retained-completion-gate-tail', 'retained-correction-checks', 'evidence-smoke', 'release-evidence', 'full-gate', 'workspace-test-attribution', 'final-composition-battery')) {
+$profileName = if ($ComputeCommand -in @('retained-completion-gate-tail', 'retained-correction-checks', 'full-gate', 'workspace-test-attribution', 'final-composition-battery')) {
     'secode-linux-evidence.json'
 } else {
     'secode-linux.json'

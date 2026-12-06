@@ -1,5 +1,6 @@
 [package]
 name = "grapt-api"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -9,6 +10,14 @@ description = "Owns the authenticated HTTP boundary: sealed seat principals, bou
 # (R4HA-04, R4HA-05, R4HA-09). `tests/allowed_external_dependencies.rs` is the machine
 # gate over this exact set: the dependency-direction gates filter on `grapt-`, so they
 # say nothing about a crates.io name and an author could otherwise admit their own.
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "compile_fail"
+path = "tests/compile_fail.rs"
+
 [dependencies]
 grapt-schema = { path = "../grapt-schema" }
 grapt-types = { path = "../grapt-types" }

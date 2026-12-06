@@ -91,8 +91,8 @@
     {
       "id": "TUI07",
       "package": "grapt-client",
-      "test_target": "typed_identity",
-      "test": "there_is_exactly_one_route_from_a_typed_identity_to_text",
+      "test_target": "integration",
+      "test": "typed_identity::there_is_exactly_one_route_from_a_typed_identity_to_text",
       "edits": [
         {
           "file": "crates/grapt-client/src/client.rs",
@@ -106,8 +106,8 @@
     {
       "id": "TUI08",
       "package": "grapt-client",
-      "test_target": "typed_identity",
-      "test": "no_production_source_accepts_an_identity_by_prefix",
+      "test_target": "integration",
+      "test": "typed_identity::no_production_source_accepts_an_identity_by_prefix",
       "edits": [
         {
           "file": "crates/grapt-client/src/contract.rs",
@@ -121,8 +121,8 @@
     {
       "id": "TUI09",
       "package": "grapt-client",
-      "test_target": "single_ingress",
-      "test": "exactly_one_function_calls_the_connection",
+      "test_target": "integration",
+      "test": "single_ingress::exactly_one_function_calls_the_connection",
       "edits": [
         {
           "file": "crates/grapt-client/src/client.rs",
@@ -136,8 +136,8 @@
     {
       "id": "TUI10",
       "package": "grapt-client",
-      "test_target": "typed_identity",
-      "test": "there_is_exactly_one_route_from_a_typed_identity_to_text",
+      "test_target": "integration",
+      "test": "typed_identity::there_is_exactly_one_route_from_a_typed_identity_to_text",
       "edits": [
         {
           "file": "crates/grapt-client/src/client.rs",
@@ -151,8 +151,8 @@
     {
       "id": "TUI11",
       "package": "grapt-client",
-      "test_target": "typed_identity",
-      "test": "there_is_exactly_one_route_from_a_typed_identity_to_text",
+      "test_target": "integration",
+      "test": "typed_identity::there_is_exactly_one_route_from_a_typed_identity_to_text",
       "edits": [
         {
           "file": "crates/grapt-api/src/u3a/codec.rs",

@@ -149,9 +149,9 @@
       "id": "MC15",
       "law": "FOREIGN WITNESS. Row identity is same_row, never a blanket predicate (C1, first clause)",
       "package": "grapt-event",
-      "test_target": "summary_restart_adversary",
+      "test_target": "integration",
       "file": "crates/grapt-types/src/model/catalog.rs",
-      "test": "a_foreign_target_is_refused_with_its_neutral_recovery_after_a_restart",
+      "test": "summary_restart_adversary::a_foreign_target_is_refused_with_its_neutral_recovery_after_a_restart",
       "old": "        records.dedup_by(|left, right| left.same_row(right));",
       "new": "        records.dedup_by(|_left, _right| true);",
       "red": "Blanket collapse keeps only the first sorted row, so the (openai, gpt-x) row is gone, the catalog can no longer issue the foreign target the refusal drill requires, and the test fails at its .ok_or(\"target\")? propagation."
