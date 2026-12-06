@@ -633,13 +633,15 @@ fn oversized_pending_save_cannot_commit_a_durable_reply() -> TestResult {
     );
     // Model a pending row admitted before the saved-resource limit was enforced.
     let legacy = serde_json::to_string(&["é".repeat(4097)])?;
+    let tx = store.governed_transaction()?;
     assert_eq!(
-        store.connection().execute(
+        tx.execute(
             "UPDATE permission_http_request SET save_json = ?1 WHERE id = ?2",
             rusqlite::params![legacy, id.as_str()],
         )?,
         1,
     );
+    tx.commit()?.discard();
     let decision = decision("savebound")?;
     let reply = state.reply(
         &mut store,
