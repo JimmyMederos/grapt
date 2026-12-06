@@ -70,33 +70,8 @@ fn request(
         .ok_or("request line")?
         .split_whitespace();
     let method = first.next().ok_or("method")?;
-    let url = url::Url::parse(&format!(
-        "http://localhost{}",
-        first.next().ok_or("target")?
-    ))?;
-    let session = url
-        .path()
-        .strip_prefix("/api/session/")
-        .and_then(|tail| tail.split('/').next())
-        .and_then(|id| grapt_client::wire::session_id(id).ok());
-    let mut wire = Operation::ALL
-        .iter()
-        .find_map(|op| {
-            let wire = WireRequest::new(
-                *op,
-                session.as_ref(),
-                url.path_segments().and_then(|mut parts| parts.nth(4)),
-            )
-            .ok()?;
-            (op.method().as_str() == method && wire.path() == url.path()).then_some(wire)
-        })
-        .ok_or_else(|| format!("unhandled fixture request: {method} {}", url.path()))?;
-    for (key, value) in url.query_pairs() {
-        wire = wire.with_query(&key, &value);
-    }
-    if size > 0 {
-        wire = wire.with_body(raw[head + 4..head + 4 + size].to_vec());
-    }
+    let target = first.next().ok_or("target")?;
+    let wire = wire_request(method, target, &raw[head + 4..head + 4 + size])?;
     let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
     if wire.operation() == Operation::MessageList && response.status == 200 {
         let page: grapt_api::u3a::SessionMessagesResponseDto =
@@ -121,6 +96,36 @@ fn request(
         return Ok(());
     }
     reply(socket, response, allow_expired)
+}
+
+/// The contract request a fixture service received as `method target`
+/// with `body`, resolved against the frozen operation table.
+pub(super) fn wire_request(method: &str, target: &str, body: &[u8]) -> Result<WireRequest> {
+    let url = url::Url::parse(&format!("http://localhost{target}"))?;
+    let session = url
+        .path()
+        .strip_prefix("/api/session/")
+        .and_then(|tail| tail.split('/').next())
+        .and_then(|id| grapt_client::wire::session_id(id).ok());
+    let mut wire = Operation::ALL
+        .iter()
+        .find_map(|op| {
+            let wire = WireRequest::new(
+                *op,
+                session.as_ref(),
+                url.path_segments().and_then(|mut parts| parts.nth(4)),
+            )
+            .ok()?;
+            (op.method().as_str() == method && wire.path() == url.path()).then_some(wire)
+        })
+        .ok_or_else(|| format!("unhandled fixture request: {method} {}", url.path()))?;
+    for (key, value) in url.query_pairs() {
+        wire = wire.with_query(&key, &value);
+    }
+    if !body.is_empty() {
+        wire = wire.with_body(body.to_vec());
+    }
+    Ok(wire)
 }
 
 /// The most rows one message page carries.
