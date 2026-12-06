@@ -808,13 +808,7 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
         capture_stream(address, &format!("cursor={}", percent_encode(cursor_1)));
     let prompt =
         r#"{"id":"msg_capture_cross_2","text":"second turn","delivery":"queue","resume":true}"#;
-    let (status, body) = request(address, "POST", &prompt_path, prompt);
-    assert_eq!(
-        status,
-        200,
-        "prompt two: {}",
-        String::from_utf8_lossy(&body)
-    );
+    json(address, "POST", &prompt_path, prompt);
     let completed = rows_1
         .iter()
         .filter(|row| row.kind == EXECUTION_SUCCEEDED)
