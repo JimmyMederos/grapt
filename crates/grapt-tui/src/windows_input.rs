@@ -106,7 +106,13 @@ pub fn start(
         .map_err(|e| e.to_string())?;
     let _decoder = std::thread::Builder::new()
         .name("tui-r-console-decode".into())
-        .spawn(move || decode_console(input, output, wake, activity))
+        .spawn(move || {
+            let closed = wake.clone();
+            decode_console(input, output, wake, activity);
+            // The output sender is gone by now, so this wake shows the loop a
+            // closed input rather than an empty one.
+            let _ = closed.try_send(());
+        })
         .map_err(|e| e.to_string())?;
     Ok(receiver)
 }
@@ -121,6 +127,7 @@ fn decode_console(
         parser: Parser::new(),
         started: tokio::time::Instant::now(),
         high: None,
+        interrupt: Interrupt::default(),
     };
     loop {
         let generation = activity.generation();
@@ -181,6 +188,35 @@ struct Decoder {
     parser: Parser,
     started: tokio::time::Instant,
     high: Option<u16>,
+    interrupt: Interrupt,
+}
+
+/// One physical Ctrl+C is one press, however Windows reports holding it: a
+/// repeat count, or further key-down records before the key-up. Ctrl+C asks
+/// to interrupt and, pressed again, to quit, so one hold must never do both.
+/// A record translated from VT input names no key and never gets a key-up:
+/// each one is a single press of its own.
+#[derive(Default)]
+struct Interrupt {
+    held: bool,
+}
+
+impl Interrupt {
+    /// How many presses one key-down record carries.
+    fn presses(&mut self, u_char: u16, virtual_key_code: u16, repeat_count: u16) -> u16 {
+        match (u_char, virtual_key_code) {
+            (0x03, 0) => 1,
+            (0x03, _) => u16::from(!std::mem::replace(&mut self.held, true)),
+            _ => repeat_count.max(1),
+        }
+    }
+
+    /// Releasing C or Ctrl ends the hold.
+    fn release(&mut self, virtual_key_code: u16) {
+        if matches!(virtual_key_code, 0x43 | 0x11) {
+            self.held = false;
+        }
+    }
 }
 
 impl Decoder {
@@ -211,6 +247,8 @@ impl Decoder {
                     }
                 }
                 Ok(InputRecord::FocusEvent(record)) => {
+                    // A key-up can be delivered to another window.
+                    self.interrupt = Interrupt::default();
                     events.push(crate::record_input::focus(record.set_focus));
                 }
                 Ok(InputRecord::WindowBufferSizeEvent(_)) => {
@@ -223,6 +261,7 @@ impl Decoder {
                         return false;
                     }
                 }
+                Ok(InputRecord::KeyEvent(key)) => self.interrupt.release(key.virtual_key_code),
                 _ => {}
             }
             for event in events {
@@ -254,7 +293,10 @@ impl Decoder {
             46 => Some(KeyCode::Delete),
             code => crate::record_input::function_key(code),
         };
-        for _ in 0..key.repeat_count.max(1) {
+        for _ in 0..self
+            .interrupt
+            .presses(key.u_char, key.virtual_key_code, key.repeat_count)
+        {
             if let Some(code) = special {
                 events.push(Event::Key(KeyEvent::new(code, modifiers)));
                 continue;
@@ -312,6 +354,24 @@ fn console_modifiers(state: crossterm_winapi::ControlKeyState) -> KeyModifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_physical_control_c_is_one_press_however_windows_reports_it() {
+        let mut interrupt = Interrupt::default();
+        assert_eq!(interrupt.presses(0x03, 0x43, 3), 1, "a repeat count");
+        interrupt.release(0x43);
+        let mut presses =
+            |code| -> Vec<u16> { (0..3).map(|_| interrupt.presses(0x03, code, 3)).collect() };
+        assert_eq!(presses(0x43), [1, 0, 0], "key-downs before any key-up");
+        assert_eq!(presses(0), [1, 1, 1], "VT records are presses of their own");
+        interrupt.release(0x11);
+        assert_eq!(
+            interrupt.presses(0x03, 0x43, 1),
+            1,
+            "a second physical press"
+        );
+        assert_eq!(interrupt.presses(97, 0x41, 3), 3, "other keys repeat");
+    }
 
     #[test]
     #[ignore = "requires an interactive Windows input console; native workers redirect stdin"]

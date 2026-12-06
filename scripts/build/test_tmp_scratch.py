@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -16,6 +17,8 @@ class TmpScratchTests(unittest.TestCase):
                 environment, run_dir = tmp_scratch.job_environment({'PATH': '/bin'})
                 self.assertIsNotNone(run_dir)
                 self.assertTrue(os.path.isdir(run_dir))
+                if os.name == 'posix':
+                    self.assertEqual(stat.S_IMODE(os.stat(run_dir).st_mode), 0o700)
                 for key in tmp_scratch.KEYS:
                     self.assertEqual(environment[key], run_dir)
                 self.assertEqual(environment['PATH'], '/bin')

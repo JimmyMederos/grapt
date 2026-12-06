@@ -56,7 +56,7 @@ pub(super) fn models(catalog: &CatalogProjection) -> Value {
     match &catalog.inventory {
         Some(inventory) => Value::Array(inventory.available().iter().map(|model| {
             let row = model.metadata();
-            let variants: Vec<Value> = model.variants().iter().map(|effort| json!({
+            let variants: Vec<Value> = model.advertised_variants().iter().map(|effort| json!({
                 "id":effort.as_str()
             })).collect();
             let mut value = json!({

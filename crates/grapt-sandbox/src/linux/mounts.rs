@@ -1,11 +1,23 @@
 //! Read-only base, writable roots, then protected and denied carveouts.
 //! Copyright 2025 OpenAI.
-//! Apache-2.0. Synthetic targets are owned by inode and removed only if empty.
-use super::targets::{self, Target};
+//! Apache-2.0. Synthetic targets are owned by inode and removed only if empty
+//! or, for placeholder files, unchanged.
+use super::targets::{self, Placeholder, Target};
 use crate::policy::Policy;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
+
+/// How one path is carved out of the writable mounts.
+#[derive(Clone, Copy)]
+enum Carveout<'a> {
+    /// Readable but not writable; `file` holds a missing file's placeholder.
+    Protected { file: Option<&'a [u8]> },
+    /// Neither readable nor writable.
+    Denied,
+}
 
 pub(super) struct Mounts {
     pub arguments: Vec<OsString>,
@@ -42,8 +54,12 @@ impl Mounts {
         self.targets.iter().map(Target::lease_path)
     }
 
-    pub fn prepare(policy: &Policy, grants: &[crate::WriteTarget]) -> Result<Self, String> {
-        Self::prepare_with_aliases(policy, grants, &[])
+    pub fn prepare(
+        policy: &Policy,
+        grants: &[crate::WriteTarget],
+        helper: &Path,
+    ) -> Result<Self, String> {
+        Self::prepare_with_aliases(policy, grants, &[], Some(helper))
     }
 
     /// Platform aliases point at canonical read roots already in the policy.
@@ -53,6 +69,7 @@ impl Mounts {
         policy: &Policy,
         grants: &[crate::WriteTarget],
         aliases: &[(PathBuf, PathBuf)],
+        shell_helper: Option<&Path>,
     ) -> Result<Self, String> {
         let mut mounts = Self {
             arguments: Vec::new(),
@@ -85,12 +102,21 @@ impl Mounts {
             .chain(&policy.denied_paths)
             .cloned()
             .collect::<Vec<_>>();
-        crate::aliases::check(&carveouts, &writable)?;
-        if readable.iter().any(|p| p == Path::new("/")) {
+        crate::aliases::check(&carveouts, &writable, shell_helper)?;
+        let private_tmp = shell_helper.is_some();
+        let host_root = readable.iter().any(|p| p == Path::new("/"));
+        if host_root {
             mounts.bind("--ro-bind", Path::new("/"), Path::new("/"));
         } else {
             mounts.arguments.extend(["--tmpfs".into(), "/".into()]);
-            for path in &readable {
+        }
+        if private_tmp {
+            mounts
+                .arguments
+                .extend(["--size", PRIVATE_TMP_BYTES, "--tmpfs", "/tmp"].map(OsString::from));
+        }
+        for path in &readable {
+            if !host_root || (private_tmp && path.starts_with("/tmp")) {
                 mounts.bind("--ro-bind", path, path);
             }
         }
@@ -110,6 +136,26 @@ impl Mounts {
             "/dev".into(),
         ]);
         mounts.bind_writable(&writable, grants)?;
+        if let Some(helper) = shell_helper.filter(|helper| helper.starts_with("/tmp")) {
+            if readable
+                .iter()
+                .chain(&writable)
+                .any(|root| helper.starts_with(root))
+            {
+                // Restore the launcher alone inside private temp. The policy's
+                // protected and denied mounts below still take precedence.
+                mounts.bind("--ro-bind", helper, helper);
+            }
+        }
+        mounts.bind_carveouts(policy, &writable)?;
+        // Commands may have temp write authority, but cannot forge target
+        // ownership or unlink leases belonging to another active namespace.
+        let registry = mounts.registry.clone();
+        mounts.bind("--ro-bind", &registry, &registry);
+        Ok(mounts)
+    }
+
+    fn bind_carveouts(&mut self, policy: &Policy, writable: &[PathBuf]) -> Result<(), String> {
         let mut protected = policy
             .protected_paths
             .iter()
@@ -120,24 +166,29 @@ impl Mounts {
             .iter()
             .map(|p| normalized(p))
             .collect::<Result<Vec<_>, _>>()?;
-        mounts.pin_parents(protected.iter().chain(&denied), &writable)?;
+        let files = policy
+            .file_placeholders
+            .iter()
+            .map(|file| Ok((normalized(&file.path)?, file.contents.as_slice())))
+            .collect::<Result<Vec<_>, String>>()?;
+        self.pin_parents(protected.iter().chain(&denied), writable)?;
         protected.sort_by_key(|p| p.components().count());
         let mut covered = Vec::<PathBuf>::new();
         for path in protected {
             if covered.iter().any(|ancestor| path.starts_with(ancestor)) {
                 continue;
             }
-            mounts.mask(&path, &writable, false)?;
+            let file = files
+                .iter()
+                .find(|(file, _)| *file == path)
+                .map(|(_, contents)| *contents);
+            self.mask(&path, writable, Carveout::Protected { file })?;
             covered.push(path);
         }
         for path in &denied {
-            mounts.mask(path, &writable, true)?;
+            self.mask(path, writable, Carveout::Denied)?;
         }
-        // Commands may have temp write authority, but cannot forge target
-        // ownership or unlink leases belonging to another active namespace.
-        let registry = mounts.registry.clone();
-        mounts.bind("--ro-bind", &registry, &registry);
-        Ok(mounts)
+        Ok(())
     }
 
     fn bind_writable(
@@ -220,7 +271,13 @@ impl Mounts {
         Ok(())
     }
 
-    fn mask(&mut self, path: &Path, writable: &[PathBuf], denied: bool) -> Result<(), String> {
+    fn mask(
+        &mut self,
+        path: &Path,
+        writable: &[PathBuf],
+        carveout: Carveout<'_>,
+    ) -> Result<(), String> {
+        let denied = matches!(carveout, Carveout::Denied);
         if ["/proc", "/sys", "/dev"]
             .iter()
             .any(|system| path.starts_with(system) || Path::new(system).starts_with(path))
@@ -245,13 +302,13 @@ impl Mounts {
                     // A mutable link can be retargeted after policy resolution.
                     if writable.iter().any(|root| current.starts_with(root)) {
                         return Err(format!(
-                            "sandbox protected path crosses a writable symlink: {}",
+                            "sandbox protected path crosses a writable symlink: {}; a read-only mount cannot hold a link in place, so replace it with the file or directory it names",
                             current.display()
                         ));
                     }
                 }
                 Ok(_) => {
-                    if let Some(target) = Target::acquire(&self.registry, &current, false)? {
+                    if let Some(target) = Target::acquire(&self.registry, &current, None)? {
                         self.bind("--ro-bind", &current, &current);
                         self.targets.push(target);
                         return Ok(());
@@ -263,7 +320,13 @@ impl Mounts {
                     }
                     // A shared lease keeps the synthetic target present until
                     // the last namespace using its read-only mount has exited.
-                    let target = Target::acquire(&self.registry, &current, true)?
+                    let placeholder = match carveout {
+                        Carveout::Protected {
+                            file: Some(contents),
+                        } if current == path => Placeholder::File(contents),
+                        _ => Placeholder::Directory,
+                    };
+                    let target = Target::acquire(&self.registry, &current, Some(placeholder))?
                         .ok_or("sandbox target lease is absent")?;
                     self.targets.push(target);
                     self.bind("--ro-bind", &current, &current);

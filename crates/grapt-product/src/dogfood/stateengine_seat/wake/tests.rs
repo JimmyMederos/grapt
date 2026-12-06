@@ -126,10 +126,11 @@ impl Fixture {
     }
 
     async fn seq(&self, input: MessageId) -> TestResult<u64> {
+        let session = self.bound.clone();
         let seq = self
             .app
             .inbox_gateway()
-            .exclusive(move |inbox| inbox.admission_coordinates(&input))
+            .exclusive(move |inbox| inbox.admission_coordinates_in(&session, &input))
             .await??
             .seq;
         Ok(seq)

@@ -3,7 +3,22 @@
 use super::*;
 use grapt_config::ConfigValue;
 
-const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "AGENTS.override.md"];
+use crate::dogfood::instructions::INSTRUCTION_FILES;
+use crate::dogfood::permission_preset::resolved_path;
+
+/// Git control entries host Git reads as configuration, executable hooks or a
+/// pointer to another repository's. Each is protected whether or not it exists,
+/// so a sandboxed command cannot plant one for host Git to obey later.
+/// `modules` and `worktrees` hold other repositories' controls, so each
+/// namespace is protected whole, including entries created later.
+const GIT_CONTROLS: [&str; 6] = [
+    "config",
+    "config.worktree",
+    "hooks",
+    "commondir",
+    "modules",
+    "worktrees",
+];
 
 pub(super) fn canonical_temp_dir() -> Result<PathBuf, String> {
     canonical(&std::env::temp_dir())
@@ -96,16 +111,20 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     if writable.iter().any(|path| path.parent().is_none()) {
         return Err("sandbox cannot make a filesystem root writable".into());
     }
-    let (protected, protected_scratch_anchor) = protected_roots(
+    let Protected {
+        paths: protected,
+        git_pointers,
+        scratch_anchor: protected_scratch_anchor,
+    } = protected_roots(
         root,
         sources,
         &canonical_temp,
         writable_overlaps_temp,
         git_metadata_read_only,
     )?;
-    let mut denied = vec![PathBuf::from(
-        crate::dogfood::permission_preset::resolved_path(&sources.environment.home.join(".ssh"))?,
-    )];
+    let mut denied = vec![PathBuf::from(resolved_path(
+        &sources.environment.home.join(".ssh"),
+    )?)];
     denied.sort();
     denied.dedup();
     let readable = readable_roots(&writable, &protected)?;
@@ -118,6 +137,7 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         readable,
         writable,
         protected,
+        git_pointers,
         denied,
         network,
         private_temp_parent,
@@ -204,15 +224,17 @@ impl Declared {
 }
 
 /// Control metadata, product binaries, legacy project directories, git control
-/// paths and instruction files no sandboxed command may change, resolved,
-/// sorted and unique, plus the scratch anchor when a grant overlaps it.
+/// paths and instruction files no sandboxed command may change, sorted and
+/// unique, plus the scratch anchor when a grant overlaps it. Each is protected
+/// at its literal slot and at its resolved target, so neither a link nor the
+/// file it names can be replaced.
 fn protected_roots(
     root: &Path,
     sources: &CatalogSources,
     canonical_temp: &Path,
     writable_overlaps_temp: bool,
     git_metadata_read_only: bool,
-) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+) -> Result<Protected, String> {
     let exe = std::env::current_exe().map_err(|e| format!("sandbox image unavailable: {e}"))?;
     let binaries = exe
         .parent()
@@ -232,21 +254,61 @@ fn protected_roots(
             .iter()
             .map(|name| root.join(name)),
     );
-    let (git_protected, repo_root) = git_control_paths(root, git_metadata_read_only)?;
-    protected.extend(git_protected);
-    protected = protected
+    protected.extend(unread_config_spellings(sources));
+    let (git, repo_root) = git_control_paths(root, git_metadata_read_only)?;
+    protected.extend(git.protected);
+    let pointers = git
+        .pointers
         .iter()
-        .map(|path| crate::dogfood::permission_preset::resolved_path(path).map(PathBuf::from))
-        .collect::<Result<_, _>>()?;
-    // Protect both the literal workspace/repository instruction slots and their
-    // resolved targets so a symlinked instruction file cannot be unlinked or replaced.
-    push_instruction_paths(&mut protected, &canonical(root)?)?;
-    if let Some(repo_root) = repo_root {
-        push_instruction_paths(&mut protected, &repo_root)?;
+        .map(|path| resolved_path(path).map(PathBuf::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    for directory in std::iter::once(canonical(root)?).chain(repo_root) {
+        protected.extend(INSTRUCTION_FILES.map(|name| directory.join(name)));
     }
+    let mut protected = protected
+        .iter()
+        .map(|path| slot_and_target(path))
+        .collect::<Result<Vec<_>, _>>()?
+        .concat();
     protected.sort();
     protected.dedup();
-    Ok((protected, protected_scratch_anchor))
+    Ok(Protected {
+        paths: protected,
+        git_pointers: pointers,
+        scratch_anchor: protected_scratch_anchor,
+    })
+}
+
+/// What a plan protects: every path, the Git `commondir` slots among them,
+/// and the scratch anchor when a grant overlaps it.
+struct Protected {
+    paths: Vec<PathBuf>,
+    git_pointers: Vec<PathBuf>,
+    scratch_anchor: Option<PathBuf>,
+}
+
+/// `path` as its literal slot below a resolved parent, and as the object that
+/// slot resolves to. The two differ only when the slot is a link.
+fn slot_and_target(path: &Path) -> Result<[PathBuf; 2], String> {
+    let target = PathBuf::from(resolved_path(path)?);
+    let slot = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => PathBuf::from(resolved_path(parent)?).join(name),
+        _ => target.clone(),
+    };
+    Ok([slot, target])
+}
+
+/// Each configuration directory is read under one spelling, and creating the
+/// other spelling's file can change which one is read. Every unread spelling
+/// is protected, present or absent: a later scoped grant can make any of them
+/// writable, and a carveout outside every writable root costs nothing.
+fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
+    sources
+        .document_paths
+        .iter()
+        .filter_map(|path| path.parent())
+        .flat_map(crate::dogfood::legacy_names::every_config_file)
+        .collect()
 }
 
 /// This write-only policy permits normal toolchains to read their installed
@@ -299,20 +361,36 @@ fn boolean(value: &ConfigValue, name: &str) -> Result<Option<bool>, String> {
         .transpose()
 }
 
-fn push_instruction_paths(protected: &mut Vec<PathBuf>, directory: &Path) -> Result<(), String> {
-    for name in INSTRUCTION_FILES {
-        let slot = directory.join(name);
-        let resolved = PathBuf::from(crate::dogfood::permission_preset::resolved_path(&slot)?);
-        protected.push(slot);
-        protected.push(resolved);
-    }
-    Ok(())
+/// The Git control paths a plan protects.
+struct GitControls {
+    metadata_read_only: bool,
+    protected: Vec<PathBuf>,
+    /// Each controlled Git directory's `commondir`. Host Git follows one
+    /// whenever it exists, so a missing one is held by a file naming its own
+    /// directory, never by an empty placeholder directory.
+    pointers: Vec<PathBuf>,
 }
 
+impl GitControls {
+    /// Protect Git directory `directory`: all of it when metadata is
+    /// read-only, else its controls.
+    fn directory(&mut self, directory: &Path) {
+        if self.metadata_read_only {
+            self.protected.push(directory.to_path_buf());
+            return;
+        }
+        self.protected
+            .extend(GIT_CONTROLS.map(|name| directory.join(name)));
+        self.pointers.push(directory.join("commondir"));
+    }
+}
+
+/// Git control paths for the session's repository, the `commondir` slots
+/// among them, and the repository root when the session starts below it.
 fn git_control_paths(
     root: &Path,
     metadata_read_only: bool,
-) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+) -> Result<(GitControls, Option<PathBuf>), String> {
     let root = canonical(root)?;
     let mut dot_git = root.join(".git");
     let mut entry = None;
@@ -333,16 +411,11 @@ fn git_control_paths(
             Err(error) => return Err(format!("sandbox Git metadata unavailable: {error}")),
         }
     }
-    let protect = |directory: &Path| {
-        if metadata_read_only {
-            vec![directory.to_path_buf()]
-        } else {
-            ["config", "config.worktree", "hooks"]
-                .map(|name| directory.join(name))
-                .to_vec()
-        }
+    let mut controls = GitControls {
+        metadata_read_only,
+        protected: Vec::new(),
+        pointers: Vec::new(),
     };
-    let mut protected = Vec::new();
     let repo_root = dot_git
         .parent()
         .filter(|parent| *parent != root)
@@ -350,7 +423,8 @@ fn git_control_paths(
     // Reserve session-local metadata unless .git is already a pointer file.
     // Nested sessions still cannot create a repository to shadow this one.
     if dot_git != root.join(".git") || !entry.as_ref().is_some_and(|metadata| metadata.is_file()) {
-        protected.extend(protect(&root.join(".git")));
+        let reserved = root.join(".git");
+        controls.directory(&reserved);
     }
     let directory = match entry {
         Some(metadata) if metadata.is_symlink() => {
@@ -365,7 +439,7 @@ fn git_control_paths(
             if metadata_read_only && directory.is_empty() {
                 return Err("sandbox .git pointer has no directory".into());
             }
-            protected.push(dot_git.clone());
+            controls.protected.push(dot_git.clone());
             let repository = dot_git.parent().ok_or("sandbox Git entry has no parent")?;
             git_directory(&repository.join(directory), metadata_read_only)?
         }
@@ -373,7 +447,7 @@ fn git_control_paths(
         Some(_) => return Err("sandbox Git entry is not a file or directory".into()),
         None => dot_git,
     };
-    protected.extend(protect(&directory));
+    controls.directory(&directory);
     let common = directory.join("commondir");
     match std::fs::symlink_metadata(&common) {
         Ok(_) => {
@@ -381,13 +455,12 @@ fn git_control_paths(
                 &directory.join(bounded_git_path(&common)?.trim()),
                 metadata_read_only,
             )?;
-            protected.push(common);
-            protected.extend(protect(&path));
+            controls.directory(&path);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("sandbox Git common directory unavailable: {error}")),
     }
-    Ok((protected, repo_root))
+    Ok((controls, repo_root))
 }
 fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, String> {
     let path = canonical(path)?;

@@ -237,13 +237,14 @@ const INSPECT: &[Builtin] = &concat::<13>(&[
     &[rule("question", "*", Effect::Allow)],
 ]);
 
-const AUTHOR: &[Builtin] = &concat::<20>(&[
+const AUTHOR: &[Builtin] = &concat::<21>(&[
     &[rule("*", "*", Effect::Ask)],
     &inspection!(),
     &authoring!(),
     &[
         rule("shell", "*", Effect::Deny),
         rule("execute", "*", Effect::Deny),
+        rule(crate::INTEGRATION_COMMAND_ACTION, "*", Effect::Deny),
         rule("external_directory", "*", Effect::Deny),
     ],
 ]);

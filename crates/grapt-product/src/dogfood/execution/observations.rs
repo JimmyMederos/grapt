@@ -464,6 +464,7 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
     use grapt_runtime::CoordinatorError;
     match error {
         CoordinatorError::ProviderCapacity { .. } => Failure::ProviderCapacity,
+        CoordinatorError::ContextCapacity { .. } => Failure::ContextCapacity,
         CoordinatorError::ProviderLimit { reset, .. } => Failure::ProviderLimit { reset: *reset },
         CoordinatorError::StepBudgetExhausted {
             policy,

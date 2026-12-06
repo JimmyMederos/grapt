@@ -100,3 +100,39 @@ fn an_unasked_create_never_covers_an_overwrite() {
     drop(child);
     process_fixture::cleanup(&root);
 }
+
+#[test]
+fn parallel_edits_to_one_file_both_apply() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("parallel-edits");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    attended(&root);
+    let notes = root.join("notes.txt");
+    fs::write(&notes, "first\nsecond\n")?;
+    let first = skill_activation::tool_call_frames(
+        "call_edit_first",
+        "edit",
+        serde_json::json!({"path": "notes.txt", "old_text": "first", "new_text": "FIRST"}),
+    );
+    let second = skill_activation::tool_call(
+        "call_edit_second",
+        "edit",
+        serde_json::json!({"path": "./notes.txt", "old_text": "second", "new_text": "SECOND"}),
+    );
+    let provider = ProviderFixture::start(vec![Script::Raw(first + &second), Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    prompt(address, &session, "msg_parallel_edits", "Edit both lines.");
+    compaction_continuity::approve_batch(
+        address,
+        &session,
+        &["call_edit_first", "call_edit_second"],
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(fs::read_to_string(notes)?, "FIRST\nSECOND\n");
+    child.stop_after_witness(&root);
+    Ok(())
+}

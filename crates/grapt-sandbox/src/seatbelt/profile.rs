@@ -121,7 +121,11 @@ pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
         .cloned()
         .collect::<Vec<_>>();
     #[cfg(unix)]
-    crate::aliases::check(&carveouts, &writable.keys().cloned().collect::<Vec<_>>())?;
+    crate::aliases::check(
+        &carveouts,
+        &writable.keys().cloned().collect::<Vec<_>>(),
+        None,
+    )?;
     let protected = protected_paths(&carveouts, &writable, &policy.writable_roots)?;
     let mut result = Profile {
         text: BASE.into(),
@@ -217,7 +221,10 @@ fn protected_paths(
                         .chain(requested_writable)
                         .any(|root| ancestor.starts_with(root) || entry.starts_with(root))
                     {
-                        return Err("Seatbelt protected path crosses a writable symlink".into());
+                        return Err(format!(
+                            "Seatbelt protected path crosses a writable symlink: {}; replace it with the file or directory it names",
+                            ancestor.display()
+                        ));
                     }
                 }
                 Ok(_) => {}

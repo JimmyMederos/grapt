@@ -70,7 +70,8 @@ def job_environment(environment):
     while os.path.exists(run_dir):
         stamp += 1
         run_dir = os.path.join(base, f'run-{os.getpid()}-{stamp}')
-    os.mkdir(run_dir)
+    # Sandboxed tools require an owner-only or sticky temporary parent.
+    os.mkdir(run_dir, mode=0o700)
     updated = dict(environment)
     updated.update({key: run_dir for key in KEYS})
     return updated, run_dir

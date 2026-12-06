@@ -64,6 +64,10 @@ pub(in crate::dogfood::tools) struct Plan {
     readable: Vec<PathBuf>,
     writable: Vec<PathBuf>,
     protected: Vec<PathBuf>,
+    /// Protected Git `commondir` slots. Host Git follows one whenever it
+    /// exists, so a missing one is held by a file naming its own directory.
+    #[serde(default)]
+    git_pointers: Vec<PathBuf>,
     #[serde(default)]
     denied: Vec<PathBuf>,
     network: bool,
@@ -107,6 +111,16 @@ impl Plan {
             } else {
                 grapt_sandbox::NetworkAccess::Off
             },
+            file_placeholders: self
+                .git_pointers
+                .iter()
+                .map(|path| grapt_sandbox::FilePlaceholder {
+                    path: path.clone(),
+                    // `.` names the Git directory itself as its common
+                    // directory: how Git reads a directory without one.
+                    contents: b".\n".to_vec(),
+                })
+                .collect(),
         }
     }
 

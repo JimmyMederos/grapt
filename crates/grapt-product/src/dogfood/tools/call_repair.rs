@@ -19,6 +19,10 @@ use std::sync::OnceLock;
 
 /// Parameter names models often send in place of a declared one.
 const ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"),
+    ("cmd", "command"),
+    ("cwd", "workdir"),
+    ("workdir", "cwd"),
     ("file_path", "path"),
     ("filePath", "path"),
     ("filepath", "path"),

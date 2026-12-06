@@ -39,7 +39,7 @@ use super::{
 pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; limit=2000 lines. Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
 pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text; replace_all=true changes every match. Missing/ambiguous anchors refuse with a count.";
 pub(super) const SHELL_DESCRIPTION: &str =
-    "Run one workspace command with empty stdin and bounded timeout; returns stdout/stderr even on timeout. Stops child/background processes at return; [shell: ...] reports uncertain cleanup.";
+    "Run one workspace command with empty stdin; timeout_ms is 1..120000 (default 30000). Returns stdout/stderr even on timeout. Stops child/background processes at return; [shell: ...] reports uncertain cleanup.";
 #[cfg(windows)]
 pub(super) const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and &&. Inherits the parent environment under shell_environment_policy, with credentials removed. Windows sandbox only: msys_unconfined=true requests explicit Once/Session consent for MSYS descendants; it grants nothing by itself. Check test OS support.";
 #[cfg(not(windows))]

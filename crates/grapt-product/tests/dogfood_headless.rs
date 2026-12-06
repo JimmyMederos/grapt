@@ -1020,6 +1020,9 @@ mod terminal_io;
 #[cfg(any(target_os = "linux", windows))]
 #[path = "dogfood_headless/git_metadata.rs"]
 mod git_metadata;
+#[cfg(target_os = "linux")]
+#[path = "dogfood_headless/sandbox_breakout.rs"]
+mod sandbox_breakout;
 
 #[path = "dogfood_headless/anthropic_cache_policy.rs"]
 mod anthropic_cache_policy;

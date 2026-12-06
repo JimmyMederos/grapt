@@ -76,9 +76,10 @@ impl Inbox {
             WakeDisposition::AdmitOnly
         };
         let aggregate = AggregateId::Session(request.session.clone());
-        if let Some(existing) = Self::find_existing(tx, request.input)? {
+        if let Some(existing) = Self::find_existing(tx, request.session, request.input)? {
             return Self::reconcile_synthetic(request, existing, wake);
         }
+        super::pending::check_admission_capacity(tx, request.session, request.input, request.text)?;
         let mut data = json!({
             "sessionID": request.session.as_str(),
             "inputID": request.input.as_str(),
@@ -122,7 +123,8 @@ impl Inbox {
                 data: &data,
             },
             &mut [&mut InboxProjector],
-        )?;
+        )
+        .map_err(super::pending::admission_write_error)?;
         let seq = match appended {
             Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
         };

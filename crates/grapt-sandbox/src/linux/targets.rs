@@ -1,5 +1,6 @@
 //! Shared leases for absent read-only mount targets. The last owner removes
-//! only the empty inode created by this adapter, including after helper death.
+//! only the empty directory or unchanged placeholder file this adapter
+//! created, including after helper death.
 //! Copyright 2025 OpenAI, Apache-2.0.
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
@@ -8,9 +9,20 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+mod file;
+
+/// One registry per user, shared by every Grapt process so leases on the same
+/// target meet. It lives under `/var/tmp`, which survives a reboot, so a
+/// placeholder left by a crash can still be proven ours and removed later;
+/// `/tmp` serves only a host without `/var/tmp`.
 pub(super) fn registry() -> Result<PathBuf, String> {
     let uid = nix::unistd::getuid().as_raw();
-    let root = PathBuf::from(format!("/tmp/grapt-bwrap-targets-{uid}"));
+    let base = if Path::new("/var/tmp").is_dir() {
+        "/var/tmp"
+    } else {
+        "/tmp"
+    };
+    let root = PathBuf::from(format!("{base}/grapt-bwrap-targets-{uid}"));
     let mut options = fs::DirBuilder::new();
     use std::os::unix::fs::DirBuilderExt;
     match options.mode(0o700).create(&root) {
@@ -64,6 +76,36 @@ fn record(target: &Path, metadata: &fs::Metadata) -> String {
         metadata.ino(),
         target.display()
     )
+}
+
+/// What a missing protected path is held by while a command runs.
+#[derive(Clone, Copy)]
+pub(super) enum Placeholder<'a> {
+    Directory,
+    /// A read-only file of these bytes, for a file other programs read
+    /// whenever it exists.
+    File(&'a [u8]),
+}
+
+/// Whether `target` is still the placeholder `contents` records: the exact
+/// directory inode, or a placeholder file's exact inode and bytes.
+fn owned(target: &Path, contents: &str) -> bool {
+    match file::Record::parse(contents, target) {
+        Some(placeholder) => placeholder.owns(target),
+        None => fs::symlink_metadata(target)
+            .is_ok_and(|metadata| metadata.is_dir() && contents == record(target, &metadata)),
+    }
+}
+
+/// Replace the registry record with `text`, durably, before the target it
+/// describes can be used.
+fn publish(guard: &mut File, text: &str) -> Result<(), String> {
+    guard.set_len(0).map_err(|e| e.to_string())?;
+    guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    guard
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())?;
+    guard.sync_data().map_err(|e| e.to_string())
 }
 
 fn exclusive(file: &File) -> Result<(), String> {
@@ -137,11 +179,15 @@ impl Target {
         &self.lease
     }
 
-    pub fn acquire(root: &Path, target: &Path, create: bool) -> Result<Option<Self>, String> {
+    pub fn acquire(
+        root: &Path,
+        target: &Path,
+        create: Option<Placeholder<'_>>,
+    ) -> Result<Option<Self>, String> {
         let (state, lease) = paths(root, target);
-        let mut guard = match open(&state, create) {
+        let mut guard = match open(&state, create.is_some()) {
             Ok(file) => file,
-            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if create.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None)
             }
             Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
@@ -153,23 +199,57 @@ impl Target {
         let file = open(&lease, true).map_err(|e| e.to_string())?;
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
-        if create {
-            fs::create_dir(target).map_err(|e| format!("sandbox missing target changed: {e}"))?;
-            let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
-            guard.set_len(0).map_err(|e| e.to_string())?;
-            guard
-                .write_all(record(target, &metadata).as_bytes())
-                .map_err(|e| e.to_string())?;
-            guard.flush().map_err(|e| e.to_string())?;
-        } else {
-            let mut contents = String::new();
+        if create.is_some() {
+            let mut previous = String::new();
             Read::take(&mut guard, 33000)
-                .read_to_string(&mut contents)
-                .map_err(|e| e.to_string())?;
-            let matches = fs::symlink_metadata(target)
-                .is_ok_and(|metadata| metadata.is_dir() && contents == record(target, &metadata));
-            if !matches {
-                return Ok(None);
+                .read_to_string(&mut previous)
+                .map_err(|e| format!("sandbox target ownership unreadable: {e}"))?;
+            // Absence was observed before this lock. A concurrent launch may
+            // have published the placeholder since: join its lease, never
+            // replace a target another namespace may already mount.
+            match fs::symlink_metadata(target) {
+                Ok(_) if owned(target, &previous) => {
+                    return Ok(Some(Self {
+                        target: target.into(),
+                        state,
+                        lease,
+                        file,
+                    }));
+                }
+                Ok(_) => return Err("sandbox missing target changed: it now exists".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("sandbox missing target unavailable: {error}")),
+            }
+            // The target is absent and setup and cleanup hold this lock, so
+            // nothing mounts or is creating the recorded placeholder; only
+            // its staging or aside names from an interrupted run remain.
+            if let Some(stale) = file::Record::parse(&previous, target) {
+                stale.remove(target)?;
+            }
+        }
+        match create {
+            Some(Placeholder::Directory) => {
+                fs::create_dir(target)
+                    .map_err(|e| format!("sandbox missing target changed: {e}"))?;
+                let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
+                publish(&mut guard, &record(target, &metadata))?;
+            }
+            Some(Placeholder::File(contents)) => {
+                file::create(target, contents, |text| publish(&mut guard, text))?;
+            }
+            None => {
+                let mut contents = String::new();
+                Read::take(&mut guard, 33000)
+                    .read_to_string(&mut contents)
+                    .map_err(|e| e.to_string())?;
+                // A placeholder file whose setup stopped before it was linked
+                // still owns its staging name, so cleanup must reach it.
+                let stranded = file::Record::parse(&contents, target).is_some()
+                    && fs::symlink_metadata(target)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                if !stranded && !owned(target, &contents) {
+                    return Ok(None);
+                }
             }
         }
         Ok(Some(Self {
@@ -231,14 +311,21 @@ impl Target {
         Read::take(&mut guard, 33000)
             .read_to_string(&mut contents)
             .map_err(|e| e.to_string())?;
-        match fs::symlink_metadata(&self.target) {
-            Ok(metadata) if metadata.is_dir() && contents == record(&self.target, &metadata) => {
-                // Nonrecursive: real user data, replacements and aliases survive.
-                fs::remove_dir(&self.target)
-                    .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+        if let Some(placeholder) = file::Record::parse(&contents, &self.target) {
+            placeholder.remove(&self.target)?;
+            if fs::symlink_metadata(&self.target).is_ok() {
+                return Ok(());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Ok(()),
+        } else {
+            match fs::symlink_metadata(&self.target) {
+                Ok(_) if owned(&self.target, &contents) => {
+                    // Nonrecursive: real user data, replacements and aliases survive.
+                    fs::remove_dir(&self.target)
+                        .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Ok(()),
+            }
         }
         guard.set_len(0).map_err(|e| e.to_string())?;
         guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
@@ -302,10 +389,38 @@ pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
             if depth >= 128 {
                 return Err("sandbox protected target exceeds 128 ancestors".into());
             }
-            if let Some(target) = Target::acquire(&root, ancestor, false)? {
+            if let Some(target) = Target::acquire(&root, ancestor, None)? {
                 target.clean()?;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_concurrent_launch_joins_a_live_placeholder_without_unlinking_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("grapt-target-join-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let registry = root.join("registry");
+        fs::DirBuilder::new().mode(0o700).create(&registry)?;
+        let target = root.join("commondir");
+        let placeholder = Some(Placeholder::File(b".\n"));
+        let first = Target::acquire(&registry, &target, placeholder)?.ok_or("first lease")?;
+        let inode = fs::symlink_metadata(&target)?.ino();
+        // A second launch that saw the target absent before the lock.
+        let second = Target::acquire(&registry, &target, placeholder)?.ok_or("second lease")?;
+        assert_eq!(fs::symlink_metadata(&target)?.ino(), inode);
+        drop(second);
+        assert_eq!(fs::symlink_metadata(&target)?.ino(), inode);
+        drop(first);
+        assert!(fs::symlink_metadata(&target).is_err());
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 }

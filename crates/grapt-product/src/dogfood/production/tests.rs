@@ -1,6 +1,3 @@
-#[path = "tests/patch_selection.rs"]
-mod patch_selection;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use grapt_runtime::AttemptPlan;
@@ -125,168 +122,6 @@ fn cache_key(label: &str) -> Result<PromptCacheKey, String> {
     PromptCacheKey::for_session(&session).map_err(|error| error.to_string())
 }
 
-#[test]
-fn resume_tool_remains_available_after_harness_context_acquisition() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("resumetools")?;
-    let name = "stateengine_stateengine_resume".to_owned();
-    let mut published = crate::dogfood::mcp::PublishedTools::default();
-    published.definitions.push(grapt_provider::ToolDefinition {
-        input_format: grapt_provider::ToolInputFormat::Json,
-        name: name.clone(),
-        description: None,
-        input_schema: "{}".into(),
-    });
-    published.routes.insert(
-        name.clone(),
-        crate::dogfood::mcp::McpRoute {
-            description: None,
-            output_schema: None,
-            server: "stateengine".into(),
-            tool: grapt_mcp::McpToolName::new("stateengine_resume").ok_or("tool")?,
-            launch: crate::dogfood::mcp::LaunchIdentity {
-                declaration: std::sync::Arc::new(crate::dogfood::mcp::Declaration::Disabled),
-                program: "fixture".into(),
-                cwd: "/fixture".into(),
-                arguments: Vec::new(),
-                incarnation: 1,
-            },
-        },
-    );
-    let published = Arc::new(published);
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::ChatGptCodex,
-        "hello".into(),
-        cache_key("resumetools")?,
-        None,
-        concrete,
-        published.clone(),
-        continuation,
-        step,
-    );
-    let planned = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    let ProviderRequest::ChatGptCodex(request) = planned.request else {
-        return Err("family".into());
-    };
-    assert!(request
-        .tools
-        .iter()
-        .any(|definition| definition.name == name));
-    assert!(
-        published.routes.contains_key(&name),
-        "harness still needs the exact discovered route"
-    );
-    Ok(())
-}
-
-#[test]
-fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::ChatGptCodex)?;
-    let first_target = concrete.issue()?;
-    let authority: Arc<dyn ProductTargetAuthority> = concrete.clone();
-    let step = StepNumber::new(1).ok_or_else(|| "Step was refused".to_owned())?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("target-reissue")?;
-    let mut plan = ProductPlan {
-        ephemeral: false,
-        retry_feedback: None,
-        family: ProtocolFamily::ChatGptCodex,
-        text_only: false,
-        web_search: None,
-        prompt: "hello".to_owned(),
-        prompt_cache_key: cache_key("target_reissue")?,
-        first_target: Some(first_target),
-        targets: authority,
-        published: Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        context: PlanContext::Durable(continuation),
-        initial_step: step,
-        instructions: None,
-        continuity_resume: None,
-        preparation_progress: tokio::sync::watch::channel(
-            grapt_runtime::step::ContextPreparationStage::Context,
-        )
-        .0,
-        accounting: super::super::continuation::admission::Accounting::default(),
-        codex_turn: Default::default(),
-        admission_diagnosis: super::super::continuation::admission::DiagnosisSlot::default(),
-        trim_feedback: None,
-        trimmed_request: false,
-        compactable_items: 0,
-        window_floor: None,
-        context_hook: None,
-        lifecycle: None,
-        compaction: Default::default(),
-        policy: None,
-        shell_description: None,
-        output_continuation: Default::default(),
-    };
-    let first = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    assert_eq!(
-        concrete.issued.load(Ordering::SeqCst),
-        1,
-        "the preissued first target was not consumed exactly once"
-    );
-    let retry = plan
-        .plan(step, 2, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    assert_eq!(
-        concrete.issued.load(Ordering::SeqCst),
-        2,
-        "the retry did not issue one fresh linear target"
-    );
-    let (ProviderRequest::ChatGptCodex(first), ProviderRequest::ChatGptCodex(retry)) =
-        (first.request, retry.request)
-    else {
-        return Err("the Codex plan changed protocol families on retry".to_owned());
-    };
-    assert!(
-        first.prompt_cache_key.is_some(),
-        "the initial attempt lost its Session-stable provider cache coordinate"
-    );
-    assert_eq!(first.prompt_cache_key, retry.prompt_cache_key);
-    Ok(())
-}
-
-#[test]
-fn compatible_selection_builds_chat_messages_and_reissues_on_retry() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
-    let first_target = concrete.issue()?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("compatible-target")?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::OpenAiCompatible,
-        "hello".into(),
-        cache_key("compatible")?,
-        Some(first_target),
-        concrete.clone(),
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    for ordinal in 1..=2 {
-        let planned = plan
-            .plan(step, ordinal, HistoryGeneration::new(1))
-            .map_err(|error| error.detail)?;
-        let ProviderRequest::OpenAiCompatible(request) = planned.request else {
-            return Err("wrong family".into());
-        };
-        assert!(
-            matches!(request.messages.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
-        );
-        assert!(!request.tools.is_empty());
-        // A hosted endpoint keeps the default bound; a self-hosted server sends none.
-        let expected = (ordinal == 1).then_some(16_384);
-        assert_eq!(request.max_tokens.map(|bound| bound.value()), expected);
-        concrete.server_bounded.store(true, Ordering::SeqCst);
-    }
-    assert_eq!(concrete.issued.load(Ordering::SeqCst), 2);
-    Ok(())
-}
-
 /// Whether a request planned after `earlier` unanswered inputs asks to
 /// compact when its automatic limit sits at its own raw estimate.
 fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String> {
@@ -408,122 +243,159 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
 }
 
 #[test]
-fn pc_all_families_preserve_exact_target_input_tools_and_retry_issuance() -> Result<(), String> {
+fn first_attempt_consumes_preissued_target_and_retry_issues_fresh() -> Result<(), String> {
     for family in [
         ProtocolFamily::OpenAiResponses,
         ProtocolFamily::ChatGptCodex,
         ProtocolFamily::AnthropicMessages,
         ProtocolFamily::OpenAiCompatible,
     ] {
-        let concrete = targets(family)?;
-        let first = concrete.issue()?;
-        let step = StepNumber::new(1).ok_or("Step")?;
-        let (continuation, _scratch) = DurableContinuation::empty_for_test("pc-families")?;
-        let mut plan = ProductPlan::new(
-            family,
-            "hello".into(),
-            cache_key("pc_family")?,
-            Some(first),
-            concrete.clone(),
-            Arc::new(super::super::mcp::PublishedTools::default()),
-            continuation,
-            step,
-        );
-        for ordinal in 1..=2 {
-            let planned = plan
-                .plan(step, ordinal, HistoryGeneration::new(1))
-                .map_err(|error| error.detail)?;
-            assert_eq!(planned.request.family(), family);
-            assert_eq!(
-                planned.request.model(),
-                planned.authority.model().model_ref()
-            );
-            assert_eq!(planned.request.model().model().as_str(), "gpt-5-codex");
-            assert_eq!(planned.request.model().provider().as_str(), "openai");
-            assert!(!planned.request.tools().is_empty());
-            let input = match &planned.request {
-                ProviderRequest::OpenAiResponses(request) => &request.input,
-                ProviderRequest::ChatGptCodex(request) => &request.input,
-                ProviderRequest::AnthropicMessages(request)
-                | ProviderRequest::VertexAnthropic(request) => &request.messages,
-                ProviderRequest::OpenAiCompatible(request)
-                | ProviderRequest::WatsonxChat(request) => &request.messages,
-                ProviderRequest::BedrockConverse(request) => &request.messages,
-                ProviderRequest::GoogleGemini(request) | ProviderRequest::VertexGemini(request) => {
-                    &request.messages
-                }
-                ProviderRequest::CohereChat(request) => &request.messages,
-            };
-            assert!(
-                matches!(input.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
-            );
-            assert_eq!(concrete.issued.load(Ordering::SeqCst), ordinal as usize);
+        let mut previous_tools = None;
+        for prompt in ["hello", "later request"] {
+            assert_requests_for_family(family, prompt, &mut previous_tools)?;
         }
     }
     Ok(())
 }
 
-#[test]
-fn pc_anthropic_selection_builds_a_bounded_tool_request() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::AnthropicMessages)?;
-    let first_target = concrete.issue()?;
-    let authority: Arc<dyn ProductTargetAuthority> = concrete.clone();
-    let step = StepNumber::new(1).ok_or_else(|| "Step was refused".to_owned())?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("unsupported-family")?;
-    let mut plan = ProductPlan {
-        ephemeral: false,
-        retry_feedback: None,
-        family: ProtocolFamily::AnthropicMessages,
-        text_only: false,
-        prompt: "hello".to_owned(),
-        prompt_cache_key: cache_key("unsupported_family")?,
-        first_target: Some(first_target),
-        targets: authority,
-        published: Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        context: PlanContext::Durable(continuation),
-        initial_step: step,
-        instructions: None,
-        continuity_resume: None,
-        preparation_progress: tokio::sync::watch::channel(
-            grapt_runtime::step::ContextPreparationStage::Context,
-        )
-        .0,
-        web_search: None,
-        accounting: super::super::continuation::admission::Accounting::default(),
-        codex_turn: Default::default(),
-        admission_diagnosis: super::super::continuation::admission::DiagnosisSlot::default(),
-        trim_feedback: None,
-        trimmed_request: false,
-        compactable_items: 0,
-        window_floor: None,
-        context_hook: None,
-        lifecycle: None,
-        compaction: Default::default(),
-        policy: None,
-        shell_description: None,
-        output_continuation: Default::default(),
-    };
-    let result = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    let ProviderRequest::AnthropicMessages(request) = result.request else {
-        return Err("selected Anthropic family changed".into());
-    };
-    assert_eq!(
-        request.max_tokens.value(),
-        concrete.anthropic_max_tokens()?.value()
+fn assert_requests_for_family(
+    family: ProtocolFamily,
+    prompt: &str,
+    previous_tools: &mut Option<Vec<grapt_provider::ToolDefinition>>,
+) -> Result<(), String> {
+    let concrete = targets(family)?;
+    let first = concrete.issue()?;
+    let step = StepNumber::new(1).ok_or("Step")?;
+    let (continuation, _scratch) =
+        DurableContinuation::with_prompt_for_test("pc-families", prompt)?;
+    let key = cache_key("pc_family")?;
+    let mut plan = ProductPlan::new(
+        family,
+        prompt.into(),
+        key.clone(),
+        Some(first),
+        concrete.clone(),
+        Arc::new(super::super::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    )
+    .with_web_search(Some(grapt_provider::WebSearchSpec::new(
+        grapt_provider::WebSearchAccess::Cached,
+    )))
+    .with_shell_description("Available shells: fixture-shell-list.".into());
+    let search = ToolName::new("web_search".to_owned()).ok_or("tool name")?;
+    let supports_search = matches!(
+        family,
+        ProtocolFamily::ChatGptCodex | ProtocolFamily::OpenAiResponses
     );
-    assert_eq!(
-        request.prompt_cache,
-        grapt_provider::AnthropicPromptCache::StablePrefix,
-        "ordinary coding requests ask Anthropic to cache their stable prefix"
-    );
-    assert!(
-        matches!(request.messages.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == "hello")
-    );
-    assert!(!request.tools.is_empty());
-    assert_eq!(concrete.issued.load(Ordering::SeqCst), 1);
+    for ordinal in 1..=2 {
+        let planned = plan
+            .plan(step, ordinal, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?;
+        assert_eq!(planned.request.family(), family);
+        assert_eq!(
+            planned.request.model(),
+            planned.authority.model().model_ref()
+        );
+        assert_eq!(planned.request.model().model().as_str(), "gpt-5-codex");
+        assert_eq!(planned.request.model().provider().as_str(), "openai");
+        assert_patch_catalog(&planned, previous_tools)?;
+        assert_eq!(planned.request.web_search().is_some(), supports_search);
+        assert_eq!(planned.authority.tool_is_visible(&search), supports_search);
+        assert!(!planned
+            .request
+            .tools()
+            .iter()
+            .any(|tool| tool.name == search.as_str()));
+        let input = match &planned.request {
+            ProviderRequest::OpenAiResponses(request) => &request.input,
+            ProviderRequest::ChatGptCodex(request) => {
+                assert_eq!(
+                    request.prompt_cache_key.as_ref(),
+                    Some(&key),
+                    "the initial attempt lost its Session-stable provider cache coordinate"
+                );
+                &request.input
+            }
+            ProviderRequest::AnthropicMessages(request) => {
+                assert_eq!(
+                    request.max_tokens.value(),
+                    concrete.anthropic_max_tokens()?.value()
+                );
+                assert_eq!(
+                    request.prompt_cache,
+                    grapt_provider::AnthropicPromptCache::StablePrefix
+                );
+                &request.messages
+            }
+            ProviderRequest::OpenAiCompatible(request) => {
+                assert_eq!(
+                    request.max_tokens.map(|bound| bound.value()),
+                    (ordinal == 1).then_some(16_384)
+                );
+                concrete.server_bounded.store(true, Ordering::SeqCst);
+                &request.messages
+            }
+            _ => return Err("fixture changed its protocol family".into()),
+        };
+        assert!(
+            matches!(input.last(), Some(grapt_provider::CodexInputItem::Message(message)) if message.content == prompt)
+        );
+        assert_eq!(
+            concrete.issued.load(Ordering::SeqCst),
+            ordinal as usize,
+            "the preissued first target was not consumed exactly once or the retry was not fresh"
+        );
+        if family == ProtocolFamily::AnthropicMessages && ordinal == 2 {
+            assert_anthropic_reserve(&mut plan, &planned, &concrete);
+        }
+    }
     Ok(())
+}
+
+fn assert_patch_catalog(
+    planned: &grapt_runtime::PlannedAttempt,
+    previous: &mut Option<Vec<grapt_provider::ToolDefinition>>,
+) -> Result<(), String> {
+    let tools = planned.request.tools();
+    assert_eq!(
+        tools
+            .iter()
+            .find(|tool| tool.name == "exec_command")
+            .and_then(|tool| tool.description.as_deref()),
+        Some("Available shells: fixture-shell-list.")
+    );
+    let (offered, withheld) = match planned.request.family() {
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => ("apply_patch", "patch"),
+        _ => ("patch", "apply_patch"),
+    };
+    assert_eq!(tools.iter().filter(|tool| tool.name == offered).count(), 1);
+    assert!(!tools.iter().any(|tool| tool.name == withheld));
+    for (name, visible) in [(offered, true), (withheld, false)] {
+        assert!(crate::dogfood::tools::definitions()
+            .iter()
+            .any(|tool| tool.name == name));
+        let name = ToolName::new(name.to_owned()).ok_or("patch tool")?;
+        assert_eq!(planned.authority.tool_is_visible(&name), visible);
+    }
+    if let Some(previous) = previous.as_ref() {
+        assert_eq!(tools, previous);
+    }
+    *previous = Some(tools.to_vec());
+    Ok(())
+}
+
+fn assert_anthropic_reserve(
+    plan: &mut ProductPlan,
+    attempt: &grapt_runtime::PlannedAttempt,
+    target: &CountingTargets,
+) {
+    use crate::dogfood::continuation::admission::output_reserve;
+    let reserve = u64::from(output_reserve(&attempt.request, u64::MAX));
+    assert_eq!(reserve, 32_000);
+    assert_eq!(plan.context_admission(attempt), Ok(None));
+    target.context_tokens.store(reserve, Ordering::SeqCst);
+    assert_ne!(plan.context_admission(attempt), Ok(None));
 }
 
 fn catalog_model(vendor: &str, name: &str) -> grapt_types::ModelRef {
@@ -683,55 +555,28 @@ fn judged_threshold_request(
     Ok((planned, tokens, packed, reserve))
 }
 
-/// One honest size guards the window, judged at this target's observed ratio.
-/// A request the judged count places inside the window does not compact just
-/// because the packing margin would put it outside; that difference is exactly
-/// the defect this seam closes.
 #[test]
 fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
-    let (concrete, published, step) = threshold_target()?;
-    let (mut plan, calibration, _scratch) =
-        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-window", false)?;
-    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, packed) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    // A request the judged count itself places outside the window compacts.
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, tokens) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(
-        plan.context_admission(&planned),
-        Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
-    );
-    Ok(())
-}
-
-/// A target switched to before it reports any usage is judged at the last
-/// measured ratio, never above it, and a request with nothing compactable is
-/// refused only when even the densest tokenizer could not fit it. Judged at
-/// the packing margin, a 32K target refused its first request, so no request
-/// ever went out to measure it.
-#[test]
-fn cq_a_switched_target_is_not_refused_before_it_reports() -> Result<(), String> {
-    let (concrete, published, step) = threshold_target()?;
-    let (mut plan, calibration, _scratch) =
-        calibrated_threshold_plan(&concrete, &published, step, "cq-threshold-switched", true)?;
-    let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
-    let window = 32_000;
-    assert!(smallest_fitting_window(&planned.request, tokens) <= window);
-    assert!(smallest_fitting_window(&planned.request, packed) > window);
-    concrete.context_tokens.store(window, Ordering::SeqCst);
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    // Nothing compactable: refusing is final, so only the densest bound may.
-    concrete.context_tokens.store(
-        smallest_fitting_window(&planned.request, tokens) - 1,
-        Ordering::SeqCst,
-    );
-    assert_eq!(plan.context_admission(&planned), Ok(None));
+    use grapt_types::CompactionTrigger::PolicyThreshold;
+    for switched in [false, true] {
+        let (concrete, published, step) = threshold_target()?;
+        let (mut plan, calibration, _scratch) =
+            calibrated_threshold_plan(&concrete, &published, step, "cq-threshold", switched)?;
+        let (planned, tokens, packed, _) = judged_threshold_request(&mut plan, &calibration, step)?;
+        let judged = smallest_fitting_window(&planned.request, tokens);
+        let packed = smallest_fitting_window(&planned.request, packed);
+        let (window, below_judged) = if switched {
+            // A target without usage must get a chance to send its first request.
+            assert!(judged <= 32_000 && packed > 32_000);
+            (32_000, None)
+        } else {
+            (packed - 1, Some(PolicyThreshold))
+        };
+        concrete.context_tokens.store(window, Ordering::SeqCst);
+        assert_eq!(plan.context_admission(&planned), Ok(None));
+        concrete.context_tokens.store(judged - 1, Ordering::SeqCst);
+        assert_eq!(plan.context_admission(&planned), Ok(below_judged));
+    }
     Ok(())
 }
 
@@ -759,190 +604,83 @@ fn estimate_request(
 }
 
 #[test]
-fn configured_native_search_is_snapshotted_and_enters_the_existing_attempt_authority(
-) -> Result<(), String> {
-    for family in [
-        ProtocolFamily::ChatGptCodex,
-        ProtocolFamily::OpenAiResponses,
-        ProtocolFamily::AnthropicMessages,
-    ] {
-        let concrete = targets(family)?;
-        let step = StepNumber::new(1).ok_or("Step")?;
-        let (continuation, _scratch) = DurableContinuation::empty_for_test("native_search_plan")?;
-        let mut plan = ProductPlan::new(
-            family,
-            "hello".into(),
-            cache_key("native_search")?,
-            None,
-            concrete,
-            Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-            continuation,
-            step,
-        )
-        .with_web_search(Some(grapt_provider::WebSearchSpec::new(
-            grapt_provider::WebSearchAccess::Cached,
-        )));
-        let planned = plan
-            .plan(step, 1, HistoryGeneration::new(1))
-            .map_err(|e| e.detail)?;
-        let supported = matches!(
-            family,
-            ProtocolFamily::ChatGptCodex | ProtocolFamily::OpenAiResponses
-        );
-        assert_eq!(planned.request.web_search().is_some(), supported);
-        let name = ToolName::new("web_search".to_owned()).ok_or("tool name")?;
-        assert_eq!(planned.authority.tool_is_visible(&name), supported);
-        assert!(!planned
-            .request
-            .tools()
-            .iter()
-            .any(|tool| tool.name == "web_search"));
-    }
-    Ok(())
-}
-
-#[test]
-fn anthropic_admission_reserves_the_selected_total_output_ceiling() -> Result<(), String> {
-    let concrete = targets(ProtocolFamily::AnthropicMessages)?;
-    let step = StepNumber::new(1).ok_or("step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("rel06-output-reserve")?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::AnthropicMessages,
-        "hello".into(),
-        cache_key("rel06_output")?,
-        None,
-        concrete.clone(),
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    let planned = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?;
-    assert_eq!(
-        super::super::continuation::admission::output_reserve(&planned.request, u64::MAX),
-        32000
-    );
-    assert_eq!(plan.context_admission(&planned), Ok(None));
-    // The input alone fits, but this window cannot hold the catalog's output.
-    concrete.context_tokens.store(32000, Ordering::SeqCst);
-    assert_ne!(plan.context_admission(&planned), Ok(None));
-    Ok(())
-}
-
-/// After a no-progress compaction the recovery request is sized by encoding
-/// it, so a switched target's thinking must be gone before it is sized, and
-/// the trim's boundary must still name the current input after that drop.
-#[test]
 fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<(), String> {
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
-    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("switched-trim")?;
-    let continuation = continuation.after_no_progress_for_test()?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::OpenAiCompatible,
-        "hello".into(),
-        cache_key("switched_trim")?,
-        None,
-        concrete.clone(),
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    let mut request = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?
-        .request;
-    let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
-        return Err("wrong family".into());
-    };
-    let thinking = serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"t",
-        "signature":"s","binding":vec![0u8; 32]});
-    let replay = grapt_provider::ProviderReplay::restore(
-        ProviderId::new("anthropic").ok_or("provider")?,
-        ModelId::new("claude-test").ok_or("model")?,
-        None,
-        &thinking.to_string(),
-    )
-    .map_err(|error| error.to_string())?;
-    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
-    let current = compatible.messages.pop().ok_or("current input")?;
-    let start = compatible.messages.len();
-    // Anchor, an old exchange holding the foreign thinking, then a recent
-    // exchange too large to keep: trimming must stop at the current input.
-    compatible.messages.extend([
-        message(MessageRole::User, "anchor".into()),
-        message(MessageRole::User, "old".into()),
-        CodexInputItem::AssistantResponseStart,
-        CodexInputItem::ProviderReplay(replay),
-        message(MessageRole::Assistant, "old answer".into()),
-        message(MessageRole::User, "recent".into()),
-        CodexInputItem::AssistantResponseStart,
-        message(MessageRole::Assistant, "r".repeat(400_000)),
-        current,
-    ]);
-    let mut boundary = RequestBoundary {
-        history_start: start,
-        protected_from: start + 8,
-    };
-    plan.trim_context(&mut request, &mut boundary)
-        .map_err(|error| error.detail)?;
-    let ProviderRequest::OpenAiCompatible(compatible) = &request else {
-        return Err("wrong family".into());
-    };
-    assert!(!format!("{request:?}").contains("ProviderReplay"));
-    assert!(matches!(compatible.messages.last(),
-        Some(CodexInputItem::Message(message)) if message.content == "hello"));
-    assert_eq!(boundary.protected_from, start + 7);
-    Ok(())
-}
-
-/// History no trim may drop (the anchor exchange, as a compaction's
-/// verbatim tail sits) goes to admission untrimmed so compaction runs again;
-/// it is neither refused nor half-trimmed.
-#[test]
-fn recovery_trim_that_cannot_fit_leaves_the_request_to_compaction() -> Result<(), String> {
-    use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
-    let concrete = targets(ProtocolFamily::OpenAiCompatible)?;
-    let step = StepNumber::new(1).ok_or("Step")?;
-    let (continuation, _scratch) = DurableContinuation::empty_for_test("untrimmable")?;
-    let continuation = continuation.after_no_progress_for_test()?;
-    let mut plan = ProductPlan::new(
-        ProtocolFamily::OpenAiCompatible,
-        "hello".into(),
-        cache_key("untrimmable")?,
-        None,
-        concrete,
-        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
-        continuation,
-        step,
-    );
-    let mut request = plan
-        .plan(step, 1, HistoryGeneration::new(1))
-        .map_err(|error| error.detail)?
-        .request;
-    let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
-        return Err("wrong family".into());
-    };
-    let message = |role, content: String| CodexInputItem::Message(InputMessage { role, content });
-    let current = compatible.messages.pop().ok_or("current input")?;
-    let start = compatible.messages.len();
-    compatible.messages.extend([
-        message(MessageRole::User, "anchor".into()),
-        CodexInputItem::AssistantResponseStart,
-        message(MessageRole::Assistant, "r".repeat(400_000)),
-        current,
-    ]);
-    let before = request.clone();
-    let mut boundary = RequestBoundary {
-        history_start: start,
-        protected_from: start + 3,
-    };
-    let trimmed = plan
-        .trim_context(&mut request, &mut boundary)
-        .map_err(|error| error.detail)?;
-    assert!(!trimmed);
-    assert_eq!(format!("{request:?}"), format!("{before:?}"));
+    for droppable in [true, false] {
+        let step = StepNumber::new(1).ok_or("Step")?;
+        let (continuation, _scratch) = DurableContinuation::empty_for_test("recovery-trim")?;
+        let mut plan = ProductPlan::new(
+            ProtocolFamily::OpenAiCompatible,
+            "hello".into(),
+            cache_key("recovery_trim")?,
+            None,
+            targets(ProtocolFamily::OpenAiCompatible)?,
+            Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+            continuation.after_no_progress_for_test()?,
+            step,
+        );
+        let mut request = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|error| error.detail)?
+            .request;
+        let ProviderRequest::OpenAiCompatible(compatible) = &mut request else {
+            return Err("wrong family".into());
+        };
+        let message =
+            |role, content: String| CodexInputItem::Message(InputMessage { role, content });
+        let current = compatible.messages.pop().ok_or("current input")?;
+        let history_start = compatible.messages.len();
+        compatible
+            .messages
+            .push(message(MessageRole::User, "anchor".into()));
+        if droppable {
+            let thinking = serde_json::json!({"kind":"anthropic-thinking-v1","thinking":"t",
+                "signature":"s","binding":vec![0u8; 32]});
+            let replay = grapt_provider::ProviderReplay::restore(
+                ProviderId::new("anthropic").ok_or("provider")?,
+                ModelId::new("claude-test").ok_or("model")?,
+                None,
+                &thinking.to_string(),
+            )
+            .map_err(|error| error.to_string())?;
+            compatible.messages.extend([
+                message(MessageRole::User, "old".into()),
+                CodexInputItem::AssistantResponseStart,
+                CodexInputItem::ProviderReplay(replay),
+                message(MessageRole::Assistant, "old answer".into()),
+                message(MessageRole::User, "recent".into()),
+            ]);
+        }
+        compatible.messages.extend([
+            CodexInputItem::AssistantResponseStart,
+            message(MessageRole::Assistant, "r".repeat(400_000)),
+        ]);
+        let protected_from = compatible.messages.len();
+        compatible.messages.push(current);
+        let before = format!("{request:?}");
+        let mut boundary = RequestBoundary {
+            history_start,
+            protected_from,
+        };
+        let trimmed = plan
+            .trim_context(&mut request, &mut boundary)
+            .map_err(|error| error.detail)?;
+        if droppable {
+            // Foreign thinking must be removed before sizing. The boundary
+            // must still refer to the current input after that removal.
+            let ProviderRequest::OpenAiCompatible(compatible) = &request else {
+                return Err("wrong family".into());
+            };
+            assert!(!format!("{request:?}").contains("ProviderReplay"));
+            assert!(matches!(compatible.messages.last(),
+                Some(CodexInputItem::Message(message)) if message.content == "hello"));
+            assert_eq!(boundary.protected_from, protected_from - 1);
+        } else {
+            // With only protected context, ordinary admission must see the
+            // original request and decide on compaction.
+            assert!(!trimmed);
+            assert_eq!(format!("{request:?}"), before);
+        }
+    }
     Ok(())
 }

@@ -60,11 +60,12 @@ impl ApiClient {
 
     pub(super) async fn exchange_empty(&self, request: &WireRequest) -> Result<(), ApiClientError> {
         self.within_body_bound(request)?;
-        // A success here has no body, and a refusal's body is never read.
-        let reply = self.exchange(request).limit(1).send().await?;
-        if !reply.status().is_success() {
-            return Err(ApiClientError::Status(reply.status()));
-        }
+        let reply = self
+            .exchange(request)
+            .limit(MAX_ERROR_BODY_BYTES)
+            .send()
+            .await?;
+        let reply = json_response(reply).await?;
         if bounded_body(reply, 1).await?.is_empty() {
             Ok(())
         } else {

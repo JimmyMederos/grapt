@@ -12,7 +12,7 @@ same-file = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { workspace = true, features = ["fs", "poll", "process", "signal", "user"] }
 seccompiler = "=0.5.0"
-rustix = { workspace = true, features = ["std", "process"] }
+rustix = { workspace = true, features = ["fs", "std", "process"] }
 serde_json = { workspace = true }
 signal-hook = "=0.3.18"
 

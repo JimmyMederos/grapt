@@ -14,6 +14,7 @@ impl Drop for Scratch {
 }
 struct Fixture {
     inbox: Inbox,
+    session: SessionId,
     raw: Connection,
     inputs: Vec<MessageId>,
     expected: Vec<AdmissionCoordinates>,
@@ -36,11 +37,31 @@ impl Fixture {
         let mut store = EventStore::open(&db, "coordinates")?;
         let session: SessionId = "ses_coordinates".parse()?;
         store.elect_writer(&AggregateId::Session(session.clone()))?;
-        store.elect_writer(&AggregateId::Session("ses_other".parse()?))?;
+        let other: SessionId = "ses_other".parse()?;
+        store.elect_writer(&AggregateId::Session(other.clone()))?;
         let mut inbox = Inbox::new(store)?;
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
         for index in 0..count {
+            if index == 128 {
+                let mut seq = 0;
+                let mut mint = || {
+                    seq += 1;
+                    format!("evt_coordinates_promoted{seq}")
+                        .parse()
+                        .unwrap_or_else(|error| panic!("fixture promotion identity: {error}"))
+                };
+                for _ in 0..128 {
+                    assert!(inbox
+                        .promote_next(
+                            &session,
+                            grapt_inbox::PromoteScope::InputAtIdle,
+                            &mut mint,
+                            0,
+                        )?
+                        .is_some());
+                }
+            }
             let event: EventId = format!("evt_coordinates{index}").parse()?;
             let input: MessageId = format!("msg_coordinates{index}").parse()?;
             let created_ms = 100 + index;
@@ -61,7 +82,7 @@ impl Fixture {
         }
         inbox.admit(AdmitRequest {
             event_id: &"evt_coordinate_other".parse()?,
-            session: &"ses_other".parse()?,
+            session: &other,
             input: &"msg_coordinate_other".parse()?,
             text: "other Session input",
             delivery: DeliveryMode::Queue,
@@ -72,13 +93,14 @@ impl Fixture {
             _root: Scratch(root),
             raw: Connection::open(db)?,
             inbox,
+            session,
             inputs,
             expected,
         })
     }
     fn refuses(&self, inputs: &[MessageId]) {
         assert!(matches!(
-            self.inbox.admission_coordinate_page(inputs),
+            self.inbox.admission_coordinate_page(&self.session, inputs),
             Err(InboxError::Corruption { .. })
         ));
     }
@@ -93,19 +115,25 @@ fn coordinates_follow_caller_order_and_keep_repeated_identities_and_bounds() -> 
         f.inputs[2].clone(),
     ];
     assert_eq!(
-        f.inbox.admission_coordinate_page(&inputs)?,
+        f.inbox.admission_coordinate_page(&f.session, &inputs)?,
         vec![f.expected[2], f.expected[0], f.expected[2]]
     );
-    assert_eq!(f.inbox.admission_coordinates(&f.inputs[1])?, f.expected[1]);
-    assert!(f.inbox.admission_coordinate_page(&[])?.is_empty());
+    assert_eq!(
+        f.inbox.admission_coordinates_in(&f.session, &f.inputs[1])?,
+        f.expected[1]
+    );
+    assert!(f
+        .inbox
+        .admission_coordinate_page(&f.session, &[])?
+        .is_empty());
     assert_eq!(
         f.inbox
-            .admission_coordinate_page(&vec![f.inputs[0].clone(); 200])?,
+            .admission_coordinate_page(&f.session, &vec![f.inputs[0].clone(); 200])?,
         vec![f.expected[0]; 200]
     );
     assert!(matches!(
         f.inbox
-            .admission_coordinate_page(&vec![f.inputs[0].clone(); 201]),
+            .admission_coordinate_page(&f.session, &vec![f.inputs[0].clone(); 201]),
         Err(InboxError::CoordinatePageTooLong { limit: 200 })
     ));
     Ok(())
@@ -123,22 +151,29 @@ fn missing_or_duplicate_admission_in_another_session_refuses_the_whole_page() ->
         FROM event WHERE id='evt_coordinates1'")?;
     f.refuses(&f.inputs);
     assert!(matches!(
-        f.inbox.admission_coordinates(&f.inputs[1]),
+        f.inbox.admission_coordinates_in(&f.session, &f.inputs[1]),
         Err(InboxError::Corruption { .. })
     ));
     Ok(())
 }
 
 #[test]
-fn malformed_json_outside_the_requested_identity_and_session_still_refuses() -> Result {
+fn malformed_json_is_scoped_to_its_session_for_history_pages() -> Result {
     let f = Fixture::new("json")?;
-    f.raw.execute_batch(
-        "UPDATE event SET data='{broken', aggregate_id='ses_other'
-        WHERE id='evt_coordinates2'",
-    )?;
-    f.refuses(&f.inputs[..1]);
+    f.raw
+        .execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             UPDATE event SET data='{broken', aggregate_family='foreign' WHERE id='evt_coordinate_other';
+             PRAGMA foreign_keys=ON;",
+        )?;
+    assert_eq!(
+        f.inbox.admission_coordinate_page(&f.session, &f.inputs)?,
+        f.expected
+    );
+    let other = "ses_other".parse()?;
     assert!(matches!(
-        f.inbox.admission_coordinates(&f.inputs[0]),
+        f.inbox
+            .admission_coordinates_in(&other, &"msg_coordinate_other".parse()?),
         Err(InboxError::Corruption { .. })
     ));
     Ok(())
@@ -170,7 +205,10 @@ fn negative_sequences_refuse_instead_of_becoming_zero() -> Result {
 #[test]
 fn full_page_reads_two_hundred_distinct_admissions() -> Result {
     let f = Fixture::with_count("full-page", 200)?;
-    assert_eq!(f.inbox.admission_coordinate_page(&f.inputs)?, f.expected);
+    assert_eq!(
+        f.inbox.admission_coordinate_page(&f.session, &f.inputs)?,
+        f.expected
+    );
     Ok(())
 }
 
