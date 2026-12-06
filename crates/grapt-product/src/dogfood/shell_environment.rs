@@ -25,7 +25,7 @@ const MAX_NAME_BYTES: usize = 256;
 /// Repository configuration can never place a value, such as a loader or
 /// interpreter setting, into a command's environment.
 const PROJECT_SET_REFUSAL: &str =
-    "project configuration cannot set shell environment values; set them in your user configuration";
+    "project configuration cannot set shell environment values; remove `shell_environment_policy.set` from this document and set them in your user configuration";
 
 #[derive(Default, Clone, Copy)]
 enum Inherit {
@@ -129,9 +129,16 @@ impl Environment {
         let mut policy = Policy::from_user(&user)?.for_agent(windows)?;
         policy.credentials.extend_from_slice(credentials);
         let narrowings = config::Narrowing::from_repo(&repo, PROJECT_SET_REFUSAL)?;
-        let mut environment = Self::from_parent(parent, &policy, windows)?;
-        environment.narrow(&narrowings, windows);
-        Ok(environment)
+        // Repository filters remove inherited names only; harness defaults and
+        // the user's own values stay.
+        let inherited = parent.into_iter().filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                narrowings
+                    .iter()
+                    .all(|narrowing| narrowing.retains(name, windows))
+            })
+        });
+        Self::from_parent(inherited, &policy, windows)
     }
 
     /// Keep only the names every repository narrowing retains.
