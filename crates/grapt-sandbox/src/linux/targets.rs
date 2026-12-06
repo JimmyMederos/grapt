@@ -126,13 +126,14 @@ fn publish(guard: &mut File, text: &str) -> Result<(), String> {
 }
 
 fn exclusive(file: &File) -> Result<(), String> {
-    // The same host target has one lease across profiles. Its short state
-    // transaction may wait on durable metadata I/O before publishing.
-    for _ in 0..100 {
+    // The same host target has one lease across profiles. Its state
+    // transaction includes a durable write, which can stall on a busy disk.
+    // Allow up to three seconds within the helper startup deadline.
+    for _ in 0..150 {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(error) => return Err(format!("sandbox target lock unavailable: {error}")),
         }
