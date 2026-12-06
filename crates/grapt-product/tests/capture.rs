@@ -39,7 +39,6 @@ const PROVIDER_HEADER_BYTES: usize = 64 * 1_024;
 const PROVIDER_BODY_BYTES: usize = 2 * 1_024 * 1_024;
 const PROVIDER_REQUEST_BYTES: usize = 2 * 1_024 * 1_024;
 const BARRIER_WAIT_POLLS: usize = 120;
-const EXECUTION_SUCCEEDED: &str = "session.execution.succeeded";
 
 struct BarrierState {
     arrived: usize,
@@ -308,6 +307,8 @@ fn capture_stream(address: SocketAddr, query: &str) -> (TcpStream, Vec<u8>) {
         String::from_utf8_lossy(&observed)
     );
 }
+
+const EXECUTION_SUCCEEDED: &str = "session.execution.succeeded";
 
 fn collect(mut stream: TcpStream, mut observed: Vec<u8>, terminal: &str, count: usize) -> String {
     read_until(&mut stream, &mut observed, terminal, count);
