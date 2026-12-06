@@ -386,8 +386,8 @@ impl ProductCompactor {
     /// overflow is made again with less of the oldest history, as the
     /// prior-art compactors drop the oldest item and retry; a warm summary
     /// that returned valid text but did not shrink the context is made again
-    /// cold and tool-free. The runtime bounds the
-    /// calls. `calls` counts the calls already made.
+    /// cold and tool-free when admission needs compaction. The runtime bounds
+    /// the calls. `calls` counts the calls already made.
     async fn summarize(
         &mut self,
         context: &CompactionContext,
@@ -404,6 +404,9 @@ impl ProductCompactor {
     > {
         let mut history = self.summary_history(budget);
         let mut retry = None;
+        // A requested compaction can settle without a summary and let the
+        // input run. The next admission still handles any actual overflow.
+        let pressure = context.trigger != CompactionTrigger::UserRequested;
         loop {
             let (mut prepared, planned, plan) =
                 self.planned_summary(id, budget, &mut history, retry.take())?;
@@ -415,7 +418,7 @@ impl ProductCompactor {
                 }
                 Ok(owner) => {
                     let reason = "summary does not reduce retained context";
-                    if !can_retry || !warm || owner.rejection.is_some() {
+                    if !can_retry || !warm || !pressure || owner.rejection.is_some() {
                         return Err(CompactionFailure::NoProgress {
                             reason: reason.to_owned(),
                         });
