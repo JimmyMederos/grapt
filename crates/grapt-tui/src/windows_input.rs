@@ -194,6 +194,8 @@ struct Decoder {
 /// One physical Ctrl+C is one press, however Windows reports holding it: a
 /// repeat count, or further key-down records before the key-up. Ctrl+C asks
 /// to interrupt and, pressed again, to quit, so one hold must never do both.
+/// A record translated from VT input names no key and never gets a key-up:
+/// each one is a single press of its own.
 #[derive(Default)]
 struct Interrupt {
     held: bool,
@@ -201,11 +203,12 @@ struct Interrupt {
 
 impl Interrupt {
     /// How many presses one key-down record carries.
-    fn presses(&mut self, u_char: u16, repeat_count: u16) -> u16 {
-        if u_char != 0x03 {
-            return repeat_count.max(1);
+    fn presses(&mut self, u_char: u16, virtual_key_code: u16, repeat_count: u16) -> u16 {
+        match (u_char, virtual_key_code) {
+            (0x03, 0) => 1,
+            (0x03, _) => u16::from(!std::mem::replace(&mut self.held, true)),
+            _ => repeat_count.max(1),
         }
-        u16::from(!std::mem::replace(&mut self.held, true))
     }
 
     /// Releasing C or Ctrl ends the hold.
@@ -290,7 +293,10 @@ impl Decoder {
             46 => Some(KeyCode::Delete),
             code => crate::record_input::function_key(code),
         };
-        for _ in 0..self.interrupt.presses(key.u_char, key.repeat_count) {
+        for _ in 0..self
+            .interrupt
+            .presses(key.u_char, key.virtual_key_code, key.repeat_count)
+        {
             if let Some(code) = special {
                 events.push(Event::Key(KeyEvent::new(code, modifiers)));
                 continue;
@@ -352,17 +358,19 @@ mod tests {
     #[test]
     fn one_physical_control_c_is_one_press_however_windows_reports_it() {
         let mut interrupt = Interrupt::default();
-        assert_eq!(interrupt.presses(0x03, 3), 1, "a repeat count");
+        assert_eq!(interrupt.presses(0x03, 0x43, 3), 1, "a repeat count");
         interrupt.release(0x43);
-        let held: Vec<_> = (0..3).map(|_| interrupt.presses(0x03, 1)).collect();
-        assert_eq!(held, [1, 0, 0], "key-downs before any key-up");
+        let mut presses =
+            |code| -> Vec<u16> { (0..3).map(|_| interrupt.presses(0x03, code, 3)).collect() };
+        assert_eq!(presses(0x43), [1, 0, 0], "key-downs before any key-up");
+        assert_eq!(presses(0), [1, 1, 1], "VT records are presses of their own");
         interrupt.release(0x11);
-        assert_eq!(interrupt.presses(0x03, 1), 1, "a second physical press");
         assert_eq!(
-            interrupt.presses(u16::from(b'a'), 3),
-            3,
-            "other keys repeat"
+            interrupt.presses(0x03, 0x43, 1),
+            1,
+            "a second physical press"
         );
+        assert_eq!(interrupt.presses(97, 0x41, 3), 3, "other keys repeat");
     }
 
     #[test]
