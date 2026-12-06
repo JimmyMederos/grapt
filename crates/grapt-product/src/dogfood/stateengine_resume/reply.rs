@@ -45,7 +45,8 @@ fn refused_tool(outcome: &ToolCallOutcome) -> bool {
     }
     let answer = match outcome.content() {
         [body, notice]
-            if notice.get("type").and_then(Value::as_str) == Some("text")
+            if body.get("type").and_then(Value::as_str) == Some("text")
+                && notice.get("type").and_then(Value::as_str) == Some("text")
                 && notice
                     .get("text")
                     .and_then(Value::as_str)

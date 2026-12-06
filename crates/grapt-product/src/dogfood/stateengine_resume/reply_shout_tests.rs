@@ -46,6 +46,13 @@ fn seat05_transport_prefix_never_supplies_a_body_or_displaces_ambiguity_checks()
         ]})),
         Err(E::Capability)
     );
+    assert_eq!(
+        decode_frame(json!({"isError":true,"content":[
+            {"type":"image","data":"AA==","mimeType":"image/png","text":refusal.to_string()},
+            {"type":"text","text":shout}
+        ]})),
+        Err(E::Transport)
+    );
     for frame in [
         json!({"content":[{"type":"text","text":shout}]}),
         json!({"content":[{"type":"text","text":shout},{"type":"text","text":body.to_string()}]}),
