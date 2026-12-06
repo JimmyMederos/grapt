@@ -143,7 +143,10 @@ impl Fixture {
     fn breaches(&self, bodies: &[String]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let plant_output = output(bodies, 1, "call_plant")?;
         assert!(plant_output.contains("platform_sandbox"), "{plant_output}");
-        assert!(plant_output.contains("GIT_STILL_WORKS"), "{plant_output}");
+        // A planted commondir breaks Git by itself; that is reported as a breach.
+        if !self.planted.join(".git/commondir").exists() {
+            assert!(plant_output.contains("GIT_STILL_WORKS"), "{plant_output}");
+        }
         assert_eq!(
             fs::read_to_string(self.planted.join("ordinary"))?,
             "WORKSPACE_WRITE"
