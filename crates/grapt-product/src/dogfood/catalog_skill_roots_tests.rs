@@ -72,12 +72,13 @@ fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
             (root.join("repo-named/outside"), "outside", false),
         ];
         for (directory, id, _) in &fixtures {
-            std::fs::create_dir_all(directory)?;
-            std::fs::write(
-                directory.join("SKILL.md"),
-                format!("---\nname: {id}\ndescription: {id} fixture\n---\nFixture instructions.\n"),
-            )?;
+            write_skill(directory, id, &format!("{id} fixture"))?;
         }
+        write_skill(
+            &project.join(".grapt/skills/nested"),
+            "nested",
+            "farther source",
+        )?;
         // The user's own configuration may name a source outside the Git
         // root; the repository's configuration may not.
         std::fs::create_dir_all(&environment.config)?;
@@ -91,17 +92,7 @@ fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
         )?;
         let sources = CatalogSources::read(&nested, environment)?;
         assert_refused_sources(&sources, &nested, 3)?;
-        let discovered = skills(&sources, &nested)?;
-        let ids: BTreeSet<_> = discovered
-            .iter()
-            .filter_map(|skill| skill["id"].as_str())
-            .collect();
-        let expected: BTreeSet<_> = fixtures
-            .iter()
-            .filter(|(_, _, included)| *included)
-            .map(|(_, id, _)| *id)
-            .collect();
-        assert_eq!(ids, expected, "linked worktree: {linked}");
+        assert_discovery(&skills(&sources, &nested)?, &fixtures, linked);
     }
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -179,6 +170,30 @@ fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::e
     }
     std::fs::remove_dir_all(root)?;
     Ok(())
+}
+
+fn assert_discovery(discovered: &[Value], fixtures: &[(PathBuf, &str, bool)], linked: bool) {
+    let ids: BTreeSet<_> = discovered
+        .iter()
+        .filter_map(|skill| skill["id"].as_str())
+        .collect();
+    let expected: BTreeSet<_> = fixtures
+        .iter()
+        .filter(|(_, _, included)| *included)
+        .map(|(_, id, _)| *id)
+        .collect();
+    assert_eq!(ids, expected, "linked worktree: {linked}");
+    assert!(discovered
+        .iter()
+        .any(|skill| skill["id"] == "nested" && skill["description"] == "nested fixture"));
+}
+
+fn write_skill(directory: &Path, id: &str, description: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(directory)?;
+    std::fs::write(
+        directory.join("SKILL.md"),
+        format!("---\nname: {id}\ndescription: {description}\n---\nFixture instructions.\n"),
+    )
 }
 
 fn assert_refused_sources(

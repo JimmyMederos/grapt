@@ -1,5 +1,5 @@
 //! Ordered messages from the HTTP bridge to the local MCP channel.
-use crate::RequestId;
+use crate::{client::HttpError, RequestId};
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -18,10 +18,30 @@ pub(super) enum Inbound {
     CredentialStorageRefusal(RequestId),
 }
 
-impl From<Vec<u8>> for Inbound {
-    fn from(mut frame: Vec<u8>) -> Self {
-        frame.push(b'\n');
-        Self::Frame(frame)
+impl TryFrom<Vec<u8>> for Inbound {
+    type Error = HttpError;
+
+    fn try_from(mut frame: Vec<u8>) -> Result<Self, Self::Error> {
+        // HTTP and SSE transport complete JSON messages. Interior literal
+        // newlines are JSON whitespace, but the local adapter uses them as
+        // record separators. Reuse a trailing newline when there is one.
+        if frame.last() != Some(&b'\n') {
+            frame.push(b'\n');
+        }
+        let body_len = frame.len() - 1;
+        let body = &mut frame[..body_len];
+        if body.contains(&b'\n') {
+            // A newline inside a string is invalid, and replacing it with
+            // a space before validation would silently accept that frame.
+            serde_json::from_slice::<serde::de::IgnoredAny>(body)
+                .map_err(|_| HttpError::Protocol)?;
+            for byte in body {
+                if *byte == b'\n' {
+                    *byte = b' ';
+                }
+            }
+        }
+        Ok(Self::Frame(frame))
     }
 }
 

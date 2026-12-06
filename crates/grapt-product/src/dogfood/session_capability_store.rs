@@ -1,5 +1,5 @@
 //! Bounded custody for process-private StateEngine capabilities.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
@@ -10,6 +10,73 @@ use serde_json::{json, Value};
 
 use super::continuity_attention::HELD;
 
+const MAX_RESUME_SESSIONS: usize = 32;
+const MAX_RESUME_BYTES: usize = 1_048_576;
+
+/// Completed checkpoints ordered by publication. Eviction only forgets the
+/// local cursor, so the next refresh obtains a full resume.
+#[derive(Debug)]
+pub(in crate::dogfood) struct ResumeCache<T> {
+    entries: VecDeque<(SessionId, Arc<T>, usize)>,
+    bytes: usize,
+}
+
+impl<T> Default for ResumeCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+}
+
+impl<T> ResumeCache<T> {
+    pub(in crate::dogfood) fn get(&self, session: &SessionId) -> Option<&Arc<T>> {
+        self.entries
+            .iter()
+            .find(|(owner, _, _)| owner == session)
+            .map(|(_, value, _)| value)
+    }
+
+    #[cfg(test)]
+    pub(in crate::dogfood) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn remove(&mut self, session: &SessionId) {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(owner, _, _)| owner == session)
+        {
+            if let Some((_, _, bytes)) = self.entries.remove(index) {
+                self.bytes -= bytes;
+            }
+        }
+    }
+
+    pub(in crate::dogfood) fn insert(
+        &mut self,
+        session: SessionId,
+        value: T,
+        bytes: usize,
+    ) -> Result<(), grapt_session::execution::ContinuityFailure> {
+        if bytes > MAX_RESUME_BYTES {
+            return Err(grapt_session::execution::ContinuityFailure::Bounds);
+        }
+        self.remove(&session);
+        while self.entries.len() >= MAX_RESUME_SESSIONS || self.bytes + bytes > MAX_RESUME_BYTES {
+            let Some((_, _, evicted)) = self.entries.pop_front() else {
+                return Err(grapt_session::execution::ContinuityFailure::Bounds);
+            };
+            self.bytes -= evicted;
+        }
+        self.entries.push_back((session, Arc::new(value), bytes));
+        self.bytes += bytes;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::dogfood) struct SessionCapabilityStore<ResumeProof> {
     pub(in crate::dogfood) values: BTreeMap<SessionId, Arc<Secret<String>>>,
@@ -18,7 +85,7 @@ pub(in crate::dogfood) struct SessionCapabilityStore<ResumeProof> {
     pub(in crate::dogfood) producer_bindings:
         BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
     pub(in crate::dogfood) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
-    pub(in crate::dogfood) resumes: BTreeMap<SessionId, Arc<ResumeProof>>,
+    pub(in crate::dogfood) resumes: ResumeCache<ResumeProof>,
     pub(in crate::dogfood) packets: super::continuity_packet::Cache,
     /// Where each Session's continuity level is published.
     pub(in crate::dogfood) attention: Option<Arc<super::continuity_attention::ContinuityAttention>>,
@@ -31,7 +98,7 @@ impl<ResumeProof> Default for SessionCapabilityStore<ResumeProof> {
             values: BTreeMap::new(),
             producer_bindings: BTreeMap::new(),
             native_principals: BTreeMap::new(),
-            resumes: BTreeMap::new(),
+            resumes: ResumeCache::default(),
             packets: Default::default(),
             attention: None,
             bytes: 0,

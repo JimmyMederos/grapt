@@ -187,7 +187,9 @@ async fn wire(
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
-    let (client, peer) = tokio::io::duplex(8192);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (peer, _) = listener.accept().await?;
     let peer = tokio::spawn(serve(
         peer,
         Script {
@@ -515,5 +517,68 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
         "the Step watchdog would win over the sidecar: {result:?}"
     );
     assert!(elapsed < watchdog);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fifty_sessions_keep_resuming_after_the_oldest_checkpoints_are_evicted() -> TestResult {
+    let directory = "/scc-resume-cache";
+    let wired = wire(
+        "rust-cache",
+        "ses_resume_cache_boot",
+        directory,
+        Duration::ZERO,
+    )
+    .await?;
+    let ids = Arc::new(Ids::default());
+    let mut sessions = Vec::new();
+    for ordinal in 0..50 {
+        let session: SessionId = format!("ses_resume_cache_{ordinal}").parse()?;
+        let bound = session.clone();
+        wired
+            .inbox
+            .exclusive(move |inbox| {
+                let key = InstructionKey::new("stateengine-identity")
+                    .ok_or_else(|| "fixture key".to_owned())?;
+                InstructionService::put_entry(
+                    inbox.store_mut(),
+                    &bound,
+                    &key,
+                    r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#,
+                    1,
+                )
+                .map_err(|error| error.to_string())
+            })
+            .await??;
+        wired
+            .custody
+            .lock()
+            .map_err(|_| "custody")?
+            .put(session.clone(), "SCC_CAPABILITY")?;
+        let mut resume = ResumeContext::new(
+            (
+                session,
+                AgentId::new("fixture").ok_or("agent")?,
+                directory.into(),
+            ),
+            (
+                wired.inbox.clone(),
+                Arc::clone(&wired.custody),
+                Arc::clone(&wired.registry),
+            ),
+            Arc::clone(&wired.resume.published),
+            ids.clone(),
+        );
+        resume.refresh().await.map_err(|error| error.to_string())?;
+        assert!(resume.take_input()?.is_some());
+        sessions.push(resume);
+    }
+    for index in [0, 49] {
+        let resume = sessions.get_mut(index).ok_or("missing test session")?;
+        resume.refresh().await.map_err(|error| error.to_string())?;
+        assert!(resume.take_input()?.is_some());
+    }
+    assert_eq!(wired.calls.load(Ordering::SeqCst), 51);
+    wired.peer.abort();
     Ok(())
 }

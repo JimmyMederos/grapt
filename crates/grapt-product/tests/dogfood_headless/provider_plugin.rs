@@ -15,6 +15,13 @@ fn write_echo_plugin(path: &Path) {
         return {title:"cpk witness",output:`cpk:${input.text}`,metadata:{}}
       }
     }))
+    await ctx.integration.transform(draft => {
+      draft.list().push({id:"fixture",name:"Fixture",methods:[],connections:[]})
+      draft.method.update({
+        integrationID:"fixture", method:{id:"oauth",type:"oauth",label:"Fixture login"},
+        authorize() { return {mode:"auto",callback(){return {}}} },
+      })
+    })
   }
 }
 "#,
@@ -62,6 +69,16 @@ fn provider_calls_a_declared_plugin_tool() -> Result<(), Box<dyn std::error::Err
     ]);
     let mut child = spawn_with(&root, provider.address, &pairs);
     let address = await_ready(&root, &mut child);
+    json(address, "GET", "/api/plugin", "");
+    for index in 0..130 {
+        let integrations = json(address, "GET", "/api/integration", "");
+        assert!(
+            integrations["data"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["id"] == "fixture" && row["methods"][0]["id"] == "oauth")),
+            "integration projection lost the plugin method at read {index}"
+        );
+    }
     let session = json(address, "POST", "/api/session", "{}")["data"]["id"]
         .as_str()
         .ok_or("session absent")?

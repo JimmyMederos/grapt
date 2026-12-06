@@ -83,7 +83,7 @@ async fn emit(
     frame: Vec<u8>,
     budget: Duration,
 ) -> Result<(), HttpError> {
-    tokio::time::timeout(budget, output.send(frame.into()))
+    tokio::time::timeout(budget, output.send(frame.try_into()?))
         .await
         .map_err(|_| HttpError::TimedOut)?
         .map_err(|_| HttpError::Transport)

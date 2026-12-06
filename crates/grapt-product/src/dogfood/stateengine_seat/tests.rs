@@ -205,14 +205,16 @@ async fn a_refused_report_is_retried_until_the_host_holds_the_latest_state() {
     publisher.host_mut().refused_reports = 1;
     publisher.apply(Command::Reconcile).await;
     assert_eq!(publisher.retry_in(), Some(Duration::from_secs(1)));
-    tokio::time::advance(Duration::from_secs(1)).await;
-    publisher.apply(Command::Reconcile).await;
+    publisher.apply(turn("exe_during_backoff")).await;
     assert_eq!(publisher.retry_in(), None);
     let host = publisher.host();
     assert_eq!(host.reports, [Activity::Busy, Activity::Idle]);
     assert_eq!(
         host.published,
-        [(SessionId("ses_seat_1".into()), "exe_a".into())]
+        [
+            (SessionId("ses_seat_1".into()), "exe_a".into()),
+            (SessionId("ses_seat_2".into()), "exe_during_backoff".into()),
+        ]
     );
 }
 

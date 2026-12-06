@@ -331,38 +331,41 @@ fn install_copy(
             Err(_) => remove_private_file(path)?,
         }
     }
-    let temporary = path.with_extension(format!("partial-{}", std::process::id()));
-    let _ = remove_private_file(&temporary);
+    let parent = path
+        .parent()
+        .ok_or_else(|| PluginError::Runtime("private runtime copy has no parent".into()))?;
+    let temporary = tempfile::Builder::new()
+        .prefix(".partial-")
+        .tempfile_in(parent)
+        .map_err(|error| PluginError::Runtime(error.to_string()))?;
+    let file = temporary.as_file();
+    if !source
+        .copy_to(file, expected)
+        .map_err(|error| PluginError::Runtime(error.to_string()))?
     {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| PluginError::Runtime(error.to_string()))?;
-        let copied = source
-            .copy_to(&file, expected)
-            .and_then(|matched| file.sync_all().map(|()| matched))
-            .map_err(|error| PluginError::Runtime(error.to_string()));
-        if !matches!(copied, Ok(true)) {
-            drop(file);
-            let _ = remove_private_file(&temporary);
-            return Err(copied.err().unwrap_or_else(|| {
-                PluginError::Runtime("runtime source changed after admission verified it".into())
-            }));
-        }
+        return Err(PluginError::Runtime(
+            "runtime source changed after admission verified it".into(),
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = if executable { 0o500 } else { 0o400 };
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
             .map_err(|error| PluginError::Runtime(error.to_string()))?;
     }
-    // Windows relies on the deny-write, deny-delete handles held for the
-    // supervisor's lifetime instead of a read-only attribute.
+    // Windows uses the supervisor's deny-write and deny-delete handles.
     #[cfg(not(unix))]
     let _ = executable;
-    std::fs::rename(&temporary, path).map_err(|error| PluginError::Runtime(error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| PluginError::Runtime(error.to_string()))?;
+    if let Err(error) = temporary.persist_noclobber(path) {
+        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(PluginError::Runtime(error.error.to_string()));
+        }
+        // Another admission may have published the identical verified copy.
+        // Verify the published bytes below before accepting it.
+    }
     Verified::open(path, expected, "private runtime copy")?;
     std::fs::canonicalize(path).map_err(|error| PluginError::Runtime(error.to_string()))
 }
@@ -448,8 +451,12 @@ mod tests {
         (&grown).write_all(&[9; 1 << 20])?;
         fs::write(&swapped, b"replacement")?;
         fs::rename(&swapped, &source)?;
-        install_copy(&root.join("copy"), verified, &pin, false)?;
-        assert_eq!(fs::read(root.join("copy"))?, original);
+        let copy = root.join("copy");
+        let sibling_staging = copy.with_extension(format!("partial-{}", std::process::id()));
+        fs::write(&sibling_staging, b"another admission")?;
+        install_copy(&copy, verified, &pin, false)?;
+        assert_eq!(fs::read(copy)?, original);
+        assert_eq!(fs::read(sibling_staging)?, b"another admission");
 
         fs::write(&source, &original)?;
         let verified = Verified::open(&source, &pin, "source")?;
@@ -457,8 +464,7 @@ mod tests {
         (&edited).write_all(b"X")?;
         let refused = install_copy(&root.join("edited"), verified, &pin, false);
         assert!(refused.is_err_and(|error| error.to_string().contains("changed after admission")));
-        // Only the source and the first copy remain: no edited or partial file.
-        assert_eq!(fs::read_dir(&root)?.count(), 2);
+        assert_eq!(fs::read_dir(&root)?.count(), 3);
         Ok(fs::remove_dir_all(&root)?)
     }
 

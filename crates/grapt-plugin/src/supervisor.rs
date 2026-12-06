@@ -29,7 +29,7 @@ use sysinfo::{Pid, ProcessesToUpdate, System};
 use crate::generation::{PluginGeneration, PluginGenerationId, PluginRegistration};
 use crate::protocol::{
     BridgeFrame, BridgeLimits, HostFrameKind, HostOperation, HostResponse, HostResponsePayload,
-    Request, SupervisorBudget, DEFAULT_SUPERVISOR_BUDGET, PROTOCOL_VERSION,
+    Request, SupervisorBudget, DEFAULT_BRIDGE_LIMITS, DEFAULT_SUPERVISOR_BUDGET, PROTOCOL_VERSION,
 };
 use crate::source::SourceSnapshot;
 use crate::PluginDeclaration;
@@ -222,7 +222,7 @@ impl CandidateGeneration {
         self.owned.process(plugin)?.invoke(
             &self.grants,
             "invoke-callback",
-            json!({"callback": callback, "value": value}),
+            json!({"callback": callback, "value": value, "register": true}),
             &CallAuthority::Unscoped,
             Duration::from_millis(self.owned.limits.call_millis),
             "plugin callback",
@@ -294,6 +294,14 @@ impl PluginSupervisor {
         budget: SupervisorBudget,
         host: Arc<dyn PluginHost>,
     ) -> Result<Self, PluginError> {
+        if !(512..=DEFAULT_BRIDGE_LIMITS.frame_bytes).contains(&limits.frame_bytes)
+            || !(1..=DEFAULT_BRIDGE_LIMITS.pending_responses).contains(&limits.pending_responses)
+            || !(1..=DEFAULT_BRIDGE_LIMITS.registrations).contains(&limits.registrations)
+        {
+            return Err(PluginError::Runtime(
+                "plugin bridge frame, pending-response or registration limit is invalid".into(),
+            ));
+        }
         validate_pin(&runtime.expected)?;
         let processes = ProcessBudget::new(budget)?;
         // A supervisor that died without retiring its containment left it

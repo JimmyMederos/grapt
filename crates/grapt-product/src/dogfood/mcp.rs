@@ -220,6 +220,7 @@ pub(crate) type BoxedWrite = Box<dyn AsyncWrite + Unpin + Send>;
 pub(crate) struct LiveServer {
     roots: Arc<roots::State>,
     notifications: Option<notifications::Intake>,
+    remote_actor: Option<tokio::task::AbortHandle>,
     identity: ServerIdentity,
     stderr: Option<stderr::Capture>,
     /// This server's configured phase budgets, captured at connect.
@@ -292,6 +293,14 @@ impl LiveServer {
     /// reporting the first while knowing the second is how a status list says
     /// connected about a dead pipe and advertises its tools.
     pub(crate) fn observed_unusable(&self) -> Option<Unusable> {
+        if self.io.is_retired()
+            || self
+                .remote_actor
+                .as_ref()
+                .is_some_and(tokio::task::AbortHandle::is_finished)
+        {
+            return Some(Unusable::Disconnected);
+        }
         self.io.observed_unusable()
     }
 
@@ -630,7 +639,7 @@ impl McpRegistry {
         }
     }
 
-    /// Install a LIVE connection built over an in-memory duplex, exactly as
+    /// Install a live connection over a test peer's byte stream, exactly as
     /// `connect` would have installed a spawned one.
     ///
     /// This exists so a witness can reach `call` on a connection that really
@@ -643,7 +652,7 @@ impl McpRegistry {
         location: &str,
         name: &str,
         declaration: Declaration,
-        stream: tokio::io::DuplexStream,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         program: &str,
     ) -> u64 {
         let (read, write) = tokio::io::split(stream);
@@ -680,6 +689,7 @@ impl McpRegistry {
         let entry = ServerEntry::Live(Box::new(LiveServer {
             roots,
             notifications: None,
+            remote_actor: None,
             timeouts: McpTimeouts::default(),
             launch: LaunchIdentity {
                 declaration: Arc::new(declaration.clone()),

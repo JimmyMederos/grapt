@@ -2420,7 +2420,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/skills_watch.rs",
-   "line": 45,
+   "line": 46,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",
@@ -2437,7 +2437,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 188,
+   "line": 189,
    "function": "stop",
    "guard": "self.pause",
    "kind": "std-lock",
@@ -2454,7 +2454,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 212,
+   "line": 213,
    "function": "current",
    "guard": "self.current",
    "kind": "std-lock",
@@ -2471,7 +2471,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 252,
+   "line": 253,
    "function": "pause",
    "guard": "self.pause",
    "kind": "std-lock",

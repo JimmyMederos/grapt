@@ -24,14 +24,19 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
             .map_err(invalid)?;
         let location = &selection.location;
         let sources = &selection.sources;
-        let roots = skill_sources(sources, Path::new(&location.directory))
-            .map_err(invalid)?
+        let skill_sources =
+            skill_sources(sources, Path::new(&location.directory)).map_err(invalid)?;
+        let roots = skill_sources
             .iter()
+            .filter(|source| source["type"] == "directory")
             .filter_map(|source| source["path"].as_str().map(PathBuf::from))
             .collect();
-        let watch_warning = application
-            .skills_watch
-            .track(&location.directory, roots)
+        let watch = application.skills_watch.clone();
+        let directory = location.directory.clone();
+        let watch_warning = tokio::task::spawn_blocking(move || watch.track(&directory, roots))
+            .await
+            .map_err(|error| format!("skill watch task did not finish: {error}"))
+            .and_then(|result| result)
             .err()
             .map(|error| {
                 format!(
@@ -102,10 +107,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
         }
         let mut value = json!({"location":location.wire()});
         if inspection {
-            let mut warnings = skill_source_warnings(
-                &skill_sources(sources, Path::new(&location.directory)).map_err(invalid)?,
-            )
-            .map_err(invalid)?;
+            let mut warnings = skill_source_warnings(&skill_sources).map_err(invalid)?;
             warnings.extend(watch_warning);
             let warnings = catalog_mcp::append(&application, &selection, &mut rows, warnings).await;
             value["warnings"] = json!(warnings);

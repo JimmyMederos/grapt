@@ -103,7 +103,12 @@ impl<H: SeatHost> Publisher<H> {
     pub(super) async fn apply(&mut self, command: Command) {
         let outcome = match command {
             Command::Reconcile => self.sync_activity().await.map(drop),
-            Command::Turn(turn) => self.publish(&turn).await,
+            Command::Turn(turn) => {
+                if let Some((at, _)) = self.retry {
+                    tokio::time::sleep_until(at).await;
+                }
+                self.publish(&turn).await
+            }
         };
         match outcome {
             Ok(()) if self.degraded => {

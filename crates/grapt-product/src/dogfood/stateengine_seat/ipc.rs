@@ -19,9 +19,6 @@ pub(super) struct IpcSeatHost {
     agent: Arc<OnceLock<AgentId>>,
     #[cfg(any(target_os = "linux", windows))]
     connection: Option<grapt_stateengine_ipc::Connection<grapt_stateengine_ipc::NativeStream>>,
-    /// This process's own identity, hashed once: its image cannot change.
-    #[cfg(any(target_os = "linux", windows))]
-    binding: Option<grapt_stateengine_ipc::PeerBinding>,
 }
 
 impl IpcSeatHost {
@@ -31,8 +28,6 @@ impl IpcSeatHost {
             agent,
             #[cfg(any(target_os = "linux", windows))]
             connection: None,
-            #[cfg(any(target_os = "linux", windows))]
-            binding: None,
         }
     }
 }
@@ -40,17 +35,11 @@ impl IpcSeatHost {
 /// The seat agent's mail notices over a connection of their own.
 pub(super) struct IpcMailSource {
     config: SeatConfig,
-    #[cfg(any(target_os = "linux", windows))]
-    binding: Option<grapt_stateengine_ipc::PeerBinding>,
 }
 
 impl IpcMailSource {
     pub(super) fn new(config: SeatConfig) -> Self {
-        Self {
-            config,
-            #[cfg(any(target_os = "linux", windows))]
-            binding: None,
-        }
+        Self { config }
     }
 }
 
@@ -107,6 +96,9 @@ mod native {
     use std::time::Duration;
 
     const MAX_IMAGE_BYTES: u64 = 1 << 32;
+    // Both seat workers run in this same process. Cache successful identity
+    // proof across their independent connections and retry a failed read.
+    static SELF_BINDING: std::sync::Mutex<Option<PeerBinding>> = std::sync::Mutex::new(None);
     /// The bound on one connection or call, so a stalled host costs one report.
     const CALL_BUDGET: Duration = Duration::from_secs(10);
     const OFFERED: [&str; 3] = [
@@ -118,22 +110,28 @@ mod native {
     /// The bound on one frame of the mail subscription.
     const MAIL_BATCH_BYTES: u32 = 65_536;
 
-    /// A verified, negotiated connection offering `offered`. This process's
-    /// identity is hashed into `binding` the first time.
+    /// A verified, negotiated connection offering `offered`.
     async fn open(
         config: &SeatConfig,
-        binding: &mut Option<PeerBinding>,
         offered: &[&str],
     ) -> Result<Connection<NativeStream>, String> {
         let (home, binary) = (config.home.clone(), config.binary.clone());
-        let known = binding.clone();
         // Hashing images and reading the endpoint block, so they run off
         // this thread and the call budget can still end the attempt.
         let (observed, endpoint) =
             tokio::task::spawn_blocking(move || -> Result<(PeerBinding, Endpoint), IpcError> {
-                let observed = match known {
-                    Some(observed) => observed,
-                    None => observe_self(MAX_IMAGE_BYTES)?,
+                let observed = {
+                    let mut held = SELF_BINDING.lock().map_err(|_| {
+                        IpcError::PeerMismatch("client identity state is unavailable".into())
+                    })?;
+                    match held.as_ref() {
+                        Some(observed) => observed.clone(),
+                        None => {
+                            let observed = observe_self(MAX_IMAGE_BYTES)?;
+                            *held = Some(observed.clone());
+                            observed
+                        }
+                    }
                 };
                 let endpoint = discover(&home, &observed.principal)?;
                 verify_binary(&binary, &endpoint.file().image_sha256, MAX_IMAGE_BYTES)?;
@@ -142,7 +140,6 @@ mod native {
             .await
             .map_err(|_| "the StateEngine endpoint check did not finish".to_owned())?
             .map_err(|error| error.to_string())?;
-        *binding = Some(observed.clone());
         let pin = endpoint.file().image_sha256;
         let peer = connect(&endpoint, &observed.principal, &pin, MAX_IMAGE_BYTES)
             .await
@@ -171,7 +168,7 @@ mod native {
             after: Option<EventCursor>,
         ) -> Result<EventStream<NativeStream>, String> {
             let attempt = async {
-                let connection = open(&self.config, &mut self.binding, &MAIL_OFFERED).await?;
+                let connection = open(&self.config, &MAIL_OFFERED).await?;
                 connection
                     .subscribe(SubscribeRequest {
                         project_id: Some(self.config.project.clone()),
@@ -208,7 +205,7 @@ mod native {
         ) -> Result<T, String> {
             let attempt = async {
                 if self.connection.is_none() {
-                    self.connection = Some(open(&self.config, &mut self.binding, &OFFERED).await?);
+                    self.connection = Some(open(&self.config, &OFFERED).await?);
                 }
                 match self.connection.as_mut() {
                     Some(connection) => call(connection).await,

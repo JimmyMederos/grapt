@@ -104,6 +104,13 @@ impl std::fmt::Debug for RemoteConnection {
 #[derive(Debug)]
 pub struct RemoteTask(JoinHandle<()>);
 
+impl RemoteTask {
+    /// Observe actor exit without acquiring the channel's I/O lock.
+    pub fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.0.abort_handle()
+    }
+}
+
 impl Drop for RemoteTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -183,6 +190,10 @@ async fn run(
                             .await?.map_err(|_| HttpError::Transport)?;
                         continue;
                     }
+                    // The local channel owns the request deadline and the
+                    // outstanding ID. An expired POST must not tear down the
+                    // session or any other stream.
+                    (Err(HttpError::TimedOut), Some(_)) => continue,
                     (reply, _) => reply?,
                 };
                 if initialized && !notifications_started {
@@ -198,7 +209,14 @@ async fn run(
                     if streams.len() >= MAX_RESPONSE_STREAMS {
                         return Err(HttpError::Protocol);
                     }
-                    streams.spawn(read_response(client.clone(), *incoming, id, outbound.clone(), deadline));
+                    let client = client.clone();
+                    let outbound = outbound.clone();
+                    streams.spawn(async move {
+                        match read_response(client, *incoming, id, outbound, deadline).await {
+                            Err(HttpError::TimedOut) if request_id.is_some() => Ok(()),
+                            result => result,
+                        }
+                    });
                 }
             }
             finished = notifications.join_next(), if has_notifications => {
@@ -278,7 +296,7 @@ async fn read_response(
                 let terminal = message.get("id") == Some(&expected_id)
                     && (message.get("result").is_some() || message.get("error").is_some());
                 deadline
-                    .timeout(output.send(frame.into()))
+                    .timeout(output.send(frame.try_into()?))
                     .await?
                     .map_err(|_| HttpError::Transport)?;
                 if terminal {

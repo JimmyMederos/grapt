@@ -97,6 +97,7 @@ impl McpRegistry {
             Ok(started) => ServerEntry::Live(Box::new(LiveServer {
                 roots,
                 notifications: None,
+                remote_actor: None,
                 timeouts: *timeouts,
                 stderr: Some(capture),
                 launch: LaunchIdentity {

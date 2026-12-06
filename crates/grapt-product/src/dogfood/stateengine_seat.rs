@@ -115,6 +115,7 @@ pub(crate) fn install(
         agent,
         Arc::clone(&desired),
         received,
+        Arc::clone(&stop),
         ending.clone(),
     );
     let publisher = match publisher {
@@ -261,6 +262,7 @@ fn spawn_publisher(
     agent: Arc<OnceLock<AgentId>>,
     desired: Arc<Desired>,
     received: Receiver<Command>,
+    stop: Arc<Stop>,
     ending: Sender<()>,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -281,7 +283,18 @@ fn spawn_publisher(
                     Some(wait) => received.recv_timeout(wait),
                 };
                 match command {
-                    Ok(command) => runtime.block_on(publisher.apply(command)),
+                    Ok(command) => {
+                        let stopping = runtime.block_on(async {
+                            tokio::select! {
+                                biased;
+                                () = stop.until_stopped() => true,
+                                () = publisher.apply(command) => false,
+                            }
+                        });
+                        if stopping {
+                            break;
+                        }
+                    }
                     Err(RecvTimeoutError::Timeout) => {
                         runtime.block_on(publisher.apply(Command::Reconcile));
                     }

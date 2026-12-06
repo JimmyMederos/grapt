@@ -1,1 +1,1 @@
-| `third-party/se-windows-ipc-client-0.1.4` | `StateEngine/StateEngine`: `crates/se-windows-ipc-client` | `10818544f540c6ac0997431b4bc8bf96f64d2d41` | Unmodified copy; MIT OR Apache-2.0 licenses retained. |
+| `third-party/se-windows-ipc-client-0.1.4` | `StateEngine/StateEngine`: `crates/se-windows-ipc-client` | `10818544f540c6ac0997431b4bc8bf96f64d2d41` | Patched junction pin share access and added a native regression witness. MIT OR Apache-2.0 licenses retained. |

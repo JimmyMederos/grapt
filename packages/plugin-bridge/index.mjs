@@ -8,6 +8,9 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { format as formatValue } from "node:util"
 
 const PROTOCOL_VERSION = 2
+// Callback tokens cross JSON as safe integers. Reserve a disjoint range
+// per generation, including for one-use callbacks created after activation.
+const CALLBACKS_PER_GENERATION = 2 ** 24
 
 // Guest code shares this realm and may replace any prototype method or global
 // after it loads. Every check that decides what a plugin may load uses these
@@ -81,20 +84,34 @@ function encodeFrame(value) {
 
 function response(request, outcome, payload = null, error = undefined) {
   const value = {
+    __proto__: null,
     version: PROTOCOL_VERSION,
     generation: request.generation,
     correlation: request.correlation,
     outcome,
     payload,
   }
-  if (error !== undefined) value.error = String(error).slice(0, 4096)
-  const frame = encodeFrame(value) ?? encodeFrame({
-    ...value, outcome: "error", payload: null, error: "bridge response exceeds the frame bound",
-  })
-  writeProtocol(frame)
+  if (error !== undefined) value.error = sliceText(error, 0, 4096)
+  let frame
+  let refusal = "bridge response exceeds the frame bound"
+  try {
+    frame = encodeFrame(value)
+  } catch {
+    refusal = "bridge response could not be serialized"
+  }
+  if (frame === undefined) {
+    value.outcome = "error"
+    value.payload = null
+    value.error = refusal
+    frame = encodeFrame(value)
+  }
+  if (frame !== undefined) writeProtocol(frame)
 }
 
 function hostCall(operation, payload = {}) {
+  if (hostRequests.size >= limits.pending_responses) {
+    return Promise.reject(new Error("plugin host requests exceed the pending-response bound"))
+  }
   const correlation = hostSequence++
   const frame = encodeFrame({
     kind: "host-request",
@@ -217,11 +234,16 @@ for (const name of ["WebSocket", "EventSource"]) {
 }
 
 function diagnostic(error) {
-  const message = error instanceof Error ? error.message : String(error)
-  if (["ERR_ACCESS_DENIED", "EACCES", "EPERM"].includes(error?.code)) {
-    return `plugin_filesystem_denied: ${message}; declare the required workspace path in this plugin's permissions.read or permissions.write in user-global or launch-explicit configuration`
+  try {
+    const message = toText(error instanceof Error ? error.message : error)
+    const code = error?.code
+    if (code === "ERR_ACCESS_DENIED" || code === "EACCES" || code === "EPERM") {
+      return `plugin_filesystem_denied: ${message}; declare the required workspace path in this plugin's permissions.read or permissions.write in user-global or launch-explicit configuration`
+    }
+    return message
+  } catch {
+    return "plugin error could not be described"
   }
-  return message
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +488,8 @@ function installLoader() {
 
 function callback(fn, effect, domain = undefined, name = undefined) {
   if (callbacks.size >= limits.registrations) throw new Error("plugin callback registrations exceed the bound")
-  const id = callbackSequence++
+  if (callbackSequence >= CALLBACKS_PER_GENERATION) throw new Error("plugin callback identities exhausted")
+  const id = generation * CALLBACKS_PER_GENERATION + callbackSequence++
   callbacks.set(id, { fn, effect, domain, name })
   return id
 }
@@ -515,7 +538,7 @@ function keyedDraft(items, key) {
   }
 }
 
-function transformDraft(domain, value, effect) {
+function transformDraft(domain, value, effect, register = false) {
   const envelope = requiredEnvelope(value, domain)
   const owner = loadedPlugin
   if (domain === "agent") {
@@ -577,9 +600,9 @@ function transformDraft(domain, value, effect) {
             throw new Error("integration.transform method registration is malformed")
           }
           const row = { integrationID: input.integrationID, method: input.method }
-          if (typeof input.authorize === "function") row.authorize = { plugin_id: owner, callback: callback(input.authorize, effect, "integration", "authorize") }
-          if (typeof input.refresh === "function") row.refresh = { plugin_id: owner, callback: callback(input.refresh, effect, "integration", "refresh") }
-          if (typeof input.label === "function") row.label = { plugin_id: owner, callback: callback(input.label, effect, "integration", "label") }
+          if (register && typeof input.authorize === "function") row.authorize = { plugin_id: owner, callback: callback(input.authorize, effect, "integration", "authorize") }
+          if (register && typeof input.refresh === "function") row.refresh = { plugin_id: owner, callback: callback(input.refresh, effect, "integration", "refresh") }
+          if (register && typeof input.label === "function") row.label = { plugin_id: owner, callback: callback(input.label, effect, "integration", "label") }
           const index = methods.findIndex((item) => item?.integrationID === input.integrationID && item?.method?.id === input.method.id)
           if (index >= 0) methods[index] = row
           else methods.push(row)
@@ -815,11 +838,13 @@ async function load(payload) {
   if (typeof payload?.root !== "string" || typeof payload?.entrypoint !== "string") {
     throw new Error("plugin load request is malformed")
   }
-  if (Number.isSafeInteger(payload.limits?.frame_bytes) && Number.isSafeInteger(payload.limits?.registrations)) {
-    limits = { frame_bytes: payload.limits.frame_bytes, registrations: payload.limits.registrations, pending_responses: Math.max(1, Math.min(8, payload.limits.pending_responses)) }
-  } else {
-    throw new Error("plugin load request omitted its bridge limits")
+  const { frame_bytes, registrations, pending_responses } = payload.limits ?? {}
+  if (!Number.isSafeInteger(frame_bytes) || frame_bytes < 512 || frame_bytes > limits.frame_bytes ||
+      !Number.isSafeInteger(registrations) || registrations < 1 || registrations > limits.registrations ||
+      !Number.isSafeInteger(pending_responses) || pending_responses < 1 || pending_responses > limits.pending_responses) {
+    throw new Error("plugin load request has invalid bridge limits")
   }
+  limits = { frame_bytes, registrations, pending_responses }
   if (pinFor(payload.entrypoint) === undefined) throw new Error("plugin entrypoint is not pinned")
   root = payload.root
   entrypoint = payload.entrypoint
@@ -881,7 +906,7 @@ async function invokeCallback(payload, signal) {
   if (!item) throw new Error("plugin callback is absent")
   const value = payload.value
   if (item.name === "transform") {
-    await settle(item.fn(transformDraft(item.domain, value, item.effect)), item.effect)
+    await settle(item.fn(transformDraft(item.domain, value, item.effect, payload.register === true)), item.effect)
     return value ?? null
   }
   if (item.name === "authorize") {
@@ -929,12 +954,15 @@ async function cleanupAll() {
   aborts.clear()
   for (const pending of hostRequests.values()) pending.reject(new Error("plugin bridge is closing"))
   hostRequests.clear()
-  if (failure !== undefined) throw new Error(`plugin ${loadedPlugin} cleanup failed: ${String(failure).slice(0, 512)}`)
+  if (failure !== undefined) throw new Error(`plugin ${loadedPlugin} cleanup failed: ${sliceText(diagnostic(failure), 0, 512)}`)
 }
 
 async function handle(request) {
   if (request.version !== PROTOCOL_VERSION) throw new Error("plugin bridge protocol version mismatch")
-  if (!Number.isSafeInteger(request.generation) || request.generation < 1) throw new Error("plugin generation is invalid")
+  if (!Number.isSafeInteger(request.generation) || request.generation < 1 ||
+      request.generation >= 2 ** 53 / CALLBACKS_PER_GENERATION) {
+    throw new Error("plugin generation is invalid")
+  }
   if (generation !== undefined && request.generation !== generation) throw new Error("stale plugin generation request")
   generation = request.generation
   switch (request.operation) {

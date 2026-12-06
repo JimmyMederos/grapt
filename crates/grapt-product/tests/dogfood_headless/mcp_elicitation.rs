@@ -21,6 +21,10 @@ for _ in range(64):
     elif method=='tools/call':
         pending=ident; asked+=1
         send(dict(id=f'ask-{asked}',method='elicitation/create',params=dict(message='Proceed?',requestedSchema=dict(type='object',properties={}))))
+        send(dict(id=f'ping-{asked}',method='ping'))
+    elif ident==f'ping-{asked}':
+        assert value.get('result') == {}
+        record.with_suffix('.pong').write_text(str(asked))
     elif ident==f'ask-{asked}':
         answer=value.get('result',value.get('error'))
         with record.open('a') as out: out.write(json.dumps(answer)+'\n')
@@ -112,6 +116,15 @@ fn an_attached_ui_settles_empty_schema_elicitation_with_its_explicit_choice(
     for (index, choice) in ["accept", "decline", "cancel"].into_iter().enumerate() {
         prompt(address, &session);
         let id = pending_global_form(address)?;
+        let ping_file = root.join("elicitation-answer.pong");
+        let expected = (index + 1).to_string();
+        for _ in 0..100 {
+            if fs::read_to_string(&ping_file).is_ok_and(|contents| contents == expected) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_to_string(&ping_file)?, expected);
         assert_eq!(
             answers(&root)?.len(),
             index,

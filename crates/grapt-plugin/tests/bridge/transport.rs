@@ -108,6 +108,88 @@ export default {
 }
 
 #[test]
+fn cross_plugin_callback_cycles_refuse_without_timing_out_either_process(
+) -> Result<(), Box<dyn Error>> {
+    #[derive(Debug, Default)]
+    struct CycleHost(std::sync::OnceLock<std::sync::Weak<PluginSupervisor>>);
+    impl PluginHost for CycleHost {
+        fn call(
+            &self,
+            context: &PluginHostContext,
+            operation: HostOperation,
+            _: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let result = || -> Result<_, Box<dyn Error>> {
+                assert_eq!(operation, HostOperation::CommandList);
+                let supervisor = self
+                    .0
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .ok_or("supervisor")?;
+                let generation = supervisor.current()?.ok_or("generation")?;
+                let (target, tool) = if context.plugin() == "fixture.a" {
+                    ("fixture.b", "nested_b")
+                } else {
+                    ("fixture.a", "nested_a")
+                };
+                let authority = CallAuthority::Inherit {
+                    parent: context.grant().ok_or("missing parent grant")?.clone(),
+                    call: format!("nested-{target}"),
+                };
+                Ok(supervisor.invoke(
+                    generation.id(),
+                    target,
+                    first_tool(&generation, target, tool)?,
+                    serde_json::json!({}),
+                    serde_json::json!({}),
+                    authority,
+                )?)
+            };
+            result().map_err(|error| error.to_string())
+        }
+    }
+    let source = r#"export default {id:"fixture.a",async setup(ctx){
+      await ctx.tool.transform(d => d.add({name:"nested_a", async execute() { return ctx.command.list() }}))
+    }}"#;
+    let (root, a) = fixture("cross-plugin-cycle", source)?;
+    let b = root.join("sibling/fixture.mjs");
+    std::fs::create_dir_all(b.parent().ok_or("sibling parent")?)?;
+    std::fs::write(
+        &b,
+        source
+            .replace("fixture.a", "fixture.b")
+            .replace("nested_a", "nested_b"),
+    )?;
+    let (runtime, _root_cleanup) = runtime()?;
+    let host = Arc::new(CycleHost::default());
+    let limits = BridgeLimits {
+        call_millis: 2_000,
+        ..DEFAULT_BRIDGE_LIMITS
+    };
+    let supervisor = Arc::new(PluginSupervisor::with_host(runtime, limits, host.clone())?);
+    host.0
+        .set(Arc::downgrade(&supervisor))
+        .map_err(|_| "already initialized")?;
+    let declarations = [declarations(&a)?, declarations(&b)?].concat();
+    let generation = gated_activate(&supervisor, declarations, serde_json::json!({}))?;
+    let refusal = supervisor.invoke(
+        generation.id(),
+        "fixture.a",
+        first_tool(&generation, "fixture.a", "nested_a")?,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        scoped("outer"),
+    );
+    assert!(
+        matches!(refusal, Err(PluginError::Invocation(message)) if message.contains("busy plugin"))
+    );
+    assert_eq!(supervisor.live_processes(), 2);
+    supervisor.shutdown()?;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn an_unterminated_oversized_frame_is_refused_before_it_can_grow() -> Result<(), Box<dyn Error>> {
     let (root, plugin) = fixture("unterminated", "export default {id:'unused',setup(){}}\n")?;
     let bridge = custom_bridge(

@@ -307,8 +307,8 @@ async fn lost_events_are_woken_for_once_a_reopened_stream_has_opened() -> TestRe
         [
             "subscribe:head@0",
             "wake:ev_one",
-            "subscribe:head@0",
             "subscribe:head@1",
+            "subscribe:head@3",
             "wake:lagged:evcur_v1_z",
         ]
     );

@@ -355,17 +355,10 @@ impl ResumeContext {
                 {
                     return Err(E::Rebound);
                 }
-                let retained_bytes: usize = held
-                    .resumes
-                    .iter()
-                    .filter(|(owner, _)| *owner != &session)
-                    .map(|(_, value)| value.context.expose().len())
-                    .sum();
-                if retained_bytes + checkpoint.context.expose().len() > 1_048_576 {
-                    return Err(E::Bounds);
-                }
-                held.resumes.insert(session, Arc::new(checkpoint));
-                Ok(())
+                let bytes = checkpoint.context.expose().len()
+                    + checkpoint.cursor.expose().len()
+                    + checkpoint.binding.len();
+                held.resumes.insert(session, checkpoint, bytes)
             })
             .await
             .map_err(|_| E::Binding)?

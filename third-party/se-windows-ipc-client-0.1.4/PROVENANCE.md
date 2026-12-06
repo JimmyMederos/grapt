@@ -5,7 +5,8 @@ Pinned source: `StateEngine/StateEngine` at
 `crates/se-windows-ipc-client`, package `se-windows-ipc-client` 0.1.4
 (MIT OR Apache-2.0). Both upstream licenses are retained.
 
-This is an unmodified copy. It owns the Windows native calls that verify a
-StateEngine private state directory and the server of a connected local pipe,
-so the Grapt workspace keeps `unsafe_code` forbidden. Replace the copy with a
-new pinned revision rather than editing it here.
+This copy owns the Windows native calls that verify a StateEngine private
+state directory and the server of a connected local pipe, so the Grapt
+workspace keeps `unsafe_code` forbidden. The local patch opens directory
+junctions with list access and read sharing while verifying their targets.
+The Windows fixture checks that an existing conflicting writer is refused.
