@@ -103,14 +103,7 @@ fn click(ui: &mut Ui, x: u16, y: u16) -> Result {
     Ok(())
 }
 fn backend() -> Backend {
-    let (commands, _) = mpsc::channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    Backend {
-        commands,
-        updates,
-        wake,
-    }
+    crate::test_support::backend().0
 }
 
 #[test]

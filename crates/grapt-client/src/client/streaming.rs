@@ -384,7 +384,11 @@ impl<C: Connection> Client<C> {
         match self.cursor.admit(&envelope) {
             Admission::Apply | Admission::Advisory => {
                 self.diagnostics.frames_applied = self.diagnostics.frames_applied.saturating_add(1);
-                self.apply_admitted_frame(&envelope, lifecycle, terminal_refresh)
+                let applied = self.apply_admitted_frame(&envelope, lifecycle, terminal_refresh);
+                if matches!(applied, Ok((_, outcome)) if outcome != Outcome::Refused) {
+                    self.cursor.applied(&envelope);
+                }
+                applied
             }
             Admission::Duplicate => {
                 self.diagnostics.duplicates_ignored =

@@ -28,18 +28,62 @@ struct Reading {
     descending: bool,
 }
 
+/// A small display-only tail read of another Session, for the host to send
+/// on its own connection while the loop keeps pumping the stream.
+#[derive(Debug)]
+pub struct PreparedPreview {
+    pub request: WireRequest,
+    session: SessionWireId,
+}
+
+impl PreparedPreview {
+    pub fn session(&self) -> &SessionWireId {
+        &self.session
+    }
+}
+
 impl<C: Connection> Client<C> {
-    /// Read a small display-only tail without changing selection, cursors or controls.
-    pub fn recent_session_view(
-        &mut self,
+    /// Build a display-only tail read. It changes nothing in the client: not
+    /// the selection, cursors or controls, and not a pending resume, since
+    /// its answer is applied to no state the stream feeds.
+    pub fn prepare_recent_view(
+        &self,
         session: &SessionWireId,
+    ) -> Result<PreparedPreview, ClientError> {
+        self.refused()?;
+        let page = Page::Window {
+            cursor: None,
+            descending: true,
+        };
+        let request = self.wire(
+            Operation::MessageList,
+            Some(session),
+            None,
+            None,
+            None,
+            Some(page),
+        )?;
+        Ok(PreparedPreview {
+            request,
+            session: session.clone(),
+        })
+    }
+
+    /// The preview a [`PreparedPreview`]'s answer projects, within the
+    /// common ingress bound and a small slice bound.
+    pub fn accept_recent_view(
+        &self,
+        prepared: PreparedPreview,
+        response: Result<WireResponse, TransportError>,
     ) -> Result<SessionView, ClientError> {
-        let page = self.read_window_page(session, None, true)?;
+        self.refused()?;
+        let bytes = self.accept_response(Operation::MessageList, response?)?;
+        let page = crate::wire::decode_messages(&bytes)?;
         let bounds = Bounds {
             max_retained_slices: self.bounds.max_retained_slices.min(32),
             ..self.bounds
         };
-        project(session, &page, true, bounds)
+        project(&prepared.session, &page, true, bounds)
     }
 
     /// Opt into bounded newest-first history before attaching a session.

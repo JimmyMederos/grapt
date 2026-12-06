@@ -7,7 +7,6 @@ use crate::{
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
-use std::sync::mpsc;
 
 fn agents() -> Result<Vec<Agent>, Box<dyn std::error::Error>> {
     (0..100)
@@ -29,17 +28,8 @@ fn agents() -> Result<Vec<Agent>, Box<dyn std::error::Error>> {
 }
 
 fn backend() -> (Backend, crate::Commands) {
-    let (tx, commands) = crate::command_channel();
-    let rx = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands: tx,
-            updates: rx,
-            wake,
-        },
-        commands,
-    )
+    let (backend, commands, _) = crate::test_support::backend();
+    (backend, commands)
 }
 
 #[test]

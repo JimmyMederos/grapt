@@ -11,6 +11,9 @@ pub use pins::Pins;
 use ratatui_textarea::TextArea;
 use std::time::Duration;
 
+/// How long typing must pause before a query searches the service.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Rename { id: SessionWireId, title: String },
@@ -322,10 +325,15 @@ impl Picker {
         }
     }
     fn search_due(&self, now: Duration) -> Option<String> {
-        (!self.query.is_empty()
-            && self.requested.as_ref() != Some(&self.query)
-            && now.saturating_sub(self.changed) >= Duration::from_millis(150))
-        .then(|| self.query.clone())
+        self.search_wait(now)
+            .is_some_and(|wait| wait.is_zero())
+            .then(|| self.query.clone())
+    }
+    /// How long until a typed query is due to search, while one waits; an
+    /// idle loop wakes for it rather than for the next key.
+    pub(crate) fn search_wait(&self, now: Duration) -> Option<Duration> {
+        (!self.query.is_empty() && self.requested.as_ref() != Some(&self.query))
+            .then(|| SEARCH_DEBOUNCE.saturating_sub(now.saturating_sub(self.changed)))
     }
     pub(crate) fn accept_search(&mut self, search: Search, agents: &[Agent], pins: &Pins) {
         if search.query == self.query {

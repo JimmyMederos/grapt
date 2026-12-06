@@ -42,19 +42,7 @@ impl Presenter {
     }
 
     fn render(&mut self, ui: &mut Ui, frame: &mut Frame<'_>, input: bool) {
-        let enabled = ui.permission.is_none()
-            && ui.picker.is_none()
-            && ui.agent_picker.is_none()
-            && ui.models.is_none()
-            && !ui.connect.visible()
-            && ui.command_palette.is_none()
-            && ui.settings.is_none()
-            && ui.usage_pane.is_none()
-            && ui.command_pane.is_none()
-            && !ui.forms.focused
-            && !ui.recall.searching()
-            && ui.pending.is_none()
-            && ui.launch.readiness.attached();
+        let enabled = !ui.input_owned() && ui.pending.is_none() && ui.launch.readiness.attached();
         ui.slash.sync(
             &ui.composer.lines().join("\n"),
             ui.composer.cursor(),
@@ -63,19 +51,9 @@ impl Presenter {
         if input && self.repaint_composer(ui, frame) {
             return;
         }
-        let clean = ui.permission.is_none()
-            && ui.picker.is_none()
-            && ui.agent_picker.is_none()
-            && ui.models.is_none()
-            && !ui.connect.visible()
-            && ui.command_palette.is_none()
-            && ui.settings.is_none()
-            && ui.usage_pane.is_none()
-            && !ui.forms.focused
-            && ui.command_pane.is_none()
-            && !ui.recall.searching()
-            && !ui.mentions.visible()
-            && !ui.slash.visible();
+        // Any overlay, the grants pane among them, takes a full paint, so
+        // the canvas never keeps one after it closes.
+        let clean = !ui.input_owned() && !ui.mentions.visible() && !ui.slash.visible();
         if clean
             && self
                 .chrome
@@ -113,17 +91,7 @@ impl Presenter {
                     && chrome.sending == ui.sending.revision()
                     && chrome.images == ui.images.revision()
             })
-            && ui.permission.is_none()
-            && ui.picker.is_none()
-            && ui.agent_picker.is_none()
-            && ui.models.is_none()
-            && !ui.connect.visible()
-            && ui.command_palette.is_none()
-            && ui.settings.is_none()
-            && ui.usage_pane.is_none()
-            && !ui.forms.focused
-            && ui.command_pane.is_none()
-            && !ui.recall.searching()
+            && !ui.input_owned()
             && !ui.mentions.visible()
             && !ui.slash.visible()
         {

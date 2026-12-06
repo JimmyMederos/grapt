@@ -14,7 +14,7 @@ impl CancelSignal {
         Self(Arc::clone(&self.0))
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         let (cancelled, woken) = &*self.0;
         *cancelled.lock().unwrap_or_else(PoisonError::into_inner) = true;
         woken.notify_all();

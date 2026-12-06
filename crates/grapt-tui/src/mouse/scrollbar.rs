@@ -94,7 +94,7 @@ pub(super) fn handle(event: MouseEvent, ui: &mut Ui) -> bool {
 }
 
 fn eligible(ui: &Ui) -> bool {
-    !super::blocked(ui) && !ui.mentions.visible() && !ui.slash.visible()
+    !ui.input_owned() && !ui.mentions.visible() && !ui.slash.visible()
 }
 
 pub(crate) fn ticking(ui: &Ui) -> bool {

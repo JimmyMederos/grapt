@@ -138,7 +138,7 @@ fn pu_lost_undo_replies_block_prompts_until_the_same_journal_receipt_arrives() {
         .commits
         .windows(2)
         .all(|calls| calls[0] == calls[1]));
-    assert!(!client.undo.uncertain);
+    assert!(client.undo.uncertain.is_none());
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
     ));
     let receipt = apply(&mut client).unwrap_or_else(|error| panic!("reconcile: {error}"));
     assert_eq!(receipt, "fixture journal outcome");
-    assert!(!client.undo.uncertain);
+    assert!(client.undo.uncertain.is_none());
     assert_eq!(client.connection.commits.len(), 3);
     assert!(client
         .connection
@@ -208,7 +208,7 @@ fn pu_undo_retry_conflict_does_not_disprove_the_lost_requests_effects() {
         Err(ClientError::Refused { status: 409, .. })
     ));
     assert!(
-        !known_refusal.undo.uncertain,
+        known_refusal.undo.uncertain.is_none(),
         "a definitive first refusal introduced uncertainty"
     );
 }

@@ -71,3 +71,29 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
     }
     Ok(())
 }
+
+#[test]
+fn a_withdrawn_activity_label_is_blanked_on_a_stream_paint() -> Result<(), String> {
+    let mut ui = Ui::new(false);
+    let phase = crate::activity::Phase::Compacting;
+    ui.activity
+        .observe(true, None, phase, tokio::time::Instant::now());
+    let mut presenter = Presenter::default();
+    let mut terminal = Terminal::new(TestBackend::new(60, 18)).map_err(|e| e.to_string())?;
+    let mut painted = |ui: &mut Ui| -> Result<String, String> {
+        let frame = terminal
+            .draw(|frame| presenter.render(ui, frame, false))
+            .map_err(|e| e.to_string())?;
+        Ok(frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect())
+    };
+    assert!(painted(&mut ui)?.contains("Compacting"));
+    // Still reserved, no longer labelled: the cached chrome takes the stream paint.
+    ui.launch.readiness = crate::launch::Readiness::Paused;
+    assert!(!painted(&mut ui)?.contains("Compacting"));
+    Ok(())
+}

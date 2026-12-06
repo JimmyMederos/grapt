@@ -5,7 +5,6 @@ use crate::{
     ui::Ui,
 };
 use grapt_client::{wire::session_id, Slice, SliceKind};
-use std::sync::mpsc;
 
 fn setup() -> (Ui, Backend, crate::Commands) {
     let mut ui = Ui::new(false);
@@ -31,18 +30,8 @@ fn setup() -> (Ui, Backend, crate::Commands) {
             })
             .collect(),
     );
-    let (tx, commands) = crate::command_channel();
-    let rx = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    (
-        ui,
-        Backend {
-            commands: tx,
-            updates: rx,
-            wake,
-        },
-        commands,
-    )
+    let (backend, commands, _) = crate::test_support::backend();
+    (ui, backend, commands)
 }
 
 #[test]

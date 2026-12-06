@@ -1,12 +1,8 @@
 use super::*;
-use crate::{
-    backend::{Backend, Command},
-    keys,
-    ui::Ui,
-};
+use crate::{backend::Command, keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
-use std::{sync::mpsc, time::Duration};
+use std::time::Duration;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -27,20 +23,7 @@ fn ask(
 
 /// A backend handle with its command intake and the loop's wake: a live
 /// worker holds both receivers.
-fn backend() -> (Backend, crate::Commands, mpsc::Receiver<()>) {
-    let (commands, receiver) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, ready) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        receiver,
-        ready,
-    )
-}
+use crate::test_support::backend;
 
 fn paint(
     terminal: &mut Terminal<TestBackend>,

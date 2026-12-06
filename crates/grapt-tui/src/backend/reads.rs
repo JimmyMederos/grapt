@@ -10,11 +10,14 @@
 //!
 //! The worker also carries one step of a command at a time (see
 //! `command_lane`) in its own slot. It is sent before any waiting read, and
-//! never waits behind the operator's long requests.
+//! never waits behind the operator's long requests. One family preview (see
+//! `family`) at a time runs on a worker and connection of its own, so a slow
+//! preview never holds a command or a read.
 use super::{catalog::CatalogRefresh, forms};
 use crate::bridge::{Bridge, ReadPeer};
 use grapt_client::{
-    Client, ClientError, PeriodicRead, PreparedRead, TransportError, WireRequest, WireResponse,
+    Client, ClientError, PeriodicRead, PreparedPreview, PreparedRead, TransportError, WireRequest,
+    WireResponse,
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -66,6 +69,9 @@ pub(super) struct Reads {
     shared: Shared,
     in_flight: [Option<Ticket>; 4],
     commanding: bool,
+    /// The preview worker's slots: its one request rides the command slot.
+    previews: Shared,
+    previewing: Option<(PreparedPreview, Arc<AtomicBool>)>,
 }
 
 impl std::fmt::Debug for Reads {
@@ -74,6 +80,7 @@ impl std::fmt::Debug for Reads {
         f.debug_struct("Reads")
             .field("in_flight", &in_flight)
             .field("commanding", &self.commanding)
+            .field("previewing", &self.previewing.is_some())
             .finish()
     }
 }
@@ -84,17 +91,70 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slots> {
 
 impl Reads {
     pub(super) fn start(wake: SyncSender<()>) -> Result<Self, String> {
-        let shared = Shared::default();
-        let worker = Arc::clone(&shared);
-        let _worker = std::thread::Builder::new()
-            .name("tui-r-reads".into())
-            .spawn(move || work(&worker, &wake))
-            .map_err(|error| error.to_string())?;
+        let spawn = |name: &str, wake: SyncSender<()>| {
+            let shared = Shared::default();
+            let worker = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || work(&worker, &wake))
+                .map(|_| shared)
+                .map_err(|error| error.to_string())
+        };
+        let shared = spawn("tui-r-reads", wake.clone())?;
+        // A preview worker that cannot start stops the read worker with it.
+        let previews = spawn("tui-r-preview", wake).inspect_err(|_| {
+            lock(&shared).closed = true;
+            shared.1.notify_all();
+        })?;
         Ok(Self {
             shared,
             in_flight: Default::default(),
             commanding: false,
+            previews,
+            previewing: None,
         })
+    }
+
+    /// Send one family preview on the worker, behind every other request.
+    /// Refused while another is in flight.
+    pub(super) fn preview(
+        &mut self,
+        client: &mut Client<Bridge>,
+        prepared: PreparedPreview,
+    ) -> Result<(), ClientError> {
+        if self.previewing.is_some() {
+            return Err(ClientError::NotOffered {
+                what: "Another preview is already in progress.",
+            });
+        }
+        let peer = client.peer_mut().read_peer()?;
+        let attachment = peer.attachment();
+        let mut slots = lock(&self.previews);
+        if slots.closed {
+            return Err(TransportError::Unavailable {
+                reason: "the preview worker stopped".into(),
+            }
+            .into());
+        }
+        slots.command = Some((peer, prepared.request.clone()));
+        drop(slots);
+        self.previews.1.notify_one();
+        self.previewing = Some((prepared, attachment));
+        Ok(())
+    }
+
+    /// The preview and its answer, once it has arrived; no answer when it
+    /// came from an attachment since replaced, so the preview is asked again.
+    pub(super) fn previewed(
+        &mut self,
+        client: &mut Client<Bridge>,
+    ) -> Option<(PreparedPreview, Option<Answer>)> {
+        let answer = lock(&self.previews).command_answer.take()?;
+        let (prepared, attachment) = self.previewing.take()?;
+        let bridge = client.peer_mut();
+        bridge.read_health.call(&prepared.request, &answer);
+        let current = bridge.attachment_current(&attachment);
+        Some((prepared, current.then_some(answer)))
     }
 
     /// Send one command on the worker; the attachment it is sent on comes
@@ -243,8 +303,10 @@ impl Reads {
 
 impl Drop for Reads {
     fn drop(&mut self) {
-        lock(&self.shared).closed = true;
-        self.shared.1.notify_all();
+        for shared in [&self.shared, &self.previews] {
+            lock(shared).closed = true;
+            shared.1.notify_all();
+        }
     }
 }
 

@@ -54,6 +54,12 @@ impl Sending {
                 .is_some_and(|entry| entry.session != self.selected)
     }
 
+    /// The held head entry was typed before any Session existed and none
+    /// accepted it: it is sent nowhere until the operator edits it.
+    pub(crate) fn held_unbound(&self) -> bool {
+        self.held_elsewhere() && self.waiting.front().is_some_and(|e| e.session.is_none())
+    }
+
     /// Removes the held head entry, for a refusal that resending cannot cure.
     pub(crate) fn take_held(&mut self) -> Option<String> {
         if !self.held {
@@ -110,6 +116,17 @@ impl Sending {
         let sent = self.in_flight.take();
         self.revision = self.revision.wrapping_add(1);
         if accepted {
+            // A prompt typed before any Session existed, as in a new
+            // directory, was accepted in the Session it made, which is the
+            // one shown with its acceptance: text queued behind it, before
+            // any Session existed too, belongs there. Any other selection
+            // holds the draft that would have made one unsent, never
+            // accepted, so it never binds them.
+            if let (Some((_, None)), Some(made)) = (&sent, &self.selected) {
+                for entry in self.waiting.iter_mut().filter(|e| e.session.is_none()) {
+                    entry.session = Some(made.clone());
+                }
+            }
             return None;
         }
         self.held = true;
@@ -160,7 +177,9 @@ impl Sending {
             lines.push(format!("Sending · {}", one_line(text)));
         }
         if !self.waiting.is_empty() {
-            let state = if self.held_elsewhere() {
+            let state = if self.held_unbound() {
+                "held · typed before a Session existed · Alt+↑ edits · Alt+Delete discards"
+            } else if self.held_elsewhere() {
                 "held for another Session · switch back to send · Alt+Delete discards it"
             } else if self.held {
                 "held · Enter on an empty draft sends it · Alt+↑ edits · Alt+Delete discards · both act before follow-ups"
@@ -184,4 +203,29 @@ impl Sending {
 
 fn one_line(text: &str) -> String {
     crate::transcript::markdown::literal(text).replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_queued_before_any_session_binds_only_where_its_first_prompt_landed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (made, other) = ("ses_made", "ses_other");
+        for (selected, accepted, sent) in [(made, true, true), (other, false, false)] {
+            let mut sending = super::Sending::default();
+            sending.start("makes the session".into());
+            sending.queue("typed meanwhile".into())?;
+            sending.observe(Some(grapt_client::wire::session_id(selected)?));
+            if let Some(refused) = sending.settle("makes the session", accepted) {
+                sending.requeue(refused);
+            }
+            assert_eq!(
+                sending.resume() || sending.next().is_some(),
+                sent,
+                "{selected}"
+            );
+            assert_eq!(sending.held_unbound(), !sent, "{selected}");
+        }
+        Ok(())
+    }
 }

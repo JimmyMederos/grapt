@@ -7,7 +7,6 @@ use crate::{
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::wire::{decode_model_variant, model_id, provider_id};
 use ratatui::{backend::TestBackend, Terminal};
-use std::sync::mpsc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -29,17 +28,8 @@ fn row(index: usize, variant: &str) -> Result<ModelRow, Box<dyn std::error::Erro
 }
 
 fn backend() -> (Backend, crate::Commands) {
-    let (tx, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands: tx,
-            updates,
-            wake,
-        },
-        commands,
-    )
+    let (backend, commands, _) = crate::test_support::backend();
+    (backend, commands)
 }
 
 fn press(ui: &mut Ui, backend: &Backend, key: KeyCode) -> Result<(), String> {

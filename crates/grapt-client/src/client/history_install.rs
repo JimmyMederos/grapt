@@ -1,6 +1,11 @@
 //! Install a durable tail using the shared history and terminal identity policy.
 use super::*;
 
+/// How many installed views a client keeps. Each holds a whole bounded
+/// transcript, so a long run that visits many Sessions keeps only the most
+/// recent; a Session whose view was let go reconciles again when selected.
+pub(super) const RETAINED_VIEWS: usize = 8;
+
 impl<C: Connection> Client<C> {
     #[cfg(test)]
     pub(super) fn install_history(
@@ -77,6 +82,7 @@ impl<C: Connection> Client<C> {
         // only a test install carries none and baselines at 0.
         let baseline = self.positions.baseline.take().unwrap_or(0);
         self.cursor.adopt_baseline(session, baseline);
+        self.retain_recent_views(session);
         self.cursor.presentation_unsupported(unsupported);
         // The re-read baseline is what a refused live frame was waiting for, so
         // the gap recovery is over here and nowhere else; the overflow counter
@@ -87,5 +93,28 @@ impl<C: Connection> Client<C> {
                 self.diagnostics.degraded_reconciliations.saturating_add(1);
         }
         self.recovery.older = older;
+    }
+
+    /// Record `installed` as the most recent view and let go of the least
+    /// recent beyond the bound, with its watermark. Only the selected
+    /// Session's view is never let go; an unconfirmed prompt's custody is
+    /// held apart from views, so it never keeps one alive.
+    fn retain_recent_views(&mut self, installed: &SessionWireId) {
+        self.view_order.retain(|session| session != installed);
+        self.view_order.push_back(installed.clone());
+        while self.view_order.len() > RETAINED_VIEWS {
+            let selected = self.selected.as_ref();
+            let Some(index) = self
+                .view_order
+                .iter()
+                .position(|session| selected != Some(session))
+            else {
+                break;
+            };
+            if let Some(evicted) = self.view_order.remove(index) {
+                self.views.remove(&evicted);
+                self.cursor.forget(&evicted);
+            }
+        }
     }
 }
