@@ -145,8 +145,7 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+            let pid = self.owned_process_group()?;
             let signal = nix::sys::signal::Signal::SIGKILL;
             #[cfg(target_os = "linux")]
             let signal = if self.sandbox.is_some() {
@@ -155,7 +154,7 @@ impl Control {
             } else {
                 signal
             };
-            match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal) {
+            match nix::sys::signal::killpg(pid, signal) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
                 Err(error) => Err(format!("terminal group cleanup failed: {error}")),
             }
@@ -163,14 +162,10 @@ impl Control {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn force_sandbox_stop(&self) -> Result<(), String> {
+    pub fn force_sandbox_stop(&mut self) -> Result<(), String> {
         if self.signallable && self.sandbox.is_some() {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            match nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGKILL,
-            ) {
+            let pid = self.owned_process_group()?;
+            match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => (),
                 Err(error) => return Err(format!("terminal sandbox group kill failed: {error}")),
             }
@@ -204,14 +199,20 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGINT,
-            )
-            .map_err(|error| format!("terminal interrupt failed: {error}"))
+            let pid = self.owned_process_group()?;
+            nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGINT)
+                .map_err(|error| format!("terminal interrupt failed: {error}"))
         }
+    }
+
+    #[cfg(unix)]
+    fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, String> {
+        let pid = i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+        // A zombie still reserves the group. A missing child revokes the
+        // numeric identity before any cancellation or interrupt can use it.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _status = self.observe_exit(pid)?;
+        Ok(nix::unistd::Pid::from_raw(pid))
     }
 
     #[cfg(all(test, target_os = "linux"))]
