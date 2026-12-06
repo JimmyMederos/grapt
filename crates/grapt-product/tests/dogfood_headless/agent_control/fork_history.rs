@@ -36,13 +36,13 @@ fn fork_request_items(request: &serde_json::Value) -> Vec<serde_json::Value> {
 const FIRST_PARENT: &str = "Use spawn_agent exactly once with task_name fork_first, fork_turns none, and message: first-child-task. Then wait for it to finish.";
 const SECOND_PARENT: &str = "Use spawn_agent exactly once with task_name fork_second, fork_turns all, and message: second-child-task; do not spawn agents. Then wait for it to finish. Do not repeat the first child.";
 
-pub(super) fn case(seeds: usize, model: Option<&str>) {
+pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool) {
     let root = root(&format!(
         "second-child-history-{}-{seeds}",
         model.unwrap_or("responses")
     ));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare_fork_root(&root, model);
+    prepare_fork_root(&root, model, change_instructions);
     let vertex = model.filter(|model| provider_for_model(model) == "google-vertex-anthropic");
     let (provider, mut product, mut address) = start_provider(&root, vertex);
     let _approver = approval::Attachment::open(address, "*");
@@ -51,8 +51,10 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         select_anthropic_model(address, &parent, model);
     }
     seed_parent(address, &parent, seeds);
-    fs::write(root.join("AGENTS.md"), "current-fork-rule")
-        .unwrap_or_else(|error| panic!("updated parent instructions: {error}"));
+    if change_instructions {
+        fs::write(root.join("AGENTS.md"), "current-fork-rule")
+            .unwrap_or_else(|error| panic!("updated parent instructions: {error}"));
+    }
     let children: Vec<String> = ["call_first_child", "call_second_child"]
         .into_iter()
         .map(|call| spawn_child(&root, address, &provider, &parent, call))
@@ -64,7 +66,9 @@ pub(super) fn case(seeds: usize, model: Option<&str>) {
         "",
     );
     let bodies = locked(&provider.bodies).clone();
-    assert_fork_prefix(&bodies, &children[1], &parent);
+    if !change_instructions {
+        assert_fork_prefix(&bodies, &children[1], &parent);
+    }
     if vertex.is_some() {
         assert!(bodies.iter().any(|body| body.contains("vertex-2023-10-16")));
     }
@@ -131,9 +135,13 @@ fn provider_for_model(model: &str) -> &'static str {
     }
 }
 
-fn prepare_fork_root(root: &Path, model: Option<&str>) {
+fn prepare_fork_root(root: &Path, model: Option<&str>, change_instructions: bool) {
     prepare(root, 200_000);
     attended(root);
+    if model.is_none() {
+        image_view::configure_responses(root, "openai-responses", true)
+            .unwrap_or_else(|error| panic!("fork Responses route: {error}"));
+    }
     if let Some(model) = model {
         context_quality::configure_anthropic(root, 200_000);
         for name in ["model-catalog.json", "anthropic-account-models.json"] {
@@ -158,7 +166,12 @@ fn prepare_fork_root(root: &Path, model: Option<&str>) {
         catalog["google-vertex-anthropic"] = vertex;
         fs::write(path, catalog.to_string()).unwrap_or_else(|error| panic!("catalog: {error}"));
     }
-    fs::write(root.join("AGENTS.md"), "old-fork-rule")
+    let rule = if change_instructions {
+        "old-fork-rule"
+    } else {
+        "current-fork-rule"
+    };
+    fs::write(root.join("AGENTS.md"), rule)
         .unwrap_or_else(|error| panic!("parent instructions: {error}"));
 }
 
@@ -425,9 +438,15 @@ fn assert_fork_prefix(bodies: &[String], child: &str, parent: &str) {
     let items = fork[field]
         .as_array()
         .unwrap_or_else(|| panic!("child {field}"));
+    let changed = prefix
+        .iter()
+        .zip(items)
+        .position(|(parent, child)| parent != child);
     assert!(
         items.starts_with(prefix),
-        "child changed inherited {field}: {prefix:?} vs {items:?}"
+        "child changed inherited {field} at {changed:?}; parent {} items, child {}",
+        prefix.len(),
+        items.len()
     );
     let tail = &items[prefix.len()..];
     let text = serde_json::to_string(tail).unwrap_or_else(|error| panic!("child suffix: {error}"));

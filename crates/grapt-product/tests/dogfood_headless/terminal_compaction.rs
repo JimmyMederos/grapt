@@ -137,6 +137,7 @@ fn restarting_with_a_background_terminal_preserves_anthropic_history(
     let workspace = root.with_extension("workspace");
     let _workspace = terminal_coordination::RootCleanup(workspace.clone());
     fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("AGENTS.md"), "Keep terminal history intact.")?;
     prepare(&root, 240_000);
     context_quality::configure_anthropic(&root, 240_000);
     unattended(&root);
