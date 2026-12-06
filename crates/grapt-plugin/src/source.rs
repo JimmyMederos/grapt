@@ -233,13 +233,14 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Hash `reader` to its end through one fixed buffer, writing every chunk to
-/// `sink` as it is hashed, so the digest names exactly the bytes delivered.
-/// Memory stays constant: a 100 MiB runtime costs one chunk, not a copy.
+/// `sink` as it is hashed, so the digest and count name exactly the bytes
+/// delivered. Memory stays constant: a 100 MiB runtime costs one chunk.
 pub(crate) fn sha256_streamed(
     mut reader: impl std::io::Read,
     mut sink: impl std::io::Write,
-) -> std::io::Result<String> {
+) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
+    let mut count = 0_u64;
     let mut chunk = vec![0_u8; STREAM_CHUNK_BYTES];
     loop {
         let read = match reader.read(&mut chunk) {
@@ -253,9 +254,10 @@ pub(crate) fn sha256_streamed(
         })?;
         hasher.update(delivered);
         sink.write_all(delivered)?;
+        count = count.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
     }
     sink.flush()?;
-    Ok(hex(&hasher.finalize()))
+    Ok((hex(&hasher.finalize()), count))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -342,7 +344,8 @@ mod tests {
         let (mut reader, mut delivered) = (Offered(&source, Vec::new()), Vec::new());
         let streamed = sha256_streamed(&mut reader, &mut delivered)
             .unwrap_or_else(|error| panic!("streamed digest failed: {error}"));
-        assert_eq!((streamed, &delivered), (sha256(&source), &source));
+        let whole = (sha256(&source), source.len() as u64);
+        assert_eq!((streamed, &delivered), (whole, &source));
         assert!(reader.1.len() > 128 && reader.1.iter().all(|size| *size == STREAM_CHUNK_BYTES));
     }
 }

@@ -826,8 +826,7 @@ mod tests {
     }
 
     fn file_sha256(path: &Path) -> Result<String, Box<dyn Error>> {
-        let file = std::fs::File::open(path)?;
-        Ok(crate::source::sha256_streamed(file, std::io::sink())?)
+        Ok(crate::source::sha256_streamed(std::fs::File::open(path)?, std::io::sink())?.0)
     }
 
     /// The R3 witness: a member whose control carries a recorded violation
