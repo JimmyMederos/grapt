@@ -84,10 +84,10 @@ pub(super) fn initialize(
     match (result, staged.finish()) {
         (result, Ok(())) => result,
         (Ok(published), Err(cleanup)) => Err(format!(
-            "profile {} was published; {cleanup}",
+            "Published profile {}. {cleanup}",
             published.display()
         )),
-        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+        (Err(error), Err(cleanup)) => Err(format!("{error}. {cleanup}")),
     }
 }
 
@@ -161,12 +161,12 @@ fn private_directory(path: &Path, existing: bool) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
     match directory.create(path) {
-        Ok(()) => protect(path).or_else(|error| match fs::remove_dir(path) {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(format!(
-                "{error}; empty staging directory cannot be removed: {:?}",
+        Ok(()) => protect(path).map_err(|error| match fs::remove_dir(path) {
+            Ok(()) => error,
+            Err(cleanup) => format!(
+                "{error}. Could not remove the empty staging directory ({:?})",
                 cleanup.kind()
-            )),
+            ),
         }),
         Err(error) if existing && error.kind() == std::io::ErrorKind::AlreadyExists => {
             let metadata =
