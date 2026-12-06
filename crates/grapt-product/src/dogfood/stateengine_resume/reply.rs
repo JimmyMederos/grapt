@@ -43,22 +43,18 @@ fn refused_tool(outcome: &ToolCallOutcome) -> bool {
     if text.len() > MAX_REPLY {
         return false;
     }
-    let answer = outcome
-        .content()
-        .split_last()
-        .and_then(|(last, preceding)| {
-            if last.get("type").and_then(Value::as_str) == Some("text")
-                && last
+    let answer = match outcome.content() {
+        [body, notice]
+            if notice.get("type").and_then(Value::as_str) == Some("text")
+                && notice
                     .get("text")
                     .and_then(Value::as_str)
-                    .is_some_and(|notice| notice.starts_with("StateEngine: "))
-            {
-                if let [body] = preceding {
-                    return body.get("text").and_then(Value::as_str);
-                }
-            }
-            None
-        });
+                    .is_some_and(|text| text.starts_with("StateEngine: ")) =>
+        {
+            body.get("text").and_then(Value::as_str)
+        }
+        _ => None,
+    };
     serde_json::from_str::<Value>(answer.unwrap_or(text)).is_ok_and(|body| typed(&body))
 }
 

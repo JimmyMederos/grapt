@@ -561,21 +561,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained() -> Result<(), crate::parse::Error> {
-        let mut regex = crate::parse::try_parse(
-            "(?:ab){3}".chars().map(u32::from),
-            crate::Flags::default(),
-        )?;
+    fn a_loop_whose_duplicate_would_exceed_the_allowance_is_retained(
+    ) -> Result<(), crate::parse::Error> {
+        let pattern = format!("{}abcdefghij{}", "(?:".repeat(5), "){5}".repeat(5));
+        let mut regex = crate::parse::try_parse(pattern.chars().map(u32::from), crate::Flags::default())?;
+        optimize(&mut regex);
+
+        let mut count = 0;
         let mut retained = false;
-        let mut remaining = 2;
         walk_mut(true, false, &mut regex.node, &mut |node, _| {
-            if matches!(node, Node::Loop { .. }) {
-                assert!(matches!(unroll_loops(node, &mut remaining), PassAction::Keep));
-                retained = true;
-            }
+            count += 1;
+            retained |= matches!(node, Node::Loop { .. });
         });
-        assert!(retained);
-        assert_eq!(remaining, 0);
+        assert!(retained, "the optimizer must keep a compact loop for this pattern");
+        assert!(count <= 16_384, "the optimized IR has {count} nodes");
         Ok(())
     }
 }

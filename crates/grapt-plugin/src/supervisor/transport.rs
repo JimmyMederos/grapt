@@ -14,6 +14,7 @@ use super::*;
 use crate::protocol::{HostRequest, Response};
 
 type Reply = Result<Response, PluginError>;
+const WRITE_BUDGET: Duration = Duration::from_secs(5);
 
 struct WriteFrame {
     bytes: Vec<u8>,
@@ -120,9 +121,10 @@ impl Channel {
             operation,
             payload,
         };
+        let write_deadline = deadline.min(tokio::time::Instant::now() + WRITE_BUDGET);
         let written = serde_json::to_vec(&request)
             .map_err(|error| PluginError::Protocol(error.to_string()))
-            .and_then(|bytes| self.write_frame(bytes, "bridge request", deadline, stage));
+            .and_then(|bytes| self.write_frame(bytes, "bridge request", write_deadline, stage));
         if let Err(error) = written {
             self.forget(correlation);
             return Err(error);
@@ -238,7 +240,7 @@ impl Channel {
             );
         }
         let stage = "plugin host response";
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
         self.write_frame(bytes, stage, deadline, stage)
     }
 
