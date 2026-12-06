@@ -7,7 +7,8 @@ use crate::test_support::hyper_peer::{Feed, HyperPeer, Reply, Seen};
 use crate::test_support::Profile;
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use grapt_client::{
-    wire::SessionWireId, Bounds, Client, ContractDouble, Fault, FramePoll, Transport,
+    wire::SessionWireId, Accepted, BasicCredential, Bounds, Client, ContractDouble, Fault,
+    FramePoll, HttpConnection, Transport,
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
@@ -24,7 +25,7 @@ struct Service {
     refuse: usize,
     /// The subscription with this ordinal opens only after this long.
     hold: Option<(usize, Duration)>,
-    /// The subscription with this ordinal opens at once and sends its
+    /// Subscriptions from this ordinal on open at once and send their
     /// connect only after this long.
     slow_connect: Option<(usize, Duration)>,
     subscriptions: usize,
@@ -110,7 +111,7 @@ fn answer(service: &Arc<Mutex<Service>>, seen: &Seen, health: &str) -> Reply {
             return Reply::Chunks(503, Vec::new());
         }
         let ordinal = held.subscriptions;
-        if let Some((_, wait)) = held.slow_connect.filter(|(at, _)| *at == ordinal) {
+        if let Some((_, wait)) = held.slow_connect.filter(|(from, _)| ordinal >= *from) {
             return open_slowly(service, wait);
         }
         if let Some((_, wait)) = held.hold.filter(|(at, _)| *at == ordinal) {
@@ -346,8 +347,11 @@ fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() 
         service.feeds.clear();
         service.log.push("closed");
     })?;
-    // Settled once the replacement has opened and a reload followed.
-    wire.serving(|service| service.subscriptions == 2 && service.log.ends_with(&["snapshot"]))?;
+    // Settled once a reload followed the cut.
+    wire.serving(|service| {
+        service.log.ends_with(&["snapshot"])
+            && service.log.iter().rev().any(|entry| *entry == "closed")
+    })?;
     let log = wire.with(|service| service.log.clone())?;
     let after = log
         .iter()
@@ -359,4 +363,72 @@ fn a_reload_cut_off_with_its_stream_waits_for_the_replacement_to_prove_itself() 
         "a reload went ahead of the replacement's connect: {log:?}"
     );
     Ok(())
+}
+
+#[test]
+fn a_rewind_reload_waits_for_its_fresh_stream_to_prove_itself() -> Result {
+    let (double, _, second) = seeded(false)?;
+    let mut service = Service::new(double);
+    // The rewind's fresh stream opens at once but proves itself late.
+    service.slow_connect = Some((2, Duration::from_secs(1)));
+    let service = Arc::new(Mutex::new(service));
+    let health = ProductHealth::new(12345, "r-restart", "fixture", SECRET)?.encoded()?;
+    let served = Arc::clone(&service);
+    let peer = HyperPeer::start(move |seen| answer(&served, seen, &health))?;
+    let connection = HttpConnection::attach(
+        peer.address,
+        BasicCredential::new("fixture", SECRET)?,
+        Bounds::PRODUCTION,
+    );
+    let mut client = Client::new(connection, Bounds::PRODUCTION);
+    let logged = |entry: &'static str| -> Result<bool> {
+        Ok(service
+            .lock()
+            .map_err(|_| "service lock")?
+            .log
+            .contains(&entry))
+    };
+    client.select(&second)?;
+    let began = tokio::time::Instant::now();
+    while !logged("snapshot")? && began.elapsed() < Duration::from_secs(10) {
+        client.pump()?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    client.pump()?;
+    let preview = client.prepare_rewind(1)?;
+    let answer = client.peer_mut().call(&preview.request);
+    let Accepted::Next(cut) = client.accept(preview, answer)? else {
+        return Err("the preview leads to the cut".into());
+    };
+    let answer = client.peer_mut().call(&cut.request);
+    client.accept(cut, answer)?;
+    service
+        .lock()
+        .map_err(|_| "service lock")?
+        .log
+        .push("rewound");
+    let began = tokio::time::Instant::now();
+    let reloaded = |log: &[&str]| {
+        log.iter()
+            .rev()
+            .take_while(|e| **e != "rewound")
+            .any(|e| *e == "snapshot")
+    };
+    loop {
+        let log = service.lock().map_err(|_| "service lock")?.log.clone();
+        if reloaded(&log) || began.elapsed() > Duration::from_secs(10) {
+            let after = log
+                .iter()
+                .rposition(|e| *e == "rewound")
+                .map_or(&log[..], |at| &log[at..]);
+            assert_eq!(
+                after.get(1),
+                Some(&"connected"),
+                "the rewind reloaded ahead of its stream's connect: {log:?}"
+            );
+            return Ok(());
+        }
+        client.pump()?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }

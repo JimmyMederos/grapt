@@ -752,7 +752,11 @@ impl Connection for Bridge {
         Ok(frame)
     }
     fn resubscribe(&mut self) {
-        if !self.subscribed() {
+        // Always a fresh stream, as every connection's resubscribe is: a
+        // live one is retired so its queued frames drain, never apply.
+        if self.subscribed() {
+            self.retire_stream();
+        } else {
             let _ = self.begin_reconnect();
         }
     }
