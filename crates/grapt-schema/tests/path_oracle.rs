@@ -5,9 +5,7 @@
     dead_code,
     reason = "targets are decoded only to observe failure paths"
 )]
-use grapt_schema::{
-    decode_json, deserialize_from_str, DecodeError, DecodeLimits, Optional, Required,
-};
+use grapt_schema::{decode_json, deserialize_from_str, DecodeLimits, Optional, Required};
 use grapt_types::SessionId;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -148,7 +146,6 @@ fn every_mutation_reports_the_tracked_path() {
 
 #[test]
 fn compact_and_reformatted_documents_agree() {
-    // Positions are recovered from line and column, so newlines must not shift them.
     let compact: String = VALID.split('\n').map(str::trim).collect();
     for (from, to) in MUTATIONS {
         let from: String = from.replace(": ", ":").replace(", ", ",");
@@ -163,7 +160,7 @@ fn compact_and_reformatted_documents_agree() {
 }
 
 #[test]
-fn keys_with_escapes_and_brackets_inside_strings_do_not_confuse_the_scan() {
+fn escaped_keys_and_brackets_in_strings_preserve_the_tracked_path() {
     compare::<BTreeMap<String, Vec<bool>>>(r#"{"a\"]}": [true], "kéy[0]": [true, 3]}"#);
     compare::<Vec<BTreeMap<String, u8>>>(r#"[{"}{": 1}, {"x": 1, "y": "z"}]"#);
 }
@@ -171,7 +168,10 @@ fn keys_with_escapes_and_brackets_inside_strings_do_not_confuse_the_scan() {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
-    Started { at: u8 },
+    #[serde(rename = "Start")]
+    Start {
+        count: u8,
+    },
     Stopped(Stop),
 }
 
@@ -200,28 +200,34 @@ fn malformed_array_elements_report_the_element_being_decoded() {
 #[test]
 fn values_serde_buffers_whole_are_attributed_to_the_value() {
     for input in [
-        r#"[{"kind": "started", "at": 1}, {"kind": "started", "at": "x"}]"#,
-        r#"[{"kind": "started", "at": 1}, {"kind": "bogus"}]"#,
+        r#"[{"kind": "Start", "count": 1}, {"kind": "Start", "count": "x"}]"#,
+        r#"[{"kind": "Start", "count": 1}, {"kind": "bogus"}]"#,
         r#"[{"kind": "stopped", "code": 1, "extra": 2}]"#,
-        r#"[{"at": 1}]"#,
+        r#"[{"count": 1}]"#,
     ] {
         compare::<Vec<Event>>(input);
     }
-    compare::<BTreeMap<String, Event>>(r#"{"a": {"kind": "started", "at": 300}}"#);
+    compare::<BTreeMap<String, Event>>(r#"{"a": {"kind": "Start", "count": 300}}"#);
     compare::<Vec<Loose>>(r#"[1, [1, 2], "x"]"#);
 }
 
-/// Shapes where the failure position cannot tell a buffered value from its
-/// container. Pinned so the residue is explicit: the decoder names the
-/// enclosing container (one step shorter or longer than a tracked path),
-/// never a step outside the document's real structure.
+#[derive(Debug, Deserialize)]
+struct WrappedLoose {
+    value: Loose,
+    tail: u8,
+}
+
 #[test]
-fn the_known_residue_is_pinned_to_the_enclosing_container() {
-    // A buffered variant missing a field, as an array's last element: a
-    // container whose last present member is nested and which misses a field
-    // reports at the same position, and is far more common.
-    let input = r#"[{"kind": "started"}]"#;
-    assert_eq!(oracle::<Vec<Event>>(input).as_deref(), Some("$[0].at"));
-    let decoded = decode_json::<Vec<Event>>(input.as_bytes(), limits()).err();
-    assert_eq!(decoded.as_ref().map(DecodeError::path), Some("$.at"));
+fn untagged_object_failure_points_to_the_wrapped_value() {
+    compare::<WrappedLoose>(r#"{"value":{"n":1},"tail":1}"#);
+}
+
+#[test]
+fn untagged_object_failure_points_to_the_current_sequence_element() {
+    compare::<Vec<Loose>>(r#"[{"n":1},1]"#);
+}
+
+#[test]
+fn a_missing_buffered_variant_field_includes_the_sequence_index() {
+    compare::<Vec<Event>>(r#"[{"kind":"Start"}]"#);
 }
