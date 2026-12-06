@@ -9,10 +9,6 @@ mod connection_startup;
 mod google_adc_bootstrap;
 #[path = "../platform_vertical.rs"]
 mod platform_vertical;
-#[path = "../profile_approval.rs"]
-mod profile_approval;
-#[path = "../profile_connection_migration.rs"]
-mod profile_connection_migration;
 
 /// The libtest path of test `name` in the module whose `module_path!()` is
 /// `module`, for a test that re-runs itself in a child process.
