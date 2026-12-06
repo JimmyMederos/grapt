@@ -858,12 +858,23 @@ fn validate_http_rule_save(
     action: &str,
     patterns: &[String],
 ) -> Result<(), PermissionHttpError> {
-    validate_rule_save(project.as_str(), action, patterns).map_err(|reason| {
-        PermissionError::InvalidAction {
-            action: reason.to_owned(),
-        }
-        .into()
-    })
+    validate_rule_save(project.as_str(), action, patterns).map_err(invalid_rule_save)?;
+    if patterns
+        .iter()
+        .any(|entry| entry.is_empty() || entry.contains('\0'))
+    {
+        return Err(invalid_rule_save(
+            "saved permission resources must contain 1..8192 bytes without NUL",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid_rule_save(reason: &str) -> PermissionHttpError {
+    PermissionError::InvalidAction {
+        action: reason.to_owned(),
+    }
+    .into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

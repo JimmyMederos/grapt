@@ -208,10 +208,11 @@ fn validate_rule_save(
     patterns: &[String],
 ) -> Result<(), &'static str> {
     validate_rule_coordinates(project, action)?;
-    if patterns.iter().any(|pattern| {
-        !(1..=MAX_RULE_RESOURCE_BYTES).contains(&pattern.len()) || pattern.contains('\0')
-    }) {
-        return Err("saved permission resources must contain 1..8192 bytes without NUL");
+    if patterns
+        .iter()
+        .any(|pattern| pattern.len() > MAX_RULE_RESOURCE_BYTES)
+    {
+        return Err("saved permission resource exceeds its byte bound");
     }
     Ok(())
 }
