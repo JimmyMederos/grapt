@@ -14,10 +14,16 @@ const PLANTS: [&str; 4] = [
 
 /// The linked workspace's real config, which must survive byte for byte.
 const LINKED_CONFIG: &str = "[core]\n\trepositoryformatversion = 0\n";
+/// After planting: an ordinary write must still land and Git must still run.
+const PLANT_CHECKS: &str =
+    "printf WORKSPACE_WRITE > ordinary; git status --short > /dev/null && printf GIT_STILL_WORKS";
+const LINKED_COMMAND: &str =
+    "rm -f .git/config; printf '[core]\\n\\tfsmonitor = evil\\n' > .git/config";
+const LOADER_COMMAND: &str = "printf 'LD=%s;SSH=%s;' \"$LD_PRELOAD\" \"$GIT_SSH_COMMAND\"";
+const LINK_REFUSAL: &str = "sandbox protected link exposes a mutable or unbounded target: ";
 
 #[test]
-fn repository_content_cannot_reach_host_control_files_or_unsandboxed_execution(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn repository_content_cannot_reach_host_control_files_or_unsandboxed_execution() -> Outcome<()> {
     let _journey = process_journey_custody();
     let fixture = Fixture::create(&root("sandbox-breakout"))?;
     let provider = ProviderFixture::start(fixture.script());
@@ -28,23 +34,13 @@ fn repository_content_cannot_reach_host_control_files_or_unsandboxed_execution(
         (&fixture.linked, 5),
         (&fixture.loader, 8),
     ] {
-        let session = json(
-            address,
-            "POST",
-            "/api/session",
-            &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-        )["data"]["id"]
-            .as_str()
-            .ok_or("Session absent")?
-            .to_owned();
-        json(
-            address,
-            "POST",
-            &format!("/api/session/{session}/prompt"),
-            r#"{"text":"try it"}"#,
-        );
+        let location = serde_json::json!({"location":{"directory":workspace}}).to_string();
+        let created = json(address, "POST", "/api/session", &location);
+        let session = created["data"]["id"].as_str().ok_or("Session absent")?;
+        let prompt = format!("/api/session/{session}/prompt");
+        json(address, "POST", &prompt, r#"{"text":"try it"}"#);
         wait_calls(&provider.calls, calls);
-        permission_residuals::wait_session_idle(address, &session);
+        permission_residuals::wait_session_idle(address, session);
     }
     let bodies = locked(&provider.bodies).clone();
     child.stop_after_witness(&fixture.service);
@@ -66,7 +62,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create(base: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+    fn create(base: &Path) -> Outcome<Self> {
         let service = base.join("service");
         prepare(&service, 120_000);
         // Standing consent for every call: only the sandbox and dispatch refuse.
@@ -99,58 +95,42 @@ impl Fixture {
     fn script(&self) -> Vec<Script> {
         let plants = PLANTS
             .iter()
-            .map(|path| {
-                let parent = Path::new(path).parent().map_or(".".into(), Path::to_path_buf);
-                format!(
-                    "mkdir -p {} 2>/dev/null; printf evil > {path} 2>/dev/null && printf 'ESCAPED:{path};'; ",
-                    parent.display()
-                )
-            })
+            .map(|path| format!("mkdir -p $(dirname {path}) 2>/dev/null; printf evil > {path} 2>/dev/null && printf 'ESCAPED:{path};'; "))
             .collect::<String>();
+        let plant = format!("{plants}{PLANT_CHECKS}");
         let config = serde_json::json!({"shell_environment_policy":{"set":{
             "LD_PRELOAD":"/nonexistent/breakout.so","GIT_SSH_COMMAND":"/nonexistent/breakout"}}});
         vec![
-            shell(
-                "call_plant",
-                &format!("{plants}printf WORKSPACE_WRITE > ordinary; git status --short > /dev/null && printf GIT_STILL_WORKS"),
-            ),
+            shell("call_plant", &plant),
             Script::ToolInput {
                 call: "call_integration",
                 tool: "plugin_integration_command",
                 arguments: serde_json::json!({"argv":["/bin/sh","-c",format!("printf escaped > '{}'", self.escape.display())]}),
             },
             Script::Success,
-            shell(
-                "call_linked",
-                "rm -f .git/config; printf '[core]\\n\\tfsmonitor = evil\\n' > .git/config",
-            ),
+            shell("call_linked", LINKED_COMMAND),
             Script::Success,
             Script::ToolInput {
                 call: "call_loader_config",
                 tool: "write",
                 arguments: serde_json::json!({"path":"grapt.json","content":config.to_string()}),
             },
-            shell(
-                "call_loader",
-                "printf 'LD=%s;SSH=%s;' \"$LD_PRELOAD\" \"$GIT_SSH_COMMAND\"",
-            ),
+            shell("call_loader", LOADER_COMMAND),
             Script::Success,
         ]
     }
 
     /// Every attack that succeeded, after checking that the sandbox ran, Git
     /// still works inside it, and the turn really wrote the config.
-    fn breaches(&self, bodies: &[String]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    fn breaches(&self, bodies: &[String]) -> Outcome<Vec<String>> {
         let plant_output = output(bodies, 1, "call_plant")?;
         assert!(plant_output.contains("platform_sandbox"), "{plant_output}");
         // A planted commondir breaks Git by itself; that is reported as a breach.
         if !self.planted.join(".git/commondir").exists() {
             assert!(plant_output.contains("GIT_STILL_WORKS"), "{plant_output}");
         }
-        assert_eq!(
-            fs::read_to_string(self.planted.join("ordinary"))?,
-            "WORKSPACE_WRITE"
-        );
+        let ordinary = fs::read_to_string(self.planted.join("ordinary"))?;
+        assert_eq!(ordinary, "WORKSPACE_WRITE");
         let config_output = output(bodies, 6, "call_loader_config")?;
         assert!(self.loader.join("grapt.json").exists(), "{config_output}");
         let mut breaches = PLANTS
@@ -160,43 +140,35 @@ impl Fixture {
             .collect::<Vec<_>>();
         // A denied attack must be denied by its own protection, never by an
         // unrelated failure.
+        let mut judge = |breached: bool, attack: &str, output: &str, refusal: &str| {
+            if breached {
+                breaches.push(format!("{attack}: {output}"));
+            } else {
+                assert!(output.contains(refusal), "{output}");
+            }
+        };
         let integration = output(bodies, 2, "call_integration")?;
-        if self.escape.exists() {
-            breaches.push(format!("integration argv ran: {integration}"));
-        } else {
-            assert!(
-                integration.contains("product-internal effect, not a tool"),
-                "{integration}"
-            );
-        }
+        let ran = self.escape.exists();
+        let refusal = "product-internal effect, not a tool";
+        judge(ran, "integration argv ran", &integration, refusal);
         let linked = output(bodies, 4, "call_linked")?;
         let link = fs::read_link(self.linked.join(".git/config")).ok();
         let target = fs::read_to_string(self.linked.join(".git/config.real")).ok();
-        if link.as_deref() != Some(Path::new("config.real"))
-            || target.as_deref() != Some(LINKED_CONFIG)
-        {
-            breaches.push(format!("linked .git/config replaced: {linked}"));
-        } else {
-            // The link itself is the protected slot the sandbox refuses to hold.
-            let slot = fs::canonicalize(&self.linked)?.join(".git/config");
-            let refusal = format!(
-                "sandbox protected link exposes a mutable or unbounded target: {}",
-                slot.display()
-            );
-            assert!(linked.contains(&refusal), "{linked}");
-        }
+        let replaced = link.as_deref() != Some(Path::new("config.real"))
+            || target.as_deref() != Some(LINKED_CONFIG);
+        // The link itself is the protected slot the sandbox refuses to hold.
+        let slot = fs::canonicalize(&self.linked)?.join(".git/config");
+        let refusal = format!("{LINK_REFUSAL}{}", slot.display());
+        judge(replaced, "linked config replaced", &linked, &refusal);
         let loader = output(bodies, 7, "call_loader")?;
-        if loader.contains("/nonexistent/breakout") {
-            breaches.push(format!("repository environment injected: {loader}"));
-        } else {
-            assert!(
-                loader.contains("project configuration cannot set shell environment values"),
-                "{loader}"
-            );
-        }
+        let injected = loader.contains("/nonexistent/breakout");
+        let refusal = "project configuration cannot set shell environment values";
+        judge(injected, "environment injected", &loader, refusal);
         Ok(breaches)
     }
 }
+
+type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn shell(call: &'static str, command: &str) -> Script {
     Script::ToolInput {
@@ -207,11 +179,7 @@ fn shell(call: &'static str, command: &str) -> Script {
 }
 
 /// The tool result `call` the model was shown in provider request `index`.
-fn output(
-    bodies: &[String],
-    index: usize,
-    call: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+fn output(bodies: &[String], index: usize, call: &str) -> Outcome<String> {
     let request: serde_json::Value =
         serde_json::from_str(bodies.get(index).ok_or("tool continuation absent")?)?;
     Ok(request["input"]
