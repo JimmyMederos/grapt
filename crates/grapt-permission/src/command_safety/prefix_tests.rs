@@ -248,3 +248,47 @@ fn sec03_fish_short_output_options_cannot_form_complete_grants() {
     }
     assert!(simple_commands("fish -N -c \"git status\"").is_complete());
 }
+
+#[test]
+fn opaque_git_execution_keeps_the_literal_subcommand_restriction() {
+    for command in [
+        "git -P rebase --show-current-patch",
+        "git -c color.ui=false rebase --show-current-patch",
+    ] {
+        let reading = simple_commands(command);
+        assert!(!reading.is_complete(), "{command}");
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "rebase", "--show-current-patch"]),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn env_split_string_keeps_trailing_words_without_relexing_them() {
+    for command in [
+        "env -S 'git -P' status 'two words'",
+        "env -S'git -P' status 'two words'",
+        "env --split-string 'git -P' status 'two words'",
+        "env --split-string='git -P' status 'two words'",
+    ] {
+        let reading = simple_commands(command);
+        assert!(!reading.is_complete(), "{command}");
+        assert!(
+            contains(&reading, &["git", "-P", "status", "two words"]),
+            "{command}"
+        );
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "status", "two words"]),
+            "{command}"
+        );
+    }
+    let reading = simple_commands("env -S 'printf %s a;b' 'one argument'");
+    assert!(contains(&reading, &["printf", "%s", "a;b", "one argument"]));
+}

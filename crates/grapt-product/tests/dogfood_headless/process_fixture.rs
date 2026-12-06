@@ -74,6 +74,7 @@ pub(super) fn spawn_controlled_with(
 ) -> ManagedChild {
     spawn_service(
         root,
+        None,
         provider,
         environment,
         "serve-terminal",
@@ -88,7 +89,7 @@ pub(super) fn spawn_held_with(
     provider: SocketAddr,
     environment: &[(&str, &str)],
 ) -> ManagedChild {
-    spawn_service(root, provider, environment, "serve", Stdio::piped())
+    spawn_service(root, None, provider, environment, "serve", Stdio::piped())
 }
 
 /// Spawn the product with extra environment, for a witness that needs the
@@ -104,7 +105,51 @@ pub(super) fn spawn_with(
     provider: SocketAddr,
     environment: &[(&str, &str)],
 ) -> ManagedChild {
-    spawn_service(root, provider, environment, "serve", Stdio::inherit())
+    spawn_service(root, None, provider, environment, "serve", Stdio::inherit())
+}
+
+/// Service state and the workspace admitted for location-less sessions.
+pub(super) struct SiblingWorkspace {
+    pub(super) service: PathBuf,
+    pub(super) workspace: PathBuf,
+}
+
+impl SiblingWorkspace {
+    pub(super) fn prepare(base: &Path, window_ms: u64) -> Self {
+        let service = base.join("service");
+        let workspace = base.join("workspace");
+        force_cleanup(base);
+        super::prepare(&service, window_ms);
+        fs::create_dir(&workspace)
+            .unwrap_or_else(|error| panic!("fixture workspace creation failed: {error}"));
+        Self { service, workspace }
+    }
+
+    pub(super) fn spawn(&self, provider: SocketAddr) -> ManagedChild {
+        spawn_service(
+            &self.service,
+            Some(&self.workspace),
+            provider,
+            &[],
+            "serve",
+            Stdio::inherit(),
+        )
+    }
+
+    pub(super) fn spawn_controlled_with(
+        &self,
+        provider: SocketAddr,
+        environment: &[(&str, &str)],
+    ) -> ManagedChild {
+        spawn_service(
+            &self.service,
+            Some(&self.workspace),
+            provider,
+            environment,
+            "serve-terminal",
+            Stdio::piped(),
+        )
+    }
 }
 
 /// Owned private single-link copy (`nlink == 1`) of Cargo's hard-linked test
@@ -139,6 +184,7 @@ pub(super) fn installed_product_binary() -> InstalledProductBinary {
 
 fn spawn_service(
     root: &Path,
+    workspace: Option<&Path>,
     provider: SocketAddr,
     environment: &[(&str, &str)],
     operation: &str,
@@ -174,7 +220,11 @@ fn spawn_service(
     }
     let installed_binary = installed_product_binary();
     let mut command = grapt_service::launcher_environment::command(installed_binary.path());
-    command.env("GRAPT_TEST_CATALOG_ROOT", root);
+    if let Some(workspace) = workspace {
+        command.current_dir(workspace);
+    }
+    let catalog_root = workspace.and_then(Path::parent).unwrap_or(root);
+    command.env("GRAPT_TEST_CATALOG_ROOT", catalog_root);
     for (name, value) in &environment {
         command.env(name, value);
     }

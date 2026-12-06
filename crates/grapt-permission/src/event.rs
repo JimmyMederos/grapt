@@ -19,6 +19,9 @@ use serde_json::Value;
 use std::str::FromStr;
 mod revocation;
 pub use revocation::{PermissionRuleRevocation, MAX_RULE_ORIGINS};
+pub(crate) use revocation::{
+    MAX_RULE_ACTION_BYTES, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
+};
 
 /// The wire spelling of a canonical [`PermissionReply`].
 ///

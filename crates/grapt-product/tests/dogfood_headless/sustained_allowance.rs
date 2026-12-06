@@ -577,10 +577,11 @@ fn swr_j02_one_input_completes_beyond_thirty_two_steps_without_synthetic_prompts
 fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
     const COMMAND: &str = "i=0; while [ $i -lt 600 ]; do printf '%01024d' 0; printf '%01024d' 1 >&2; i=$((i+1)); done";
     let _journey = process_journey_custody();
-    let root = root("swr-dual-stream");
-    prepare(&root, 500_000);
-    unattended(&root);
-    prepare_model_inventory(&root, 2_000_000);
+    let base = root("swr-dual-stream");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 500_000);
+    let root = layout.service.as_path();
+    unattended(root);
+    prepare_model_inventory(root, 2_000_000);
     let mut scripts = vec![Script::ToolShell {
         call: DUAL_STREAM_CALL,
         command: COMMAND,
@@ -596,8 +597,8 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         Script::SuccessText("durable shell history survived restart"),
     ]);
     let provider = ProviderFixture::start(scripts);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let created = json(address, "POST", "/api/session", "{}");
     let session = created["data"]["id"]
         .as_str()
@@ -616,11 +617,11 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
     let preview = assert_dual_stream_preview(&bodies);
     let receipt = recover_dual_stream_receipt(completed_calls, &bodies);
     assert_dual_stream_public_output(address, session, &receipt);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
 
-    let mut restarted = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut restarted);
+    let mut restarted = layout.spawn(provider.address);
+    let address = await_ready(root, &mut restarted);
     json(
         address,
         "POST",
@@ -634,9 +635,9 @@ fn swr_h2_dual_stream_shell_artifact_reaches_provider_and_survives_restart() {
         provider_tool_output(&bodies[completed_calls], DUAL_STREAM_CALL),
         preview
     );
-    restarted.stop_after_witness(&root);
+    restarted.stop_after_witness(root);
     drop(restarted);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
 }
 
 #[cfg(not(windows))]

@@ -496,9 +496,10 @@ fn assert_revoked_sandbox_grant_denies_write(
 fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("terminal-io");
-    prepare(&root, 200_000);
-    unattended(&root);
+    let base = root("terminal-io");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+    let root = layout.service.as_path();
+    unattended(root);
     #[cfg(windows)]
     let command = "set /p reply=ready^> & set reply";
     #[cfg(not(windows))]
@@ -522,8 +523,8 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let session = create(address);
     json(
         address,
@@ -557,10 +558,10 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
     )
     .to_string();
     assert!(history.contains("reply=seat"), "{history}");
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -585,8 +586,8 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
         "{outcome}"
     );
     assert!(outcome.contains("no input was delivered"), "{outcome}");
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
     Ok(())
 }

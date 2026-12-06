@@ -18,6 +18,7 @@
 //! replaces tree-sitter, and asking also covers recursive deletes, Git
 //! discards, disks, recursive ownership, outside writes and piped scripts.
 
+mod env_split;
 mod git;
 mod lexer;
 mod prefix;
@@ -333,16 +334,16 @@ impl Analyzer {
         let Some(reading) = &mut self.reading else {
             return;
         };
-        match git::arguments(args) {
-            Ok(rest) if rest.len() < args.len() && !rest.is_empty() => {
+        match git::literal_command(args) {
+            Ok(parsed) if !parsed.globals.is_empty() && !parsed.args.is_empty() => {
                 // The invocation and the effective Git subcommand both carry
                 // restrictions. A resource-changing global option needs its
                 // own decision before it can act on a different repository.
-                if !git::prefix_globals_safe(&args[..args.len() - rest.len()]) {
+                if !git::prefix_globals_safe(parsed.globals) {
                     reading.incomplete();
                 }
                 let mut command = vec![first.clone()];
-                command.extend_from_slice(rest);
+                command.extend_from_slice(parsed.args);
                 reading.restrict(&command);
             }
             Ok(_) => {}
@@ -454,7 +455,7 @@ impl Analyzer {
     }
 
     /// GNU `env`: assignments and known options, then the command. `-S`
-    /// splits a string into the command, which is read as a script. An
+    /// splits a string into argv and appends the remaining arguments. An
     /// option this does not know might take a value, so it asks.
     fn env(&mut self, args: &[Word], piped: bool, depth: usize) -> Option<Danger> {
         let mut index = 0;
@@ -486,9 +487,16 @@ impl Analyzer {
                     // Signal lists are optional and given only with `=`.
                     "block-signal" | "default-signal" | "ignore-signal" => {}
                     "split-string" => {
-                        let script = value.or_else(|| args.get(index).map(|w| w.text.as_str()));
-                        return script
-                            .map_or(Some(Danger::Opaque), |script| self.text(script, depth + 1));
+                        let (split, trailing) = match value {
+                            Some(value) => (value, &args[index..]),
+                            None => {
+                                let Some((value, trailing)) = args[index..].split_first() else {
+                                    return self.opaque();
+                                };
+                                (value.text.as_str(), trailing)
+                            }
+                        };
+                        return self.env_split(split, trailing, piped, depth);
                     }
                     "unset" | "chdir" => {
                         let value = match value {
@@ -529,7 +537,7 @@ impl Analyzer {
                             rest
                         };
                         if letter == 'S' {
-                            return self.text(value, depth + 1);
+                            return self.env_split(value, &args[index..], piped, depth);
                         }
                         if letter == 'C' {
                             self.incomplete();
@@ -542,6 +550,25 @@ impl Analyzer {
             }
         }
         self.words(&args[index.min(args.len())..], piped, depth + 1)
+    }
+
+    fn env_split(
+        &mut self,
+        split: &str,
+        trailing: &[Word],
+        piped: bool,
+        depth: usize,
+    ) -> Option<Danger> {
+        if depth >= MAX_DEPTH {
+            return self.opaque();
+        }
+        let Some(mut expanded) = env_split::words(split) else {
+            return self.opaque();
+        };
+        expanded.extend_from_slice(trailing);
+        // GNU env processes options in the expanded vector again. Source
+        // argv retains its word boundaries, including quoted trailing args.
+        self.env(&expanded, piped, depth + 1)
     }
 
     /// The one reading of a command run with input it has not seen:

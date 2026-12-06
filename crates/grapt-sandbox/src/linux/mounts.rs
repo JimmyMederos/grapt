@@ -5,7 +5,9 @@
 use super::targets::{self, Placeholder, Target};
 use crate::policy::Policy;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
@@ -16,13 +18,14 @@ enum Carveout<'a> {
     /// Readable but not writable; `file` holds a missing file's placeholder.
     Protected { file: Option<&'a [u8]> },
     /// Neither readable nor writable.
-    Denied,
+    Denied { helper: Option<&'a Path> },
 }
 
 pub(super) struct Mounts {
     pub arguments: Vec<OsString>,
     targets: Vec<Target>,
     registry: PathBuf,
+    helper_mount: Option<File>,
 }
 
 fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, String> {
@@ -72,6 +75,10 @@ impl Mounts {
         self.targets.iter().map(Target::lease_path)
     }
 
+    pub fn helper_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.helper_mount.as_ref().map(AsFd::as_fd)
+    }
+
     pub fn prepare(
         policy: &Policy,
         grants: &[crate::WriteTarget],
@@ -93,6 +100,7 @@ impl Mounts {
             arguments: Vec::new(),
             targets: Vec::new(),
             registry: targets::registry()?,
+            helper_mount: None,
         };
         let mut readable = policy
             .readable_roots
@@ -151,8 +159,7 @@ impl Mounts {
                 .chain(&writable)
                 .any(|root| helper.starts_with(root))
             {
-                // Restore the launcher alone inside private temp. The policy's
-                // protected and denied mounts below still take precedence.
+                // Private temp hides the host image. Restore only that file.
                 mounts.bind("--ro-bind", helper, helper);
             }
         }
@@ -217,10 +224,12 @@ impl Mounts {
             self.mask(&path, writable, Carveout::Protected { file })?;
             covered.push(path);
         }
+        // A rule that denies the image itself still takes precedence.
+        let helper = helper.filter(|helper| !denied.iter().any(|path| path == helper));
         let mut hidden = Vec::<PathBuf>::new();
         for path in denied {
             if !hidden.iter().any(|ancestor| path.starts_with(ancestor)) {
-                self.mask(&path, writable, Carveout::Denied)?;
+                self.mask(&path, writable, Carveout::Denied { helper })?;
                 hidden.push(path);
             }
         }
@@ -265,6 +274,29 @@ impl Mounts {
             source.as_os_str().into(),
             target.as_os_str().into(),
         ]);
+    }
+
+    fn bind_helper(&mut self, path: &Path) -> Result<(), String> {
+        let image = File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|error| format!("sandbox helper cannot be pinned: {error}"))?;
+        if !image
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .is_file()
+            || image.as_raw_fd() < 3
+        {
+            return Err("sandbox helper pin is not an ordinary executable file descriptor".into());
+        }
+        self.arguments.extend([
+            "--ro-bind-fd".into(),
+            image.as_raw_fd().to_string().into(),
+            path.as_os_str().into(),
+        ]);
+        self.helper_mount = Some(image);
+        Ok(())
     }
 
     fn pin_parents<'a>(
@@ -313,7 +345,7 @@ impl Mounts {
         writable: &[PathBuf],
         carveout: Carveout<'_>,
     ) -> Result<(), String> {
-        let denied = matches!(carveout, Carveout::Denied);
+        let denied = matches!(carveout, Carveout::Denied { .. });
         if ["/proc", "/sys", "/dev"]
             .iter()
             .any(|system| path.starts_with(system) || Path::new(system).starts_with(path))
@@ -377,14 +409,17 @@ impl Mounts {
             }
         }
         let actual = canonical(path)?;
-        if denied {
+        if let Carveout::Denied { helper } = carveout {
             if actual.is_dir() {
-                self.arguments.extend([
-                    "--tmpfs".into(),
-                    actual.as_os_str().into(),
-                    "--remount-ro".into(),
-                    actual.as_os_str().into(),
-                ]);
+                self.arguments
+                    .extend(["--tmpfs".into(), actual.as_os_str().into()]);
+                if let Some(helper) = helper.filter(|helper| helper.starts_with(&actual)) {
+                    // Install a single pinned executable into the empty mask.
+                    // Seal its new parent along with the rest of the overlay.
+                    self.bind_helper(helper)?;
+                }
+                self.arguments
+                    .extend(["--remount-ro".into(), actual.as_os_str().into()]);
             } else {
                 self.bind("--ro-bind", Path::new("/dev/null"), &actual);
             }

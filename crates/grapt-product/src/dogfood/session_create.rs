@@ -14,7 +14,7 @@
 //! then decides from window presence, which is the older clients' fallback. This
 //! module therefore never guesses a mode.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use grapt_api::u3a::{InvalidRequestErrorDto, ProjectCurrentLocationQueryDto};
 use grapt_session::SessionSeed;
@@ -22,7 +22,9 @@ use grapt_types::SessionId;
 use serde_json::{json, Value};
 
 use super::{
+    catalog_config::CatalogEnvironment,
     locations, selection,
+    tools::sandbox::private_paths,
     wire_dto::{decode, invalid},
     ServerApplication,
 };
@@ -53,9 +55,20 @@ impl ServerApplication {
             None => json!({}),
         };
         let query = decode::<ProjectCurrentLocationQueryDto>(location).map_err(invalid)?;
-        let placement = locations::resolve(&self.catalog_snapshot(), &query)
-            .await
-            .map_err(invalid)?;
+        let location = query.location().as_value();
+        let placement = if location.is_some_and(|location| {
+            location.directory().as_value().is_some() || location.workspace().as_value().is_some()
+        }) {
+            locations::resolve(&self.catalog_snapshot(), &query).await
+        } else {
+            let service = self.service_root.clone();
+            let directory = tokio::task::spawn_blocking(move || launch_workspace(&service))
+                .await
+                .map_err(|error| invalid(format!("session workspace resolution failed: {error}")))?
+                .map_err(invalid)?;
+            locations::resolve_default(&directory, &query).await
+        }
+        .map_err(invalid)?;
         if let Some(agent) = request.get("agent").and_then(Value::as_str) {
             selection::validate_agent(
                 self.plugins.service_root(),
@@ -87,4 +100,28 @@ impl ServerApplication {
         }
         Ok(PreparedCreate { seed })
     }
+}
+
+fn launch_workspace(service: &Path) -> Result<String, String> {
+    let directory = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| {
+            format!("service working directory is unavailable: {error}. Supply location.directory")
+        })?;
+    let directory = directory
+        .to_str()
+        .ok_or("service working directory is not UTF-8. Supply location.directory")?;
+    let key = |path: &str| PathBuf::from(grapt_types::path::comparison_key(path));
+    let workspace = key(directory);
+    let (_, denied) = private_paths(&CatalogEnvironment::read(service)?)?;
+    if workspace.parent().is_none()
+        || denied.iter().any(|denied| {
+            denied
+                .to_str()
+                .is_none_or(|denied| workspace.starts_with(key(denied)))
+        })
+    {
+        return Err("service working directory is private or a filesystem root. Supply location.directory outside the service root and protected credential directories".into());
+    }
+    Ok(directory.to_owned())
 }

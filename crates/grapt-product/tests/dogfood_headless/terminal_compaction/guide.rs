@@ -5,20 +5,21 @@ use super::*;
 fn guide_line_input_and_plan_examples_use_the_real_product(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("terminal-guide-examples");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
-    unattended(&root);
+    let base = root("terminal-guide-examples");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    unattended(root);
     let provider = ProviderFixture::start(Vec::new());
-    let mut service = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut service);
+    let mut service = layout.spawn(provider.address);
+    let address = await_ready(root, &mut service);
     let session = create(address);
     #[cfg(windows)]
     let command = "set /p GRAPT_REPLY=ready^> & set GRAPT_REPLY";
     #[cfg(unix)]
     let command = "printf 'ready> '; IFS= read -r word; printf '\\nreply=%s\\n' \"$word\"";
     let raw = tool(
-        &root,
+        root,
         &provider,
         address,
         &session,
@@ -32,7 +33,7 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
         .ok_or("guide process handle absent")?;
     assert_eq!(start["done"], false);
     let raw = tool(
-        &root,
+        root,
         &provider,
         address,
         &session,
@@ -50,7 +51,7 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
             break;
         }
         let raw = tool(
-            &root,
+            root,
             &provider,
             address,
             &session,
@@ -74,7 +75,7 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
     assert!(output.contains("reply=hello"), "{output}");
     let plan = serde_json::json!({"plan":[{"step":"Reproduce","status":"completed"},{"step":"Fix","status":"in_progress"},{"step":"Verify","status":"pending"}]});
     let acknowledgement = tool(
-        &root,
+        root,
         &provider,
         address,
         &session,
@@ -100,8 +101,8 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0]["state"]["status"], "completed");
     assert_eq!(plans[0]["state"]["input"], plan);
-    service.stop_after_witness(&root);
+    service.stop_after_witness(root);
     drop(service);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
     Ok(())
 }

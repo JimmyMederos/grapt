@@ -591,3 +591,82 @@ fn open_list_reports_truncation_and_get_does_not_inherit_its_page_limit() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn oversized_pending_save_cannot_commit_a_durable_reply() -> TestResult {
+    let session: SessionId = "ses_save_bound".parse()?;
+    let id: PermissionId = "per_save_bound".parse()?;
+    let client = AuthenticatedClientId::new("client-save-bound").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "save-bound",
+        client: &client,
+    };
+    let project = project()?;
+    let mut store = store_at(None, &session)?;
+    let mut state = PermissionHttpState::default();
+    let save = ["sample".to_owned()];
+    let overlong_action = "é".repeat(513);
+    let create = |state: &mut PermissionHttpState, store: &mut EventStore, action: &str| {
+        state
+            .create(
+                store,
+                &owner,
+                &event("evt_savebound")?,
+                &id,
+                &session,
+                &agent()?,
+                &[],
+                &project,
+                action,
+                &save,
+                Some(&save),
+                None,
+                None,
+                31,
+            )
+            .map_err(Box::<dyn std::error::Error>::from)
+    };
+    assert!(create(&mut state, &mut store, &overlong_action).is_err());
+    assert_eq!(
+        create(&mut state, &mut store, "write")?,
+        grapt_permission::PermissionCreateEffect::Ask,
+    );
+    // Model a pending row admitted before the saved-resource limit was enforced.
+    let legacy = serde_json::to_string(&["é".repeat(4097)])?;
+    assert_eq!(
+        store.connection().execute(
+            "UPDATE permission_http_request SET save_json = ?1 WHERE id = ?2",
+            rusqlite::params![legacy, id.as_str()],
+        )?,
+        1,
+    );
+    let decision = decision("savebound")?;
+    let reply = state.reply(
+        &mut store,
+        PermissionReplyCommand {
+            owner,
+            session: &session,
+            id: &id,
+            reply: PermissionHttpReply::Always,
+            project: Some(&project),
+            created_ms: 32,
+            decision: decision.clone(),
+        },
+        || Err(PermissionHttpError::Identity("no cascade".to_owned())),
+    );
+    assert!(matches!(
+        reply,
+        Err(PermissionHttpError::Domain(
+            grapt_permission::PermissionError::InvalidAction { .. }
+        )),
+    ));
+    let (status, replied): (String, bool) = store.connection().query_row(
+        "SELECT status, EXISTS(SELECT 1 FROM event WHERE id = ?2)
+         FROM permission_request WHERE id = ?1",
+        rusqlite::params![id.as_str(), decision.event.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!((status.as_str(), replied), ("pending", false));
+    assert!(PermissionHttpState::saved_rules(&store, Some(&project))?.is_empty());
+    Ok(())
+}

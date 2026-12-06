@@ -14,6 +14,7 @@
 //! and `grant_always` (a durable, project-scoped rule that REFUSES with zero
 //! writes when no project resolves — never degrading to Once).
 
+use crate::event::{MAX_RULE_ACTION_BYTES, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES};
 use crate::policy::{UnresolvedAction, UnresolvedApproval};
 use grapt_store::{
     AggregateId, AppendInput, EventStore, GovernedTransaction, HeldWriters, ProjectionId,
@@ -191,6 +192,30 @@ fn project_http_asked(
     Ok(())
 }
 
+fn validate_rule_coordinates(project: &str, action: &str) -> Result<(), &'static str> {
+    if !(1..=MAX_RULE_PROJECT_BYTES).contains(&project.len()) {
+        return Err("saved permission project exceeds its byte bound");
+    }
+    if !(1..=MAX_RULE_ACTION_BYTES).contains(&action.len()) {
+        return Err("saved permission action exceeds its byte bound");
+    }
+    Ok(())
+}
+
+fn validate_rule_save(
+    project: &str,
+    action: &str,
+    patterns: &[String],
+) -> Result<(), &'static str> {
+    validate_rule_coordinates(project, action)?;
+    if patterns.iter().any(|pattern| {
+        !(1..=MAX_RULE_RESOURCE_BYTES).contains(&pattern.len()) || pattern.contains('\0')
+    }) {
+        return Err("saved permission resources must contain 1..8192 bytes without NUL");
+    }
+    Ok(())
+}
+
 fn project_always_rule(
     tx: &Transaction<'_>,
     request: &PermissionId,
@@ -221,6 +246,10 @@ fn project_always_rule(
         return Err(format!(
             "permission {request}: saved resources exceed the replay bound"
         ));
+    }
+    if !patterns.is_empty() {
+        validate_rule_save(&project, &action, &patterns)
+            .map_err(|reason| format!("permission {request}: {reason}"))?;
     }
     for pattern in patterns {
         tx.execute(

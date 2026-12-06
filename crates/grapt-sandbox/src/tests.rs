@@ -600,3 +600,61 @@ fn native_network_off_refuses_the_same_reachable_direct_ip(
     );
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_helper_inside_denied_service_starts_with_state_hidden(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let TempTree(root) = &TempTree::new(Path::new("/tmp"))?;
+    let service = root.join("service");
+    let helper = service.join("install/helper");
+    fs::create_dir_all(service.join("install"))?;
+    fs::write(
+        &helper,
+        "#!/bin/sh\nprintf 'GRAPT_BWRAP_READY\\n' >&2\nexec /bin/sh -c \"$3\"\n",
+    )?;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace)?;
+    for name in ["database.sqlite3", "provider.credential", "install/sibling"] {
+        fs::write(service.join(name), "private fixture data")?;
+    }
+    let request = ShellRequest {
+        command_line: "
+            set -e
+            test -x ../service/install/helper
+            test ! -e ../service/database.sqlite3
+            test ! -e ../service/provider.credential
+            test ! -e ../service/install/sibling
+            if (printf changed > ../service/new-state) 2>/dev/null; then exit 1; fi
+            printf ran > receipt
+        "
+        .into(),
+        working_directory: workspace.clone(),
+        environment: vec!["PATH=/usr/bin:/bin".into()],
+        timeout_ms: 5000,
+        policy: Policy {
+            readable_roots: vec!["/".into()],
+            writable_roots: vec![workspace.clone()],
+            protected_paths: Vec::new(),
+            denied_paths: vec![service.clone()],
+            network: NetworkAccess::Off,
+            file_placeholders: Vec::new(),
+        },
+    };
+    assert_eq!(Bwrap::new(helper).spawn(&request)?.wait()?, 0);
+    assert_eq!(fs::read_to_string(workspace.join("receipt"))?, "ran");
+    assert_eq!(
+        fs::read_to_string(service.join("database.sqlite3"))?,
+        "private fixture data"
+    );
+    assert_eq!(
+        fs::read_to_string(service.join("provider.credential"))?,
+        "private fixture data"
+    );
+    Ok(())
+}

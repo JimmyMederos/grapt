@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod config;
+pub(in crate::dogfood) use config::private_paths;
 #[cfg(test)]
 mod git_metadata_tests;
 mod preflight;

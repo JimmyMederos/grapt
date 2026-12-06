@@ -155,12 +155,12 @@ impl ContainedShellSpawner for Bwrap {
             })?;
         let mut startup_write = std::fs::File::from(startup_write);
         let command = self.launch_command(&request, &mounts, &helper, &info_write, &startup_read);
-        let (mut process, mut pipe) = spawn::start(
-            &command,
-            targets,
-            &[info_write.as_fd(), startup_read.as_fd()],
-        )
-        .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
+        let inherited = [info_write.as_fd(), startup_read.as_fd()]
+            .into_iter()
+            .chain(mounts.helper_fd())
+            .collect::<Vec<_>>();
+        let (mut process, mut pipe) = spawn::start(&command, targets, &inherited)
+            .map_err(|e| refused(format!("bubblewrap could not start: {e}"), false))?;
         drop(info_write);
         drop(startup_read);
         let namespace = match interrupt::namespace_process(&mut info, &process, request.timeout_ms)

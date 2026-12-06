@@ -122,18 +122,9 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         writable_overlaps_temp,
         git_metadata_read_only,
     )?;
-    let [profile_slot, profile_target] = slot_and_target(sources.environment.service_root())?;
-    if profile_target.parent().is_none() {
-        return Err("sandbox service root cannot be a filesystem root".into());
-    }
+    let (_profile, denied) = private_paths(&sources.environment)?;
     #[cfg(unix)]
-    let profile_scope = profile_scope(&profile_target);
-    let mut denied = vec![profile_slot, profile_target];
-    for name in [".aws", ".kube", ".gnupg", ".ssh"] {
-        denied.extend(slot_and_target(&sources.environment.home.join(name))?);
-    }
-    denied.sort();
-    denied.dedup();
+    let profile_scope = profile_scope(&_profile);
     let readable = readable_roots(&writable, &protected)?;
     check_path_budget(
         readable.len() + writable.len() + protected.len() + denied.len(),
@@ -152,6 +143,23 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         private_temp_parent,
         protected_scratch_anchor,
     }))
+}
+
+/// The service state and credential directories are never workspace authority.
+pub(in crate::dogfood) fn private_paths(
+    environment: &crate::dogfood::catalog_config::CatalogEnvironment,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let [profile_slot, profile_target] = slot_and_target(environment.service_root())?;
+    if profile_target.parent().is_none() {
+        return Err("sandbox service root cannot be a filesystem root".into());
+    }
+    let mut denied = vec![profile_slot, profile_target.clone()];
+    for name in [".aws", ".kube", ".gnupg", ".ssh"] {
+        denied.extend(slot_and_target(&environment.home.join(name))?);
+    }
+    denied.sort();
+    denied.dedup();
+    Ok((profile_target, denied))
 }
 
 #[cfg(unix)]
