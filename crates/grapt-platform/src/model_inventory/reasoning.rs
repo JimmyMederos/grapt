@@ -14,12 +14,28 @@ pub(super) fn offered(
     row: &Value,
     catalog: Option<&Value>,
 ) -> Result<Vec<ModelVariantId>, String> {
+    choices(provider, id, row, catalog).map(|(levels, _)| levels)
+}
+
+/// Selectable levels and whether they are unverified request values.
+pub(super) fn choices(
+    provider: &str,
+    id: &str,
+    row: &Value,
+    catalog: Option<&Value>,
+) -> Result<(Vec<ModelVariantId>, bool), String> {
+    let mut passthrough = false;
     let names = if let Some(levels) = row.get("supported_reasoning_levels") {
         discovered_levels(levels)?
     } else if let Some(names) = claude_capabilities(provider, row)? {
         names
     } else if let Some(names) = catalog_levels(provider, id, catalog)? {
         names
+    } else if grapt_connections::catalog::endpoint_provider(provider)
+        .is_some_and(|endpoint| endpoint.local.is_some())
+    {
+        passthrough = true;
+        vec!["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     } else {
         fallback(provider, id).to_vec()
     };
@@ -31,7 +47,7 @@ pub(super) fn offered(
         }
         variants.push(variant);
     }
-    Ok(variants)
+    Ok((variants, passthrough))
 }
 
 fn discovered_levels(levels: &Value) -> Result<Vec<&str>, String> {
@@ -186,14 +202,6 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
             "gemini-4-argon" | "gemini-4-carbon" => &["low", "medium", "high"],
             _ => &[],
         },
-        // Local compatible endpoints can accept a request setting without
-        // advertising it. Publish selectable wire values and keep the
-        // endpoint's default unless an effort is selected.
-        _ if grapt_connections::catalog::endpoint_provider(provider)
-            .is_some_and(|endpoint| endpoint.local.is_some()) =>
-        {
-            &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-        }
         _ => &[],
     }
 }

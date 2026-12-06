@@ -87,7 +87,7 @@ pub enum RunError {
     AdmissionUnseen { session: SessionId, message: String },
     #[error("this run's rows exceeded {maximum} history pages before its admitted prompt")]
     AdmissionPageBound { maximum: u16 },
-    #[error("SSE reconnected more than {maximum} consecutive times without live output or durable progress")]
+    #[error("SSE reconnected more than {maximum} consecutive times without durable progress or live output")]
     SseReconnectBound { maximum: u8 },
     #[error("observed SSE events exceeded their finite {maximum}-event bound")]
     SseEventBound { maximum: u32 },
