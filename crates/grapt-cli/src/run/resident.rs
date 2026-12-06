@@ -25,7 +25,7 @@ pub(super) async fn follow<O: Write, E: Write>(
                 // authenticated approver attachment alive. Durable polls own output.
                 if event.is_err() {
                     reconnects.reconnect()?;
-                    events = runner.client.events_with_approver(
+                    events = runner.client.events_with_auto_reply(
                         (runner.auto != AutoReply::Off).then_some(session),
                     ).await?;
                 }

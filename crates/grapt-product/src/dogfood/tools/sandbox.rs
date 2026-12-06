@@ -71,6 +71,8 @@ pub(in crate::dogfood::tools) struct Plan {
     #[serde(default)]
     denied: Vec<PathBuf>,
     network: bool,
+    #[cfg(unix)]
+    profile_scope: [u8; 16],
     /// When the host temp directory was omitted from `writable` because it is
     /// an ancestor of the workspace, the planner records it here so the helper
     /// (whose environment is cleared) creates a private per-command scratch
@@ -86,6 +88,14 @@ pub(in crate::dogfood::tools) struct Plan {
 }
 
 impl Plan {
+    #[cfg(unix)]
+    fn profile_scope_name(&self) -> String {
+        self.profile_scope
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     pub(super) fn git_metadata_read_only(&self) -> bool {
         self.git_metadata_read_only
     }

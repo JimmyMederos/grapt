@@ -10,6 +10,7 @@ pub(super) const LEGACY_APPROVER_HEADER: &str = "x-secode-approver"; // grapt-re
 pub(super) struct Approver {
     principal: SealedPrincipal,
     session: Option<SessionId>,
+    automated: bool,
 }
 
 impl Approver {
@@ -45,7 +46,15 @@ impl Approver {
             .get::<SealedPrincipal>()
             .cloned()
             .ok_or(())?;
-        Ok(Some(Self { principal, session }))
+        let automated = request
+            .headers()
+            .get("x-grapt-approver-mode")
+            .is_some_and(|value| value == "automatic");
+        Ok(Some(Self {
+            principal,
+            session,
+            automated,
+        }))
     }
 
     fn matches(&self, principal: &SealedPrincipal, session: &SessionId) -> bool {
@@ -61,21 +70,31 @@ pub(super) struct ApprovalState {
     session: SessionId,
     permission: PermissionId,
     location: LocationRef,
+    interactive_only: bool,
     available: AtomicBool,
 }
 
 impl ApprovalState {
     fn matches(&self, subscribers: &[SubscriberSender]) -> bool {
-        subscribers.iter().any(|subscriber| {
-            subscriber
-                .approver
-                .as_ref()
-                .is_some_and(|approver| approver.matches(&self.principal, &self.session))
+        live_approvers(subscribers, &self.principal, &self.session, &self.location)
+            .any(|approver| !self.interactive_only || !approver.automated)
+    }
+}
+
+fn live_approvers<'a>(
+    subscribers: &'a [SubscriberSender],
+    principal: &'a SealedPrincipal,
+    session: &'a SessionId,
+    location: &'a LocationRef,
+) -> impl Iterator<Item = &'a Approver> {
+    subscribers.iter().filter_map(move |subscriber| {
+        subscriber.approver.as_ref().filter(|approver| {
+            approver.matches(principal, session)
                 && !subscriber.sink.is_closed()
                 && !subscriber.sink.is_invalidated()
-                && interested(&subscriber.interest, Some(&self.location))
+                && interested(&subscriber.interest, Some(location))
         })
-    }
+    })
 }
 
 /// Subscriber membership and pending presence observations share one lock.
@@ -166,6 +185,21 @@ impl ApprovalWatch {
 }
 
 impl DogfoodEventHub {
+    /// Whether this Session has a live recipient for requests needing a human.
+    pub fn has_interactive_approver(
+        &self,
+        principal: &SealedPrincipal,
+        session: &SessionId,
+        location: &LocationRef,
+    ) -> Result<bool, SseError> {
+        let registry = self
+            .subscribers
+            .lock()
+            .map_err(|_| SseError::RegistryUnavailable)?;
+        let available = live_approvers(&registry, principal, session, location)
+            .any(|approver| !approver.automated);
+        Ok(available)
+    }
     /// A global form needs a live, explicitly authenticated location-wide UI.
     /// This is availability, not an answer grant; global-form routes still
     /// authenticate and validate their real location at settlement.
@@ -192,6 +226,27 @@ impl DogfoodEventHub {
         permission: &PermissionId,
         location: LocationRef,
     ) -> Result<ApprovalWatch, SseError> {
+        self.watch_approval_recipients(principal, session, permission, location, false)
+    }
+
+    pub fn watch_interactive_approvals(
+        self: &Arc<Self>,
+        principal: &SealedPrincipal,
+        session: &SessionId,
+        permission: &PermissionId,
+        location: LocationRef,
+    ) -> Result<ApprovalWatch, SseError> {
+        self.watch_approval_recipients(principal, session, permission, location, true)
+    }
+
+    fn watch_approval_recipients(
+        self: &Arc<Self>,
+        principal: &SealedPrincipal,
+        session: &SessionId,
+        permission: &PermissionId,
+        location: LocationRef,
+        interactive_only: bool,
+    ) -> Result<ApprovalWatch, SseError> {
         let mut registry = self
             .subscribers
             .lock()
@@ -205,6 +260,7 @@ impl DogfoodEventHub {
             session: session.clone(),
             permission: permission.clone(),
             location,
+            interactive_only,
             available: AtomicBool::new(true),
         });
         state

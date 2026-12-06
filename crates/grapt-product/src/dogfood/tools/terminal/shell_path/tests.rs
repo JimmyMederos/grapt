@@ -76,7 +76,7 @@ fn discovery_and_errors_use_the_same_filtered_path_without_values() -> Result<()
     fixture(&bin, "sh")?;
     let env = environment(&scratch.0, &[&bin], false)?;
     assert_eq!(available(&env), "pwsh, sh");
-    let description = super::super::exec_description(&env);
+    let description = super::super::exec_description(&env, true);
     assert!(description.contains("Available shells: pwsh, sh."));
     assert!(description.len() <= 512, "{description}");
     assert!(!description.contains(&bin.to_string_lossy().to_string()));
@@ -107,7 +107,7 @@ fn discovery_and_errors_use_the_same_filtered_path_without_values() -> Result<()
     for sandbox in [false, true] {
         for paths in [&all[..], &[][..]] {
             let env = environment(&scratch.0, paths, sandbox)?;
-            let description = super::super::exec_description(&env);
+            let description = super::super::exec_description(&env, true);
             assert!(
                 description.len() <= 512,
                 "description exceeds provider limit: {description}"

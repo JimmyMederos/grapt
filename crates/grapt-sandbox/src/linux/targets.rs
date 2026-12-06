@@ -23,18 +23,35 @@ pub(super) fn registry() -> Result<PathBuf, String> {
         "/tmp"
     };
     let root = PathBuf::from(format!("{base}/grapt-bwrap-targets-{uid}"));
+    private_directory(&root, uid)?;
+    Ok(root)
+}
+
+/// Scope policy IPC to the service profile. The parent remains read-only in
+/// the sandbox. Physical mount targets at the same host path still share
+/// their inode lease, even if opened by two different profiles.
+pub(super) fn ipc_directory(profile: &str) -> Result<PathBuf, String> {
+    if profile.len() != 32 || !profile.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("sandbox IPC profile identity is malformed".into());
+    }
+    let path = registry()?.join(profile);
+    private_directory(&path, nix::unistd::getuid().as_raw())?;
+    Ok(path)
+}
+
+fn private_directory(root: &Path, uid: u32) -> Result<(), String> {
     let mut options = fs::DirBuilder::new();
     use std::os::unix::fs::DirBuilderExt;
-    match options.mode(0o700).create(&root) {
+    match options.mode(0o700).create(root) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("sandbox target registry unavailable: {error}")),
     }
-    let metadata = fs::symlink_metadata(&root).map_err(|e| e.to_string())?;
+    let metadata = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
     if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
         return Err("sandbox target registry has an untrusted owner or permissions".into());
     }
-    Ok(root)
+    Ok(())
 }
 
 fn paths(root: &Path, target: &Path) -> (PathBuf, PathBuf) {
@@ -109,16 +126,38 @@ fn publish(guard: &mut File, text: &str) -> Result<(), String> {
 }
 
 fn exclusive(file: &File) -> Result<(), String> {
-    for _ in 0..16 {
+    // The same host target has one lease across profiles. Its state
+    // transaction includes a durable write, which can stall on a busy disk.
+    // Allow up to three seconds within the helper startup deadline.
+    for _ in 0..150 {
         match file.try_lock() {
             Ok(()) => return Ok(()),
             Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(error) => return Err(format!("sandbox target lock unavailable: {error}")),
         }
     }
     Err("sandbox target setup is busy".into())
+}
+
+fn lock_current_state(path: &Path, create: bool) -> Result<Option<File>, String> {
+    for _ in 0..4 {
+        let guard = match open(path, create) {
+            Ok(file) => file,
+            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
+        };
+        exclusive(&guard)?;
+        if current(&guard, path) {
+            return Ok(Some(guard));
+        }
+        // The last closer removed the previous state while we were waiting.
+        // Restart with the named inode; never publish through the old handle.
+    }
+    Err("sandbox target registry kept changing during setup".into())
 }
 
 /// Only an empty directory with this adapter's exact inode record is
@@ -185,17 +224,9 @@ impl Target {
         create: Option<Placeholder<'_>>,
     ) -> Result<Option<Self>, String> {
         let (state, lease) = paths(root, target);
-        let mut guard = match open(&state, create.is_some()) {
-            Ok(file) => file,
-            Err(error) if create.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(None)
-            }
-            Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
+        let Some(mut guard) = lock_current_state(&state, create.is_some())? else {
+            return Ok(None);
         };
-        exclusive(&guard)?;
-        if !current(&guard, &state) {
-            return Err("sandbox target registry changed during setup".into());
-        }
         let file = open(&lease, true).map_err(|e| e.to_string())?;
         file.try_lock_shared()
             .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
