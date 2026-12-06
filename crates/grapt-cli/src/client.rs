@@ -713,6 +713,11 @@ impl AdvisoryStream {
     fn ingest(&mut self, chunk: &[u8]) -> Result<(), ApiClientError> {
         let maximum = self.limits.values().sse_frame_bytes;
         for byte in chunk {
+            // A blank line outside a frame dispatches nothing: a separator
+            // after a keepalive comment, or between two events.
+            if self.buffered.is_empty() && matches!(byte, b'\n' | b'\r') {
+                continue;
+            }
             self.buffered.push(*byte);
             if self.buffered.len() > maximum {
                 return Err(ApiClientError::EventFrameTooLarge { maximum });

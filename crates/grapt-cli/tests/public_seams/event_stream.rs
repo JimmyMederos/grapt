@@ -680,6 +680,29 @@ async fn acp_prompt_skips_an_unknown_event_kind_and_completes() -> TestResult {
     Ok(())
 }
 
+/// A keepalive comment and stray blank lines between frames carry no event.
+#[tokio::test]
+async fn keepalive_comments_and_blank_lines_are_not_frames() -> TestResult {
+    let delta = frame(&serde_json::json!({
+        "type":"session.text.delta","id":"evt_text","created":1.0,
+        "data":{"sessionID":"ses_1","assistantMessageID":"msg_1","ordinal":0,"delta":"after-keepalive"}
+    }));
+    let (endpoint, server) = spawn_paced_stream(
+        vec![
+            (Duration::ZERO, ": keepalive\n\n\n\n\r\n".to_owned()),
+            (Duration::ZERO, delta),
+        ],
+        Duration::from_secs(1),
+    )
+    .await?;
+    let mut events = client(&endpoint)?.events().await?;
+    assert_eq!(events.next().await?.kind(), "server.connected");
+    assert_eq!(events.next().await?.kind(), "session.text.delta");
+    assert_eq!(events.skipped_kinds(), 0);
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_scoped_skill_hint_does_not_end_the_session_stream() -> TestResult {
     let hint = frame(&serde_json::json!({
