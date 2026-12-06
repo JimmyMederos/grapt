@@ -453,14 +453,9 @@ async fn finish_ready_host(
     }
     let exit = drain_host(host).await;
     crate::diagnostics::report(format!("service listener stopped outcome={exit:?}"));
-    let released = controller
-        .discover()
-        .map_err(|error| error.to_string())
-        .and_then(|registered| {
-            controller
-                .stop(&registered, &declared)
-                .map_err(|error| error.to_string())
-        });
+    // Ready custody retires before the registration it is attributed to: an
+    // interruption between them leaves a registered owner a successor can
+    // observe dead, never an empty slot holding an unattributable receipt.
     let ready_retired = if ready_refusal.is_none() {
         ready::retire(
             service_root,
@@ -472,7 +467,15 @@ async fn finish_ready_host(
     } else {
         false
     };
-    let released = released.map_err(ProductRefusal::Shutdown)?;
+    let released = controller
+        .discover()
+        .map_err(|error| error.to_string())
+        .and_then(|registered| {
+            controller
+                .stop(&registered, &declared)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(ProductRefusal::Shutdown)?;
     let registration_released = registration_was_released(&released);
     if !registration_released {
         return Err(ProductRefusal::Shutdown(format!("{released:?}")));

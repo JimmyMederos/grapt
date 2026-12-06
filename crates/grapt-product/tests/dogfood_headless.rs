@@ -859,6 +859,8 @@ mod acp_process;
 
 #[path = "dogfood_headless/acp_compaction.rs"]
 mod acp_compaction;
+#[path = "dogfood_headless/acp_retry.rs"]
+mod acp_retry;
 
 #[path = "dogfood_headless/live_event_stream.rs"]
 mod live_event_stream;

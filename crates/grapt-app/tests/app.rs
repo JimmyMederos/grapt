@@ -242,6 +242,50 @@ fn a_second_terminal_attaches_in_process_without_a_terminal_binary() -> TestResu
     })
 }
 
+/// An owner killed after retiring its ready receipt and before releasing its
+/// registration leaves only the registration: the terminal starts a host,
+/// whose election recovers the profile, instead of refusing it.
+#[test]
+fn a_registration_without_its_ready_receipt_does_not_block_the_terminal() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    // The interface refuses these settings once it runs, before it takes the
+    // terminal, so the test never owns the console it runs in.
+    std::fs::write(profile.join("tui.json"), "not settings")?;
+    let conf = std::fs::read_to_string(profile.join("service.conf"))?;
+    let field = |key: &str| {
+        conf.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .ok_or(format!("service.conf has no {key}"))
+    };
+    let registration = format!(
+        "secode-service/registration/1\nslot={}\ninstance=crashed-owner\nenvironment={}\ngeneration=1\npid={}\nendpoint=http://127.0.0.1:9\nversion={}\nregistered_at=1\n",
+        field("slot")?,
+        field("environment")?,
+        std::process::id(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    std::fs::write(profile.join("registration"), registration)?;
+    let repository = scratch.0.join("repository");
+    std::fs::create_dir(&repository)?;
+    let mut terminal = scratch.command(&scratch.link("grapt")?);
+    terminal
+        .args(["code", "--profile"])
+        .arg(&profile)
+        .arg(&repository);
+    let (status, stdout, stderr) = scratch.finish(terminal)?;
+    assert!(
+        !stderr.contains("ready receipt is absent"),
+        "the terminal refused the recoverable profile: {stderr}"
+    );
+    assert!(
+        stderr.contains("Invalid native TUI settings"),
+        "the interface did not run: {stdout}{stderr}"
+    );
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn terminal_setup_runs_this_executable_without_a_server_binary() -> TestResult {
     let scratch = Scratch::new()?;
@@ -289,6 +333,37 @@ fn tui_opens_the_interface_in_this_executable_without_a_terminal_binary() -> Tes
         "the interface did not run in this executable: {stderr}"
     );
     Ok(())
+}
+
+/// Longer than the service's 15 s idle heartbeat on an event stream.
+const PAST_ONE_HEARTBEAT: Duration = Duration::from_secs(18);
+
+#[test]
+fn an_idle_event_stream_reads_through_the_service_heartbeat() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    hosting(&scratch, &profile, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let discovery =
+                grapt_cli::ServiceDiscovery::try_new(&profile, env!("CARGO_PKG_VERSION"))?;
+            let client = grapt_cli::ApiClient::from_discovered(
+                &discovery.discover().await?,
+                grapt_cli::CliLimits::production(),
+            )?;
+            let mut events = client.events().await?;
+            assert_eq!(events.next().await?.kind(), "server.connected");
+            // The idle service writes its `: keepalive` comment while the
+            // client reads: the stream stays open and yields no failure.
+            let deadline = tokio::time::Instant::now() + PAST_ONE_HEARTBEAT;
+            while let Ok(next) = tokio::time::timeout_at(deadline, events.next()).await {
+                next?;
+            }
+            Ok(())
+        })
+    })
 }
 
 /// Run `attach` while an ACP command hosts `profile`'s service in its own
