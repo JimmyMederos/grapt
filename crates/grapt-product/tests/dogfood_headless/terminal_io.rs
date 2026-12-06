@@ -8,6 +8,8 @@ for path in ../service/database.sqlite3 ../service/credential-fixture ../account
 done
 test -r CLAUDE.md
 if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
+git diff --no-index -- CLAUDE.md workspace.txt > workspace.diff || test "$?" = 1
+grep -Fxq '+workspace fixture' workspace.diff
 python3 -c 'import errno, socket
 for flags in (0, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
     try:
@@ -47,6 +49,7 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         fs::create_dir(home.join(".aws"))?;
         fs::write(home.join(".aws/credentials"), "fake cloud credentials\n")?;
         fs::write(workspace.join("CLAUDE.md"), "fixture instruction\n")?;
+        fs::write(workspace.join("workspace.txt"), "workspace fixture\n")?;
         assert!(root.join("database.sqlite3").is_file());
         let binary = install.join("grapt-server");
         fs::copy(shipped_cli::product_binary(), &binary)?;

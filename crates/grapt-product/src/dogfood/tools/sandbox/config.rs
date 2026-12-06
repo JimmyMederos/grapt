@@ -24,16 +24,6 @@ pub(super) fn canonical_temp_dir() -> Result<PathBuf, String> {
     canonical(&std::env::temp_dir())
 }
 
-fn initial_writable_roots(root: &Path) -> Result<(Vec<PathBuf>, PathBuf), String> {
-    let canonical_root = canonical(root)?;
-    let canonical_temp = canonical_temp_dir()?;
-    // Never grant the shared host temp directory as a writable root: every
-    // sandboxed command gets its own per-command private scratch directory
-    // under `canonical_temp` (same 1-slot path budget, uniform isolation for
-    // all workspaces).
-    Ok((vec![canonical_root], canonical_temp))
-}
-
 /// True when `grant` overlaps the per-UID scratch anchor (at or below the
 /// anchor, or at an ancestor such as `temp_parent` itself).
 pub(super) fn path_overlaps_scratch(grant: &Path, temp_parent: &Path) -> bool {
@@ -100,7 +90,11 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     if !enabled && !git_metadata_read_only {
         return Ok(None);
     }
-    let (mut writable, canonical_temp) = initial_writable_roots(root)?;
+    let workspace = canonical(root)?;
+    let canonical_temp = canonical_temp_dir()?;
+    // The workspace is writable by default. Shared host temp is replaced
+    // with private scratch for each command.
+    let mut writable = vec![workspace.clone()];
     writable.extend(writable_roots);
     writable.sort();
     writable.dedup();
@@ -134,6 +128,9 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
     }
     denied.sort();
     denied.dedup();
+    if denied.iter().any(|path| workspace.starts_with(path)) {
+        return Err("sandbox workspace is inside a private directory. Choose a workspace outside the Grapt service root and protected credential directories".into());
+    }
     let readable = readable_roots(&writable, &protected)?;
     check_path_budget(
         readable.len() + writable.len() + protected.len() + denied.len(),

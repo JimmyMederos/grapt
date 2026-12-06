@@ -6,12 +6,15 @@ fn model_receives_diff_and_failing_test_output_after_nonzero_shell_exits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     let root = root("shell-exit-model-output");
-    prepare(&root, 120_000);
-    unattended(&root);
-    fs::write(root.join("before.txt"), "before\n")?;
-    fs::write(root.join("after.txt"), "after\n")?;
+    let service = root.join("service");
+    let workspace = root.join("project");
+    prepare(&service, 120_000);
+    unattended(&service);
+    fs::create_dir(&workspace)?;
+    fs::write(workspace.join("before.txt"), "before\n")?;
+    fs::write(workspace.join("after.txt"), "after\n")?;
     fs::write(
-        root.join("failed_test.py"),
+        workspace.join("failed_test.py"),
         "import unittest\nclass RedTest(unittest.TestCase):\n    def test_red(self):\n        self.fail('SHELL_TEST_FAILURE_WITNESS')\n",
     )?;
     let provider = ProviderFixture::start(vec![
@@ -29,9 +32,9 @@ fn model_receives_diff_and_failing_test_output_after_nonzero_shell_exits(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    let mut child = spawn(&service, provider.address);
+    let address = await_ready(&service, &mut child);
+    let session = create_in(address, &workspace);
     json(
         address,
         "POST",
@@ -77,7 +80,7 @@ fn model_receives_diff_and_failing_test_output_after_nonzero_shell_exits(
             .to_string()
             .contains(&format!("Command exited with code {code}.")));
     }
-    child.stop_after_witness(&root);
+    child.stop_after_witness(&service);
     drop(child);
     process_fixture::cleanup(&root);
     Ok(())

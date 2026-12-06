@@ -170,11 +170,6 @@ impl Mounts {
         writable: &[PathBuf],
         helper: Option<&Path>,
     ) -> Result<(), String> {
-        let mut protected = policy
-            .protected_paths
-            .iter()
-            .map(|p| resolved_carveout(p, writable))
-            .collect::<Result<Vec<_>, _>>()?;
         let mut denied = policy
             .denied_paths
             .iter()
@@ -182,10 +177,22 @@ impl Mounts {
             .collect::<Result<Vec<_>, _>>()?;
         denied.sort();
         denied.dedup();
-        protected.retain(|path| !denied.iter().any(|root| path.starts_with(root)));
         // Count denied links separately: a read-only bind can still expose data.
         crate::aliases::check_denied(&denied)?;
-        crate::aliases::check(&protected, writable, helper)?;
+        // Inspect the slots before resolving their ancestors so a protected
+        // leaf symlink still goes through the link checks.
+        let slots = policy
+            .protected_paths
+            .iter()
+            .filter(|path| !denied.iter().any(|root| path.starts_with(root)))
+            .cloned()
+            .collect::<Vec<_>>();
+        crate::aliases::check(&slots, writable, helper)?;
+        let mut protected = slots
+            .iter()
+            .map(|path| resolved_carveout(path, writable))
+            .collect::<Result<Vec<_>, _>>()?;
+        protected.retain(|path| !denied.iter().any(|root| path.starts_with(root)));
         let files = policy
             .file_placeholders
             .iter()
