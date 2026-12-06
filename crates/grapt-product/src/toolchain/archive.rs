@@ -270,12 +270,9 @@ mod tests {
         field[text.len()] = 0;
     }
 
-    fn header_block(name: &str, prefix: &str, size: u64, typeflag: u8) -> Vec<u8> {
+    fn header_block(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
         let mut block = [0u8; 512];
         block[..name.len()].copy_from_slice(name.as_bytes());
-        if !prefix.is_empty() {
-            block[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
-        }
         write_octal(&mut block[SIZE], size);
         block[TYPEFLAG] = typeflag;
         block[MAGIC].copy_from_slice(b"ustar\0");
@@ -309,7 +306,7 @@ mod tests {
     }
 
     fn file_entry(name: &str, bytes: &[u8]) -> Vec<u8> {
-        let mut out = header_block(name, "", u64::try_from(bytes.len()).unwrap_or(u64::MAX), 0);
+        let mut out = header_block(name, u64::try_from(bytes.len()).unwrap_or(u64::MAX), 0);
         out.extend(data_blocks(bytes));
         out
     }
@@ -322,54 +319,9 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_stream_decodes_its_entries() {
-        let stream = archive(&[
-            file_entry("rg.exe", b"binary-bytes"),
-            file_entry("dir/inner", b"inner-bytes"),
-        ]);
-        let decoded =
-            decode_tar(&stream).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        assert_eq!(decoded.entry_count(), 2);
-        let rg = EntryName::new("rg.exe").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&rg), Some(b"binary-bytes".as_slice()));
-        let inner = EntryName::new("dir/inner").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&inner), Some(b"inner-bytes".as_slice()));
-        let missing = EntryName::new("absent").unwrap_or_else(|| panic!("fixture"));
-        assert!(decoded.entry(&missing).is_none());
-    }
-
-    #[test]
-    fn a_directory_is_decoded_but_never_returned_as_a_binary() {
-        let mut stream = header_block("sub", "", 0, b'5');
-        stream.extend(file_entry("sub/tool.bin", b"bin"));
-        let terminator = [0u8; BLOCK * 2];
-        stream.extend_from_slice(&terminator);
-        let decoded =
-            decode_tar(&stream).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        assert_eq!(decoded.entry_count(), 2);
-        let sub = EntryName::new("sub").unwrap_or_else(|| panic!("fixture"));
-        assert!(decoded.entry(&sub).is_none(), "a directory is not a binary");
-        let tool = EntryName::new("sub/tool.bin").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&tool), Some(b"bin".as_slice()));
-    }
-
-    #[test]
-    fn a_prefix_field_completes_the_entry_path() {
-        let mut out = header_block("tool.bin", "sub", 3, 0);
-        out.extend(data_blocks(b"bin"));
-        let terminator = [0u8; BLOCK * 2];
-        out.extend_from_slice(&terminator);
-        let decoded = decode_tar(&out).unwrap_or_else(|r| panic!("valid archive must decode: {r}"));
-        let tool = EntryName::new("sub/tool.bin").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&tool), Some(b"bin".as_slice()));
-    }
-
-    #[test]
     fn a_symlink_or_hardlink_refuses_unsafe() {
         for typeflag in *b"12" {
-            let mut out = header_block("link", "", 0, typeflag);
-            let terminator = [0u8; BLOCK * 2];
-            out.extend_from_slice(&terminator);
+            let out = archive(&[header_block("link", 0, typeflag)]);
             assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveUnsafeEntry);
         }
     }
@@ -401,10 +353,9 @@ mod tests {
 
     #[test]
     fn a_seventeenth_entry_refuses_unsafe() {
-        let mut parts = Vec::new();
-        for index in 0..17usize {
-            parts.push(file_entry(&format!("e{index}"), b"x"));
-        }
+        let parts: Vec<_> = (0..17)
+            .map(|index| file_entry(&format!("e{index}"), b"x"))
+            .collect();
         assert_eq!(
             refusal_of(&archive(&parts)).reason,
             RefusalReason::ArchiveUnsafeEntry
@@ -441,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_nonzero_padding_or_missing_terminator_refuses_truncated() {
-        let mut out = header_block("rg", "", 1, 0);
+        let mut out = header_block("rg", 1, 0);
         let mut data = [0u8; BLOCK];
         data[0] = b'x';
         data[BLOCK - 1] = 0xff; // non-zero padding byte
@@ -449,54 +400,64 @@ mod tests {
         out.extend([0u8; BLOCK * 2]);
         assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveTruncated);
 
-        let mut single = header_block("rg", "", 0, 0);
+        let mut single = header_block("rg", 0, 0);
         single.extend([0u8; BLOCK]); // exactly one zero block: no terminator
         assert_eq!(refusal_of(&single).reason, RefusalReason::ArchiveTruncated);
     }
 
     #[test]
     fn a_size_overrun_refuses_truncated() {
-        let mut out = header_block("rg", "", 1024, 0); // declares 1024 bytes, carries none
-        let terminator = [0u8; BLOCK * 2];
-        out.extend_from_slice(&terminator);
+        let out = archive(&[header_block("rg", 1024, 0)]); // declares 1024 bytes, carries none
         assert_eq!(refusal_of(&out).reason, RefusalReason::ArchiveTruncated);
     }
 
-    /// The external oracle: the host's own `tar --format=ustar` writes the
-    /// stream, including a directory entry and a path long enough to need
-    /// the prefix field. A missing `tar` fails the test.
-    #[test]
-    fn a_system_tar_ustar_stream_decodes() {
+    /// The external oracle: `files` written under a scratch root, archived by
+    /// the host's own `tar --format=ustar` with `args`. A missing `tar` fails.
+    fn system_tar(files: &[(&str, &[u8])], args: &[&str]) -> Vec<u8> {
         let scene = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let root = scene.path().join("in");
-        let deep = format!("{}/{}", "d".repeat(60), "e".repeat(60));
-        let write = |rel: &str, bytes: &[u8]| {
+        for (rel, bytes) in files {
             let path = root.join(rel);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir: {e}"));
-            }
+            let parent = path.parent().unwrap_or(&root);
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir: {e}"));
             std::fs::write(&path, bytes).unwrap_or_else(|e| panic!("write: {e}"));
-        };
-        write("rg", &[0x7f; 1500]);
-        write(&format!("{deep}/tool"), b"deep-bytes");
+        }
         let out = scene.path().join("out.tar");
         let status = std::process::Command::new("tar")
-            .arg("--format=ustar")
-            .arg("-cf")
+            .args(["--format=ustar", "-cf"])
             .arg(&out)
             .arg("-C")
             .arg(&root)
-            .args(["rg", &deep[..60]])
+            .args(args)
             .status()
             .unwrap_or_else(|e| panic!("the system tar must run: {e}"));
         assert!(status.success(), "system tar failed: {status}");
-        let bytes = std::fs::read(&out).unwrap_or_else(|e| panic!("read: {e}"));
+        std::fs::read(&out).unwrap_or_else(|e| panic!("read: {e}"))
+    }
+
+    fn named(name: &str) -> EntryName {
+        EntryName::new(name).unwrap_or_else(|| panic!("fixture name {name}"))
+    }
+
+    /// Record padding, a directory entry and a path long enough to need the
+    /// prefix field; a directory is never returned as a binary.
+    #[test]
+    fn a_system_tar_ustar_stream_decodes() {
+        let deep = format!("{}/{}", "d".repeat(60), "e".repeat(60));
+        let tool = format!("{deep}/tool");
+        let bytes = system_tar(
+            &[("rg", &[0x7f; 1500]), (&tool, b"deep-bytes")],
+            &["rg", &deep[..60]],
+        );
         let decoded =
             decode_tar(&bytes).unwrap_or_else(|r| panic!("system tar ustar must decode: {r}"));
-        let rg = EntryName::new("rg").unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&rg), Some([0x7f; 1500].as_slice()));
-        let tool = EntryName::new(&format!("{deep}/tool")).unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&tool), Some(b"deep-bytes".as_slice()));
+        assert_eq!(decoded.entry(&named("rg")), Some([0x7f; 1500].as_slice()));
+        assert_eq!(decoded.entry(&named(&tool)), Some(b"deep-bytes".as_slice()));
+        assert!(
+            decoded.entry(&named(&deep)).is_none(),
+            "a directory is not a binary"
+        );
+        assert!(decoded.entry(&named("absent")).is_none());
         assert_eq!(decoded.entry_count(), 4, "two files and two directories");
     }
 
@@ -504,31 +465,16 @@ mod tests {
     /// no NUL, as the host's `tar --format=ustar` writes them.
     #[test]
     fn a_system_tar_full_width_name_and_prefix_decode() {
-        let scene = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
-        let root = scene.path().join("in");
-        let prefix = format!("{}/{}", "p".repeat(77), "q".repeat(77));
-        let name = "n".repeat(100);
-        std::fs::create_dir_all(root.join(&prefix)).unwrap_or_else(|e| panic!("mkdir: {e}"));
-        std::fs::write(root.join(&prefix).join(&name), b"full-width")
-            .unwrap_or_else(|e| panic!("write: {e}"));
-        let entry = format!("{prefix}/{name}");
-        let out = scene.path().join("out.tar");
-        let status = std::process::Command::new("tar")
-            .args(["--format=ustar", "--no-recursion", "-cf"])
-            .arg(&out)
-            .arg("-C")
-            .arg(&root)
-            .arg(&entry)
-            .status()
-            .unwrap_or_else(|e| panic!("the system tar must run: {e}"));
-        assert!(status.success(), "system tar failed: {status}");
-        let bytes = std::fs::read(&out).unwrap_or_else(|e| panic!("read: {e}"));
+        let entry = format!("{}/{}/{}", "p".repeat(77), "q".repeat(77), "n".repeat(100));
+        let bytes = system_tar(&[(&entry, b"full-width")], &["--no-recursion", &entry]);
         assert_ne!(bytes[99], 0, "the name field must be full");
         assert_ne!(bytes[499], 0, "the prefix field must be full");
         let decoded =
             decode_tar(&bytes).unwrap_or_else(|r| panic!("system tar ustar must decode: {r}"));
-        let wanted = EntryName::new(&entry).unwrap_or_else(|| panic!("fixture"));
-        assert_eq!(decoded.entry(&wanted), Some(b"full-width".as_slice()));
+        assert_eq!(
+            decoded.entry(&named(&entry)),
+            Some(b"full-width".as_slice())
+        );
     }
 
     #[test]
