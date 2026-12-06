@@ -17,7 +17,7 @@
       "test lines per 1000 production lines": 1143
     },
     "grapt-instruction": {
-      "test lines per 1000 production lines": 1118
+      "test lines per 1000 production lines": 1047
     },
     "grapt-plugin": {
       "test lines per 1000 production lines": 1238
@@ -32,19 +32,19 @@
       "test lines per 1000 production lines": 1355
     },
     "grapt-runtime": {
-      "test lines per 1000 production lines": 2162
+      "test lines per 1000 production lines": 2151
     },
     "grapt-schema": {
       "test lines per 1000 production lines": 1411
     },
     "grapt-service": {
-      "test lines per 1000 production lines": 1848
+      "test lines per 1000 production lines": 1798
     },
     "grapt-session": {
-      "test lines per 1000 production lines": 1227
+      "test lines per 1000 production lines": 1210
     },
     "grapt-store": {
-      "test lines per 1000 production lines": 1386
+      "test lines per 1000 production lines": 1354
     },
     "grapt-tui": {
       "test lines per 1000 production lines": 1006

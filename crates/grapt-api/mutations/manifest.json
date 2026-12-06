@@ -155,60 +155,60 @@
       "law": "Registration past max_router_modules is refused",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "registration_past_the_module_capacity_is_refused",
+      "test": "router_contract::registration_past_the_module_capacity_is_refused",
       "old": "        if self.keys.len() >= self.max.value() {\n            return Err(ApiRefusal::RouterBoundExceeded {\n                max: self.max.value(),\n            });\n        }",
       "new": "        let _ = self.max;",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA18",
       "law": "A duplicate (method, path) registration is refused before it can reach the panicking call",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_duplicate_route_registration_is_refused",
+      "test": "router_contract::a_duplicate_route_registration_is_refused",
       "old": "        if self.keys.contains(&key) {\n            return Err(ApiRefusal::DuplicateRoute {\n                observed: Redacted::new(key.label()),\n            });\n        }",
       "new": "",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA19",
       "law": "A conflicting route pattern is refused before it can reach the panicking call",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_conflicting_route_registration_is_refused",
+      "test": "router_contract::a_conflicting_route_registration_is_refused",
       "old": "        if self\n            .signatures\n            .iter()\n            .any(|(m, sig, raw)| *m == method && sig == &signature.1 && raw != &signature.2)\n        {\n            return Err(ApiRefusal::ConflictingRoute {\n                observed: Redacted::new(key.label()),\n            });\n        }",
       "new": "",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA20",
       "law": "The admitted path grammar refuses the v0.7 capture forms axum panics on",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_path_axum_would_panic_on_is_refused_before_registration",
+      "test": "router_contract::a_path_axum_would_panic_on_is_refused_before_registration",
       "old": "            if segment.starts_with(':') {\n                return Err(malformed(Defect::LegacyColonCapture));\n            }\n            if segment.starts_with('*') {\n                return Err(malformed(Defect::LegacyStarCapture));\n            }",
       "new": "",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA21",
       "law": "The composed route set is order-deterministic, so two registration orders produce one canonical set",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "two_registration_orders_compose_the_same_route_set",
+      "test": "router_contract::two_registration_orders_compose_the_same_route_set",
       "old": "        labels.sort();\n        labels",
       "new": "        labels",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA22",
       "law": "max_request_dto_bytes is checked BEFORE parsing, so a hostile payload is never fully materialized",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/dto.rs",
-      "test": "an_oversized_body_is_refused_before_it_is_parsed",
+      "test": "dto_error_contract::an_oversized_body_is_refused_before_it_is_parsed",
       "old": "    if raw.len() > bound.value() {\n        return Err(ApiRefusal::DtoTooLarge {\n            max: bound.value(),\n            observed: Redacted::new(raw.len()),\n        });\n    }\n    // Its own variant. R1 finding H3: this used to refuse with\n    // `RecipientMalformed`, which rendered a sentence about seat recipients for\n    // a body that simply was not UTF-8.\n    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;",
       "new": "    // Its own variant. R1 finding H3: this used to refuse with\n    // `RecipientMalformed`, which rendered a sentence about seat recipients for\n    // a body that simply was not UTF-8.\n    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;\n    if raw.len() > bound.value() {\n        return Err(ApiRefusal::DtoTooLarge {\n            max: bound.value(),\n            observed: Redacted::new(raw.len()),\n        });\n    }",
-      "test_target": "dto_error_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA23",
@@ -242,30 +242,30 @@
       "law": "The corpus contract identity is PINNED, so a fabricated contract id is refused rather than accepted as a non-empty string",
       "package": "grapt-api",
       "file": "crates/grapt-api/tests/acceptance_corpus.rs",
-      "test": "a_fabricated_contract_identity_is_refused",
+      "test": "acceptance_corpus::a_fabricated_contract_identity_is_refused",
       "old": "    if manifest.get(\"contract\").and_then(Value::as_str) != Some(CONTRACT) {",
       "new": "    if manifest\n        .get(\"contract\")\n        .and_then(Value::as_str)\n        .is_none_or(str::is_empty)\n    {",
-      "test_target": "acceptance_corpus"
+      "test_target": "integration"
     },
     {
       "id": "QA27",
       "law": "The corpus scenario set is closed in BOTH directions, so an extra row is refused as loudly as a missing one",
       "package": "grapt-api",
       "file": "crates/grapt-api/tests/acceptance_corpus.rs",
-      "test": "a_corrupted_scenario_set_is_refused",
+      "test": "acceptance_corpus::a_corrupted_scenario_set_is_refused",
       "old": "    if declared.len() != ADMITTED.len() {\n        problems.push(format!(\n            \"the corpus declares {} scenarios, but exactly {} are admitted\",\n            declared.len(),\n            ADMITTED.len()\n        ));\n    }",
       "new": "",
-      "test_target": "acceptance_corpus"
+      "test_target": "integration"
     },
     {
       "id": "QA28",
       "law": "Scenario ownership is resolved by walking #[test] attributes, never by substring, so a prefix of a real test name is refused",
       "package": "grapt-api",
       "file": "crates/grapt-api/tests/acceptance_corpus.rs",
-      "test": "a_scenario_owned_by_nothing_real_is_refused",
-      "old": "        if !test_functions(source).contains(&scenario.test) {",
-      "new": "        if !source.contains(scenario.test.as_str()) {",
-      "test_target": "acceptance_corpus"
+      "test": "acceptance_corpus::a_scenario_owned_by_nothing_real_is_refused",
+      "old": "        let owned = test_functions(source).into_iter().any(|name| {",
+      "new": "        let owned = source.contains(scenario.test.as_str()) || test_functions(source).into_iter().any(|name| {",
+      "test_target": "integration"
     },
     {
       "id": "QA29",
@@ -291,50 +291,50 @@
       "law": "Every malformed route refusal names the exact grammar rule rather than collapsing into a conflict or generic malformed sentence",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "every_malformed_route_names_the_exact_rule_it_broke",
+      "test": "router_contract::every_malformed_route_names_the_exact_rule_it_broke",
       "old": "        let malformed = |defect: crate::error::RoutePathDefect| ApiRefusal::RouteMalformed {\n            defect,\n            observed: Redacted::new(raw.clone()),\n        };",
       "new": "        let malformed = |_defect: crate::error::RoutePathDefect| ApiRefusal::RouteMalformed {\n            defect: crate::error::RoutePathDefect::Empty,\n            observed: Redacted::new(raw.clone()),\n        };",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA32",
       "law": "A non-UTF-8 request body is refused as BodyNotUtf8, never as a recipient, policy, or route defect",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/dto.rs",
-      "test": "malformed_body_subject_and_policy_name_their_own_laws",
+      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
       "old": "    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;",
       "new": "    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::PolicyVersionMalformed)?;",
-      "test_target": "dto_error_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA33",
       "law": "A malformed authentication subject names the subject's own bound rather than the seat-recipient bound",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
-      "test": "malformed_body_subject_and_policy_name_their_own_laws",
+      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::SubjectMalformed {\n                max: MAX_SUBJECT_ID_BYTES,\n                observed: Redacted::new(raw),\n            });",
       "new": "            return Err(ApiRefusal::RecipientMalformed {\n                observed: Redacted::new(raw),\n            });",
-      "test_target": "dto_error_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA34",
       "law": "An empty authentication policy version names the policy-version rule rather than an unrelated refusal",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
-      "test": "malformed_body_subject_and_policy_name_their_own_laws",
+      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::PolicyVersionMalformed);",
       "new": "            return Err(ApiRefusal::NoCapabilityProof);",
-      "test_target": "dto_error_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA35",
       "law": "A balanced valid route placeholder surrounded by static text on both sides is an occupancy defect, never malformed syntax or an unrelated duplicate-name refusal",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "parameter_occupancy_and_syntax_name_their_own_laws",
+      "test": "router_contract::parameter_occupancy_and_syntax_name_their_own_laws",
       "old": "                SegmentShape::PartialParameters => {\n                    return Err(malformed(Defect::PartialSegmentParameter))\n                }",
       "new": "                SegmentShape::PartialParameters => {\n                    return Err(malformed(Defect::DuplicateParameterName))\n                }",
-      "test_target": "router_contract",
+      "test_target": "integration",
       "reanchor_note": "R4 re-anchor, forced. QA35's R3 anchor was the `} else { if segment.contains(...)` static-branch call site, and the R4 correction deletes that branch: one total segment scan replaces the two-branch entry gate, so the anchored bytes no longer exist. The law, the witness and the observable are unchanged — a balanced valid placeholder sharing its segment is still reported as DuplicateParameterName instead of PartialSegmentParameter. The failure detail moves from /seats/a{id}c to /seats/x-{id} because one clause now answers every occupancy case and x-{id} is the first the witness asserts."
     },
     {
@@ -342,20 +342,20 @@
       "law": "More than one balanced valid placeholder in one segment is an OCCUPANCY defect; the count of placeholders is what makes a whole-segment parameter whole",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "several_balanced_placeholders_in_one_segment_are_an_occupancy_defect",
+      "test": "router_contract::several_balanced_placeholders_in_one_segment_are_an_occupancy_defect",
       "old": "        (1, Some((name, catch_all))) if !has_static => {",
       "new": "        (_, Some((name, catch_all))) if !has_static => {",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA37",
       "law": "A `}` that closes no open placeholder is malformed SYNTAX -- one clause for both a stray close before any placeholder and one after a complete placeholder, because they break one rule",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_brace_that_closes_nothing_is_malformed_syntax",
+      "test": "router_contract::a_brace_that_closes_nothing_is_malformed_syntax",
       "old": "            ('}', None) => return SegmentShape::Malformed,",
       "new": "            ('}', None) => has_static = true,",
-      "test_target": "router_contract",
+      "test_target": "integration",
       "scope_note": "The R3 HOLD asked for one row each for its G1 (stray `}` in a prefix) and G3 (stray `}` in a suffix) guards. The total scan has exactly one clause for both, so they get one row: this mutation was rendered against the whole grammar matrix and falsely reclassifies a}b{id}c, a{id}b}c and a{id}c} together, and admits aid}c outright. A second row on the same clause would be one law counted twice."
     },
     {
@@ -363,30 +363,30 @@
       "law": "A `{` that never closes is malformed SYNTAX, including when it opens after a complete placeholder -- the case a first-brace-pair reading cannot see",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_brace_that_never_closes_is_malformed_syntax",
+      "test": "router_contract::a_brace_that_never_closes_is_malformed_syntax",
       "old": "    if open.is_some() {\n        return SegmentShape::Malformed;\n    }",
       "new": "    let _ = open;",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA39",
       "law": "Static text anywhere in the segment is what stops a placeholder occupying the whole of it, so the static observation is load-bearing rather than bookkeeping",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "parameter_occupancy_and_syntax_name_their_own_laws",
+      "test": "router_contract::parameter_occupancy_and_syntax_name_their_own_laws",
       "old": "            (_, None) => has_static = true,",
       "new": "            (_, None) => {}",
-      "test_target": "router_contract"
+      "test_target": "integration"
     },
     {
       "id": "QA40",
       "law": "A placeholder name must be a non-empty ASCII identifier, and that predicate is also the carrier for nesting: an inner `{` lands inside the candidate name",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/router.rs",
-      "test": "a_placeholder_name_must_be_an_ascii_identifier",
+      "test": "router_contract::a_placeholder_name_must_be_an_ascii_identifier",
       "old": "                if !is_parameter_name(name) {\n                    return SegmentShape::Malformed;\n                }",
       "new": "                let _ = is_parameter_name(name);",
-      "test_target": "router_contract"
+      "test_target": "integration"
     }
   ]
 }

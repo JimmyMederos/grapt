@@ -85,9 +85,16 @@ pub(crate) fn tool_definitions_from_bound(
     builtins: &[&str],
     bound_resume: bool,
 ) -> PublishedTools {
+    // Product-internal host effects keep their names from every server, even
+    // when a caller names no built-ins: the dispatcher answers them first.
+    let reserved = builtins
+        .iter()
+        .chain(crate::dogfood::plugins::RESERVED_TOOL_NAMES)
+        .copied()
+        .collect::<Vec<_>>();
     grapt_mcp::host::publication::tool_definitions_from(
         connected,
-        builtins,
+        &reserved,
         &DescriptionPolicy { bound_resume },
     )
 }

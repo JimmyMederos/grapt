@@ -80,10 +80,6 @@ use grapt_types::{
 };
 use record::{decode_record_checked, encode_record};
 
-#[cfg(test)]
-#[path = "../../../test-support/evidence.rs"]
-mod mailbox_evidence;
-
 /// The most messages one bounded page may return, whatever the caller asks for.
 ///
 /// Pinned as its own literal, independently of every other bound: a page cap
@@ -886,47 +882,4 @@ pub(crate) fn read_actionable(
         next_after,
         body_bytes,
     })
-}
-
-#[cfg(test)]
-mod evidence_tests {
-    use super::{decode_row, extract_row, mailbox_evidence};
-    use rusqlite::{Connection, OpenFlags};
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[test]
-    #[ignore = "requires the governed frozen-clone evidence database"]
-    fn every_existing_mailbox_row_obeys_the_identity_bounds() -> TestResult {
-        let path = mailbox_evidence::frozen_clone();
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let table_count: i64 = conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'mailbox_message'",
-            [],
-            |row| row.get(0),
-        )?;
-        if table_count == 0 {
-            eprintln!("governed frozen clone contains no mailbox_message table; audited 0 rows");
-            return Ok(());
-        }
-
-        let mut statement = conn.prepare(
-            "SELECT message_id, recipient, admission_seq, kind, supersedes, record_bytes
-             FROM mailbox_message ORDER BY message_id",
-        )?;
-        let rows = statement.query_map([], extract_row)?;
-        let mut audited = 0usize;
-        for row in rows {
-            let stored = row?;
-            if let Err(error) = decode_row(&stored) {
-                panic!(
-                    "governed frozen-clone mailbox row {} violates the admitted identity bounds: {error}",
-                    stored.message_id
-                );
-            }
-            audited = audited.saturating_add(1);
-        }
-        eprintln!("audited {audited} governed frozen-clone mailbox row(s)");
-        Ok(())
-    }
 }

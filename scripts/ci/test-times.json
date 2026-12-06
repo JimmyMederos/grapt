@@ -3,71 +3,11 @@
     "grapt-api": {
       "total": 11.737
     },
-    "grapt-api::acceptance_corpus": {
-      "total": 0.051
-    },
-    "grapt-api::allowed_external_dependencies": {
-      "total": 0.044000000000000004
-    },
-    "grapt-api::basic_ingress": {
-      "total": 30.107
-    },
-    "grapt-api::capture_route": {
-      "total": 0.011
-    },
-    "grapt-api::codemode_progress": {
-      "total": 0.027
-    },
     "grapt-api::compile_fail": {
       "total": 74.276
     },
-    "grapt-api::dto_error_contract": {
-      "total": 0.056
-    },
-    "grapt-api::host_acceptance_corpus": {
-      "total": 0.317
-    },
-    "grapt-api::host_architecture": {
-      "total": 0.11499999999999999
-    },
-    "grapt-api::http1_hostile": {
-      "total": 0.07300000000000001
-    },
-    "grapt-api::location_acceptance_corpus": {
-      "total": 0.13600000000000004
-    },
-    "grapt-api::location_config_contract": {
-      "total": 0.05399999999999999
-    },
-    "grapt-api::location_listener_contract": {
-      "total": 0.09700000000000002
-    },
-    "grapt-api::loss_window": {
-      "total": 0.013
-    },
-    "grapt-api::model_list_capacity": {
-      "total": 1.629
-    },
-    "grapt-api::observed_usage": {
-      "total": 0.023
-    },
-    "grapt-api::pending_wire": {
-      "total": 0.019
-    },
-    "grapt-api::router_contract": {
-      "total": 0.06199999999999999
-    },
-    "grapt-api::shutdown_contract": {
-      "total": 0.026999999999999996
-    },
-    "grapt-api::u3a_codec_primitives": {
-      "total": 0.126
-    },
-    "grapt-api::u3a_presence_ledger": {
-      "total": 0.004
-    },
-    "grapt-api::u3a_typed_contract": {
-      "total": 0.562
+    "grapt-api::integration": {
+      "total": 33.438
     },
     "grapt-artifact": {
       "total": 2.921999999999999
@@ -78,17 +18,8 @@
     "grapt-cli": {
       "total": 28.566
     },
-    "grapt-cli::contracts": {
-      "total": 17.694
-    },
-    "grapt-cli::ephemeral": {
-      "total": 0.017
-    },
     "grapt-cli::integration": {
-      "total": 2.69
-    },
-    "grapt-cli::mcp_commands": {
-      "total": 0.014
+      "total": 20.415
     },
     "grapt-cli::public_seams": {
       "total": 118.07100000000001
@@ -99,11 +30,8 @@
     "grapt-client-transport": {
       "total": 19.550999999999984
     },
-    "grapt-client-transport::allowed_external_dependencies": {
-      "total": 0.013000000000000001
-    },
-    "grapt-client::allowed_external_dependencies": {
-      "total": 0.188
+    "grapt-client-transport::integration": {
+      "total": 0.013
     },
     "grapt-client::compile_fail": {
       "total": 94.044
@@ -112,13 +40,7 @@
       "total": 27.904999999999994
     },
     "grapt-client::integration": {
-      "total": 0.931
-    },
-    "grapt-client::single_ingress": {
-      "total": 0.134
-    },
-    "grapt-client::typed_identity": {
-      "total": 0.48900000000000005
+      "total": 1.742
     },
     "grapt-codemode::dependency_direction": {
       "total": 0.269
@@ -147,23 +69,8 @@
     "grapt-event::compile_fail": {
       "total": 29.878
     },
-    "grapt-event::evidence_root": {
-      "total": 0.027999999999999997
-    },
-    "grapt-event::fixture_root": {
-      "total": 0.041
-    },
-    "grapt-event::kind_fixture": {
-      "total": 0.006
-    },
-    "grapt-event::mail_progress": {
-      "total": 0.030000000000000002
-    },
-    "grapt-event::rust_native_envelope_grid": {
-      "total": 0.05599999999999999
-    },
-    "grapt-event::summary_restart_adversary": {
-      "total": 0.07200000000000001
+    "grapt-event::integration": {
+      "total": 0.205
     },
     "grapt-form": {
       "total": 0.45600000000000007
@@ -186,17 +93,8 @@
     "grapt-instruction": {
       "total": 0.024
     },
-    "grapt-instruction::compaction_version_grid": {
-      "total": 0.07899999999999999
-    },
-    "grapt-instruction::f4a_corpus_rows": {
-      "total": 0.023
-    },
-    "grapt-instruction::fork_sequence_restart": {
-      "total": 0.11399999999999999
-    },
-    "grapt-instruction::instruction_service": {
-      "total": 0.284
+    "grapt-instruction::integration": {
+      "total": 0.5
     },
     "grapt-login": {
       "total": 4.445999999999998
@@ -216,8 +114,8 @@
     "grapt-mcp-host": {
       "total": 1.2719999999999998
     },
-    "grapt-mcp::allowed_external_dependencies": {
-      "total": 0.028999999999999998
+    "grapt-mcp::integration": {
+      "total": 0.029
     },
     "grapt-permission": {
       "total": 2.973999999999999
@@ -232,10 +130,7 @@
       "total": 1.0280000000000005
     },
     "grapt-platform::integration": {
-      "total": 1.412
-    },
-    "grapt-platform::platform_vertical": {
-      "total": 16.402
+      "total": 17.814
     },
     "grapt-plugin": {
       "total": 67.82
@@ -2096,47 +1991,8 @@
     "grapt-runtime": {
       "total": 9.358999999999993
     },
-    "grapt-runtime::attempt_tool_durable_boundary": {
-      "total": 0.022000000000000002
-    },
-    "grapt-runtime::coordinator": {
-      "total": 0.12500000000000003
-    },
-    "grapt-runtime::d1_recovery_corpus": {
-      "total": 0.039999999999999994
-    },
-    "grapt-runtime::durable_vs_live_fixture": {
-      "total": 0.067
-    },
-    "grapt-runtime::mail_notification_bounds": {
-      "total": 0.023
-    },
-    "grapt-runtime::mail_supersession": {
-      "total": 0.032
-    },
-    "grapt-runtime::mailbox_advisory": {
-      "total": 0.11399999999999999
-    },
-    "grapt-runtime::mailbox_drain": {
-      "total": 0.22399999999999998
-    },
-    "grapt-runtime::mailbox_presentation": {
-      "total": 0.039999999999999994
-    },
-    "grapt-runtime::no_reason_literals": {
-      "total": 0.645
-    },
-    "grapt-runtime::no_unbounded_channels": {
-      "total": 0.069
-    },
-    "grapt-runtime::session_application": {
-      "total": 0.012
-    },
-    "grapt-runtime::step_policy": {
-      "total": 0.015
-    },
-    "grapt-runtime::witnesses": {
-      "total": 0.011
+    "grapt-runtime::integration": {
+      "total": 1.406
     },
     "grapt-sandbox": {
       "total": 0.22800000000000004
@@ -2165,50 +2021,8 @@
     "grapt-session": {
       "total": 21.872
     },
-    "grapt-session::cross_family_identity": {
-      "total": 0.207
-    },
-    "grapt-session::execution_failure_classes": {
-      "total": 0.095
-    },
-    "grapt-session::execution_observations": {
-      "total": 1.087
-    },
-    "grapt-session::fork_visibility": {
-      "total": 13.469000000000001
-    },
-    "grapt-session::future_failure_vocabulary": {
-      "total": 0.076
-    },
-    "grapt-session::history_call_batches": {
-      "total": 0.26799999999999996
-    },
-    "grapt-session::launch_fact_rollback": {
-      "total": 0.09999999999999999
-    },
-    "grapt-session::lifecycle_hook_notices": {
-      "total": 1.8599999999999999
-    },
-    "grapt-session::notices": {
-      "total": 1.124
-    },
-    "grapt-session::session_list_acceptance_corpus": {
-      "total": 0.136
-    },
-    "grapt-session::session_list_keyset": {
-      "total": 0.8610000000000003
-    },
-    "grapt-session::session_list_projection": {
-      "total": 0.23199999999999998
-    },
-    "grapt-session::session_title": {
-      "total": 0.153
-    },
-    "grapt-session::step_failure_notice": {
-      "total": 0.6830000000000002
-    },
-    "grapt-session::subagent_model_selection": {
-      "total": 0.083
+    "grapt-session::integration": {
+      "total": 20.434
     },
     "grapt-shell::schema_single_commit": {
       "total": 0.16299999999999998
@@ -2219,9 +2033,6 @@
     "grapt-store": {
       "total": 10.912999999999995
     },
-    "grapt-store::attempt_receipt_crash_cuts": {
-      "total": 0.294
-    },
     "grapt-store::campaign_append": {
       "total": 0.255
     },
@@ -2231,77 +2042,11 @@
     "grapt-store::campaign_plan": {
       "total": 0.054
     },
-    "grapt-store::clone_migrate": {
-      "total": 0.006
-    },
-    "grapt-store::compaction_fact": {
-      "total": 0.26400000000000007
-    },
     "grapt-store::compile_fail": {
       "total": 7.857
     },
-    "grapt-store::event_feed": {
-      "total": 0.9410000000000001
-    },
-    "grapt-store::governed_writes": {
-      "total": 0.6880000000000003
-    },
-    "grapt-store::hot_journal_recovery": {
-      "total": 0.856
-    },
-    "grapt-store::mailbox": {
-      "total": 0.683
-    },
-    "grapt-store::mailbox_row_progress": {
-      "total": 0.368
-    },
-    "grapt-store::mailbox_supersession_history": {
-      "total": 0.213
-    },
-    "grapt-store::mailbox_text_integrity": {
-      "total": 0.039
-    },
-    "grapt-store::owned_open": {
-      "total": 0.388
-    },
-    "grapt-store::production_migration": {
-      "total": 0.709
-    },
-    "grapt-store::projection_watermark": {
-      "total": 0.18900000000000003
-    },
-    "grapt-store::read_pool": {
-      "total": 0.545
-    },
-    "grapt-store::read_snapshot": {
-      "total": 0.253
-    },
-    "grapt-store::remote_mailbox": {
-      "total": 2.273999999999999
-    },
-    "grapt-store::session_list_closure": {
-      "total": 0.5060000000000001
-    },
-    "grapt-store::session_list_migration": {
-      "total": 0.30799999999999994
-    },
-    "grapt-store::session_position_bounds": {
-      "total": 0.109
-    },
-    "grapt-store::startup_sync": {
-      "total": 0.23700000000000002
-    },
-    "grapt-store::step_ended_fact": {
-      "total": 0.091
-    },
-    "grapt-store::step_failed_fact": {
-      "total": 0.15899999999999997
-    },
-    "grapt-store::tool_terminal_fact": {
-      "total": 0.018
-    },
-    "grapt-store::wal_policy": {
-      "total": 0.306
+    "grapt-store::integration": {
+      "total": 10.438
     },
     "grapt-store::write_chokepoint": {
       "total": 13.396999999999998
@@ -2318,14 +2063,8 @@
     "grapt-tui::bin/grapt-tui": {
       "total": 39.49
     },
-    "grapt-tui::clipboard_lifetime": {
-      "total": 6.242
-    },
-    "grapt-tui::launch_arguments": {
-      "total": 0.369
-    },
-    "grapt-tui::launch_help": {
-      "total": 0.345
+    "grapt-tui::integration": {
+      "total": 6.956
     },
     "grapt-types": {
       "total": 3.428999999999992

@@ -980,30 +980,8 @@
       "impl ToolExecutionTerminal::fn result_missing": 1,
       "struct ToolProgressTooLarge": 1
     },
-    "crates/grapt-sandbox/src/lib.rs": {
-      "impl ContainedShellSpawner for Mxc": 1,
-      "trait ContainedShellSpawner": 1
-    },
     "crates/grapt-sandbox/src/linux.rs": {
-      "impl Bwrap::fn launch_command": 1,
-      "impl Bwrap::fn with_executable": 1,
-      "impl ContainedShellSpawner for Bwrap": 1
-    },
-    "crates/grapt-sandbox/src/linux/interrupt.rs": {
-      "fn bounded_file": 1,
-      "fn namespace_process": 1
-    },
-    "crates/grapt-sandbox/src/linux/mounts.rs": {
-      "impl Mounts::fn native_leases": 1
-    },
-    "crates/grapt-sandbox/src/linux/targets.rs": {
-      "impl Target::fn lease_path": 1
-    },
-    "crates/grapt-sandbox/src/seatbelt.rs": {
-      "impl ContainedShellSpawner for Seatbelt": 1
-    },
-    "crates/grapt-sandbox/src/write_target.rs": {
-      "fn apply_to_policy": 1
+      "impl Bwrap::fn with_executable": 1
     },
     "crates/grapt-schema/src/decode.rs": {
       "impl DecodeLimits::fn revealing_named_path_segments": 1

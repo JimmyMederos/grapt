@@ -24,7 +24,7 @@
 //!
 //! ## How the binding is structural
 //!
-//! `tests/location_support/mod.rs` is compiled into both this target and
+//! `tests/location_support/mod.rs` is shared by this module and
 //! `location_listener_contract`. This file checks the manifest against that inventory;
 //! `location_listener_contract` proves the inventory's owners are real functions in
 //! itself with a `[fn(); N]` array, so renaming one breaks compilation. The
@@ -46,8 +46,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-#[path = "location_support/mod.rs"]
-mod support;
+use crate::location_support as support;
 
 /// The declared target's source, embedded at compile time. If the file is
 /// deleted or renamed, this target stops compiling.

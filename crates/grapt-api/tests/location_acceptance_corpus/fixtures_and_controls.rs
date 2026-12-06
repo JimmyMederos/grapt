@@ -11,7 +11,7 @@ pub(super) fn manifest_fixture() -> String {
                 row.id,
                 support::CORPUS_TEST_TARGET_PATH,
                 support::CORPUS_TEST_TARGET,
-                row.owner
+                support::qualified_owner(row.owner)
             )
         })
         .collect();

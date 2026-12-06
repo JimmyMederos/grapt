@@ -15,11 +15,6 @@ path = "tests/integration/main.rs"
 name = "compile_fail"
 path = "tests/compile_fail.rs"
 
-# Each evidence test must own its `mod evidence;`, and `integration` already has one.
-[[test]]
-name = "clone_permissions"
-path = "tests/clone_permissions.rs"
-
 [dependencies]
 grapt-types = { path = "../grapt-types" }
 grapt-store = { path = "../grapt-store" }

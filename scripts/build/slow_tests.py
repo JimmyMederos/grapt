@@ -32,6 +32,8 @@ TESTS = {
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
         'agent_control::an_anthropic_fork_reuses_the_parent_wire_prefix':
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+        'local_inventory::a_local_reasoning_stream_keeps_the_cli_alive':
+            'crates/grapt-product/tests/dogfood_headless/local_inventory.rs',
         # Large durable histories exceed the per-test runtime bound.
         'message_page_bytes::api01_large_tool_history_pages_by_encoded_bytes_without_losing_rows':
             'crates/grapt-product/tests/dogfood_headless/message_page_bytes.rs',

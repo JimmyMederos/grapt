@@ -115,13 +115,13 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // Native-mail fixtures install the read seam and simulate binding revocation.
     // Retry-mode tests remove a promoted projection and damage a pending mode;
     // both in-memory corruption writes are bound to their exact fixture below.
-    ("grapt-inbox", 20),
+    ("grapt-inbox", 18),
     // REL-15 fork_sequence_restart fixtures delete a projection to prove rebuild,
     // seed the exact legacy fork cache, and corrupt its through-sequence to prove
     // refusal. These three test-only projection writes add no production writer.
     ("grapt-instruction", 12),
     // One in-memory denial fixture drops approval storage before admission.
-    ("grapt-permission", 7),
+    ("grapt-permission", 3),
     // Fault fixtures use commit/progress hooks; only owned query-only and read-projection setup remains.
     ("grapt-runtime", 1),
     // Three session-list fixtures tamper a projection digest to prove bad rows

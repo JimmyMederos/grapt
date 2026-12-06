@@ -1,4 +1,31 @@
 use super::*;
+use std::{collections::BTreeMap, sync::Weak};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The turn's concurrent calls share a permit for each resolved edit path.
+/// No file contents or approval preview are read until the permit is held.
+#[derive(Default)]
+pub(super) struct EditQueue(Mutex<BTreeMap<PathBuf, Weak<Semaphore>>>);
+
+impl EditQueue {
+    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, String> {
+        let permit = {
+            let mut active = lock(&self.0);
+            active.retain(|_, queue| queue.strong_count() > 0);
+            if let Some(queue) = active.get(path).and_then(Weak::upgrade) {
+                queue
+            } else {
+                let queue = Arc::new(Semaphore::new(1));
+                active.insert(path.to_path_buf(), Arc::downgrade(&queue));
+                queue
+            }
+        };
+        permit
+            .acquire_owned()
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
 
 impl PermissionToolRunner {
     pub(super) fn early_failure(
@@ -48,6 +75,7 @@ impl PermissionToolRunner {
             credential_environment,
             hooks: None,
             checkpoint_root: None,
+            edits: Arc::default(),
             terminals,
             workers: Arc::new(codemode::Workers::new(worker_registry, session.clone())),
             root,
@@ -197,6 +225,17 @@ impl PermissionToolRunner {
         nested: Option<grapt_runtime::NestedTools>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         // Refuse before callbacks, preparation, permissions, or external work.
+        // The integration-command effect runs only a plugin method's declared
+        // argv through `run_plugin_host_effect`; no model or CodeMode call can
+        // name it.
+        if tool == INTEGRATION_COMMAND_TOOL {
+            return self.early_failure(
+                &tool,
+                ToolFailureReason::EffectFailed,
+                "plugin_integration_command is a product-internal effect, not a tool; no command ran"
+                    .into(),
+            );
+        }
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self.early_failure(&tool, ToolFailureReason::EffectFailed, detail.into());
@@ -454,6 +493,18 @@ impl PermissionToolRunner {
         mut options: ToolRunOptions,
         prepared: PreparedEffect,
     ) -> ToolTerminalOutcome {
+        let _edit = if let EffectTarget::Edit(path) = &prepared.target {
+            match self.edits.enter(path).await {
+                Ok(permit) => Some(permit),
+                Err(error) => {
+                    return self
+                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
         let mut plan = match self.permission_plan(&prepared, &input, options.hook.permission) {
             Ok(plan) => plan,
             Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
@@ -848,12 +899,11 @@ impl PermissionToolRunner {
         self.early_failure(tool, ToolFailureReason::EffectFailed, refusal.detail)
     }
 
-    /// Whether any builtin, internal effect, published MCP route or plugin
-    /// route answers for `tool` in this execution.
+    /// Whether any builtin, CodeMode, published MCP route or plugin route
+    /// answers for `tool` in this execution.
     fn serves(&self, tool: &str) -> bool {
         catalog::BUILTIN_TOOL_NAMES.contains(&tool)
             || tool == EXECUTE_TOOL
-            || tool == INTEGRATION_COMMAND_TOOL
             || self.published.routes.contains_key(tool)
             || self.plugin_generation.as_deref().is_some_and(|generation| {
                 super::super::plugins::PluginRuntime::route(generation, &self.published, tool)

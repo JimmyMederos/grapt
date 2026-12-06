@@ -63,7 +63,7 @@ fn strip_line_comments(text: &str) -> String {
 }
 
 /// Read one source file, normalized to LF.
-fn read_normalized(path: &Path) -> String {
+pub(crate) fn read_normalized(path: &Path) -> String {
     let metadata = std::fs::metadata(path)
         .unwrap_or_else(|error| panic!("source must be stattable at {path:?}: {error}"));
     assert!(

@@ -107,8 +107,8 @@
       "law": "QCU r3 test-diagnostics correction: the join witness releases the gated owner only after the second wake is observed registered against its drain, so it witnesses the same-Session join law rather than an interleaving. The mutant (product source, disposable worktree only) makes a wake never join an active drain: the second wake then claims beside the gated owner, never registers, and the witness reds on the missing registration",
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/coordinator.rs",
-      "test_target": "coordinator",
-      "test": "concurrent_drain_order_placement::a_second_wake_joins_and_never_drains_concurrently",
+      "test_target": "integration",
+      "test": "coordinator::concurrent_drain_order_placement::a_second_wake_joins_and_never_drains_concurrently",
       "old": "                if slot.active {\n                    slot.wake_pending = true;",
       "new": "                if false {\n                    slot.wake_pending = true;",
       "expected_diagnostic": "the second wake never registered against the active drain within the deadline"

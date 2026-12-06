@@ -309,3 +309,19 @@ fn prose_gutter_cold_warm_and_streamed_heights_match_painted_rows(
     }
     Ok(())
 }
+
+/// A reset replaces every cell: F8 right after it must not read the window
+/// painted over the old cells.
+#[test]
+fn a_reset_forgets_the_window_painted_over_the_old_cells() {
+    let mut transcript = Transcript::new();
+    let mut packet = text_slice("packet", true);
+    (packet.kind, packet.ordinal) = (SliceKind::Automated, 1);
+    transcript.update(true, 0, vec![text_slice("first", true), packet]);
+    let palette = Palette::new(false);
+    transcript.visible(120, 40, palette);
+    transcript.update(true, 0, vec![text_slice("fresh", true)]);
+    transcript.toggle_details();
+    let rows = transcript.visible(120, 40, palette);
+    assert!(rows.iter().any(|row| row.to_string().contains("fresh")));
+}

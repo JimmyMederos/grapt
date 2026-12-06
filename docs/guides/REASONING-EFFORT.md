@@ -27,6 +27,12 @@ catalog when the listing supplies no effort levels. Unknown models keep provider
 defaults. Explicit empty offered lists remain empty. Unsupported UI-only modes
 such as `ultra` are refused rather than sent as an API effort.
 
+For local Chat Completions presets such as vLLM, an explicit CLI effort
+passes through when discovery and the catalog list no choices. These values
+are unverified and stay out of the model picker. The endpoint can refuse the
+request with its own diagnostic. Without an explicit choice, the endpoint
+supplies its default.
+
 Requests use Responses/Codex `reasoning.effort`, Claude `output_config.effort`,
 and compatible Chat Completions `reasoning_effort`. Claude thinking stays governed
 by the model's existing thinking capability. Each coding chain keeps its selected

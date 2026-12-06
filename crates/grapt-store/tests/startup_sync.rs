@@ -156,7 +156,7 @@ fn a_crash_inside_a_no_op_preparation_recovers_to_the_committed_state() -> TestR
     let marker = root.join("tear.marker");
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--exact")
-        .arg("psf_torn_preparation_writer")
+        .arg(crate::exact(module_path!(), "psf_torn_preparation_writer"))
         .env("PSF_TORN_DB", &database)
         .env("PSF_TORN_MARKER", &marker)
         .stdin(Stdio::null())

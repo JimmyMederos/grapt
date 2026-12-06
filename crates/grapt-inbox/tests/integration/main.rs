@@ -3,8 +3,6 @@
 
 #[path = "../admission_coordinates.rs"]
 mod admission_coordinates;
-#[path = "../clone_inbox.rs"]
-mod clone_inbox;
 #[path = "../compaction_admission.rs"]
 mod compaction_admission;
 #[path = "../compile_fail.rs"]

@@ -123,8 +123,11 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, String> {
             })();
             if let Err(error) = result {
                 let _ = tx.send(vec![Err(error)]);
-                let _ = wake.try_send(());
             }
+            // Disconnect before the wake, so the loop it wakes sees the input
+            // closed rather than only empty and waiting forever.
+            drop(tx);
+            let _ = wake.try_send(());
         })
         .map_err(|e| e.to_string())?;
     Ok(Input {

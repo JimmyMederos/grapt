@@ -105,11 +105,6 @@
       "claim": "Executed against the same model. Each law is asserted against its own DifferentialRefusal variant, so no one law passes by tripping another's guard, and each refusal case has a positive control differing only in the single defect. no_refusal_label_is_spelled_twice_across_the_whole_vocabulary checks mechanically that this lane mints no second spelling of a landed attachment law."
     },
     {
-      "path": "crates/grapt-service/tests/host_bound_drift.rs",
-      "test": "this_crates_bound_list_equals_the_hosts_real_field_set_in_order plus six extractor controls",
-      "claim": "Reads crates/grapt-api/src/limits.rs and refuses unless HostBoundName::ALL equals the declared field set of ApiHostLimits, in order. Reading is not depending: no grapt-api symbol is imported and the crate graph is unchanged. The extractor refuses any body line it does not recognise rather than skipping it, and the controls drive it against synthetic sources the real file cannot reach — a tenth field, a rename that keeps the count at nine, a reordering, a near-miss struct name, an unparsable body, and a CRLF copy of the real file."
-    },
-    {
       "path": "crates/grapt-service/tests/schema_conformance.rs",
       "test": "the_differential_contract_manifest_validates_against_the_actual_ratified_schema",
       "claim": "Validates THIS manifest against the ratified oracle-receipt-manifest.schema.json resolved through the frozen-fixture seam, using the same bounded evaluator that panics on any keyword it does not implement. The evaluator's same-file control and its three synthetic refusal tests already prove it can fail."

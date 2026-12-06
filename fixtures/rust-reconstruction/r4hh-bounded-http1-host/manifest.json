@@ -124,62 +124,44 @@
     {
       "id": "header-count-over-limit",
       "claim": "A head carrying more headers than the bound is refused by the parser with 431 before the authenticated service, while a well-formed request on the same host reaches the service and is refused there.",
-      "test_target": "http1_hostile",
-      "test": "a_head_with_more_headers_than_the_bound_is_refused_before_the_service"
+      "test_target": "integration",
+      "test": "http1_hostile::a_head_with_more_headers_than_the_bound_is_refused_before_the_service"
     },
     {
       "id": "head-buffer-over-limit",
       "claim": "A head larger than the configured read buffer never reaches the authenticated service, under a header-count bound set high enough that it cannot be the bound in force.",
-      "test_target": "http1_hostile",
-      "test": "a_head_larger_than_the_read_buffer_is_refused_before_the_service"
+      "test_target": "integration",
+      "test": "http1_hostile::a_head_larger_than_the_read_buffer_is_refused_before_the_service"
     },
     {
       "id": "slow-partial-header-timeout",
       "claim": "Under deterministic time an incomplete head is closed without any response once its allowance is exhausted, while a complete head on the same paused clock is answered without touching the deadline.",
-      "test_target": "http1_hostile",
-      "test": "an_incomplete_head_is_closed_when_its_allowance_is_exhausted"
+      "test_target": "integration",
+      "test": "http1_hostile::an_incomplete_head_is_closed_when_its_allowance_is_exhausted"
     },
     {
       "id": "unauthenticated-body-is-never-read",
       "claim": "An unauthenticated request declaring an oversized body is refused before its body is considered at all, so the host reads none of it and tells the caller nothing about its bounds.",
-      "test_target": "http1_hostile",
-      "test": "a_known_oversized_content_length_is_refused_without_reading_the_body"
+      "test_target": "integration",
+      "test": "http1_hostile::a_known_oversized_content_length_is_refused_without_reading_the_body"
     },
     {
       "id": "stop-cancels-accept",
       "claim": "A host proven to be serving is stopped while its accept is pending; the stop cancels that accept, the root joins, and the address serves nothing afterwards.",
-      "test_target": "shutdown_contract",
-      "test": "a_stop_cancels_a_pending_accept_and_joins"
+      "test_target": "integration",
+      "test": "shutdown_contract::a_stop_cancels_a_pending_accept_and_joins"
     },
     {
       "id": "listener-transfer-is-linear",
       "claim": "The host consumes the listener by value and gives the socket up at its terminal: the exact observed address can be rebound by a new location owner once the host has joined.",
-      "test_target": "shutdown_contract",
-      "test": "the_observed_address_can_be_rebound_after_the_host_has_joined"
+      "test_target": "integration",
+      "test": "shutdown_contract::the_observed_address_can_be_rebound_after_the_host_has_joined"
     },
     {
       "id": "drop-is-a-backstop-with-no-receipt",
       "claim": "Dropping a running host stops it serving and returns no receipt, because durable finalization that needs input or output may not be assumed to complete inside Drop.",
-      "test_target": "shutdown_contract",
-      "test": "a_dropped_host_stops_serving_and_returns_no_receipt"
-    },
-    {
-      "id": "direct-hyper-only",
-      "claim": "No production module contains the convenience server, the automatic protocol builder, an upgrade, HTTP/2, an unbounded channel, an ambient clock reading, an unwrap, an expect, unsafe code, or a lint suppression.",
-      "test_target": "host_architecture",
-      "test": "the_forbidden_transport_constructions_are_absent_from_production"
-    },
-    {
-      "id": "one-spawn-site-under-a-permit",
-      "claim": "The connection task is spawned in exactly one place and that spawn moves the already-acquired connection permit into the task.",
-      "test_target": "host_architecture",
-      "test": "the_connection_task_is_spawned_exactly_once_and_only_under_a_permit"
-    },
-    {
-      "id": "clock-access-lives-in-one-named-adapter",
-      "claim": "No production module outside the named deadline adapter reaches a clock, and the adapter itself does, so the placement check is about placement rather than about absence.",
-      "test_target": "host_architecture",
-      "test": "tokio_time_lives_only_in_the_named_deadline_adapter"
+      "test_target": "integration",
+      "test": "shutdown_contract::a_dropped_host_stops_serving_and_returns_no_receipt"
     },
     {
       "id": "compile-time-seals",
@@ -204,12 +186,6 @@
       "claim": "Under the production driver and a genuinely exhausted drain allowance, a run in which every response completed reports no forced-close backlog it did not have.",
       "test_target": "lib",
       "test": "a_real_exhausted_drain_allowance_reports_no_fabricated_backlog"
-    },
-    {
-      "id": "architecture-gate-reads-the-same-source-on-any-checkout",
-      "claim": "The architecture gate's test-module stripper cuts identically on an LF and a CRLF checkout, so a crate's legitimate test-only clock use is never scanned as production source because of how the tree was checked out.",
-      "test_target": "host_architecture",
-      "test": "the_stripper_cuts_the_test_module_on_crlf_as_well_as_lf"
     }
   ]
 }

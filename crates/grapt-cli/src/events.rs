@@ -213,6 +213,20 @@ impl AdvisoryEvent {
         &self.data
     }
 
+    pub(crate) fn is_output_delta(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "session.reasoning.delta" | "session.text.delta"
+        )
+    }
+
+    pub(crate) fn has_output_delta(&self) -> bool {
+        self.data
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.is_empty())
+    }
+
     pub fn is_terminal(&self) -> bool {
         matches!(
             self.kind.as_str(),

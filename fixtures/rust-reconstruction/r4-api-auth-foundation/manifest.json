@@ -70,14 +70,14 @@
     {
       "id": "router-composition-is-deterministic",
       "claim": "Identical registrations applied in different orders compose an identical route set.",
-      "test_target": "router_contract",
-      "test": "two_registration_orders_compose_the_same_route_set"
+      "test_target": "integration",
+      "test": "router_contract::two_registration_orders_compose_the_same_route_set"
     },
     {
       "id": "router-refuses-before-serving",
       "claim": "Duplicate, conflicting and over-capacity registrations are refused before the router is sealed, ahead of the axum call that panics.",
-      "test_target": "router_contract",
-      "test": "a_conflicting_route_registration_is_refused"
+      "test_target": "integration",
+      "test": "router_contract::a_conflicting_route_registration_is_refused"
     },
     {
       "id": "errors-do-not-echo",

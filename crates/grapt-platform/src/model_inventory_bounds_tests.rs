@@ -39,6 +39,7 @@ fn model() -> Result<ConnectedModel, String> {
         metadata: json!({"id":"first","family":"first"}),
         context: Some(1000),
         variants: Vec::new(),
+        effort_passthrough: false,
         default_variant: None,
         responses: ResponsesCapabilities::default(),
         thinking: None,

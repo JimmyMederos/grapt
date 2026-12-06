@@ -59,9 +59,16 @@ def preflight(rows, repo):
             problems.append(f"{row['id']}: target occurs {count} times")
         if row["old"] == row["new"]:
             problems.append(f"{row['id']}: mutation changes nothing")
-        if not row.get("test") or not row.get("test_target", "contracts"):
+        if not row.get("test") or not witness(row)[0]:
             problems.append(f"{row['id']}: exact witness target is absent")
     return problems
+
+
+def witness(row):
+    """(target, exact test path); a row without a target names a `contracts` test."""
+    if "test_target" in row:
+        return row["test_target"], row["test"]
+    return "integration", "contracts::" + row["test"]
 
 
 def sha256(path):
@@ -99,8 +106,8 @@ def mutate(row, repo, candidate, root):
             [
                 "cargo", "+1.97.1", "test", "-p", "grapt-cli",
                 "--features", "loopback-testkit",
-                "--test", row.get("test_target", "contracts"),
-                "--no-fail-fast", "--", "--exact", row["test"],
+                "--test", witness(row)[0],
+                "--no-fail-fast", "--", "--exact", witness(row)[1],
             ],
             workspace,
             environment,
@@ -110,7 +117,7 @@ def mutate(row, repo, candidate, root):
             return False, "no exact witness ran or the mutant did not compile"
         if result.returncode == 0:
             return False, "witness stayed green"
-        red = f"test {row['test']} ... FAILED"
+        red = f"test {witness(row)[1]} ... FAILED"
         if red not in output:
             return False, f"named red absent: {red}"
         return True, detail(output)

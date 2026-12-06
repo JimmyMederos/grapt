@@ -7,9 +7,9 @@
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "Self::Binding => expected.same_recipient_binding(actual),",
       "after": "Self::Binding => expected == actual,",
-      "witness": "origin::mixed_origins_keep_equal_ids_distinct_and_binding_reads_bounded",
+      "witness": "remote_mailbox::origin::mixed_origins_keep_equal_ids_distinct_and_binding_reads_bounded",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Receiving binding reads every legitimate original project without collapsing exact-origin queries"
     },
     {
@@ -17,9 +17,9 @@
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "&& self.principal == other.principal",
       "after": "&& true",
-      "witness": "presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
+      "witness": "remote_mailbox::presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Mixed origin does not weaken authenticated principal"
     },
     {
@@ -27,9 +27,9 @@
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "self.projects.target() == other.projects.target()",
       "after": "true",
-      "witness": "presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
+      "witness": "remote_mailbox::presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Mixed origin does not weaken authenticated target project"
     },
     {
@@ -37,9 +37,9 @@
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "&& self.recipient == other.recipient",
       "after": "&& true",
-      "witness": "presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
+      "witness": "remote_mailbox::presentation::origin::foreign_recipient_authority_cannot_enter_mixed_origin_capture",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Mixed origin does not weaken exact recipient"
     },
     {
@@ -47,9 +47,9 @@
       "path": "crates/grapt-store/src/mailbox/remote.rs",
       "before": "UPDATE mailbox_message SET record_bytes = ?1 WHERE message_id = ?2",
       "after": "UPDATE mailbox_message SET record_bytes = ?1, consumed = 0 WHERE message_id = ?2",
-      "witness": "origin::mixed_origin_debt_reopen_checkpoint_and_consumption_keep_original_provenance",
+      "witness": "remote_mailbox::origin::mixed_origin_debt_reopen_checkpoint_and_consumption_keep_original_provenance",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "Rebind/replay cannot resurrect consumed original-origin work"
     },
     {
@@ -57,9 +57,9 @@
       "path": "crates/grapt-store/src/mailbox/remote/presentation.rs",
       "before": "let record = require_bound(conn, expected, &reference.local_message)?;",
       "after": "let record = require(conn, expected, &reference.local_message)?;",
-      "witness": "presentation::origin::captured_mixed_origins_survive_reopen_without_resurrection",
+      "witness": "remote_mailbox::presentation::origin::captured_mixed_origins_survive_reopen_without_resurrection",
       "crate": "grapt-store",
-      "target": "remote_mailbox",
+      "target": "integration",
       "law": "History replays canonical bodies from every origin in the same captured binding"
     },
     {
