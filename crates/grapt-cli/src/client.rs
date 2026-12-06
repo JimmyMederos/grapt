@@ -728,6 +728,9 @@ impl AdvisoryStream {
                 let frame_length = self.buffered.len().saturating_sub(delimiter);
                 self.buffered.truncate(frame_length);
                 let frame = core::mem::take(&mut self.buffered);
+                if crate::events::is_comment_frame(&frame) {
+                    continue;
+                }
                 // A kind this client does not know is a newer server's
                 // vocabulary, not a broken stream: skip it, as the TUI does,
                 // rather than end the turn. Every other refusal (envelope,

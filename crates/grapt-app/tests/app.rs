@@ -291,6 +291,37 @@ fn tui_opens_the_interface_in_this_executable_without_a_terminal_binary() -> Tes
     Ok(())
 }
 
+/// Longer than the service's 15 s idle heartbeat on an event stream.
+const PAST_ONE_HEARTBEAT: Duration = Duration::from_secs(18);
+
+#[test]
+fn an_idle_event_stream_reads_through_the_service_heartbeat() -> TestResult {
+    let scratch = Scratch::new()?;
+    let profile = scratch.profile()?;
+    hosting(&scratch, &profile, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let discovery =
+                grapt_cli::ServiceDiscovery::try_new(&profile, env!("CARGO_PKG_VERSION"))?;
+            let client = grapt_cli::ApiClient::from_discovered(
+                &discovery.discover().await?,
+                grapt_cli::CliLimits::production(),
+            )?;
+            let mut events = client.events().await?;
+            assert_eq!(events.next().await?.kind(), "server.connected");
+            // The idle service writes its `: keepalive` comment while the
+            // client reads: the stream stays open and yields no failure.
+            let deadline = tokio::time::Instant::now() + PAST_ONE_HEARTBEAT;
+            while let Ok(next) = tokio::time::timeout_at(deadline, events.next()).await {
+                next?;
+            }
+            Ok(())
+        })
+    })
+}
+
 /// Run `attach` while an ACP command hosts `profile`'s service in its own
 /// process, then end that command and check it stopped cleanly.
 fn hosting(scratch: &Scratch, profile: &Path, attach: impl FnOnce() -> TestResult) -> TestResult {
