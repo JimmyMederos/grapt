@@ -479,31 +479,26 @@ where
                             .min(Duration::from_secs(10 * 60).saturating_sub(wait.paused_elapsed()))
                     })
                 });
-                let answer = match remaining {
-                    Some(remaining) => tokio::time::timeout(
-                        remaining,
-                        self.await_answer(handler, incoming, dispatch, progress),
-                    )
-                    .await
-                    .map_err(|_| {
-                        ChannelError::Protocol(McpProtocolError::Malformed(
-                            "startup elicitation human wait expired".into(),
-                        ))
-                    })?,
-                    None => match tokio::time::timeout(
+                let (budget, expired) = match remaining {
+                    Some(remaining) => (remaining, "startup elicitation human wait expired"),
+                    None => (
                         Duration::from_secs(10 * 60),
-                        self.await_answer(handler, incoming, dispatch, progress),
-                    )
-                    .await
-                    {
-                        Ok(answer) => answer,
-                        Err(_) => {
-                            handler.cancelled().map_err(ChannelError::Disconnected)?;
-                            Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                                "elicitation human wait expired".into(),
-                            )))
-                        }
-                    },
+                        "elicitation human wait expired",
+                    ),
+                };
+                let answer = match tokio::time::timeout(
+                    budget,
+                    self.await_answer(handler, incoming, dispatch, progress),
+                )
+                .await
+                {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        handler.cancelled().map_err(ChannelError::Disconnected)?;
+                        return Err(ChannelError::Protocol(McpProtocolError::Malformed(
+                            expired.into(),
+                        )));
+                    }
                 };
                 let elapsed = paused.elapsed();
                 self.human_paused = self.human_paused.saturating_add(elapsed);
