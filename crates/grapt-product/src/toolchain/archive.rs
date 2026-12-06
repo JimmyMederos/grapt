@@ -33,6 +33,7 @@ const CHKSUM: std::ops::Range<usize> = 148..156;
 const TYPEFLAG: usize = 156;
 const MAGIC: std::ops::Range<usize> = 257..263;
 const VERSION: std::ops::Range<usize> = 263..265;
+const NAME: std::ops::Range<usize> = 0..100;
 const PREFIX: std::ops::Range<usize> = 345..500;
 
 /// One decoded entry: a regular file, or a directory (no bytes).
@@ -167,9 +168,9 @@ struct TarHeader {
 fn decode_header(header: &[u8]) -> Result<TarHeader, Refusal> {
     let malformed = |what: &'static str| Refusal::new(RefusalReason::ArchiveMalformed, what);
     let unsafe_entry = |what: &'static str| Refusal::new(RefusalReason::ArchiveUnsafeEntry, what);
-    let name = c_string(header, 0, 100)
-        .ok_or_else(|| malformed("the entry name is not NUL-terminated"))?;
-    let prefix = c_string(header, PREFIX.start, PREFIX.len()).unwrap_or_default();
+    let name = text_field(&header[NAME]).ok_or_else(|| malformed("the entry name is not UTF-8"))?;
+    let prefix =
+        text_field(&header[PREFIX]).ok_or_else(|| malformed("the entry prefix is not UTF-8"))?;
     let size = octal_field(header, SIZE.start, SIZE.len())
         .ok_or_else(|| malformed("the entry size is not octal"))?;
     let size = usize::try_from(size)
@@ -240,11 +241,10 @@ fn validate_name(name: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// A NUL-terminated ASCII field; an all-NUL field decodes to the empty
-/// string, a field without its terminator decodes to nothing.
-fn c_string(block: &[u8], start: usize, len: usize) -> Option<&str> {
-    let field = &block[start..start + len];
-    let end = field.iter().position(|b| *b == 0)?;
+/// A ustar text field: up to its first NUL, or the whole field when it is
+/// full, as a 100-byte name or a 155-byte prefix may be.
+fn text_field(field: &[u8]) -> Option<&str> {
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
     std::str::from_utf8(&field[..end]).ok()
 }
 
@@ -498,6 +498,37 @@ mod tests {
         let tool = EntryName::new(&format!("{deep}/tool")).unwrap_or_else(|| panic!("fixture"));
         assert_eq!(decoded.entry(&tool), Some(b"deep-bytes".as_slice()));
         assert_eq!(decoded.entry_count(), 4, "two files and two directories");
+    }
+
+    /// A full 100-byte name under a full 155-byte prefix: both fields carry
+    /// no NUL, as the host's `tar --format=ustar` writes them.
+    #[test]
+    fn a_system_tar_full_width_name_and_prefix_decode() {
+        let scene = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
+        let root = scene.path().join("in");
+        let prefix = format!("{}/{}", "p".repeat(77), "q".repeat(77));
+        let name = "n".repeat(100);
+        std::fs::create_dir_all(root.join(&prefix)).unwrap_or_else(|e| panic!("mkdir: {e}"));
+        std::fs::write(root.join(&prefix).join(&name), b"full-width")
+            .unwrap_or_else(|e| panic!("write: {e}"));
+        let entry = format!("{prefix}/{name}");
+        let out = scene.path().join("out.tar");
+        let status = std::process::Command::new("tar")
+            .args(["--format=ustar", "--no-recursion", "-cf"])
+            .arg(&out)
+            .arg("-C")
+            .arg(&root)
+            .arg(&entry)
+            .status()
+            .unwrap_or_else(|e| panic!("the system tar must run: {e}"));
+        assert!(status.success(), "system tar failed: {status}");
+        let bytes = std::fs::read(&out).unwrap_or_else(|e| panic!("read: {e}"));
+        assert_ne!(bytes[99], 0, "the name field must be full");
+        assert_ne!(bytes[499], 0, "the prefix field must be full");
+        let decoded =
+            decode_tar(&bytes).unwrap_or_else(|r| panic!("system tar ustar must decode: {r}"));
+        let wanted = EntryName::new(&entry).unwrap_or_else(|| panic!("fixture"));
+        assert_eq!(decoded.entry(&wanted), Some(b"full-width".as_slice()));
     }
 
     #[test]
