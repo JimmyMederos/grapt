@@ -16,6 +16,7 @@ use std::io;
 use std::path::Path;
 
 mod private_read;
+pub(crate) use private_read::sync_owner_only_file;
 pub use private_read::{read_owner_only_file, verify_owner_only_file};
 mod batch;
 pub use batch::ProtectionBatch;

@@ -66,6 +66,7 @@ enum StorageOperation {
     LockMetadata,
     AcquireLock,
     ReadStaging,
+    SyncStaging,
     RemoveStaging,
     RemoveLock,
     #[cfg(unix)]
