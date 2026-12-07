@@ -1,6 +1,6 @@
 //! Commit execution facts and their service state in one governed unit of work.
-use crate::{journal, Change as StatusChange, State};
-use grapt_session::execution::{self, Change, Failure, InterruptionReason, Observation, Outcome};
+use super::{journal, Change as StatusChange, State};
+use crate::execution::{self, Change, Failure, InterruptionReason, Observation, Outcome};
 use grapt_store::{AggregateId, EventStore, FencedWriter, GovernedTransaction};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 
@@ -26,38 +26,6 @@ pub fn settle(
         Outcome::Interrupted => Change::Interrupted(InterruptionReason::User),
     };
     record(store, authorities, session, execution, change)
-}
-
-pub fn settle_failed(
-    store: &mut EventStore,
-    authorities: &DeterministicAuthorities<'_>,
-    session: &SessionId,
-    execution: &ExecutionId,
-    failure: Failure,
-) -> Result<Observation, String> {
-    record(
-        store,
-        authorities,
-        session,
-        execution,
-        Change::Failed(failure),
-    )
-}
-
-pub fn settle_interrupted(
-    store: &mut EventStore,
-    authorities: &DeterministicAuthorities<'_>,
-    session: &SessionId,
-    execution: &ExecutionId,
-    reason: InterruptionReason,
-) -> Result<Observation, String> {
-    record(
-        store,
-        authorities,
-        session,
-        execution,
-        Change::Interrupted(reason),
-    )
 }
 
 fn record(

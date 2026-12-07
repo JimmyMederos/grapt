@@ -19,6 +19,8 @@ mod launch_fact_rollback;
 mod lifecycle_hook_notices;
 #[path = "../notices.rs"]
 mod notices;
+#[path = "../recovery_pages.rs"]
+mod recovery_pages;
 #[path = "../session_list_acceptance_corpus.rs"]
 mod session_list_acceptance_corpus;
 #[path = "../session_list_degraded.rs"]

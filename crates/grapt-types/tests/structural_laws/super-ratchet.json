@@ -272,7 +272,7 @@
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "super::super": 13
+      "super::super": 6
     },
     "crates/grapt-product/src/dogfood/tools/sandbox.rs": {
       "super::super": 2

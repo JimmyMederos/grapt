@@ -17,7 +17,7 @@ use grapt_api::u3a::{
     DogfoodEvent, FiniteF64, LiveEvent, SessionStatusData, SessionStatusInfo, WireId,
 };
 use grapt_api::DogfoodEventHub;
-use grapt_service_state::Snapshot;
+use grapt_session::service_state::{self, Snapshot};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, SessionId};
 
@@ -135,7 +135,7 @@ impl SessionStatusEmitter {
         ids: &OsRandomIds,
         first: &mut dyn FnMut(&mut grapt_store::EventStore, &SessionId) -> Result<(), String>,
     ) {
-        let recovery = match grapt_service_state::recover(
+        let recovery = match service_state::recover(
             store,
             &grapt_types::DeterministicAuthorities::new(clock, ids),
             crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,

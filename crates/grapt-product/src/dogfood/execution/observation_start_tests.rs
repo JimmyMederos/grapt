@@ -223,12 +223,12 @@ async fn an_execution_with_a_durable_terminal_is_never_reopened() -> TestResult 
     let (session, execution) = (contested.session.clone(), contested.execution.clone());
     gateway
         .exclusive(move |inbox| {
-            grapt_service_state::lifecycle::settle_interrupted(
+            grapt_session::service_state::lifecycle::settle(
                 inbox.store_mut(),
                 &DeterministicAuthorities::new(&*clock, &*ids),
                 &session,
                 &execution,
-                grapt_session::execution::InterruptionReason::User,
+                grapt_session::execution::Outcome::Interrupted,
             )
         })
         .await??;

@@ -1,5 +1,6 @@
 use super::*;
 use grapt_inbox::{AdmitRequest, Inbox};
+use grapt_session::service_state;
 use grapt_session::{create_session, execution, SessionListProjector, SessionSeed};
 use grapt_types::{DeliveryMode, ExecutionId, IdToken, ProjectId};
 use std::cell::Cell;
@@ -46,7 +47,7 @@ pub(super) fn initialize(store: &mut EventStore) -> Result {
     let tx = store.governed_transaction()?;
     grapt_instruction::InstructionService::ensure_tables_within(&tx)?;
     grapt_form::FormService::initialize_within(&tx)?;
-    grapt_shell::schema::initialize_within(&tx).map_err(|error| error.to_string())?;
+    grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
     grapt_subagent::SubagentService::ensure_schema_within(&tx)?;
     tx.commit()?.discard();
     Ok(())
@@ -182,24 +183,24 @@ fn public_preview_accepts_process_loss_disconnection_before_successor_execution(
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let exec_1 = ExecutionId::new("exe_cut_by_crash").ok_or("exec_1")?;
     let exec_2 = ExecutionId::new("exe_successor").ok_or("exec_2")?;
-    grapt_service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_1)?;
+    service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_1)?;
     // Pre-existing ProcessLoss recovery records `disconnected/process-loss`
     // without an execution terminal before a successor execution starts.
-    grapt_service_state::record(
+    service_state::record(
         &mut store,
         &authorities,
         &session,
         &exec_1,
-        grapt_service_state::State::described(
-            grapt_service_state::Kind::Disconnected,
-            grapt_service_state::Reason::ProcessLoss,
+        service_state::State::described(
+            service_state::Kind::Disconnected,
+            service_state::Reason::ProcessLoss,
             "restarted",
-            Some(grapt_service_state::Action::FollowUp),
+            Some(service_state::Action::FollowUp),
         ),
-        grapt_service_state::Change::Recover,
+        service_state::Change::Recover,
     )?;
-    grapt_service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)?;
-    grapt_service_state::lifecycle::settle(
+    service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)?;
+    service_state::lifecycle::settle(
         &mut store,
         &authorities,
         &session,

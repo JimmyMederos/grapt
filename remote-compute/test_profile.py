@@ -16,7 +16,6 @@ FIXTURE_CALLERS = (
     "crates/grapt-instruction/tests/f4a_corpus_rows.rs",
     "crates/grapt-permission/tests/permission_service.rs",
     "crates/grapt-provider/tests/d2_transcripts.rs",
-    "crates/grapt-shell/tests/shell_operation.rs",
     "crates/grapt-subagent/tests/subagent_operation.rs",
 )
 FIXTURE_CALLER_FRAGMENTS = {

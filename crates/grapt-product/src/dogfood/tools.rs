@@ -405,10 +405,6 @@ impl UnexecutedApprovals {
     }
 }
 
-#[allow(
-    missing_debug_implementations,
-    reason = "the runner owns an opaque authenticated principal"
-)]
 #[derive(Clone)]
 pub(super) struct PermissionToolRunner {
     shadow: Arc<shadow::Ledger>,
@@ -597,10 +593,6 @@ impl PermissionToolRunner {
     }
 }
 
-#[allow(
-    missing_debug_implementations,
-    reason = "owns an opaque authenticated principal"
-)]
 struct PendingDecision {
     permission: PermissionId,
     session: SessionId,
@@ -681,67 +673,6 @@ impl Drop for PendingDecision {
     }
 }
 
-impl ToolRunner for PermissionToolRunner {
-    fn is_composition(&self, tool: &str) -> bool {
-        tool == EXECUTE_TOOL
-    }
-    fn settle_attempt(&self) -> BoxFuture<'static, bool> {
-        let workers = Arc::clone(&self.workers);
-        Box::pin(async move { workers.settle().await })
-    }
-    fn known_unexecuted(&self, call: &ToolCallId) -> bool {
-        self.unexecuted_approvals.take_if_unexecuted(call)
-    }
-    fn run_with_nested(
-        &self,
-        attempt: Option<grapt_types::PhysicalAttemptId>,
-        call: ToolCallId,
-        tool: String,
-        input: BoundedToolInput,
-        nested: Option<grapt_runtime::NestedTools>,
-    ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        self.run_for_output(attempt, call, tool, input, shadow::Origin::Direct, nested)
-    }
-    fn decision_waits(&self) -> Option<tokio::sync::watch::Receiver<u32>> {
-        Some(self.decision_waits.subscribe())
-    }
-    fn run(
-        &self,
-        call: ToolCallId,
-        tool: String,
-        input: BoundedToolInput,
-    ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        self.run_with_attempt(None, call, tool, input)
-    }
-
-    /// THE ATTEMPT ENTERS THE DISPATCH PATH HERE, and nowhere earlier.
-    ///
-    /// It is owned by the recording side — the durable owner holds the attempt
-    /// currently streaming and looks it up when a terminal arrives — so it has
-    /// never been available to a tool while the tool ran. `attempt_loop` knows
-    /// it at spawn time; this carries it the rest of the way so a nested
-    /// elicitation can record WHICH dispatch raised it.
-    fn run_with_attempt(
-        &self,
-        attempt: Option<grapt_types::PhysicalAttemptId>,
-        call: ToolCallId,
-        tool: String,
-        input: BoundedToolInput,
-    ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        self.run_for_output(attempt, call, tool, input, shadow::Origin::Direct, None)
-    }
-
-    fn run_nested(
-        &self,
-        attempt: Option<grapt_types::PhysicalAttemptId>,
-        call: ToolCallId,
-        tool: String,
-        input: BoundedToolInput,
-    ) -> BoxFuture<'static, ToolTerminalOutcome> {
-        self.run_for_output(attempt, call, tool, input, shadow::Origin::Nested, None)
-    }
-}
-
 mod ephemeral;
 mod executor;
 #[cfg(test)]
@@ -749,6 +680,7 @@ pub(in crate::dogfood) use executor::{annotate_failure_detail, annotate_success_
 mod runner;
 #[cfg(test)]
 use runner::settle_authorized_effect;
+pub(super) use runner::{ToolRunnerContext, ToolRunnerServices};
 
 #[cfg(test)]
 fn prepare_effect(

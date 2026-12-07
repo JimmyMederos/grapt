@@ -24,12 +24,10 @@ use std::path::{Path, PathBuf};
 const CHOKEPOINT_OWNERS: &[&str] = &[
     "grapt-inbox",
     "grapt-form",
-    "grapt-shell",
     "grapt-subagent",
     "grapt-permission",
     "grapt-instruction",
     "grapt-session",
-    "grapt-service-state",
 ];
 
 /// The raw accessor F3B1b removed. Nothing may reintroduce it.
@@ -104,11 +102,6 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     ("grapt-product", 9),
     // R6 serving attestation: physical-byte perturbation and domain corruption.
     // The named witness below prevents moving these exceptions into production.
-    // The shell owner keeps its tables available for stores an earlier build
-    // wrote. Its CREATE batch and the legacy `time_started` ALTER run in one
-    // explicit BEGIN IMMEDIATE on the read accessor, counted through the `conn`
-    // binding; the DELETE witness is the schema-atomicity fixture.
-    ("grapt-shell", 1),
     ("grapt-release", 2),
     // SCC sustained_history corrupts a selected message ID to prove refusal.
     // This is a test-only projection write, not a canonical-event write route.
@@ -309,7 +302,7 @@ fn only_the_store_may_open_a_transaction() {
     let mut escapes = Vec::new();
     for path in rust_sources(&crates) {
         let owner = crate_of(&path, &crates);
-        if owner == "grapt-store" {
+        if owner == "grapt-store" && path != crates.join("grapt-store/src/shell_schema.rs") {
             continue;
         }
         let source = read(&path);
@@ -794,6 +787,17 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert!(writer.contains("EventStore::open_in_memory()?"));
     assert!(writer.contains("InboxGatewayOwner::start(store"));
     assert!(writer.contains(".execute_batch(\"BEGIN\")"));
+    let schema = read(&crates.join("grapt-store/src/shell_schema.rs"));
+    assert_eq!(code_hits(&schema, CHOKEPOINT_CALL).len(), 1);
+    assert_eq!(autocommit_hits(&schema), 0);
+    let fixture = read(&crates.join("grapt-store/tests/shell_schema.rs"));
+    assert_eq!(autocommit_hits(&fixture), 1);
+    let journal_mode = named_test_body(
+        &fixture,
+        "fn the_shell_schema_is_created_in_one_commit_and_kept_in_none()",
+    );
+    assert_eq!(autocommit_hits(journal_mode), 1);
+    assert!(journal_mode.contains("PRAGMA journal_mode = DELETE"));
     let drift = inventory_drift(&crates, AUTOCOMMIT_SITES);
     assert!(
         drift.is_empty(),

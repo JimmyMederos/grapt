@@ -70,7 +70,7 @@ const FORBIDDEN_PATH_TOKENS: &[&str] = &[
     "grapt_sandbox",
     "grapt_plugin",
     "grapt_mcp",
-    "grapt_shell",
+    "crate::tools_local",
     "grapt_worktree",
 ];
 

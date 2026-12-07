@@ -24,7 +24,7 @@ mod tests;
 
 use std::collections::HashSet;
 
-use grapt_service_state::{Action, Change, Kind, Reason, State};
+use grapt_session::service_state::{self, Action, Change, Kind, Reason, State};
 use grapt_store::{EventStore, GovernedTransaction, OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, SessionId};
 
@@ -65,7 +65,7 @@ pub(super) fn fence_pre_recovery_form_sessions(
     }
     let now_ms = clock.now().as_millis();
     for session in &sessions {
-        let snapshot = grapt_service_state::read(store.connection(), session)?;
+        let snapshot = service_state::read(store.connection(), session)?;
         let Some(execution) = snapshot.execution else {
             continue;
         };
@@ -93,7 +93,7 @@ pub(super) fn fence_pre_recovery_form_sessions(
 }
 
 /// Evaluate whether an interrupted session (holding its writer, right before
-/// `grapt_service_state::recover` records `Disconnected`) should be queued for
+/// `service_state::recover` records `Disconnected`) should be queued for
 /// automatic resume after readiness.
 pub(super) fn enqueue_if_eligible(
     store: &mut EventStore,
@@ -102,7 +102,7 @@ pub(super) fn enqueue_if_eligible(
     clock: &SystemClock,
     ids: &OsRandomIds,
 ) -> Result<(), String> {
-    let snapshot = grapt_service_state::read(store.connection(), session)?;
+    let snapshot = service_state::read(store.connection(), session)?;
     if !snapshot.state.active() {
         return Ok(());
     }
@@ -223,7 +223,7 @@ pub(in crate::dogfood) fn verify_before_admission(
     session: &SessionId,
     turn_origin_seq: u64,
 ) -> Result<Option<&'static str>, String> {
-    let status = grapt_service_state::read(conn, session)?;
+    let status = service_state::read(conn, session)?;
     if status.state.active() {
         return Ok(Some("superseded_by_active_execution"));
     }
@@ -310,7 +310,7 @@ pub(in crate::dogfood) fn record_cap_status(
     ids: &OsRandomIds,
     session: &SessionId,
 ) -> Result<(), String> {
-    let snapshot = grapt_service_state::read(store.connection(), session)?;
+    let snapshot = service_state::read(store.connection(), session)?;
     let Some(execution) = snapshot.execution else {
         return Ok(());
     };
@@ -325,7 +325,7 @@ pub(in crate::dogfood) fn record_cap_status(
     let message = format!(
         "Automatic resume stopped after reaching the retry limit ({MAX_AUTO_RESUME_ATTEMPTS}); work so far is kept. Send a follow-up prompt to continue."
     );
-    let result = grapt_service_state::record(
+    let result = service_state::record(
         store,
         &authorities,
         session,
