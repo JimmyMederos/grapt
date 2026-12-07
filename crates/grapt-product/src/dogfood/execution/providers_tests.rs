@@ -221,7 +221,7 @@ fn responses_request(
 )> {
     let mut builder = grapt_provider::PhysicalAttemptAuthoritySnapshot::builder();
     builder.model(target)?;
-    let authority = builder.build(Vec::new())?;
+    let authority = builder.build()?;
     let request =
         grapt_provider::ProviderRequest::OpenAiResponses(grapt_provider::OpenAiResponsesRequest {
             model: authority.model().model_ref().clone(),

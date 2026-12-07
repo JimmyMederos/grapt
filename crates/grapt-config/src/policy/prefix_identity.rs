@@ -1,6 +1,6 @@
 //! Keyed authority for exact prepared-prefix identity and invalidation.
 
-use crate::policy::Secret;
+use crate::policy_secret::Secret;
 use grapt_types::{
     AdapterVersion, CommittedPrefixId, ContextEpoch, ContextPrefixReceipt,
     ContextPrefixReceiptParts, ContributionId, PolicyVersion, PrefixComponentDiagnostic,
@@ -53,39 +53,11 @@ pub enum PrefixIdentityError {
     InvalidReceipt(#[from] PrefixReceiptError),
 }
 
-/// The result of comparing one validated committed receipt with one exact
-/// prepared prefix under the owner-held key.
-///
-/// Its fields and outcome vocabulary are private on purpose. A caller can
-/// inspect the result, but only [`PrefixIdentityAuthority`] can produce the
-/// value accepted by cache accounting as reusable-prefix evidence.
+/// Evidence that the owner authenticated the entire committed receipt and
+/// matched its exact prepared prefix.
 #[derive(Debug, PartialEq, Eq)]
 pub struct VerifiedPrefixComparison {
     committed: CommittedPrefixId,
-    outcome: VerifiedPrefixOutcome,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum VerifiedPrefixOutcome {
-    Reusable,
-    Invalidated(PrefixInvalidation),
-}
-
-impl VerifiedPrefixComparison {
-    pub fn is_reusable(&self) -> bool {
-        self.invalidation().is_none()
-    }
-
-    pub fn invalidation(&self) -> Option<&PrefixInvalidation> {
-        match &self.outcome {
-            VerifiedPrefixOutcome::Reusable => None,
-            VerifiedPrefixOutcome::Invalidated(reason) => Some(reason),
-        }
-    }
-
-    pub fn committed(&self) -> &CommittedPrefixId {
-        &self.committed
-    }
 }
 
 /// The sole owner of prefix identity key material. Deliberately non-`Clone`.
@@ -150,68 +122,57 @@ impl PrefixIdentityAuthority {
         .map_err(PrefixIdentityError::from)
     }
 
+    /// Compare the exact prepared prefix with the committed receipt.
+    ///
+    /// A mismatch returns its invalidation reason. The outer error reports a
+    /// failure to validate the offered prefix or construct its receipt.
     pub fn compare_committed_prefix(
         &self,
         receipt: &ContextPrefixReceipt,
         coordinates: PrefixCoordinates<'_>,
         parts: &[PreparedPrefixPart<'_>],
-    ) -> Result<VerifiedPrefixComparison, PrefixIdentityError> {
+    ) -> Result<Result<VerifiedPrefixComparison, PrefixInvalidation>, PrefixIdentityError> {
         if self.realm != *receipt.realm() {
-            return Ok(invalidated(receipt, PrefixInvalidation::KeyRealmChanged));
+            return Ok(Err(PrefixInvalidation::KeyRealmChanged));
         }
         if self.key_version != *receipt.key_version() {
-            return Ok(invalidated(receipt, PrefixInvalidation::KeyVersionChanged));
+            return Ok(Err(PrefixInvalidation::KeyVersionChanged));
         }
         if coordinates.namespace != receipt.namespace() {
-            return Ok(invalidated(receipt, PrefixInvalidation::NamespaceChanged));
+            return Ok(Err(PrefixInvalidation::NamespaceChanged));
         }
         if coordinates.context_epoch != receipt.context_epoch() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ContextEpochChanged {
-                    committed: receipt.context_epoch(),
-                    offered: coordinates.context_epoch,
-                },
-            ));
+            return Ok(Err(PrefixInvalidation::ContextEpochChanged {
+                committed: receipt.context_epoch(),
+                offered: coordinates.context_epoch,
+            }));
         }
         if coordinates.adapter != receipt.adapter() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::AdapterVersionChanged,
-            ));
+            return Ok(Err(PrefixInvalidation::AdapterVersionChanged));
         }
         if coordinates.protocol != receipt.protocol() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ProtocolVersionChanged,
-            ));
+            return Ok(Err(PrefixInvalidation::ProtocolVersionChanged));
         }
         if coordinates.policy != receipt.policy() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::PolicyVersionChanged,
-            ));
+            return Ok(Err(PrefixInvalidation::PolicyVersionChanged));
         }
 
         let committed = receipt.components().len();
         if parts.len() < committed {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ComponentCountChanged {
-                    committed: u16::try_from(committed).map_err(|_| {
-                        PrefixIdentityError::TooManyComponents {
-                            limit: receipt.bounds().max_components(),
-                            offered: committed,
-                        }
-                    })?,
-                    offered: u16::try_from(parts.len()).map_err(|_| {
-                        PrefixIdentityError::TooManyComponents {
-                            limit: receipt.bounds().max_components(),
-                            offered: parts.len(),
-                        }
-                    })?,
-                },
-            ));
+            return Ok(Err(PrefixInvalidation::ComponentCountChanged {
+                committed: u16::try_from(committed).map_err(|_| {
+                    PrefixIdentityError::TooManyComponents {
+                        limit: receipt.bounds().max_components(),
+                        offered: committed,
+                    }
+                })?,
+                offered: u16::try_from(parts.len()).map_err(|_| {
+                    PrefixIdentityError::TooManyComponents {
+                        limit: receipt.bounds().max_components(),
+                        offered: parts.len(),
+                    }
+                })?,
+            }));
         }
         let offered = self.mint(coordinates, receipt.bounds(), &parts[..committed])?;
         // A reusable decision authenticates the whole durable receipt, not
@@ -219,16 +180,12 @@ impl PrefixIdentityAuthority {
         // data, so accepting an id match alone would let altered contribution
         // receipts ride a genuine id into the reusable branch.
         if &offered == receipt {
-            return Ok(VerifiedPrefixComparison {
+            return Ok(Ok(VerifiedPrefixComparison {
                 committed: *receipt.id(),
-                outcome: VerifiedPrefixOutcome::Reusable,
-            });
+            }));
         }
 
-        Ok(invalidated(
-            receipt,
-            Self::compare_receipt_components(receipt, &offered),
-        ))
+        Ok(Err(Self::compare_receipt_components(receipt, &offered)))
     }
 
     fn compare_receipt_components(
@@ -382,16 +339,6 @@ impl std::fmt::Debug for PrefixIdentityAuthority {
     }
 }
 
-fn invalidated(
-    receipt: &ContextPrefixReceipt,
-    reason: PrefixInvalidation,
-) -> VerifiedPrefixComparison {
-    VerifiedPrefixComparison {
-        committed: *receipt.id(),
-        outcome: VerifiedPrefixOutcome::Invalidated(reason),
-    }
-}
-
 fn field(out: &mut Vec<u8>, value: &[u8]) {
     out.extend_from_slice(&(value.len() as u64).to_be_bytes());
     out.extend_from_slice(value);
@@ -488,7 +435,7 @@ mod tests {
         assert!(
             owner
                 .compare_committed_prefix(&receipt, coordinates, &appended)?
-                .is_reusable(),
+                .is_ok(),
             "the exact authority comparison did not verify the committed prefix"
         );
         Ok(())
@@ -516,10 +463,8 @@ mod tests {
         let reversed = [original[1], original[0]];
         assert!(
             matches!(
-                owner
-                    .compare_committed_prefix(&receipt, coordinates, &reversed)?
-                    .invalidation(),
-                Some(PrefixInvalidation::OrderChanged { .. })
+                owner.compare_committed_prefix(&receipt, coordinates, &reversed)?,
+                Err(PrefixInvalidation::OrderChanged { .. })
             ),
             "a contribution reorder was mislabeled as content change"
         );
@@ -531,10 +476,8 @@ mod tests {
             original[1],
         ];
         assert!(matches!(
-            owner
-                .compare_committed_prefix(&receipt, coordinates, &changed)?
-                .invalidation(),
-            Some(PrefixInvalidation::ContributionChanged(_))
+            owner.compare_committed_prefix(&receipt, coordinates, &changed)?,
+            Err(PrefixInvalidation::ContributionChanged(_))
         ));
         assert_version_invalidations(&owner, &receipt, coordinates, &original)
     }
@@ -574,8 +517,8 @@ mod tests {
         for (coordinates, expected) in cases {
             let comparison = owner.compare_committed_prefix(receipt, coordinates, original)?;
             assert_eq!(
-                comparison.invalidation(),
-                Some(&expected),
+                comparison,
+                Err(expected),
                 "a version change reached content comparison instead of exact invalidation"
             );
         }
@@ -596,9 +539,9 @@ mod tests {
         }];
         let receipt = original.mint(coordinates, bounds, &parts)?;
         assert!(
-            !replacement
+            replacement
                 .compare_committed_prefix(&receipt, coordinates, &parts)?
-                .is_reusable(),
+                .is_err(),
             "replacement key material resurrected an earlier receipt"
         );
         Ok(())
@@ -635,12 +578,12 @@ mod tests {
         })?;
         let comparison = owner.compare_committed_prefix(&corrupt, coordinates, &original)?;
         assert!(
-            !comparison.is_reusable(),
+            comparison.is_err(),
             "altered receipt components rode a genuine whole-prefix id into reuse"
         );
         assert_eq!(
-            comparison.invalidation(),
-            Some(&PrefixInvalidation::ContributionChanged(
+            comparison,
+            Err(PrefixInvalidation::ContributionChanged(
                 PrefixComponentDiagnostic::new(PrefixComponentOrdinal::new(0), 7, 8)
             ))
         );

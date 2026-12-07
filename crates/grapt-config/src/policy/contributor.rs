@@ -2,20 +2,17 @@
 //! lowers to a canonical `Node`; none carries a live handle, a raw secret, or
 //! a raw environment value — only identities and typed decisions.
 //!
-//! The two classes whose content is secret-bearing — [`EnvExposure`] and
-//! [`ConfigLayer`] — carry a keyed [`ContributionId`] minted by an injected
-//! [`ContributionAuthority`]. They used to carry a public unkeyed `Digest`,
-//! which was an offline equality oracle over exactly the material it was meant
-//! to protect; see [`crate::policy::authority`].
+//! Environment exposures carry a keyed [`ContributionId`] minted by an
+//! injected [`ContributionAuthority`].
 //!
 //! Every contributor exposes a `conflict_key`: the identity under which the
 //! builder deduplicates. Two contributors of the same class with equal
 //! `conflict_key` but non-equal value are a typed conflict, never a silent
 //! last-writer-wins.
 
-use crate::policy::authority::{ContributionAuthority, ContributionClass, ContributionId};
-use crate::policy::encoding::Node;
-use crate::policy::secret::Secret;
+use crate::policy_authority::{ContributionAuthority, ContributionId};
+use crate::policy_encoding::Node;
+use crate::policy_secret::Secret;
 use grapt_types::{
     AuthoritySource, CapabilityId, ProjectId, ProviderId, ServiceGeneration, ServiceSlotId,
     SessionId,
@@ -61,28 +58,6 @@ impl EnvVarName {
     }
 }
 
-/// A non-empty custom config-source label. A built-in source is a variant of
-/// [`ConfigSource`]; a custom one carries this checked name and is encoded under
-/// a distinct discriminant, so `Custom("default")` can never collide with the
-/// built-in `Default`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CustomSourceName(String);
-
-impl CustomSourceName {
-    pub fn new(raw: impl Into<String>) -> Option<Self> {
-        let raw = raw.into();
-        if raw.is_empty() {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// The model ENDPOINT the attempt runs against, lowered to a canonical node.
 ///
 /// # Endpoint coordinates only, and why nothing else may be added here
@@ -101,9 +76,9 @@ impl CustomSourceName {
 ///
 /// Neither can be hidden behind an unkeyed digest here. The family space is small
 /// enough to enumerate offline, so a digest of a family name is an oracle with
-/// extra steps — the same finding that removed the two contributor digests. If a
+/// extra steps. If a
 /// later wave needs these coordinates in the graph, the route is a keyed
-/// [`ContributionId`], not a hash.
+/// [`ContributionId`].
 ///
 /// # DEFERRED TO R2 — an exact resolved-target receipt
 ///
@@ -141,102 +116,6 @@ pub(super) fn model_node(model: &grapt_types::ModelRef) -> Node {
             option_node(model.variant().map(|v| v.as_str())),
         ),
     ])
-}
-
-/// Where a config value was resolved from. A closed vocabulary: a built-in
-/// source is its own variant; an unknown one is `Custom(name)` encoded under a
-/// distinct discriminant, never conflated with a built-in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigSource {
-    Default,
-    GlobalFile,
-    ProjectFile,
-    Environment,
-    CommandLine,
-    Custom(CustomSourceName),
-}
-
-impl ConfigSource {
-    fn to_node(&self) -> Node {
-        // The discriminant is a separate field so no built-in's label can be
-        // spoofed by a custom name.
-        let (discriminant, name): (&str, Option<&str>) = match self {
-            ConfigSource::Default => ("default", None),
-            ConfigSource::GlobalFile => ("global-file", None),
-            ConfigSource::ProjectFile => ("project-file", None),
-            ConfigSource::Environment => ("environment", None),
-            ConfigSource::CommandLine => ("command-line", None),
-            ConfigSource::Custom(name) => ("custom", Some(name.as_str())),
-        };
-        Node::Map(vec![
-            ("kind".into(), Node::Str(discriminant.to_owned())),
-            ("name".into(), option_node(name)),
-        ])
-    }
-}
-
-/// One config-provenance layer at an explicit precedence `rank`. Precedence is
-/// the EXPLICIT rank, never insertion order, so provenance supplied in any
-/// order resolves to the same graph. Two layers at the same rank with different
-/// content are a precedence conflict.
-///
-/// # Why the content is a keyed identity and not a digest
-///
-/// This field held a public `Digest` over the layer's bytes. A config layer is
-/// a canonical secret carrier — tokens, endpoints, per-account settings — and a
-/// published unkeyed digest of it is an offline guessing oracle for any value
-/// whose space is small enough to enumerate, which is most of them. Master §8.4
-/// forbids that, and the ruling applies it to `ConfigLayer` and not only to
-/// [`EnvExposure`]. See [`crate::policy::authority`].
-///
-/// The fields are private because the constructor is the whole seal: a public
-/// `content` field would let a caller move an identity minted for one layer
-/// onto another, and a public `rank`/`source` would let one be relabelled after
-/// its identity was minted against the old coordinate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigLayer {
-    rank: u64,
-    source: ConfigSource,
-    content: ContributionId,
-}
-
-impl ConfigLayer {
-    /// Resolve one config layer under an injected identity authority.
-    ///
-    /// `content` is the layer's canonical bytes. It is a [`Secret`] by type
-    /// rather than a `&[u8]` deliberately: a config blob is secret-bearing by
-    /// default in this design, and a caller who believes otherwise should have
-    /// to say so at the call site rather than by picking the cheaper argument.
-    pub fn new(
-        authority: &ContributionAuthority,
-        rank: u64,
-        source: ConfigSource,
-        content: &Secret,
-    ) -> Self {
-        Self {
-            rank,
-            // The coordinate is the rank: it is what makes two layers distinct
-            // slots, and binding it into the mint means an identity resolved for
-            // rank 5 does not verify as the same contribution at rank 6.
-            content: authority.mint(ContributionClass::ConfigContent, &rank.to_string(), content),
-            source,
-        }
-    }
-
-    pub(super) fn rank(&self) -> u64 {
-        self.rank
-    }
-
-    pub(super) fn to_node(&self) -> Node {
-        Node::Map(vec![
-            ("rank".into(), Node::U64(self.rank)),
-            ("source".into(), self.source.to_node()),
-            (
-                "content".into(),
-                Node::Bytes(self.content.as_bytes().to_vec()),
-            ),
-        ])
-    }
 }
 
 /// A credential's provider identity plus the record and version that own it.
@@ -423,7 +302,7 @@ impl EnvExposure {
     /// authority. The value is consumed as a [`Secret`] and never retained.
     pub fn new(authority: &ContributionAuthority, name: EnvVarName, value: &Secret) -> Self {
         Self {
-            value: authority.mint(ContributionClass::EnvValue, name.as_str(), value),
+            value: authority.mint(name.as_str(), value),
             name,
         }
     }
@@ -498,8 +377,8 @@ mod tests {
     //! and no test-only feature added.
 
     use super::*;
-    use crate::policy::authority::{AuthorityRealm, KeyVersion};
-    use crate::policy::encoding::canonical_bytes;
+    use crate::policy_authority::{AuthorityRealm, KeyVersion};
+    use crate::policy_encoding::canonical_bytes;
 
     const SENTINEL: &[u8] = b"SENTINEL_TOKEN_do_not_leak_9d3f";
 
@@ -544,22 +423,6 @@ mod tests {
     }
 
     #[test]
-    fn a_config_layers_content_never_reaches_the_canonical_bytes() {
-        let layer = ConfigLayer::new(
-            &authority(),
-            5,
-            ConfigSource::ProjectFile,
-            &Secret::new(SENTINEL.to_vec()),
-        );
-        let bytes = canonical_bytes(&layer.to_node());
-        assert!(
-            !contains(&bytes, SENTINEL),
-            "the layer content reached the canonical stream"
-        );
-        assert!(contains(&bytes, b"project-file"));
-    }
-
-    #[test]
     fn an_unkeyed_digest_of_the_value_is_not_in_the_canonical_bytes_either() {
         // The defect this closes was not "the raw bytes appear" — they never
         // did. It was that an UNKEYED SHA-256 of them appeared, which a holder
@@ -589,18 +452,6 @@ mod tests {
         let one = EnvExposure::new(&authority, env_name("A"), &value);
         let two = EnvExposure::new(&authority, env_name("B"), &value);
         assert_ne!(one.value, two.value);
-    }
-
-    #[test]
-    fn a_config_layer_identity_is_bound_to_its_rank() {
-        let authority = authority();
-        let content = Secret::new(b"same-bytes".to_vec());
-        let five = ConfigLayer::new(&authority, 5, ConfigSource::ProjectFile, &content);
-        let six = ConfigLayer::new(&authority, 6, ConfigSource::ProjectFile, &content);
-        assert_ne!(
-            five.content, six.content,
-            "an identity minted at one precedence must not verify at another"
-        );
     }
 
     #[test]

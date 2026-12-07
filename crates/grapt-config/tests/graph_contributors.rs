@@ -7,13 +7,13 @@
 use crate::policy_support as support;
 
 use grapt_config::policy::{
-    ConfigSource, CustomSourceName, PermissionDecision, PermissionScope, PolicyError,
-    ServiceActivation, ServiceKind, SnapshotBuilder, ToolVisibility,
+    PermissionDecision, PermissionScope, PolicyError, ServiceActivation, ServiceKind,
+    SnapshotBuilder, ToolVisibility,
 };
 use grapt_types::ServiceGeneration;
 use support::{
-    baseline, capability, config_layer, coordinates, env_exposure, fallback_authority, issue,
-    layer, project, registry, session, slot, tool_name, TestResult,
+    baseline, capability, coordinates, env_exposure, fallback_authority, issue, layer, project,
+    registry, session, slot, tool_name, TestResult,
 };
 
 #[test]
@@ -29,13 +29,6 @@ fn every_contributor_class_changes_the_receipt_when_semantically_changed() -> Te
     let mut mv = baseline();
     mv.model = coordinates("anthropic", "claude-fable-5", None);
     assert_ne!(base, mv.receipt_id()?, "model variant presence");
-
-    // config — the layer's content is a keyed identity on a private field, so
-    // the element is replaced rather than mutated. Rank and source are held
-    // identical, so the content is still the only variable.
-    let mut c = baseline();
-    c.config[1] = config_layer(10, ConfigSource::ProjectFile, b"project-config-EDITED");
-    assert_ne!(base, c.receipt_id()?, "config content change");
 
     // credential
     let mut cr = baseline();
@@ -111,28 +104,6 @@ fn plugin_and_mcp_are_distinct_classes_not_one_slot() -> TestResult {
         },
     ];
     both.snapshot()?; // must build: distinct conflict keys
-    Ok(())
-}
-
-#[test]
-fn a_custom_config_source_cannot_spoof_a_builtin_and_must_be_non_empty() -> TestResult {
-    let custom_name = match CustomSourceName::new("default") {
-        Some(n) => n,
-        None => panic!("non-empty custom name"),
-    };
-    // Same rank and same content on both sides, so the discriminant is the only
-    // thing that can separate them — which is exactly what this witness claims.
-    let mut builtin = baseline();
-    builtin.config = vec![config_layer(0, ConfigSource::Default, b"same")];
-    let mut custom = baseline();
-    custom.config = vec![config_layer(0, ConfigSource::Custom(custom_name), b"same")];
-    assert_ne!(
-        builtin.receipt_id()?,
-        custom.receipt_id()?,
-        "Custom(\"default\") must not encode like the built-in Default"
-    );
-    // An empty custom source name is unrepresentable.
-    assert!(CustomSourceName::new("").is_none());
     Ok(())
 }
 

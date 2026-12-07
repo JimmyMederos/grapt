@@ -8,20 +8,20 @@
 //! (`Prepared { step, request, graph_receipt }`), before any streaming — it is
 //! an operational receipt, "not automatically a public Session event".
 //!
-//! A [`SnapshotBuilder`] resolves typed contributors, rejecting duplicate and
-//! conflicting keys and (for config) precedence conflicts. [`build`] freezes
-//! them into a [`PhysicalAttemptAuthoritySnapshot`] with no mutators, no live
-//! handles, and no secret material. [`PhysicalAttemptAuthoritySnapshot::receipt`]
+//! A [`SnapshotBuilder`] resolves typed contributors and rejects duplicate or
+//! conflicting keys. [`build`] freezes them into a
+//! [`PhysicalAttemptAuthoritySnapshot`] without mutators, live handles, or secret
+//! material. [`PhysicalAttemptAuthoritySnapshot::receipt`]
 //! lowers the snapshot to one canonical node, content-addresses it, and mints
 //! the existing [`EffectiveGraphId`] identity.
 //!
 //! [`build`]: SnapshotBuilder::build
 
-use crate::policy::contributor::{
-    model_node, ConfigLayer, CredentialFingerprint, EnvExposure, PermissionDecision,
-    ServiceActivation, ToolName, ToolVisibility,
+use crate::policy_contributor::{
+    model_node, CredentialFingerprint, EnvExposure, PermissionDecision, ServiceActivation,
+    ToolName, ToolVisibility,
 };
-use crate::policy::encoding::{content_digest, Node};
+use crate::policy_encoding::{content_digest, Node};
 use grapt_types::{EffectiveGraphId, ResolvedModelTarget};
 
 /// Typed failure to resolve an effective graph. Every rejection names the class
@@ -57,8 +57,6 @@ pub enum PolicyError {
     DuplicateContributor { class: &'static str, key: String },
     #[error("conflicting {class} contributor for key {key:?}: two different values")]
     ConflictingContributor { class: &'static str, key: String },
-    #[error("config precedence conflict at rank {rank}: two different layers claim it")]
-    PrecedenceConflict { rank: u64 },
     #[error("content address produced an empty identity")]
     EmptyIdentity,
 }
@@ -199,28 +197,10 @@ impl SnapshotBuilder {
     /// Freeze the resolved contributors. The model is required; everything else
     /// may legitimately be empty (an attempt with no plugins, no saved
     /// credentials, no exposed environment).
-    /// Configuration layers must occupy distinct ranks.
-    pub fn build(
-        self,
-        config: Vec<ConfigLayer>,
-    ) -> Result<PhysicalAttemptAuthoritySnapshot, PolicyError> {
-        let mut by_rank = std::collections::BTreeMap::new();
-        for layer in &config {
-            if let Some(existing) = by_rank.insert(layer.rank(), layer) {
-                return if existing == layer {
-                    Err(PolicyError::DuplicateContributor {
-                        class: "config",
-                        key: layer.rank().to_string(),
-                    })
-                } else {
-                    Err(PolicyError::PrecedenceConflict { rank: layer.rank() })
-                };
-            }
-        }
+    pub fn build(self) -> Result<PhysicalAttemptAuthoritySnapshot, PolicyError> {
         let model = self.model.ok_or(PolicyError::MissingModel)?;
         Ok(PhysicalAttemptAuthoritySnapshot {
             model,
-            config,
             credentials: self.credentials,
             services: self.services,
             permissions: self.permissions,
@@ -281,7 +261,6 @@ fn dedup_push<T: PartialEq>(
 )]
 pub struct PhysicalAttemptAuthoritySnapshot {
     model: ResolvedModelTarget,
-    config: Vec<ConfigLayer>,
     credentials: Vec<CredentialFingerprint>,
     services: Vec<ServiceActivation>,
     permissions: Vec<PermissionDecision>,
@@ -319,7 +298,8 @@ impl PhysicalAttemptAuthoritySnapshot {
     fn root(&self) -> Node {
         Node::Map(vec![
             ("model".into(), model_node(self.model.model_ref())),
-            ("config".into(), set_of(&self.config, ConfigLayer::to_node)),
+            // Preserve the receipt format for attempts issued without config layers.
+            ("config".into(), Node::Set(Vec::new())),
             (
                 "credentials".into(),
                 set_of(&self.credentials, CredentialFingerprint::to_node),

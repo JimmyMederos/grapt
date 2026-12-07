@@ -2,9 +2,8 @@
 //!
 //! # The defect this closes
 //!
-//! Two contributor fields — `EnvExposure.value_digest` and `ConfigLayer.digest`
-//! — carried an unsalted public SHA-256 over an environment value or a config
-//! blob, and the receipt published it. Master §8.4: "There is no public raw
+//! The environment contributor used to publish an unkeyed SHA-256 digest.
+//! Master §8.4: "There is no public raw
 //! SHA-256 secret fingerprint or other stable offline equality oracle. Authority
 //! graphs name a credential record/version or a keyed opaque identity, never the
 //! raw-secret digest."
@@ -46,12 +45,10 @@
 //! names [`grapt_types::CredentialRecordId`] and
 //! [`grapt_types::CredentialVersion`] through
 //! [`CredentialFingerprint`](crate::policy::CredentialFingerprint) and no keyed identity
-//! is involved. The keyed identity is for content whose exact VALUE must remain
-//! rotation-observable and which has no record/version of its own: environment
-//! values and config-layer content.
+//! is involved. Keyed identities make changes to environment values observable.
 
-use crate::policy::encoding::contribution_mint;
-use crate::policy::secret::Secret;
+use crate::policy_encoding::contribution_mint;
+use crate::policy_secret::Secret;
 
 /// The identity space a set of contributions belongs to.
 ///
@@ -97,26 +94,6 @@ impl KeyVersion {
 
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-}
-
-/// Which kind of contributor a keyed identity was minted for.
-///
-/// Crate-private and closed. It separates identity spaces so an environment
-/// variable named `5` and a config layer at rank `5` cannot mint one identity
-/// from the same content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ContributionClass {
-    EnvValue,
-    ConfigContent,
-}
-
-impl ContributionClass {
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            ContributionClass::EnvValue => "env-value",
-            ContributionClass::ConfigContent => "config-content",
-        }
     }
 }
 
@@ -189,35 +166,19 @@ impl ContributionAuthority {
         }
     }
 
-    /// The declared realm. A label, safe to render; it is not the key.
-    pub fn realm(&self) -> &AuthorityRealm {
-        &self.realm
-    }
-
-    /// The declared key version. Also a label: it says WHICH key is in force,
-    /// never anything about its material.
-    pub fn key_version(&self) -> &KeyVersion {
-        &self.key_version
-    }
-
-    /// Mint the identity for one contribution.
+    /// Mint the identity for one environment exposure.
     ///
     /// Crate-private, which is the "no caller-mint route" half of the ruling.
     /// A public mint would hand any caller an online oracle: mint a candidate,
     /// compare with a contributor they hold. Every public route into this
     /// function goes through a contributor constructor that keeps its result
     /// private.
-    pub(super) fn mint(
-        &self,
-        class: ContributionClass,
-        coordinate: &str,
-        material: &Secret,
-    ) -> ContributionId {
+    pub(super) fn mint(&self, coordinate: &str, material: &Secret) -> ContributionId {
         ContributionId(contribution_mint(
             self.key.expose(),
             self.realm.as_str(),
             self.key_version.as_str(),
-            class.label(),
+            "env-value",
             coordinate,
             material.expose(),
         ))
@@ -250,11 +211,7 @@ mod tests {
     }
 
     fn token_id(authority: &ContributionAuthority, value: &[u8]) -> ContributionId {
-        authority.mint(
-            ContributionClass::EnvValue,
-            "TOKEN",
-            &Secret::new(value.to_vec()),
-        )
+        authority.mint("TOKEN", &Secret::new(value.to_vec()))
     }
 
     #[test]
@@ -295,11 +252,7 @@ mod tests {
         assert!(rendered.contains("v1"));
         assert!(!rendered.contains("SENTINEL"));
 
-        let id = a.mint(
-            ContributionClass::EnvValue,
-            "TOKEN",
-            &Secret::new(b"SENTINEL_VALUE".to_vec()),
-        );
+        let id = a.mint("TOKEN", &Secret::new(b"SENTINEL_VALUE".to_vec()));
         let rendered = format!("{id:?}");
         assert_eq!(rendered, "ContributionId(<opaque>)");
         // Not merely "the sentinel is absent": the hex of the identity is absent

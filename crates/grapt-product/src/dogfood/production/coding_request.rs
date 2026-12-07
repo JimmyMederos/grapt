@@ -18,7 +18,7 @@ impl PreparedRequest {
         Ok(PlannedAttempt {
             authority: self
                 .authority
-                .build(Vec::new())
+                .build()
                 .map_err(|error| PlanRefusal::new(error.to_string(), None))?,
             request: self.request,
             context: self.context,

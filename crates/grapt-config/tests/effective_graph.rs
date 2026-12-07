@@ -49,8 +49,8 @@
 
 use crate::policy_support::{credential, derived_capability, env_name, TestResult};
 use grapt_config::policy::{
-    AuthorityRealm, ConfigLayer, ConfigSource, ContributionAuthority, CustomSourceName,
-    EnvExposure, EnvVarName, KeyVersion, PolicyError, Secret, SnapshotBuilder, ToolName,
+    AuthorityRealm, ContributionAuthority, EnvExposure, EnvVarName, KeyVersion, PolicyError,
+    Secret, SnapshotBuilder, ToolName,
 };
 use grapt_types::{EffectiveGraphId, LayerName, ProviderId, ServiceSlotId};
 
@@ -97,44 +97,9 @@ fn duplicate_and_conflicting_keys_are_typed_rejections() -> TestResult {
 }
 
 #[test]
-fn config_precedence_conflicts_are_typed_and_order_independent() -> TestResult {
-    let authority = authority("v1", b"owner-held");
-    let a = ConfigLayer::new(
-        &authority,
-        5,
-        ConfigSource::GlobalFile,
-        &Secret::new(b"A".to_vec()),
-    );
-    let b = ConfigLayer::new(
-        &authority,
-        5,
-        ConfigSource::ProjectFile,
-        &Secret::new(b"B".to_vec()),
-    );
-
-    for layers in [vec![a.clone(), b.clone()], vec![b, a.clone()]] {
-        assert_eq!(
-            SnapshotBuilder::new().build(layers).err(),
-            Some(PolicyError::PrecedenceConflict { rank: 5 })
-        );
-    }
-    assert_eq!(
-        SnapshotBuilder::new().build(vec![a.clone(), a]).err(),
-        Some(PolicyError::DuplicateContributor {
-            class: "config",
-            key: "5".to_owned(),
-        })
-    );
-    Ok(())
-}
-
-#[test]
 fn a_graph_without_a_model_is_rejected() -> TestResult {
     let builder = SnapshotBuilder::new();
-    assert_eq!(
-        builder.build(Vec::new()).err(),
-        Some(PolicyError::MissingModel)
-    );
+    assert_eq!(builder.build().err(), Some(PolicyError::MissingModel));
     Ok(())
 }
 
@@ -142,7 +107,6 @@ fn a_graph_without_a_model_is_rejected() -> TestResult {
 fn illegal_empty_identities_are_unrepresentable() {
     assert!(ToolName::new("").is_none());
     assert!(EnvVarName::new("").is_none());
-    assert!(CustomSourceName::new("").is_none());
     assert!(ProviderId::new("").is_none());
     assert!(derived_capability("").is_none());
     assert!(ServiceSlotId::new("").is_none());
@@ -210,14 +174,6 @@ fn rotating_the_identity_authority_changes_every_contribution_it_touches() {
         EnvExposure::new(&baseline, env_name("GRAPT_TOKEN"), &value),
         EnvExposure::new(&rekeyed, env_name("GRAPT_TOKEN"), &value),
         "new key material must change the contribution even under one version"
-    );
-
-    // The same for a config layer, whose oracle was the second half of the
-    // finding and is not covered by any assertion above.
-    assert_ne!(
-        ConfigLayer::new(&baseline, 5, ConfigSource::ProjectFile, &value),
-        ConfigLayer::new(&rekeyed, 5, ConfigSource::ProjectFile, &value),
-        "a config layer's content identity is keyed too"
     );
 }
 

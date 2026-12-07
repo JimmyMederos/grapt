@@ -985,9 +985,7 @@ mod tests {
         let target = crate::dogfood::production::tests::projection_target()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
-        let authority = builder
-            .build(Vec::new())
-            .map_err(|error| error.to_string())?;
+        let authority = builder.build().map_err(|error| error.to_string())?;
         Ok(ProviderRequest::ChatGptCodex(
             grapt_provider::ChatGptCodexRequest {
                 model: authority.model().model_ref().clone(),

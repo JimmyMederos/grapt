@@ -57,7 +57,6 @@ fn receipt_is_content_addressed_and_well_formed() -> TestResult {
 #[test]
 fn contributor_insertion_order_does_not_change_the_receipt() -> TestResult {
     let mut reordered = baseline();
-    reordered.config.reverse();
     reordered.credentials.reverse();
     reordered.services.reverse();
     reordered.permissions.reverse();
@@ -80,15 +79,6 @@ fn contributor_insertion_order_does_not_change_the_receipt() -> TestResult {
         same_but_forward.receipt_id()?,
         "equal contributors in any order must hash equally"
     );
-    Ok(())
-}
-
-#[test]
-fn config_provenance_input_order_is_irrelevant_to_the_resolved_graph() -> TestResult {
-    let forward = baseline();
-    let mut backward = baseline();
-    backward.config.reverse();
-    assert_eq!(forward.receipt_id()?, backward.receipt_id()?);
     Ok(())
 }
 

@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 
 use grapt_config::policy::VerifiedPrefixComparison;
-use grapt_types::{MoneyUsd, PolicyVersion, PrefixReceiptError, ReconciledUsage, UsageProvenance};
+use grapt_types::{
+    MoneyUsd, PolicyVersion, PrefixInvalidation, PrefixReceiptError, ReconciledUsage,
+    UsageProvenance,
+};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -84,7 +87,7 @@ pub enum PrefixTruth {
     Missing,
     FirstObservation,
     Fieldless,
-    Verified(VerifiedPrefixComparison),
+    Verified(Result<VerifiedPrefixComparison, PrefixInvalidation>),
     Corrupt(PrefixReceiptError),
 }
 
@@ -269,10 +272,8 @@ impl CacheScorecard {
             PrefixTruth::Missing => EligibilityClass::Missing,
             PrefixTruth::FirstObservation => EligibilityClass::FirstObservation,
             PrefixTruth::Fieldless => EligibilityClass::Fieldless,
-            PrefixTruth::Verified(comparison) if comparison.is_reusable() => {
-                EligibilityClass::Reusable
-            }
-            PrefixTruth::Verified(_) => EligibilityClass::Invalidated,
+            PrefixTruth::Verified(Ok(_)) => EligibilityClass::Reusable,
+            PrefixTruth::Verified(Err(_)) => EligibilityClass::Invalidated,
             PrefixTruth::Corrupt(_) => return Err(CacheMeasurementError::UnreachableCorruption),
         };
         let (read, read_count, read_reported) = classify_usage(attempt.usage.cache_read());
@@ -468,7 +469,7 @@ mod tests {
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-    fn verified(kind: &str) -> TestResult<VerifiedPrefixComparison> {
+    fn verified(kind: &str) -> TestResult<Result<VerifiedPrefixComparison, PrefixInvalidation>> {
         let owner = PrefixIdentityAuthority::new(
             PrefixKeyRealm::new("scorecard")?,
             PrefixKeyVersion::new("v1")?,

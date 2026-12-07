@@ -10,10 +10,10 @@ mod bounded_capture;
 mod discovery_order;
 #[path = "../jsonc_strictness.rs"]
 mod jsonc_strictness;
-#[path = "../layer_bridge.rs"]
-mod layer_bridge;
 #[path = "../ledger_admission.rs"]
 mod ledger_admission;
+#[path = "../ledger_completeness.rs"]
+mod ledger_completeness;
 #[path = "../reload_authority.rs"]
 mod reload_authority;
 #[path = "../resolution_precedence.rs"]

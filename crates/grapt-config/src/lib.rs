@@ -23,13 +23,11 @@
 //!
 //! **U1b2a** owns what sits on top of that census, and is PRESENT: [`ledger`]
 //! (the document ledger, the invalid-contributor state, the retained source
-//! census and the completeness boundary), [`mod@resolve`] (ordered contribution
-//! and provenance), and [`layer`] (the bridge that mints
-//! `crate::policy::ConfigLayer`).
+//! census and the completeness boundary) and [`mod@resolve`] (ordered
+//! contribution and provenance).
 //!
 //! With U1b2a landed this crate can say WHICH documents contribute, in what
-//! order, from where, and whether the configuration is complete — which is what
-//! the effective-authority graph needs from it.
+//! order, from where, and whether the configuration is complete.
 //!
 //! **U1b2b** is holding a complete configuration ACROSS loads, and is PRESENT:
 //! [`mod@reload`] (the configuration session, its monotone generation, and the
@@ -65,9 +63,20 @@
 pub mod bounds;
 pub mod document;
 pub mod jsonc;
-pub mod layer;
 pub mod ledger;
 pub mod policy;
+#[path = "policy/authority.rs"]
+pub mod policy_authority;
+#[path = "policy/contributor.rs"]
+pub mod policy_contributor;
+#[path = "policy/encoding.rs"]
+mod policy_encoding;
+#[path = "policy/graph.rs"]
+mod policy_graph;
+#[path = "policy/prefix_identity.rs"]
+mod policy_prefix_identity;
+#[path = "policy/secret.rs"]
+mod policy_secret;
 pub mod reload;
 pub mod resolve;
 pub mod source;
@@ -81,7 +90,6 @@ pub use document::{
     ByteSpan, ConfigKey, ConfigNumber, ConfigValue, PathSegment, Redacted, Spanned, ValuePath,
 };
 pub use jsonc::{decode, JsoncError, JsoncErrorKind};
-pub use layer::mint_layers;
 pub use ledger::{
     admit, CompleteLedger, ConfigLedger, ContributorState, IncompleteLedger, InvalidContributor,
     LedgerEntry, LedgerRefusal,

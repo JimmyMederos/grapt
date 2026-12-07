@@ -1105,7 +1105,7 @@
       "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "policy::prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
+      "test": "policy_prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
       "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "        if coordinates.adapter != receipt.adapter() {",
       "new": "        if false && coordinates.adapter != receipt.adapter() {",
@@ -1116,7 +1116,7 @@
       "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "policy::prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
+      "test": "policy_prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
       "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "            if before.contribution() != after.contribution()\n                && receipt",
       "new": "            if false\n                && receipt",
@@ -1127,7 +1127,7 @@
       "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "policy::prefix_identity::tests::key_rotation_is_a_resurrection_counterexample",
+      "test": "policy_prefix_identity::tests::key_rotation_is_a_resurrection_counterexample",
       "edits": [
         {
           "file": "crates/grapt-config/src/policy/prefix_identity.rs",
@@ -1148,18 +1148,9 @@
       "features": [],
       "test_target": "compile_fail",
       "test": "prefix_comparison_authority_cannot_be_forged",
-      "edits": [
-        {
-          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
-          "old": "pub struct VerifiedPrefixComparison {\n    committed: CommittedPrefixId,\n    outcome: VerifiedPrefixOutcome,\n}",
-          "new": "pub struct VerifiedPrefixComparison {\n    pub committed: CommittedPrefixId,\n    pub outcome: VerifiedPrefixOutcome,\n}"
-        },
-        {
-          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
-          "old": "enum VerifiedPrefixOutcome {",
-          "new": "pub enum VerifiedPrefixOutcome {"
-        }
-      ],
+      "file": "crates/grapt-config/src/policy/prefix_identity.rs",
+      "old": "pub struct VerifiedPrefixComparison {\n    committed: CommittedPrefixId,\n}",
+      "new": "pub struct VerifiedPrefixComparison {\n    pub committed: CommittedPrefixId,\n}",
       "red": "Expected test case to fail to compile"
     },
     {
@@ -1167,7 +1158,7 @@
       "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "policy::prefix_identity::tests::altered_receipt_components_cannot_ride_a_genuine_id_into_reuse",
+      "test": "policy_prefix_identity::tests::altered_receipt_components_cannot_ride_a_genuine_id_into_reuse",
       "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "        if &offered == receipt {",
       "new": "        if offered.id() == receipt.id() {",
@@ -1235,8 +1226,8 @@
       "test_target": "cache_usage_benchmark",
       "test": "million_attempt_benchmark_executes_keyed_comparisons_for_exact_hit_and_miss_halves",
       "file": "crates/grapt-product/src/bin/cache_usage_benchmark.rs",
-      "old": "                    offered_parts,",
-      "new": "                    &committed_parts[..],",
+      "old": ".compare_committed_prefix(&receipt, coordinates, offered_parts)",
+      "new": ".compare_committed_prefix(&receipt, coordinates, &committed_parts)",
       "red": "cold prefix comparisons were promoted to verified hits"
     },
     {

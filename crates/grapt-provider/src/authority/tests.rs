@@ -119,7 +119,7 @@ fn authority_over(
             panic!("test tool visibility must be admissible");
         }
     }
-    match builder.build(Vec::new()) {
+    match builder.build() {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

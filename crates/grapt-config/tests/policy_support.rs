@@ -36,10 +36,9 @@
 //! coordinate hash equally and the receipt witnesses stay meaningful.
 
 use grapt_config::policy::{
-    AuthorityRealm, ConfigLayer, ConfigSource, ContributionAuthority, CredentialFingerprint,
-    EnvExposure, EnvVarName, KeyVersion, PermissionDecision, PermissionScope,
-    PhysicalAttemptAuthoritySnapshot, PolicyError, Secret, ServiceActivation, ServiceKind,
-    SnapshotBuilder, ToolName, ToolVisibility,
+    AuthorityRealm, ContributionAuthority, CredentialFingerprint, EnvExposure, EnvVarName,
+    KeyVersion, PermissionDecision, PermissionScope, PhysicalAttemptAuthoritySnapshot, PolicyError,
+    Secret, ServiceActivation, ServiceKind, SnapshotBuilder, ToolName, ToolVisibility,
 };
 use grapt_types::{
     AuthoritySource, CapabilityId, LayerName, ModelRegistry, ProjectId, ProviderId, RoutingRequest,
@@ -206,10 +205,6 @@ pub fn authority() -> &'static ContributionAuthority {
     })
 }
 
-pub fn config_layer(rank: u64, source: ConfigSource, content: &[u8]) -> ConfigLayer {
-    ConfigLayer::new(authority(), rank, source, &Secret::new(content.to_vec()))
-}
-
 pub fn env_exposure(name: &str, value: &[u8]) -> EnvExposure {
     EnvExposure::new(authority(), env_name(name), &Secret::new(value.to_vec()))
 }
@@ -228,7 +223,6 @@ pub fn project(s: &str) -> ProjectId {
 #[derive(Clone)]
 pub struct Parts {
     pub model: ModelCoordinates,
-    pub config: Vec<ConfigLayer>,
     pub credentials: Vec<CredentialFingerprint>,
     pub services: Vec<ServiceActivation>,
     pub permissions: Vec<PermissionDecision>,
@@ -249,10 +243,6 @@ pub fn credential(provider_name: &str, record: &str, version: &str) -> Credentia
 pub fn baseline() -> Parts {
     Parts {
         model: coordinates("anthropic", "claude-fable-5", Some("2026")),
-        config: vec![
-            config_layer(0, ConfigSource::Default, b"default-config"),
-            config_layer(10, ConfigSource::ProjectFile, b"project-config"),
-        ],
         credentials: vec![credential("anthropic", "cred-1", "1")],
         services: vec![ServiceActivation {
             kind: ServiceKind::Plugin,
@@ -293,7 +283,7 @@ impl Parts {
         for env in &self.environment {
             b.environment(env.clone())?;
         }
-        b.build(self.config.clone())
+        b.build()
     }
 
     pub fn receipt_id(&self) -> Result<String, Box<dyn std::error::Error>> {

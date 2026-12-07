@@ -120,9 +120,7 @@ impl ProductCompactor {
                 return Ok(Err(SummaryPlan::ColdHostedToolOffered));
             }
         }
-        let authority = builder
-            .build(Vec::new())
-            .map_err(|error| error.to_string())?;
+        let authority = builder.build().map_err(|error| error.to_string())?;
         if authority.model().model_ref() != request.model() {
             return Ok(Err(SummaryPlan::ColdIssuedModelChanged));
         }
@@ -138,9 +136,7 @@ impl ProductCompactor {
         let target = self.targets.issue()?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
-        let authority = builder
-            .build(Vec::new())
-            .map_err(|error| error.to_string())?;
+        let authority = builder.build().map_err(|error| error.to_string())?;
         let input = vec![
             CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,

@@ -440,10 +440,6 @@
       "impl ConfigValue::fn defines": 1,
       "impl ValuePath::fn segments": 1
     },
-    "crates/grapt-config/src/layer.rs": {
-      "fn mint_layers": 1,
-      "fn source_of": 1
-    },
     "crates/grapt-config/src/ledger.rs": {
       "impl IncompleteLedger::fn strongest_rank": 1,
       "impl IncompleteLedger::fn strongest_slot": 1

@@ -2,10 +2,7 @@ use grapt_config::policy::VerifiedPrefixComparison;
 use grapt_types::CommittedPrefixId;
 
 fn forge(committed: CommittedPrefixId) -> VerifiedPrefixComparison {
-    VerifiedPrefixComparison {
-        committed,
-        outcome: todo!(),
-    }
+    VerifiedPrefixComparison { committed }
 }
 
 fn main() {}

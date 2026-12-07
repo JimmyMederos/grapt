@@ -178,7 +178,7 @@ pub(super) fn authority(visible: &[(&str, bool)]) -> PhysicalAttemptAuthoritySna
             panic!("test tool visibility must be admissible");
         }
     }
-    match builder.build(Vec::new()) {
+    match builder.build() {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

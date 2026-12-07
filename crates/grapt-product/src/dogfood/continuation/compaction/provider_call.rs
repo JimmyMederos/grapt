@@ -240,7 +240,7 @@ impl ProductCompactor {
                 .and_then(|visibility| builder.tool(visibility).ok())
                 .ok_or("hosted-tool-offered")?;
         }
-        let authority = builder.build(Vec::new()).map_err(|_| "refused")?;
+        let authority = builder.build().map_err(|_| "refused")?;
         Ok((authority, searching))
     }
 
