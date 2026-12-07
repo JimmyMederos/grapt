@@ -1,6 +1,6 @@
 use super::*;
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_codemode::{GuestResult, HostFailure, HostReply, HostResult, WorkerMessage};
+use grapt_tools::codemode::{self, GuestResult, HostFailure, HostReply, HostResult, WorkerMessage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinSet;
@@ -287,7 +287,7 @@ impl Workers {
             std::env::current_exe().map_err(|_| ToolFailureReason::InfrastructureFailed)?;
         let mut command = Command::new(executable);
         command
-            .arg(grapt_codemode::WORKER_ARGUMENT)
+            .arg(codemode::WORKER_ARGUMENT)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -448,11 +448,11 @@ pub(in crate::dogfood::tools) async fn run(
             let encoded = match value {
                 None => Ok(b"undefined".to_vec()),
                 Some(serde_json::Value::String(text))
-                    if text.len() <= grapt_codemode::OUTPUT_BYTES =>
+                    if text.len() <= codemode::OUTPUT_BYTES =>
                 {
                     Ok(text.into_bytes())
                 }
-                Some(value) => grapt_codemode::bounded_json(&value, grapt_codemode::OUTPUT_BYTES),
+                Some(value) => codemode::bounded_json(&value, codemode::OUTPUT_BYTES),
             };
             encoded.map_err(|_| {
                 failure(
@@ -462,7 +462,7 @@ pub(in crate::dogfood::tools) async fn run(
             })
         }
         Ok(Err(reason)) => Err(failure(reason, "CodeMode host exchange failed")),
-        Ok(Ok(GuestResult::Failed { reason: grapt_codemode::GuestFailure::ApprovalUnavailable, .. })) => Err(failure(
+        Ok(Ok(GuestResult::Failed { reason: codemode::GuestFailure::ApprovalUnavailable, .. })) => Err(failure(
             ToolFailureReason::ApprovalUnavailable,
             "approval unavailable (headless): no matching approver is attached; no effect ran for the refused call",
         )),
@@ -516,7 +516,7 @@ async fn pump_replies<T>(
 ) -> Result<T, ToolFailureReason> {
     // The worker emits a batch of calls before reading replies. A full stdin
     // pipe must never block the reader that frees space in its stdout pipe.
-    let (replies, mut outgoing) = tokio::sync::mpsc::channel(grapt_codemode::IN_FLIGHT);
+    let (replies, mut outgoing) = tokio::sync::mpsc::channel(codemode::IN_FLIGHT);
     let writing = async {
         while let Some(reply) = outgoing.recv().await {
             write(input, &reply).await?;
@@ -569,9 +569,8 @@ async fn exchange_calls(
                 if !admit_call(request, &call, children.len(), &mut seen) {
                     return Err(ToolFailureReason::EffectUnknown);
                 }
-                let bytes =
-                    grapt_codemode::bounded_json(&call.arguments, grapt_codemode::ARGUMENT_BYTES)
-                        .map_err(|_| ToolFailureReason::EffectFailed)?;
+                let bytes = codemode::bounded_json(&call.arguments, codemode::ARGUMENT_BYTES)
+                    .map_err(|_| ToolFailureReason::EffectFailed)?;
                 let schema = request
                     .tools
                     .iter()
@@ -585,7 +584,7 @@ async fn exchange_calls(
                             ordinal: call.ordinal,
                             result: HostResult::Failed {
                                 reason: HostFailure::InvalidArguments,
-                                message: grapt_codemode::bounded_detail(&format!(
+                                message: codemode::bounded_detail(&format!(
                                     "tool input does not match its published schema: {error}"
                                 )),
                             },
@@ -631,15 +630,15 @@ async fn exchange_calls(
 
 fn admit_call(
     request: &ExecuteRequest,
-    call: &grapt_codemode::HostCall,
+    call: &codemode::HostCall,
     in_flight: usize,
     seen: &mut std::collections::BTreeSet<u16>,
 ) -> bool {
     call.catalog == request.catalog
         && request.tools.iter().any(|tool| tool.name == call.tool)
         && call.arguments.is_object()
-        && in_flight < grapt_codemode::IN_FLIGHT
-        && seen.len() < grapt_codemode::HOST_CALLS
+        && in_flight < codemode::IN_FLIGHT
+        && seen.len() < codemode::HOST_CALLS
         && seen.insert(call.ordinal)
 }
 
@@ -687,7 +686,7 @@ fn host_result(
     }
 }
 
-/// A nested tool's captured failure text, at most [`grapt_codemode::DETAIL_BYTES`].
+/// A nested tool's captured failure text, at most [`codemode::DETAIL_BYTES`].
 fn failure_text(
     detail: &grapt_types::ToolTerminalArtifact,
     store: &FilesystemArtifactStore,
@@ -695,7 +694,7 @@ fn failure_text(
     // Verify one complete artifact chunk before selecting the guest prefix.
     let budget = ReadBudget::new(65_536)?;
     let page = store.fetch(detail.reference(), 0, budget).ok()?;
-    grapt_codemode::bounded_detail(&String::from_utf8_lossy(page.bytes()))
+    codemode::bounded_detail(&String::from_utf8_lossy(page.bytes()))
 }
 
 fn read_machine(
@@ -703,19 +702,19 @@ fn read_machine(
     store: &FilesystemArtifactStore,
 ) -> Result<(serde_json::Value, usize, u64), HostFailure> {
     if !output.disposition().is_complete()
-        || output.reference().length() > grapt_codemode::ARGUMENT_BYTES as u64
+        || output.reference().length() > codemode::ARGUMENT_BYTES as u64
     {
         return Err(HostFailure::EffectFailed);
     }
     let budget =
-        ReadBudget::new(grapt_codemode::ARGUMENT_BYTES as u64).ok_or(HostFailure::EffectFailed)?;
+        ReadBudget::new(codemode::ARGUMENT_BYTES as u64).ok_or(HostFailure::EffectFailed)?;
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
         let page = store
             .fetch(output.reference(), offset, budget)
             .map_err(|_| HostFailure::EffectFailed)?;
-        if bytes.len().saturating_add(page.bytes().len()) > grapt_codemode::ARGUMENT_BYTES {
+        if bytes.len().saturating_add(page.bytes().len()) > codemode::ARGUMENT_BYTES {
             return Err(HostFailure::EffectFailed);
         }
         bytes.extend_from_slice(page.bytes());
@@ -759,7 +758,7 @@ async fn read<R: AsyncRead + Unpin>(reader: &mut R) -> Result<WorkerMessage, Too
         .await
         .map_err(|_| ToolFailureReason::EffectUnknown)?;
     let length = u32::from_le_bytes(prefix) as usize;
-    if length == 0 || length > grapt_codemode::FRAME_BYTES {
+    if length == 0 || length > codemode::FRAME_BYTES {
         return Err(ToolFailureReason::EffectFailed);
     }
     let mut bytes = vec![0; length];
@@ -774,7 +773,7 @@ async fn write<W: AsyncWrite + Unpin, T: serde::Serialize>(
     writer: &mut W,
     value: &T,
 ) -> Result<(), ToolFailureReason> {
-    let bytes = grapt_codemode::bounded_json(value, grapt_codemode::FRAME_BYTES)
+    let bytes = codemode::bounded_json(value, codemode::FRAME_BYTES)
         .map_err(|_| ToolFailureReason::EffectFailed)?;
     let length = u32::try_from(bytes.len()).map_err(|_| ToolFailureReason::EffectFailed)?;
     writer
@@ -808,7 +807,7 @@ mod admission_tests {
             "#
             .to_owned(),
             catalog: grapt_types::ToolSchemaVersion::new("catalog-1").ok_or("catalog")?,
-            tools: vec![grapt_codemode::CatalogTool {
+            tools: vec![codemode::CatalogTool {
                 output_schema: None,
                 name: grapt_types::ToolDefinitionId::new("echo").ok_or("tool")?,
                 description: String::new(),
@@ -824,7 +823,7 @@ mod admission_tests {
             .into_blocking_fd()
             .map_err(|error| error.to_string())?;
         let worker = tokio::task::spawn_blocking(move || {
-            grapt_codemode::run_worker(
+            codemode::run_worker(
                 &mut std::fs::File::from(input),
                 &mut std::fs::File::from(output),
             )
@@ -882,14 +881,14 @@ mod admission_tests {
         let request = ExecuteRequest {
             code: String::new(),
             catalog: catalog.clone(),
-            tools: vec![grapt_codemode::CatalogTool {
+            tools: vec![codemode::CatalogTool {
                 output_schema: None,
                 name: tool.clone(),
                 description: String::new(),
                 input_schema: serde_json::json!({"type":"object"}),
             }],
         };
-        let call = grapt_codemode::HostCall {
+        let call = codemode::HostCall {
             ordinal: 0,
             catalog,
             tool,
@@ -902,15 +901,15 @@ mod admission_tests {
             "duplicate ordinal replayed"
         );
         for invalid in [
-            grapt_codemode::HostCall {
+            codemode::HostCall {
                 catalog: grapt_types::ToolSchemaVersion::new("stale").ok_or("stale")?,
                 ..call.clone()
             },
-            grapt_codemode::HostCall {
+            codemode::HostCall {
                 tool: grapt_types::ToolDefinitionId::new("foreign").ok_or("foreign")?,
                 ..call.clone()
             },
-            grapt_codemode::HostCall {
+            codemode::HostCall {
                 arguments: serde_json::json!([]),
                 ..call.clone()
             },
@@ -938,7 +937,7 @@ mod failure_tests {
 
     #[test]
     fn tool01a_guest_detail_follows_the_typed_cause() {
-        use grapt_codemode::GuestFailure;
+        use codemode::GuestFailure;
         for (reason, detail, expected) in [
             (
                 GuestFailure::GuestError,
@@ -988,7 +987,7 @@ mod failure_tests {
                 message: Some(message),
             } => {
                 assert!(message.starts_with("permission denied: yyy"));
-                assert!(message.len() <= grapt_codemode::DETAIL_BYTES);
+                assert!(message.len() <= codemode::DETAIL_BYTES);
             }
             other => return Err(format!("nested failure lost its text: {other:?}")),
         }

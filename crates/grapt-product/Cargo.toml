@@ -72,7 +72,7 @@ path = "examples/checkpoint_compatibility.rs"
 required-features = ["checkpoint-fixture"]
 
 [dependencies]
-grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-tools = { path = "../grapt-tools", features = ["codemode", "web"] }
 grapt-connections = { path = "../grapt-connections" }
 grapt-image = { path = "../grapt-image" }
 grapt-login = { path = "../grapt-login" }
@@ -94,13 +94,11 @@ tempfile = { workspace = true }
 grapt-api = { path = "../grapt-api" }
 grapt-artifact = { path = "../grapt-artifact" }
 grapt-config = { path = "../grapt-config" }
-grapt-codemode = { path = "../grapt-codemode" }
 grapt-event = { path = "../grapt-event" }
 grapt-form = { path = "../grapt-form" }
 grapt-inbox = { path = "../grapt-inbox" }
 grapt-instruction = { path = "../grapt-instruction" }
 grapt-mcp = { path = "../grapt-mcp" }
-grapt-web = { path = "../grapt-web" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
 grapt-policy = { path = "../grapt-policy" }

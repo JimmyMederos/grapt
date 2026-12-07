@@ -19,10 +19,9 @@ name = "envelope"
 path = "tests/envelope.rs"
 
 [dependencies]
-grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-tools = { path = "../grapt-tools", features = ["web"] }
 grapt-plugin-prompt = { path = "../grapt-plugin-prompt" }
 grapt-sandbox = { path = "../grapt-sandbox" }
-grapt-web = { path = "../grapt-web" }
 base64 = { workspace = true }
 url = { workspace = true }
 tempfile = { workspace = true }

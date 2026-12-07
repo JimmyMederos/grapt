@@ -1,5 +1,5 @@
 //! DNS-pinned SSRF boundary for MCP OAuth HTTP requests, backed by
-//! `grapt-web`'s single public-only host and IP policy.
+//! `grapt_tools::web`'s single public-only host and IP policy.
 
 use reqwest::dns;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -37,11 +37,11 @@ impl dns::Resolve for PinnedDns {
 }
 
 pub(crate) fn validate_host(url: &Url, allow_loopback: bool) -> Result<(), ()> {
-    grapt_web::validate_public_host(url, allow_loopback).map_err(|_| ())
+    grapt_tools::web::validate_public_host(url, allow_loopback).map_err(|_| ())
 }
 
 /// Resolve `(host, port)` under a bounded concurrency slot and validate every
-/// returned address against `grapt-web`'s SSRF policy before pinning.
+/// returned address against `grapt_tools::web`'s SSRF policy before pinning.
 pub(crate) async fn resolve_pinned(
     url: &Url,
     allow_loopback: bool,
@@ -84,7 +84,7 @@ where
     let addresses = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let resolved = lookup(resolve_host.as_str(), port)?;
-        grapt_web::validate_public_addresses(resolved, allow_loopback).map_err(|_| ())
+        grapt_tools::web::validate_public_addresses(resolved, allow_loopback).map_err(|_| ())
     })
     .await
     .map_err(|_| ())??;

@@ -13,7 +13,8 @@ tool_arguments! {
 
 pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
     let args: FetchArguments = decode_input(input)?;
-    let url = grapt_web::WebUrl::parse(args.url.as_str()).map_err(|error| error.to_string())?;
+    let url =
+        grapt_tools::web::WebUrl::parse(args.url.as_str()).map_err(|error| error.to_string())?;
     let destination = grapt_types::EgressDestination::new(url.scheme(), url.host(), url.port())
         .ok_or("web fetch origin is invalid")?;
     let resolved = ResolvedCapability::new(
@@ -32,7 +33,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
 }
 
 pub(super) async fn run(
-    url: grapt_web::WebUrl,
+    url: grapt_tools::web::WebUrl,
     cancellation: &ToolCancellation,
 ) -> Result<Vec<u8>, String> {
     let mut cancellation = cancellation.clone();
@@ -41,16 +42,16 @@ pub(super) async fn run(
     }
     let outcome = tokio::select! {
         _ = cancellation.changed() => return Err("web fetch cancelled".to_owned()),
-        outcome = grapt_web::fetch(url, Duration::from_secs(60)) => outcome.map_err(|error| error.to_string())?,
+        outcome = grapt_tools::web::fetch(url, Duration::from_secs(60)) => outcome.map_err(|error| error.to_string())?,
     };
     let output = match outcome {
-        grapt_web::FetchOutcome::Page(page) => format!(
+        grapt_tools::web::FetchOutcome::Page(page) => format!(
             "URL: {}\nContent-Type: {}\n\n{}",
             page.url.as_str(),
             page.media_type,
             page.text
         ),
-        grapt_web::FetchOutcome::Redirect(url) => format!(
+        grapt_tools::web::FetchOutcome::Redirect(url) => format!(
             "Redirect requires a separate web_fetch call and permission: {}",
             url.as_str()
         ),

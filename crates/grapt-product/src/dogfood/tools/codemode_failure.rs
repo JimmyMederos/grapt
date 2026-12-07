@@ -3,7 +3,7 @@
 //! Safe model-facing refusal mapping.
 //! Adapted for typed worker provenance and private nested tool payloads;
 //! see licenses/openai-codex.
-use grapt_codemode::{GuestFailure, HostFailure};
+use grapt_tools::codemode::{GuestFailure, HostFailure};
 use grapt_types::{ToolExecution, ToolFailureReason};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ pub(in crate::dogfood) fn capture(
     nested_failure: Option<HostFailure>,
     detail: Option<&str>,
 ) -> String {
-    let diagnostic = match detail.and_then(grapt_codemode::bounded_detail) {
+    let diagnostic = match detail.and_then(grapt_tools::codemode::bounded_detail) {
         Some(detail) => format!("CodeMode execution failed: {reason:?}: {detail}"),
         None => format!("CodeMode execution failed: {reason:?}"),
     };

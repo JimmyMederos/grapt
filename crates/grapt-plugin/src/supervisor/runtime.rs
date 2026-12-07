@@ -210,7 +210,7 @@ fn remove_private_runtime(directory: &Path) -> Result<(), std::io::Error> {
 }
 
 fn report_removal_failure(directory: &Path, error: &std::io::Error) {
-    grapt_diagnostics::report(format!(
+    grapt_tools::diagnostics::report(format!(
         "grapt-plugin: failed to remove the admitted private runtime directory {}: {error}",
         directory.display()
     ));

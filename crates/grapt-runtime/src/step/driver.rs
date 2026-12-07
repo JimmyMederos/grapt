@@ -220,7 +220,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 // No attempt was minted. Charge the Step-wide preparation bound.
                 self.ordinal -= 1;
                 self.preparation_timeouts += 1;
-                grapt_diagnostics::report(format!(
+                grapt_tools::diagnostics::report(format!(
                     "context preparation timeout stage={} step={:?} retry={}",
                     stage.as_str(),
                     self.step,

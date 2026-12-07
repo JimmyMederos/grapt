@@ -1,5 +1,5 @@
 //! Typed host refusal headers; server payloads never mint a header themselves.
-use grapt_codemode::HostFailure;
+use grapt_tools::codemode::HostFailure;
 
 const PREFIX: &str = "MCP cause: ";
 const DIAGNOSTIC: &str = "MCP diagnostic: ";

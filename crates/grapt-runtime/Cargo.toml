@@ -18,7 +18,7 @@ path = "tests/compile_fail.rs"
 loopback-testkit = []
 
 [dependencies]
-grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-tools = { path = "../grapt-tools" }
 grapt-artifact = { path = "../grapt-artifact" }
 grapt-event = { path = "../grapt-event" }
 grapt-inbox = { path = "../grapt-inbox" }

@@ -1,0 +1,42 @@
+[package]
+name = "grapt-tools"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Bounded diagnostics, public-web fetching, and JavaScript tool execution"
+
+[features]
+codemode = ["dep:grapt-types", "dep:rquickjs", "dep:serde", "dep:serde_json", "dep:thiserror"]
+web = ["dep:htmd", "dep:markup5ever_rcdom", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:thiserror", "dep:tokio", "dep:url"]
+
+[dependencies]
+grapt-types = { path = "../grapt-types", optional = true }
+htmd = { version = "=0.5.4", optional = true }
+markup5ever_rcdom = { version = "=0.38.0", optional = true }
+reqwest = { workspace = true, features = ["rustls-no-provider", "http2"], optional = true }
+rquickjs = { version = "=0.13.0", default-features = false, features = ["std"], optional = true }
+rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time", "rt", "sync"], optional = true }
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["time", "rt", "sync", "macros", "net", "io-util"] }
+toml = { workspace = true }
+
+[[test]]
+name = "codemode"
+path = "tests/codemode/main.rs"
+required-features = ["codemode"]
+
+[[test]]
+name = "policy"
+path = "tests/policy.rs"
+required-features = ["web"]
+
+[lints]
+workspace = true

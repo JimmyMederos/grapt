@@ -65,7 +65,7 @@ fn schema_dependency_is_product_only_exact_and_offline() -> Result<(), Box<dyn s
     let product = parse(&std::fs::read_to_string(member.join("Cargo.toml"))?);
     assert!(inspect(&product, &root)? > 0);
     let directory = root_path.parent().ok_or("workspace parent")?;
-    for leaf in ["grapt-codemode", "grapt-mcp"] {
+    for leaf in ["grapt-tools", "grapt-mcp"] {
         let manifest = parse(&std::fs::read_to_string(
             directory.join("crates").join(leaf).join("Cargo.toml"),
         )?);

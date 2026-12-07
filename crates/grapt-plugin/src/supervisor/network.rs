@@ -172,9 +172,9 @@ where
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let addresses = lookup(resolve_host.as_str(), port)?;
-        grapt_web::validate_public_addresses(addresses, allow_loopback).map_err(|error| {
+        grapt_tools::web::validate_public_addresses(addresses, allow_loopback).map_err(|error| {
             match error {
-                grapt_web::FetchError::Address => {
+                grapt_tools::web::FetchError::Address => {
                     "plugin_network_blocked: private, loopback, link-local and metadata addresses are denied".to_owned()
                 }
                 _ => "plugin_network_dns: lookup requires 1..32 addresses".to_owned(),

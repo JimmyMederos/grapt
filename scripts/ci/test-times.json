@@ -42,12 +42,6 @@
     "grapt-client::integration": {
       "total": 1.742
     },
-    "grapt-codemode::dependency_direction": {
-      "total": 0.269
-    },
-    "grapt-codemode::integration": {
-      "total": 5.7730000000000015
-    },
     "grapt-config": {
       "total": 0.027000000000000003
     },
@@ -59,9 +53,6 @@
     },
     "grapt-connections": {
       "total": 0.40300000000000014
-    },
-    "grapt-diagnostics": {
-      "total": 0.025
     },
     "grapt-event": {
       "total": 0.8150000000000006
@@ -2051,6 +2042,18 @@
     "grapt-subagent::subagent_operation": {
       "total": 2.739
     },
+    "grapt-tools": {
+      "total": 1.7109999999999996
+    },
+    "grapt-tools::codemode": {
+      "total": 5.7730000000000015
+    },
+    "grapt-tools::dependency_direction": {
+      "total": 0.269
+    },
+    "grapt-tools::policy": {
+      "total": 0.02
+    },
     "grapt-tui-driver": {
       "total": 2.0119999999999996
     },
@@ -2092,12 +2095,6 @@
     },
     "grapt-types::version_precedence_corpus": {
       "total": 0.021
-    },
-    "grapt-web": {
-      "total": 1.6859999999999997
-    },
-    "grapt-web::policy": {
-      "total": 0.02
     },
     "grapt-worktree": {
       "total": 2.532

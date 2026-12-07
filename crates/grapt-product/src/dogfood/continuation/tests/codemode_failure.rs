@@ -1,5 +1,6 @@
 //! Durable writer-to-public projection, including hostile/legacy identities.
 use super::*;
+use grapt_tools::codemode;
 
 async fn failed(
     label: &str,
@@ -99,8 +100,8 @@ async fn typed_codemode_causes_survive_public_history_and_model_reopen_without_s
 ) -> Result<(), String> {
     let secret = "PRIVATE_SCHEMA_TOKEN秘密".repeat(200);
     let cause = crate::dogfood::tools::codemode_failure::capture(
-        grapt_codemode::GuestFailure::GuestError,
-        Some(grapt_codemode::HostFailure::InvalidArguments),
+        codemode::GuestFailure::GuestError,
+        Some(codemode::HostFailure::InvalidArguments),
         Some(&secret),
     );
     let mut fixture = failed(
@@ -142,8 +143,8 @@ async fn typed_codemode_causes_survive_public_history_and_model_reopen_without_s
 #[tokio::test]
 async fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result<(), String> {
     let cause = crate::dogfood::tools::codemode_failure::capture(
-        grapt_codemode::GuestFailure::GuestError,
-        Some(grapt_codemode::HostFailure::AuthorityUnavailable),
+        codemode::GuestFailure::GuestError,
+        Some(codemode::HostFailure::AuthorityUnavailable),
         Some("PRIVATE"),
     );
     for (label, tool, execution) in [
@@ -163,8 +164,8 @@ async fn foreign_codemode_lookalikes_keep_the_generic_public_failure() -> Result
 async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifacts(
 ) -> Result<(), String> {
     let capture = crate::dogfood::tools::codemode_failure::capture(
-        grapt_codemode::GuestFailure::GuestError,
-        Some(grapt_codemode::HostFailure::InvalidArguments),
+        codemode::GuestFailure::GuestError,
+        Some(codemode::HostFailure::InvalidArguments),
         Some("PRIVATE"),
     );
     for (label, detail) in [
@@ -222,8 +223,8 @@ async fn codemode_failure_budget_charges_exact_framing_with_and_without_artifact
 #[tokio::test]
 async fn a_corrupt_codemode_cause_keeps_the_generic_failure() -> Result<(), String> {
     let cause = crate::dogfood::tools::codemode_failure::capture(
-        grapt_codemode::GuestFailure::GuestError,
-        Some(grapt_codemode::HostFailure::InvalidArguments),
+        codemode::GuestFailure::GuestError,
+        Some(codemode::HostFailure::InvalidArguments),
         Some("PRIVATE"),
     );
     let fixture = failed(

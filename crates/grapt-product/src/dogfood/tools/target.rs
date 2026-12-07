@@ -14,7 +14,7 @@ pub(super) enum EffectTarget {
         target: SessionId,
         text: String,
     },
-    WebFetch(grapt_web::WebUrl),
+    WebFetch(grapt_tools::web::WebUrl),
     AgentWait {
         timeout_ms: u64,
     },
@@ -22,7 +22,7 @@ pub(super) enum EffectTarget {
         after: Option<grapt_types::SubagentOperationId>,
     },
     CodeMode {
-        request: grapt_codemode::ExecuteRequest,
+        request: grapt_tools::codemode::ExecuteRequest,
         nested: grapt_runtime::NestedTools,
     },
     Read(PathBuf),

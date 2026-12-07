@@ -1,7 +1,10 @@
 {
  "comment": "Module dependency cycles per crate target; may only shrink. See scripts/build/module_cycles.py.",
  "deep": [
-  "grapt_product::dogfood"
+  "grapt_product::dogfood",
+  "grapt_tools::codemode",
+  "grapt_tools::diagnostics",
+  "grapt_tools::web"
  ],
  "cycles": {},
  "edges": {},
@@ -16,12 +19,10 @@
   "grapt-client",
   "grapt-client-transport",
   "grapt-client[all-features]",
-  "grapt-codemode",
   "grapt-config",
   "grapt-connections",
   "grapt-connections-catalog",
   "grapt-connections[all-features]",
-  "grapt-diagnostics",
   "grapt-event",
   "grapt-form",
   "grapt-image",
@@ -75,12 +76,15 @@
   "grapt-stateengine-ipc",
   "grapt-store",
   "grapt-subagent",
+  "grapt-tools",
+  "grapt-tools[all-features]",
+  "grapt-tools[feature:codemode]",
+  "grapt-tools[feature:web]",
   "grapt-tui",
   "grapt-tui-driver",
   "grapt-tui-driver:grapt-tui-driver",
   "grapt-tui:grapt-tui",
   "grapt-types",
-  "grapt-web",
   "grapt-worktree"
  ]
 }

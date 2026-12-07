@@ -222,7 +222,7 @@ async fn run(
             finished = notifications.join_next(), if has_notifications => {
                 match finished {
                     Some(Ok(Err(error))) if error.credential_storage_refused() => {
-                        grapt_diagnostics::report(format!("MCP notification stream recovery ended: {error}"));
+                        grapt_tools::diagnostics::report(format!("MCP notification stream recovery ended: {error}"));
                     }
                     Some(Ok(result)) => result?,
                     _ => return Err(HttpError::Transport),

@@ -114,7 +114,7 @@ impl PluginAccess {
         let candidate = parse_url_shape(raw)?;
         let origin = candidate.origin().ascii_serialization();
         let allow_loopback = self.allows_loopback_origin(&origin);
-        grapt_web::validate_public_host(&candidate, allow_loopback)
+        grapt_tools::web::validate_public_host(&candidate, allow_loopback)
             .map_err(|_| BLOCKED_MSG.to_owned())?;
         if !self.network.contains(&origin) {
             return Err(format!("plugin_network_denied: add {origin} to this plugin's permissions.network in user-global or launch-explicit configuration"));
@@ -165,7 +165,8 @@ fn parse_url_shape(raw: &str) -> Result<url::Url, String> {
 
 fn parse_url(raw: &str, allow_loopback: bool) -> Result<url::Url, String> {
     let url = parse_url_shape(raw)?;
-    grapt_web::validate_public_host(&url, allow_loopback).map_err(|_| BLOCKED_MSG.to_owned())?;
+    grapt_tools::web::validate_public_host(&url, allow_loopback)
+        .map_err(|_| BLOCKED_MSG.to_owned())?;
     Ok(url)
 }
 

@@ -48,10 +48,10 @@ pub(crate) fn validate(schema: &str, input: &[u8]) -> Result<(), &'static str> {
 }
 
 fn decode(bytes: &[u8]) -> Result<Value, &'static str> {
-    if bytes.len() > grapt_codemode::ARGUMENT_BYTES {
+    if bytes.len() > grapt_tools::codemode::ARGUMENT_BYTES {
         return Err("schema/input byte bound exceeded");
     }
-    let limits = grapt_schema::DecodeLimits::new(grapt_codemode::ARGUMENT_BYTES, DEPTH)
+    let limits = grapt_schema::DecodeLimits::new(grapt_tools::codemode::ARGUMENT_BYTES, DEPTH)
         .map_err(|_| "schema decode limits invalid")?;
     let value =
         grapt_schema::decode_json(bytes, limits).map_err(|_| "schema/input JSON invalid")?;
