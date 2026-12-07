@@ -117,7 +117,7 @@ async fn untracked_nested_directory_fails_and_preserves_checkout_for_inspection(
         .await
         .err()
         .ok_or("expected refusal")?;
-    assert!(error.contains("preserved"), "{error}");
+    assert!(error.to_string().contains("preserved"), "{error}");
     assert!(destination.join(".git").is_file());
     assert!(source.join("untracked").is_dir());
     Ok(())

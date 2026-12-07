@@ -1,6 +1,6 @@
 //! Mount and syscall policy for a piped process inside its caller's cgroup.
 use super::{mounts::Mounts, seccomp};
-use crate::{NetworkAccess, ProcessRequest, SpawnFailure};
+use crate::{NetworkAccess, ProcessRequest, SandboxError, SpawnFailure};
 use nix::fcntl::{fcntl, FcntlArg, SealFlag};
 use nix::sys::memfd::{memfd_create, MFdFlags};
 use std::ffi::OsString;
@@ -31,14 +31,19 @@ impl PipedCommand {
     pub fn prepare(request: &ProcessRequest) -> Result<Self, SpawnFailure> {
         request.validate()?;
         Self::prepare_inner(request)
-            .map_err(|reason| SpawnFailure::for_backend("bwrap", reason, false))
+            .map_err(|error| SpawnFailure::for_backend("bwrap", error.to_string(), false))
     }
 
-    fn prepare_inner(request: &ProcessRequest) -> Result<Self, String> {
-        let launcher = std::fs::metadata("/usr/bin/bwrap")
-            .map_err(|_| "bubblewrap is unavailable; install bubblewrap before loading plugins")?;
+    fn prepare_inner(request: &ProcessRequest) -> Result<Self, SandboxError> {
+        let launcher = std::fs::metadata("/usr/bin/bwrap").map_err(|_| {
+            SandboxError::Preparation(
+                "bubblewrap is unavailable; install bubblewrap before loading plugins".into(),
+            )
+        })?;
         if !launcher.is_file() || launcher.permissions().mode() & 0o111 == 0 {
-            return Err("bubblewrap is not executable; repair the bubblewrap installation".into());
+            return Err(SandboxError::Preparation(
+                "bubblewrap is not executable; repair the bubblewrap installation".into(),
+            ));
         }
         let mut policy = request.policy.clone();
         let mut aliases = Vec::new();
@@ -56,7 +61,9 @@ impl PipedCommand {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => {
-                    return Err(format!("sandbox runtime library is unreadable: {error}"))
+                    return Err(SandboxError::Preparation(format!(
+                        "sandbox runtime library is unreadable: {error}"
+                    )))
                 }
             };
             if !policy.readable_roots.contains(&canonical) {
@@ -67,35 +74,7 @@ impl PipedCommand {
             }
         }
         let mounts = Mounts::prepare_with_aliases(&policy, &[], &aliases, None)?;
-        let descriptor = memfd_create(
-            "grapt-seccomp",
-            MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
-        )
-        .map_err(|error| format!("sandbox filter allocation failed: {error}"))?;
-        let mut filter = File::from(descriptor);
-        for instruction in seccomp::program(request.policy.network == NetworkAccess::On)? {
-            filter
-                .write_all(&instruction.code.to_ne_bytes())
-                .map_err(|error| error.to_string())?;
-            filter
-                .write_all(&[instruction.jt, instruction.jf])
-                .map_err(|error| error.to_string())?;
-            filter
-                .write_all(&instruction.k.to_ne_bytes())
-                .map_err(|error| error.to_string())?;
-        }
-        filter.flush().map_err(|error| error.to_string())?;
-        filter.rewind().map_err(|error| error.to_string())?;
-        fcntl(
-            &filter,
-            FcntlArg::F_ADD_SEALS(
-                SealFlag::F_SEAL_WRITE
-                    | SealFlag::F_SEAL_GROW
-                    | SealFlag::F_SEAL_SHRINK
-                    | SealFlag::F_SEAL_SEAL,
-            ),
-        )
-        .map_err(|error| format!("sandbox filter sealing failed: {error}"))?;
+        let filter = sealed_filter(request.policy.network == NetworkAccess::On)?;
         // No writable filesystem grant can modify the filter for another
         // process before its launcher opens it. The manager opens this live
         // descriptor outside the guest's private PID and mount namespaces.
@@ -132,9 +111,9 @@ impl PipedCommand {
             "--clearenv".into(),
         ]);
         for entry in &request.environment {
-            let (name, value) = entry
-                .split_once('=')
-                .ok_or("sandbox environment is malformed")?;
+            let (name, value) = entry.split_once('=').ok_or_else(|| {
+                SandboxError::Preparation("sandbox environment is malformed".into())
+            })?;
             arguments.extend(["--setenv".into(), name.into(), value.into()]);
         }
         arguments.push("--".into());
@@ -152,4 +131,47 @@ impl PipedCommand {
     pub fn append_to(&self, command: &mut Command) {
         command.arg("/bin/sh").args(&self.arguments);
     }
+}
+
+/// Allocate, fill and seal the private memfd carrying the seccomp program.
+/// The sealed descriptor is the only writable path to the filter bytes.
+fn sealed_filter(network: bool) -> Result<File, SandboxError> {
+    let descriptor = memfd_create(
+        "grapt-seccomp",
+        MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
+    )
+    .map_err(|error| {
+        SandboxError::Preparation(format!("sandbox filter allocation failed: {error}"))
+    })?;
+    let mut filter = File::from(descriptor);
+    for instruction in seccomp::program(network)? {
+        filter
+            .write_all(&instruction.code.to_ne_bytes())
+            .map_err(|error| SandboxError::Preparation(error.to_string()))?;
+        filter
+            .write_all(&[instruction.jt, instruction.jf])
+            .map_err(|error| SandboxError::Preparation(error.to_string()))?;
+        filter
+            .write_all(&instruction.k.to_ne_bytes())
+            .map_err(|error| SandboxError::Preparation(error.to_string()))?;
+    }
+    filter
+        .flush()
+        .map_err(|error| SandboxError::Preparation(error.to_string()))?;
+    filter
+        .rewind()
+        .map_err(|error| SandboxError::Preparation(error.to_string()))?;
+    fcntl(
+        &filter,
+        FcntlArg::F_ADD_SEALS(
+            SealFlag::F_SEAL_WRITE
+                | SealFlag::F_SEAL_GROW
+                | SealFlag::F_SEAL_SHRINK
+                | SealFlag::F_SEAL_SEAL,
+        ),
+    )
+    .map_err(|error| {
+        SandboxError::Preparation(format!("sandbox filter sealing failed: {error}"))
+    })?;
+    Ok(filter)
 }

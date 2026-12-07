@@ -1,5 +1,7 @@
 //! Bounded diagnostics from Git porcelain-v1 -z records; no filesystem traversal.
 
+use crate::WorktreeError;
+
 const MAX_PATHS: usize = 8;
 const MAX_ESCAPED_PATH_BYTES: usize = 160;
 
@@ -24,19 +26,23 @@ pub(super) fn retained_path(path: &std::path::Path, ignored: bool) -> String {
     )
 }
 
-pub(super) fn ensure_clean(output: &[u8]) -> Result<(), String> {
+pub(super) fn ensure_clean(output: &[u8]) -> Result<(), WorktreeError> {
     if output.is_empty() {
         return Ok(());
     }
-    let records = output
-        .strip_suffix(b"\0")
-        .ok_or("Git returned an incomplete NUL-delimited status; refusing operation")?;
+    let records = output.strip_suffix(b"\0").ok_or_else(|| {
+        WorktreeError::NotStarted(
+            "Git returned an incomplete NUL-delimited status; refusing operation".into(),
+        )
+    })?;
     let mut records = records.split(|byte| *byte == 0);
     let mut ignored = Vec::new();
     let mut uncommitted = Vec::new();
     while let Some(record) = records.next() {
         if record.len() < 4 || record[2] != b' ' {
-            return Err("Git returned a malformed status record; refusing operation".into());
+            return Err(WorktreeError::NotStarted(
+                "Git returned a malformed status record; refusing operation".into(),
+            ));
         }
         let state = &record[..2];
         if state == b"!!" {
@@ -49,15 +55,22 @@ pub(super) fn ensure_clean(output: &[u8]) -> Result<(), String> {
                     matches!(*byte, b' ' | b'M' | b'T' | b'A' | b'D' | b'R' | b'C' | b'U')
                 })
             {
-                return Err("Git returned an unknown status state; refusing operation".into());
+                return Err(WorktreeError::NotStarted(
+                    "Git returned an unknown status state; refusing operation".into(),
+                ));
             }
             preview(&mut uncommitted, &record[3..]);
             if state.iter().any(|byte| matches!(*byte, b'R' | b'C')) {
                 // Porcelain -z gives destination then an additional NUL-delimited
                 // origin. Consume the pair even after the diagnostic path bound.
-                let origin = records.next().filter(|path| !path.is_empty()).ok_or(
-                    "Git returned an incomplete rename/copy status pair; refusing operation",
-                )?;
+                let origin = records
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| {
+                        WorktreeError::NotStarted(
+                            "Git returned an incomplete rename/copy status pair; refusing operation".into(),
+                        )
+                    })?;
                 preview(&mut uncommitted, origin);
             }
         }
@@ -72,10 +85,10 @@ pub(super) fn ensure_clean(output: &[u8]) -> Result<(), String> {
     if categories.is_empty() {
         Ok(())
     } else {
-        Err(format!(
+        Err(WorktreeError::NotStarted(format!(
             "{}; commit or move retained files before retrying (up to {MAX_PATHS} paths per category)",
             categories.join("; ")
-        ))
+        )))
     }
 }
 

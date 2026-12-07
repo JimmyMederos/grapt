@@ -11,6 +11,8 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use crate::WorktreeError;
+
 const MAX_OUTPUT: usize = 65_536;
 const MAX_INDEX_FLAG_OUTPUT: usize = 4 * 1024 * 1024;
 const COMMAND_ALLOWANCE: Duration = Duration::from_secs(120);
@@ -91,7 +93,7 @@ pub(super) async fn git_output<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
     checkout: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WorktreeError> {
     let mut command = prepare(cwd, args, checkout).await?;
     successful_output(&mut command).await
 }
@@ -99,22 +101,20 @@ pub(super) async fn git_output<S: AsRef<OsStr>>(
 pub(super) async fn git_mutation<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
-) -> Result<Vec<u8>, crate::WorktreeError> {
+) -> Result<Vec<u8>, WorktreeError> {
     // Filter discovery only reads configuration. It must not be reported as a
     // mutation attempt if it fails before the requested command can start.
-    let mut command = prepare(cwd, args, true)
-        .await
-        .map_err(crate::WorktreeError::NotStarted)?;
+    let mut command = prepare(cwd, args, true).await?;
     successful_output(&mut command)
         .await
-        .map_err(crate::WorktreeError::MayHaveChanged)
+        .map_err(|error| WorktreeError::MayHaveChanged(error.to_string()))
 }
 
 async fn prepare<S: AsRef<OsStr>>(
     cwd: &Path,
     args: &[S],
     checkout: bool,
-) -> Result<Command, String> {
+) -> Result<Command, WorktreeError> {
     let mut command = command(cwd);
     if checkout {
         let filters = configured_filters(cwd).await?;
@@ -140,18 +140,18 @@ async fn prepare<S: AsRef<OsStr>>(
     Ok(command)
 }
 
-async fn successful_output(command: &mut Command) -> Result<Vec<u8>, String> {
+async fn successful_output(command: &mut Command) -> Result<Vec<u8>, WorktreeError> {
     let (status, stdout, stderr) = execute(command).await?;
     if !status.success() {
-        return Err(format!(
+        return Err(WorktreeError::NotStarted(format!(
             "Git command failed: {}",
             String::from_utf8_lossy(&stderr).trim()
-        ));
+        )));
     }
     Ok(stdout)
 }
 
-pub(super) async fn git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf, String> {
+pub(super) async fn git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf, WorktreeError> {
     let output = git_output(cwd, args, false).await?;
     let bytes = output.strip_suffix(b"\n").unwrap_or(&output);
     #[cfg(windows)]
@@ -159,7 +159,7 @@ pub(super) async fn git_path(cwd: &Path, args: &[&str]) -> Result<PathBuf, Strin
     path_from_bytes(bytes)
 }
 
-pub(super) async fn hidden_index_entries(cwd: &Path) -> Result<bool, String> {
+pub(super) async fn hidden_index_entries(cwd: &Path) -> Result<bool, WorktreeError> {
     let stdout = index_listing(cwd).await?;
     for entry in stdout
         .split(|byte| *byte == 0)
@@ -173,7 +173,7 @@ pub(super) async fn hidden_index_entries(cwd: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-pub(super) async fn tracked_paths(cwd: &Path) -> Result<BTreeSet<PathBuf>, String> {
+pub(super) async fn tracked_paths(cwd: &Path) -> Result<BTreeSet<PathBuf>, WorktreeError> {
     let stdout = index_listing(cwd).await?;
     let mut paths = BTreeSet::new();
     for (number, entry) in stdout
@@ -182,10 +182,12 @@ pub(super) async fn tracked_paths(cwd: &Path) -> Result<BTreeSet<PathBuf>, Strin
         .enumerate()
     {
         if number >= 65_536 {
-            return Err("tracked-path inspection exceeds 65536 entries; refusing removal".into());
+            return Err(WorktreeError::NotStarted(
+                "tracked-path inspection exceeds 65536 entries; refusing removal".into(),
+            ));
         }
         if entry[0].is_ascii_lowercase() || entry[0] == b'S' {
-            return Err("index flags changed or hide local edits; clear assume-unchanged/skip-worktree before retrying".into());
+            return Err(WorktreeError::NotStarted("index flags changed or hide local edits; clear assume-unchanged/skip-worktree before retrying".into()));
         }
         let path = path_from_bytes(&entry[2..])?;
         if path.as_os_str().as_encoded_bytes().len() > 4096
@@ -194,16 +196,16 @@ pub(super) async fn tracked_paths(cwd: &Path) -> Result<BTreeSet<PathBuf>, Strin
                 .components()
                 .any(|part| !matches!(part, std::path::Component::Normal(_)))
         {
-            return Err(
+            return Err(WorktreeError::NotStarted(
                 "tracked index path exceeds inspection bounds or escapes the checkout".into(),
-            );
+            ));
         }
         paths.insert(path);
     }
     Ok(paths)
 }
 
-pub(super) async fn path_is_ignored(cwd: &Path, path: &Path) -> Result<bool, String> {
+pub(super) async fn path_is_ignored(cwd: &Path, path: &Path) -> Result<bool, WorktreeError> {
     let mut command = command(cwd);
     command.args([
         OsStr::new("--work-tree=."),
@@ -217,14 +219,14 @@ pub(super) async fn path_is_ignored(cwd: &Path, path: &Path) -> Result<bool, Str
     match status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(format!(
+        _ => Err(WorktreeError::NotStarted(format!(
             "cannot classify retained path with Git check-ignore: {}",
             String::from_utf8_lossy(&stderr).trim()
-        )),
+        ))),
     }
 }
 
-async fn index_listing(cwd: &Path) -> Result<Vec<u8>, String> {
+async fn index_listing(cwd: &Path) -> Result<Vec<u8>, WorktreeError> {
     let mut command = command(cwd);
     command.args(["--work-tree=.", "ls-files", "-v", "-z"]);
     // Unlike ordinary command output, this contains every tracked path. Keep
@@ -232,19 +234,25 @@ async fn index_listing(cwd: &Path) -> Result<Vec<u8>, String> {
     let (status, stdout, stderr) =
         execute_with_stdout_limit(&mut command, MAX_INDEX_FLAG_OUTPUT)
             .await
-            .map_err(|e| format!("cannot inspect all tracked index flags safely (4 MiB limit); inspect the checkout with Git before retrying: {e}"))?;
+            .map_err(|e| {
+                WorktreeError::NotStarted(format!(
+                    "cannot inspect all tracked index flags safely (4 MiB limit); inspect the checkout with Git before retrying: {e}"
+                ))
+            })?;
     if !status.success() {
-        return Err(format!(
+        return Err(WorktreeError::NotStarted(format!(
             "cannot inspect index flags: {}",
             String::from_utf8_lossy(&stderr).trim()
-        ));
+        )));
     }
     if stdout.is_empty() {
         return Ok(stdout);
     }
-    let records = stdout
-        .strip_suffix(b"\0")
-        .ok_or("Git returned an incomplete index flag listing; refusing operation")?;
+    let records = stdout.strip_suffix(b"\0").ok_or_else(|| {
+        WorktreeError::NotStarted(
+            "Git returned an incomplete index flag listing; refusing operation".into(),
+        )
+    })?;
     for entry in records.split(|byte| *byte == 0) {
         if entry.len() < 3
             || entry[1] != b' '
@@ -253,15 +261,19 @@ async fn index_listing(cwd: &Path) -> Result<Vec<u8>, String> {
                 b'H' | b'S' | b'M' | b'R' | b'C' | b'K'
             )
         {
-            return Err("Git returned a malformed index flag entry; refusing operation".into());
+            return Err(WorktreeError::NotStarted(
+                "Git returned a malformed index flag entry; refusing operation".into(),
+            ));
         }
     }
     Ok(stdout)
 }
 
-pub(super) fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
+pub(super) fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, WorktreeError> {
     if bytes.is_empty() {
-        return Err("Git returned an empty path".into());
+        return Err(WorktreeError::NotStarted(
+            "Git returned an empty path".into(),
+        ));
     }
     #[cfg(unix)]
     {
@@ -272,11 +284,11 @@ pub(super) fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
     {
         std::str::from_utf8(bytes)
             .map(PathBuf::from)
-            .map_err(|_| "Git path is not UTF-8".into())
+            .map_err(|_| WorktreeError::NotStarted("Git path is not UTF-8".into()))
     }
 }
 
-async fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>, String> {
+async fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>, WorktreeError> {
     let mut command = command(cwd);
     command.args([
         "config",
@@ -290,12 +302,13 @@ async fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>, String> {
         return Ok(BTreeSet::new());
     }
     if !status.success() {
-        return Err(format!(
+        return Err(WorktreeError::NotStarted(format!(
             "cannot inspect Git filters: {}",
             String::from_utf8_lossy(&stderr)
-        ));
+        )));
     }
-    let names = std::str::from_utf8(&stdout).map_err(|_| "Git filter names are not UTF-8")?;
+    let names = std::str::from_utf8(&stdout)
+        .map_err(|_| WorktreeError::NotStarted("Git filter names are not UTF-8".into()))?;
     let mut filters = BTreeSet::new();
     for name in names.split('\0') {
         if let Some((driver, attribute)) = name
@@ -314,19 +327,25 @@ async fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>, String> {
 
 async fn execute(
     command: &mut Command,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), WorktreeError> {
     execute_with_stdout_limit(command, MAX_OUTPUT).await
 }
 
 async fn execute_with_stdout_limit(
     command: &mut Command,
     stdout_limit: usize,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), WorktreeError> {
     let mut child = command
         .spawn()
-        .map_err(|error| format!("cannot start Git: {error}"))?;
-    let stdout = child.stdout.take().ok_or("Git stdout is unavailable")?;
-    let stderr = child.stderr.take().ok_or("Git stderr is unavailable")?;
+        .map_err(|error| WorktreeError::NotStarted(format!("cannot start Git: {error}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| WorktreeError::NotStarted("Git stdout is unavailable".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| WorktreeError::NotStarted("Git stderr is unavailable".into()))?;
     let io = async {
         let (status, stdout, stderr) = tokio::try_join!(
             child.wait(),
@@ -337,15 +356,19 @@ async fn execute_with_stdout_limit(
     };
     let error = match tokio::time::timeout(COMMAND_ALLOWANCE, io).await {
         Ok(Ok(result)) => return Ok(result),
-        Ok(Err(error)) => format!("Git output could not be read: {error}"),
-        Err(_) => "Git exceeded its 120 second allowance".to_owned(),
+        Ok(Err(error)) => {
+            WorktreeError::NotStarted(format!("Git output could not be read: {error}"))
+        }
+        Err(_) => WorktreeError::NotStarted("Git exceeded its 120 second allowance".to_owned()),
     };
     match tokio::time::timeout(CLEANUP_ALLOWANCE, child.kill()).await {
         Ok(Ok(())) => Err(error),
-        Ok(Err(cleanup)) => Err(format!("{error}; Git cleanup failed: {cleanup}")),
-        Err(_) => Err(format!(
+        Ok(Err(cleanup)) => Err(WorktreeError::NotStarted(format!(
+            "{error}; Git cleanup failed: {cleanup}"
+        ))),
+        Err(_) => Err(WorktreeError::NotStarted(format!(
             "{error}; Git cleanup exceeded its 5 second allowance"
-        )),
+        ))),
     }
 }
 
@@ -397,7 +420,7 @@ mod tests {
             .kill_on_drop(true);
         let result = tokio::time::timeout(Duration::from_secs(10), execute(&mut command)).await;
         match result {
-            Ok(Err(error)) => assert!(error.contains("exceeds 65536"), "{error}"),
+            Ok(Err(error)) => assert!(error.to_string().contains("exceeds 65536"), "{error}"),
             other => panic!("oversized output did not stop the process: {other:?}"),
         }
     }

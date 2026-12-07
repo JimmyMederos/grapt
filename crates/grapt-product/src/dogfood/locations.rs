@@ -209,7 +209,8 @@ fn repository_root_below<'a>(
             #[cfg(target_os = "linux")]
             Ok(metadata)
                 if metadata.is_dir()
-                    && grapt_sandbox::Bwrap::synthetic_directory(&parent.join(".git"))? => {}
+                    && grapt_sandbox::Bwrap::synthetic_directory(&parent.join(".git"))
+                        .map_err(|error| error.to_string())? => {}
             Ok(_) => return Ok(Some(parent)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Git discovery is unreadable: {error}")),

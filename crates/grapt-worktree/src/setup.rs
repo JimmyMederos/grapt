@@ -36,12 +36,10 @@ pub async fn create_with_setup(
             "setup allowlist exceeds 32 files; select fewer explicit files".into(),
         ));
     }
-    let root = repository_root(source)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
+    let root = repository_root(source).await?;
     let mut unique = BTreeSet::new();
     for relative in setup_files {
-        validate(relative).map_err(WorktreeError::NotStarted)?;
+        validate(relative)?;
         if !unique.insert(relative) {
             return Err(WorktreeError::NotStarted(format!(
                 "duplicate setup path: {}",
@@ -61,8 +59,7 @@ pub async fn create_with_setup(
             ],
             false,
         )
-        .await
-        .map_err(WorktreeError::NotStarted)?;
+        .await?;
         if !tracked.is_empty() {
             return Err(WorktreeError::NotStarted(format!(
                 "setup path {} is tracked; use only untracked/ignored files",
@@ -85,8 +82,7 @@ pub async fn create_with_setup(
         }
         files.push((relative.clone(), bytes));
     }
-    let destination =
-        crate::absolute_destination(destination).map_err(WorktreeError::NotStarted)?;
+    let destination = crate::absolute_destination(destination)?;
     let cwd = crate::create_checked(source, &destination).await?;
     guarded::write(&destination, &files).map_err(|e| {
         WorktreeError::MayHaveChanged(format!(
@@ -97,20 +93,24 @@ pub async fn create_with_setup(
     Ok(cwd)
 }
 
-fn validate(relative: &Path) -> Result<(), String> {
+fn validate(relative: &Path) -> Result<(), WorktreeError> {
     if relative.as_os_str().is_empty()
         || relative.to_str().is_none_or(|path| path.len() > 4096)
         || relative.components().count() > 128
     {
-        return Err(
+        return Err(WorktreeError::NotStarted(
             "setup path must be nonempty UTF-8, at most 4096 bytes and 128 components".into(),
-        );
+        ));
     }
     for component in relative.components() {
         let Component::Normal(name) = component else {
-            return Err("setup paths must be relative without traversal".into());
+            return Err(WorktreeError::NotStarted(
+                "setup paths must be relative without traversal".into(),
+            ));
         };
-        let name = name.to_str().ok_or("setup path is not UTF-8")?;
+        let name = name
+            .to_str()
+            .ok_or_else(|| WorktreeError::NotStarted("setup path is not UTF-8".into()))?;
         let stem = name
             .split('.')
             .next()
@@ -134,9 +134,9 @@ fn validate(relative: &Path) -> Result<(), String> {
                 .chars()
                 .any(|ch| ch.is_ascii_control() || "<>:\"|?*\\/".contains(ch))
         {
-            return Err(
+            return Err(WorktreeError::NotStarted(
                 "setup path contains .git, a reserved name, or an aliased component".into(),
-            );
+            ));
         }
     }
     Ok(())

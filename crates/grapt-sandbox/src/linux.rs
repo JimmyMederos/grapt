@@ -1,6 +1,7 @@
 //! Copyright 2025 OpenAI.
 //! Apache-2.0. Modified: bounded shared policy and existing terminal ownership.
 use super::{ContainedShell, ContainedShellSpawner, NetworkAccess, ShellRequest, SpawnFailure};
+use crate::SandboxError;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -45,57 +46,67 @@ impl Bwrap {
     /// A host-owned directory mounted read-only in every contained command.
     /// The product places private policy sockets here so a command with temp
     /// write authority cannot replace the socket before its helper connects.
-    pub fn ipc_directory(profile: &str) -> Result<PathBuf, String> {
+    pub fn ipc_directory(profile: &str) -> Result<PathBuf, SandboxError> {
         targets::ipc_directory(profile)
     }
 
     /// After its helper has been reaped, the existing process owner also
     /// releases temporary targets left by a killed helper. Active concurrent
     /// commands keep their shared leases, so their mounts remain protected.
-    pub fn cleanup_targets(protected_paths: &[PathBuf]) -> Result<(), String> {
+    pub fn cleanup_targets(protected_paths: &[PathBuf]) -> Result<(), SandboxError> {
         targets::cleanup(protected_paths)
     }
 
     /// Recognize only this adapter's still-empty, inode-owned mount targets.
     /// This is metadata provenance, not filesystem access authority.
-    pub fn synthetic_directory(path: &Path) -> Result<bool, String> {
+    pub fn synthetic_directory(path: &Path) -> Result<bool, SandboxError> {
         targets::synthetic_directory(path)
     }
 
     /// Called only in the single-threaded child after bubblewrap has installed
     /// its mounts and namespaces. The receipt precedes untrusted shell source.
-    pub fn inner_main(arguments: &[String]) -> Option<Result<(), String>> {
+    pub fn inner_main(arguments: &[String]) -> Option<Result<(), SandboxError>> {
         if arguments.first().is_none_or(|arg| arg != INNER_ARGUMENT) {
             return None;
         }
         Some((|| {
             let [_, network, source, leases @ ..] = arguments else {
-                return Err("Linux sandbox helper arguments are malformed".into());
+                return Err(SandboxError::Helper(
+                    "Linux sandbox helper arguments are malformed".into(),
+                ));
             };
             if source.is_empty() || source.len() > 65536 || source.contains('\0') {
-                return Err("Linux sandbox command is malformed".into());
+                return Err(SandboxError::Helper(
+                    "Linux sandbox command is malformed".into(),
+                ));
             }
             let network = match network.as_str() {
                 "off" => false,
                 "on" => true,
-                _ => return Err("Linux sandbox network mode is malformed".into()),
+                _ => {
+                    return Err(SandboxError::Helper(
+                        "Linux sandbox network mode is malformed".into(),
+                    ))
+                }
             };
             seccomp::install(network)?;
             let _native_leases = targets::native_ready(leases)?;
-            let mut interrupts = LinuxInterrupts::new().map_err(|e| e.to_string())?;
-            std::io::stderr()
-                .write_all(READY)
-                .map_err(|e| format!("Linux sandbox readiness failed: {e}"))?;
+            let mut interrupts =
+                LinuxInterrupts::new().map_err(|e| SandboxError::Helper(e.to_string()))?;
+            std::io::stderr().write_all(READY).map_err(|e| {
+                SandboxError::Helper(format!("Linux sandbox readiness failed: {e}"))
+            })?;
             let mut command = Command::new("/bin/sh");
             command
                 .args(["-c", source])
                 .env_clear()
                 .envs(std::env::vars_os());
-            let mut child = spawn::inherited(&command)
-                .map_err(|e| format!("Linux sandbox shell could not start: {e}"))?;
-            let status = interrupts
-                .wait_process(&mut child)
-                .map_err(|e| format!("Linux sandbox shell observation failed: {e}"))?;
+            let mut child = spawn::inherited(&command).map_err(|e| {
+                SandboxError::Helper(format!("Linux sandbox shell could not start: {e}"))
+            })?;
+            let status = interrupts.wait_process(&mut child).map_err(|e| {
+                SandboxError::Helper(format!("Linux sandbox shell observation failed: {e}"))
+            })?;
             std::process::exit(status);
         })())
     }
@@ -117,7 +128,7 @@ impl ContainedShellSpawner for Bwrap {
     ) -> Result<ContainedShell, SpawnFailure> {
         let mut request = request.clone();
         request.policy = crate::write_target::apply_to_policy(&request.policy, targets)
-            .map_err(|e| refused(e, false))?;
+            .map_err(|e| refused(e.to_string(), false))?;
         request
             .validate()
             .map_err(|reason| refused(reason, false))?;
@@ -137,7 +148,7 @@ impl ContainedShellSpawner for Bwrap {
             )
         })?;
         let mounts = mounts::Mounts::prepare(&request.policy, targets, &helper)
-            .map_err(|e| refused(e, false))?;
+            .map_err(|e| refused(e.to_string(), false))?;
         let (mut info, info_write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)
             .map(|(read, write)| (std::fs::File::from(read), write))
             .map_err(|e| {

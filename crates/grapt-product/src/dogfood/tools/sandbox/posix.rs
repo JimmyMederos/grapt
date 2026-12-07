@@ -85,7 +85,9 @@ impl Pending {
         // The protected registry keeps this path within sockaddr_un's limit
         // and prevents another contained command from replacing the listener.
         // No policy or environment content enters its name or process arguments.
-        let path = Bwrap::ipc_directory(&plan.profile_scope_name())?.join(suffix);
+        let path = Bwrap::ipc_directory(&plan.profile_scope_name())
+            .map_err(|error| error.to_string())?
+            .join(suffix);
         let runtime =
             tokio::runtime::Handle::try_current().map_err(|_| "sandbox IPC needs the runtime")?;
         let _entered = runtime.enter();
@@ -379,7 +381,9 @@ pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), String>
     let paths = std::sync::Arc::new(plan.protected.clone());
     loop {
         let protected = std::sync::Arc::clone(&paths);
-        let mut task = tokio::task::spawn_blocking(move || Bwrap::cleanup_targets(&protected));
+        let mut task = tokio::task::spawn_blocking(move || {
+            Bwrap::cleanup_targets(&protected).map_err(|error| error.to_string())
+        });
         let result = match tokio::time::timeout_at(deadline, &mut task).await {
             Ok(joined) => {
                 joined.map_err(|error| format!("sandbox target cleanup task: {error}"))?

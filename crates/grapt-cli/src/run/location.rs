@@ -17,7 +17,7 @@ pub(super) async fn create(runner: &Runner) -> Result<(SessionId, u32), RunError
     let directory = match &runner.worktree {
         Some(destination) => grapt_worktree::create(&directory, destination)
             .await
-            .map_err(RunError::WorkingDirectory)?,
+            .map_err(|error| RunError::WorkingDirectory(error.to_string()))?,
         None => directory,
     };
     let directory = directory.to_str().ok_or_else(|| {

@@ -39,7 +39,9 @@ impl PreparedWorktree {
         let destination = root.join(format!("child-{}", application.ids.mint().as_str()));
         // The existing helper pins committed HEAD, retains a nested cwd, bounds
         // Git I/O and preserves incomplete checkouts. No store guard is held.
-        let directory = grapt_worktree::create(Path::new(&source), &destination).await?;
+        let directory = grapt_worktree::create(Path::new(&source), &destination)
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             parent: parent.clone(),
             source,

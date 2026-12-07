@@ -1,7 +1,7 @@
 // Copyright 2025 OpenAI. Apache-2.0.
 // . Modified: globally intersect
 // writable grants with protected paths, bounded arguments and authority anchors.
-use crate::{NetworkAccess, Policy};
+use crate::{NetworkAccess, Policy, SandboxError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ pub(super) struct Profile {
 
 impl Profile {
     #[cfg(target_os = "macos")]
-    pub(super) fn passthrough_stderr(&mut self, descriptor: i32) -> Result<(), String> {
+    pub(super) fn passthrough_stderr(&mut self, descriptor: i32) -> Result<(), SandboxError> {
         let parameter = self.parameter(format!("/dev/fd/{descriptor}").into())?;
         self.text.push_str(&format!(
             "(allow file-read* file-write* (literal {parameter}))\n"
@@ -25,7 +25,7 @@ impl Profile {
         self.check_bound()
     }
 
-    fn check_bound(&self) -> Result<(), String> {
+    fn check_bound(&self) -> Result<(), SandboxError> {
         let bytes = self.text.len()
             + self
                 .parameters
@@ -33,29 +33,39 @@ impl Profile {
                 .map(|(key, path)| key.len() + path.as_os_str().len() + 4)
                 .sum::<usize>();
         if bytes > MAX_ARGUMENT_BYTES {
-            return Err("Seatbelt profile exceeds 128 KiB".into());
+            return Err(SandboxError::Preparation(
+                "Seatbelt profile exceeds 128 KiB".into(),
+            ));
         }
         Ok(())
     }
 
-    fn parameter(&mut self, path: PathBuf) -> Result<String, String> {
+    fn parameter(&mut self, path: PathBuf) -> Result<String, SandboxError> {
         if path.to_str().is_none_or(|value| value.len() > 32 * 1024) {
-            return Err("Seatbelt resolved path is not bounded Unicode".into());
+            return Err(SandboxError::Preparation(
+                "Seatbelt resolved path is not bounded Unicode".into(),
+            ));
         }
         if self.parameters.len() >= MAX_PARAMETERS {
-            return Err("Seatbelt policy exceeds 512 path parameters".into());
+            return Err(SandboxError::Preparation(
+                "Seatbelt policy exceeds 512 path parameters".into(),
+            ));
         }
         let key = format!("PATH_{}", self.parameters.len());
         self.parameters.push((key.clone(), path));
         Ok(format!("(param \"{key}\")"))
     }
 
-    fn absent_name_filter(&mut self, path: &Path) -> Result<String, String> {
-        let parent = path.parent().ok_or("Seatbelt absent path has no parent")?;
+    fn absent_name_filter(&mut self, path: &Path) -> Result<String, SandboxError> {
+        let parent = path.parent().ok_or_else(|| {
+            SandboxError::Preparation("Seatbelt absent path has no parent".into())
+        })?;
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or("Seatbelt absent path has no Unicode name")?;
+            .ok_or_else(|| {
+                SandboxError::Preparation("Seatbelt absent path has no Unicode name".into())
+            })?;
         let mut pattern = String::new();
         for ch in name.chars() {
             if ch.is_ascii_alphabetic() {
@@ -82,7 +92,7 @@ impl Profile {
 
 /// Resolve missing names from their nearest existing parent without creating
 /// anything. Both logical paths and resolved targets are retained as exclusions.
-fn resolved(path: &Path) -> Result<PathBuf, String> {
+fn resolved(path: &Path) -> Result<PathBuf, SandboxError> {
     let mut suffix = Vec::new();
     let mut current = path;
     for _ in 0..64 {
@@ -95,53 +105,73 @@ fn resolved(path: &Path) -> Result<PathBuf, String> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if std::fs::symlink_metadata(current).is_ok() {
-                    return Err("Seatbelt protected path contains a dangling symlink".into());
+                    return Err(SandboxError::Preparation(
+                        "Seatbelt protected path contains a dangling symlink".into(),
+                    ));
                 }
-                suffix.push(
-                    current
-                        .file_name()
-                        .ok_or("Seatbelt path has no existing parent")?,
-                );
-                current = current.parent().ok_or("Seatbelt path has no parent")?;
+                suffix.push(current.file_name().ok_or_else(|| {
+                    SandboxError::Preparation("Seatbelt path has no existing parent".into())
+                })?);
+                current = current.parent().ok_or_else(|| {
+                    SandboxError::Preparation("Seatbelt path has no parent".into())
+                })?;
             }
-            Err(error) => return Err(format!("Seatbelt path cannot be resolved: {error}")),
+            Err(error) => {
+                return Err(SandboxError::Preparation(format!(
+                    "Seatbelt path cannot be resolved: {error}"
+                )))
+            }
         }
     }
-    Err("Seatbelt path exceeds 64 ancestors".into())
+    Err(SandboxError::Preparation(
+        "Seatbelt path exceeds 64 ancestors".into(),
+    ))
 }
 
-fn ancestors(path: &Path) -> Result<Vec<&Path>, String> {
+fn ancestors(path: &Path) -> Result<Vec<&Path>, SandboxError> {
     let ancestors = path.ancestors().take(65).collect::<Vec<_>>();
     if ancestors.len() > 64 {
-        return Err("Seatbelt path exceeds 64 ancestors".into());
+        return Err(SandboxError::Preparation(
+            "Seatbelt path exceeds 64 ancestors".into(),
+        ));
     }
     Ok(ancestors)
 }
 
-fn roots(paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, bool>, String> {
+fn roots(paths: &[PathBuf]) -> Result<BTreeMap<PathBuf, bool>, SandboxError> {
     paths
         .iter()
         .map(|path| {
-            let root = std::fs::canonicalize(path)
-                .map_err(|error| format!("Seatbelt grant is unavailable: {error}"))?;
+            let root = std::fs::canonicalize(path).map_err(|error| {
+                SandboxError::Preparation(format!("Seatbelt grant is unavailable: {error}"))
+            })?;
             // Top-level aliases are OS-owned on macOS. Refuse mutable symlinks
             // below them instead of silently granting a different subtree.
             for ancestor in ancestors(path)? {
-                let metadata = std::fs::symlink_metadata(ancestor)
-                    .map_err(|error| format!("Seatbelt grant cannot be inspected: {error}"))?;
+                let metadata = std::fs::symlink_metadata(ancestor).map_err(|error| {
+                    SandboxError::Preparation(format!(
+                        "Seatbelt grant cannot be inspected: {error}"
+                    ))
+                })?;
                 if metadata.is_symlink() && ancestor.parent().and_then(Path::parent).is_some() {
-                    return Err("Seatbelt writable grant contains a mutable symlink".into());
+                    return Err(SandboxError::Preparation(
+                        "Seatbelt writable grant contains a mutable symlink".into(),
+                    ));
                 }
             }
             let directory = std::fs::metadata(&root)
-                .map_err(|error| format!("Seatbelt grant cannot be inspected: {error}"))?
+                .map_err(|error| {
+                    SandboxError::Preparation(format!(
+                        "Seatbelt grant cannot be inspected: {error}"
+                    ))
+                })?
                 .is_dir();
             Ok((root, directory))
         })
         .collect()
 }
 
-pub(super) fn prepare(policy: &Policy) -> Result<Profile, String> {
+pub(super) fn prepare(policy: &Policy) -> Result<Profile, SandboxError> {
     let writable = roots(&policy.writable_roots)?;
     let denied = policy
         .denied_paths
@@ -252,7 +282,7 @@ fn protected_paths(
     carveouts: &[PathBuf],
     writable: &BTreeMap<PathBuf, bool>,
     requested_writable: &[PathBuf],
-) -> Result<Protected, String> {
+) -> Result<Protected, SandboxError> {
     let mut protected = BTreeSet::new();
     let mut absent = BTreeSet::new();
     for path in carveouts {
@@ -265,19 +295,27 @@ fn protected_paths(
                 Ok(metadata) if metadata.is_symlink() => {
                     // Resolve the parent, not the link: `..` and immutable
                     // aliases can hide the writable entry's lexical prefix.
-                    let parent = ancestor.parent().ok_or("Seatbelt link has no parent")?;
+                    let parent = ancestor.parent().ok_or_else(|| {
+                        SandboxError::Preparation("Seatbelt link has no parent".into())
+                    })?;
                     let entry = std::fs::canonicalize(parent)
-                        .map_err(|error| format!("Seatbelt link parent is unavailable: {error}"))?
-                        .join(ancestor.file_name().ok_or("Seatbelt link has no name")?);
+                        .map_err(|error| {
+                            SandboxError::Preparation(format!(
+                                "Seatbelt link parent is unavailable: {error}"
+                            ))
+                        })?
+                        .join(ancestor.file_name().ok_or_else(|| {
+                            SandboxError::Preparation("Seatbelt link has no name".into())
+                        })?);
                     if writable
                         .keys()
                         .chain(requested_writable)
                         .any(|root| ancestor.starts_with(root) || entry.starts_with(root))
                     {
-                        return Err(format!(
+                        return Err(SandboxError::Preparation(format!(
                             "Seatbelt protected path crosses a writable symlink: {}; replace it with the file or directory it names",
                             ancestor.display()
-                        ));
+                        )));
                     }
                 }
                 Ok(_) => {}
@@ -289,7 +327,9 @@ fn protected_paths(
                     break;
                 }
                 Err(error) => {
-                    return Err(format!("Seatbelt protected path is unavailable: {error}"))
+                    return Err(SandboxError::Preparation(format!(
+                        "Seatbelt protected path is unavailable: {error}"
+                    )))
                 }
             }
         }

@@ -91,7 +91,8 @@ async fn withdrawn_consent_refuses_a_prepared_retry_before_native_startup() -> R
         "git_metadata_read_only":false,"profile_scope":profile_scope
     }))
     .map_err(|error| error.to_string())?;
-    let target = grapt_sandbox::WriteTarget::resolve(&plan.policy(), &path)?;
+    let target = grapt_sandbox::WriteTarget::resolve(&plan.policy(), &path)
+        .map_err(|error| error.to_string())?;
     let mut environment = Environment::parent()?;
     environment.1 = Some(plan);
     let input = BoundedToolInput::new(br#"{"cmd":"exit 0","yield_time_ms":250}"#.to_vec())

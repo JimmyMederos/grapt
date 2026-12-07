@@ -1,5 +1,6 @@
 //! Copyright 2025 OpenAI.
 //! Apache-2.0. Safe library APIs; installed only in the dedicated inner helper.
+use crate::SandboxError;
 use nix::libc;
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -7,11 +8,15 @@ use seccompiler::{
 };
 use std::collections::BTreeMap;
 
-pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
+pub(super) fn program(network: bool) -> Result<BpfProgram, SandboxError> {
     let arch = match std::env::consts::ARCH {
         "x86_64" => TargetArch::x86_64,
         "aarch64" => TargetArch::aarch64,
-        _ => return Err("Linux sandbox seccomp is unavailable for this architecture".into()),
+        _ => {
+            return Err(SandboxError::Preparation(
+                "Linux sandbox seccomp is unavailable for this architecture".into(),
+            ))
+        }
     };
     let mut rules = BTreeMap::<i64, Vec<SeccompRule>>::new();
     for syscall in [
@@ -53,10 +58,11 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
                 SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, family as u64)
             })
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| SandboxError::Preparation(e.to_string()))?;
         rules.insert(
             libc::SYS_socket,
-            vec![SeccompRule::new(conditions).map_err(|e| e.to_string())?],
+            vec![SeccompRule::new(conditions)
+                .map_err(|e| SandboxError::Preparation(e.to_string()))?],
         );
     }
     rules.insert(libc::SYS_socketpair, socketpair_denials()?);
@@ -66,10 +72,10 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
         SeccompAction::Errno(libc::EPERM as u32),
         arch,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| SandboxError::Preparation(e.to_string()))?;
     let program: BpfProgram = filter
         .try_into()
-        .map_err(|e: seccompiler::BackendError| e.to_string())?;
+        .map_err(|e: seccompiler::BackendError| SandboxError::Preparation(e.to_string()))?;
     #[cfg(target_arch = "x86_64")]
     let program = {
         // x32 shares AUDIT_ARCH_X86_64 but changes syscall numbers. Refuse its
@@ -102,7 +108,7 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
 
 // Keep stream pairs available for local toolchain IPC. Match the base
 // socket type independently of the NONBLOCK and CLOEXEC flags.
-fn socketpair_denials() -> Result<Vec<SeccompRule>, String> {
+fn socketpair_denials() -> Result<Vec<SeccompRule>, SandboxError> {
     let mask = u64::from(!(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) as u32);
     [
         (0, SeccompCmpOp::Ne, libc::AF_UNIX),
@@ -115,14 +121,16 @@ fn socketpair_denials() -> Result<Vec<SeccompRule>, String> {
         SeccompRule::new(vec![condition])
     })
     .collect::<Result<_, _>>()
-    .map_err(|error| error.to_string())
+    .map_err(|error| SandboxError::Preparation(error.to_string()))
 }
 
-pub(super) fn install(network: bool) -> Result<(), String> {
+pub(super) fn install(network: bool) -> Result<(), SandboxError> {
     let program = program(network)?;
-    nix::sys::prctl::set_no_new_privs()
-        .map_err(|e| format!("Linux sandbox no-new-privileges failed: {e}"))?;
-    seccompiler::apply_filter(&program).map_err(|e| format!("Linux sandbox seccomp failed: {e}"))
+    nix::sys::prctl::set_no_new_privs().map_err(|e| {
+        SandboxError::Preparation(format!("Linux sandbox no-new-privileges failed: {e}"))
+    })?;
+    seccompiler::apply_filter(&program)
+        .map_err(|e| SandboxError::Preparation(format!("Linux sandbox seccomp failed: {e}")))
 }
 
 #[cfg(test)]

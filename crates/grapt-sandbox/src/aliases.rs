@@ -10,6 +10,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::SandboxError;
+
 /// One directory entry by physical identity: its parent directory's device
 /// and inode and the entry's stored name. Bind mounts, linked parents and
 /// repeated roots all reach the same key.
@@ -28,13 +30,13 @@ pub(super) fn check(
     paths: &[PathBuf],
     writable: &[PathBuf],
     helper: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), SandboxError> {
     check_links(paths, writable, helper, false)
 }
 
 /// A symlink beneath a denied tree is hidden with its containing directory.
 /// Only inode aliases of files stored in that tree can expose their contents.
-pub(super) fn check_denied(paths: &[PathBuf]) -> Result<(), String> {
+pub(super) fn check_denied(paths: &[PathBuf]) -> Result<(), SandboxError> {
     check_links(paths, &[], None, true)
 }
 
@@ -43,7 +45,7 @@ fn check_links(
     writable: &[PathBuf],
     helper: Option<&Path>,
     denied: bool,
-) -> Result<(), String> {
+) -> Result<(), SandboxError> {
     let mut pending = paths
         .iter()
         .map(|path| (path.clone(), 0))
@@ -51,17 +53,17 @@ fn check_links(
     let mut linked = Linked::new();
     let mut remaining = 65_536_usize;
     while let Some((path, depth)) = pending.pop() {
-        remaining = remaining
-            .checked_sub(1)
-            .ok_or("sandbox protected tree exceeds 65536 entries")?;
+        remaining = remaining.checked_sub(1).ok_or_else(|| {
+            SandboxError::Invalid("sandbox protected tree exceeds 65536 entries".into())
+        })?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                return Err(format!(
+                return Err(SandboxError::Invalid(format!(
                     "sandbox protected metadata unavailable at {}: {error}",
                     path.display()
-                ));
+                )));
             }
         };
         if metadata.is_file() && metadata.nlink() != 1 {
@@ -80,23 +82,23 @@ fn check_links(
                     continue
                 }
                 Err(error) => {
-                    return Err(format!(
+                    return Err(SandboxError::Invalid(format!(
                         "sandbox protected link unavailable at {}: {error}",
                         path.display()
-                    ));
+                    )));
                 }
             };
             let target_metadata = fs::metadata(&target).map_err(|error| {
-                format!(
+                SandboxError::Invalid(format!(
                     "sandbox protected link target unavailable at {}: {error}",
                     path.display()
-                )
+                ))
             })?;
             if target_metadata.is_dir() || writable.iter().any(|root| target.starts_with(root)) {
-                return Err(format!(
+                return Err(SandboxError::Invalid(format!(
                     "sandbox protected link exposes a mutable or unbounded target: {}",
                     path.display()
-                ));
+                )));
             }
             // A target link only counts once the walk reaches it under its own name.
             if target_metadata.is_file() && target_metadata.nlink() != 1 {
@@ -107,16 +109,21 @@ fn check_links(
             continue;
         }
         if depth >= 128 {
-            return Err("sandbox protected tree exceeds 128 levels".into());
+            return Err(SandboxError::Invalid(
+                "sandbox protected tree exceeds 128 levels".into(),
+            ));
         }
-        for entry in fs::read_dir(&path)
-            .map_err(|error| format!("sandbox protected directory unavailable: {error}"))?
-        {
+        for entry in fs::read_dir(&path).map_err(|error| {
+            SandboxError::Invalid(format!("sandbox protected directory unavailable: {error}"))
+        })? {
             if pending.len() >= remaining || pending.len() >= 4096 {
-                return Err("sandbox protected tree exceeds 65536 entries".into());
+                return Err(SandboxError::Invalid(
+                    "sandbox protected tree exceeds 65536 entries".into(),
+                ));
             }
-            let entry =
-                entry.map_err(|error| format!("sandbox protected entry unavailable: {error}"))?;
+            let entry = entry.map_err(|error| {
+                SandboxError::Invalid(format!("sandbox protected entry unavailable: {error}"))
+            })?;
             pending.push((entry.path(), depth + 1));
         }
     }
@@ -124,11 +131,11 @@ fn check_links(
         .into_values()
         .find(|links| u64::try_from(links.seen.len()).map_or(true, |seen| seen < links.count))
     {
-        Some(links) => Err(format!(
+        Some(links) => Err(SandboxError::Invalid(format!(
             "sandbox protected file has hard-link aliases outside protected paths: {}. \
              Remove the other hard links, or install a copy instead of a link.",
             links.first.display()
-        )),
+        ))),
         None => Ok(()),
     }
 }
@@ -177,7 +184,7 @@ fn links<'a>(
     linked: &'a mut Linked,
     metadata: &fs::Metadata,
     path: &Path,
-) -> Result<&'a mut Links, String> {
+) -> Result<&'a mut Links, SandboxError> {
     let links = linked
         .entry((metadata.dev(), metadata.ino()))
         .or_insert_with(|| Links {
@@ -186,26 +193,30 @@ fn links<'a>(
             first: path.to_path_buf(),
         });
     if links.count != metadata.nlink() {
-        return Err(format!(
+        return Err(SandboxError::Invalid(format!(
             "sandbox protected file changed its hard links during the check: {}",
             path.display()
-        ));
+        )));
     }
     Ok(links)
 }
 
 /// Count one directory entry once, however many protected roots reach it.
-fn record(linked: &mut Linked, metadata: &fs::Metadata, path: &Path) -> Result<(), String> {
-    let parent = fs::metadata(
-        path.parent()
-            .ok_or("sandbox protected file has no directory")?,
-    )
-    .map_err(|error| format!("sandbox protected directory unavailable: {error}"))?;
+fn record(linked: &mut Linked, metadata: &fs::Metadata, path: &Path) -> Result<(), SandboxError> {
+    let parent =
+        fs::metadata(path.parent().ok_or_else(|| {
+            SandboxError::Invalid("sandbox protected file has no directory".into())
+        })?)
+        .map_err(|error| {
+            SandboxError::Invalid(format!("sandbox protected directory unavailable: {error}"))
+        })?;
     // The resolved path carries the stored spelling on case-insensitive volumes.
     let name = fs::canonicalize(path)
-        .map_err(|error| format!("sandbox protected file unavailable: {error}"))?
+        .map_err(|error| {
+            SandboxError::Invalid(format!("sandbox protected file unavailable: {error}"))
+        })?
         .file_name()
-        .ok_or("sandbox protected file has no name")?
+        .ok_or_else(|| SandboxError::Invalid("sandbox protected file has no name".into()))?
         .to_owned();
     links(linked, metadata, path)?
         .seen
@@ -241,8 +252,8 @@ mod tests {
         fs::remove_dir_all(&root)?;
         assert_eq!(accepted, Ok(()));
         assert_eq!(twice, Ok(()));
-        assert!(refused.is_err_and(|reason| reason.contains("hard-link aliases")));
-        assert!(renamed.is_err_and(|reason| reason.contains("hard-link aliases")));
+        assert!(refused.is_err_and(|reason| reason.to_string().contains("hard-link aliases")));
+        assert!(renamed.is_err_and(|reason| reason.to_string().contains("hard-link aliases")));
         Ok(())
     }
 
@@ -316,7 +327,7 @@ mod tests {
         let second = record(&mut linked, &after, &root.join("twin"));
         fs::remove_dir_all(&root)?;
         assert_eq!(first, Ok(()));
-        assert!(second.is_err_and(|reason| reason.contains("changed its hard links")));
+        assert!(second.is_err_and(|reason| reason.to_string().contains("changed its hard links")));
         Ok(())
     }
 }
