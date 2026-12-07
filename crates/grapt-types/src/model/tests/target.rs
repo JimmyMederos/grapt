@@ -258,7 +258,7 @@ fn an_absent_variant_and_a_literal_dash_variant_derive_different_capabilities(
     // family; both remain in `canonical_target_form`, so the inequality held for
     // a reason that had nothing to do with the law, and the MC01 mutant that
     // restores the sentinel SURVIVED it (governed run
-    // 20260818030252-512c2bbf058d40a3). A witness whose assertion is true for
+    // the paired regression run). A witness whose assertion is true for
     // the wrong reason is not a witness.
     //
     // The direction is what made it serious. Equality on the capability IS

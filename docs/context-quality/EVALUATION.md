@@ -36,7 +36,7 @@ with `CQ_EVALUATION_TRACE` set and returns `artifacts/cq-evaluation-trace.json`:
 exact request body, each assistant message's observed usage (scripted values,
 labelled so) and the outcome files.
 
-Recorded run `20260929193747-3aa411bba5f44c05` on `9dd1922a`: trace sha256
+Recorded evaluation on `9dd1922a`: trace sha256
 `19fe94f4fddc2c7bf2de6bddd1e7b1a0b5371351af0d1a693d33c849002c4123`. Outcome: two
 compactions; `src/lib.rs` = `pub fn beta() {}` (one edit); `NOTES.md` unchanged. The
 post-restart request's retained facts quote both earlier inputs in order and list the 17

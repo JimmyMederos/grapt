@@ -1,4 +1,4 @@
-"""Read-only Cargo output attribution for processes outside SE Code checkouts."""
+"""Read-only Cargo output attribution for processes outside Grapt checkouts."""
 import os
 from pathlib import Path
 import stat

@@ -552,7 +552,7 @@ fn an_ignored_keep_tokens_is_named_once_per_session() {
     assert_eq!(named[0]["metadata"]["key"], "compaction.keep.tokens");
     assert_eq!(
         named[0]["text"],
-        "Config key compaction.keep.tokens is accepted but not applied; SE uses its own recent-context retention."
+        "Config key compaction.keep.tokens is accepted but not applied; Grapt uses its own recent-context retention."
     );
     assert_eq!(bodies.len(), 2, "both prompts were answered once each");
     assert!(
@@ -638,7 +638,7 @@ fn an_oversize_summary_is_refused_and_nothing_is_committed() {
     );
 }
 
-/// Fresh-token slice #1: SE's own summary call is
+/// Fresh-token slice #1: Grapt's own summary call is
 /// cache-warm. The matched C04 Luna pairs spent 123k of 313k fresh input on
 /// three summary calls that cached nothing; the provider arm's cached all but
 /// ~5k each. The summary request is the coding request it follows, with the

@@ -1,7 +1,6 @@
 //! The closed normalized fragment alphabet.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Normalized fragment vocabulary". Adapters normalize provider bytes into
+//! Adapters normalize provider bytes into
 //! this alphabet before anything crosses into the runtime. The alphabet is
 //! closed, versioned, and independent of any SDK's event names — a new
 //! provider does not get to widen it.

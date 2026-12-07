@@ -433,7 +433,7 @@ fn observed_call_totals_include_the_provider_summary_as_a_separate_attempt() {
         .unwrap_or_else(|| panic!("last coding message absent"))["metadata"]["cacheObservedCalls"];
     assert_eq!(
         calls["attempts"], 4,
-        "coding, refused provider compaction and SE summary calls"
+        "coding, refused provider compaction and Grapt summary calls"
     );
     assert_eq!(
         calls["unreported"], 1,

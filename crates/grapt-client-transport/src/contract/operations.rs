@@ -198,7 +198,7 @@ impl Method {
 impl Operation {
     /// Every operation this client is allowed to reach, in journey order.
     ///
-    /// The route-closure witness derives its expectation from THIS slice. An
+    /// The route-closure witness derives its expectation from this route table. An
     /// operation absent from here is one the client may not drive, and an
     /// operation here that the frozen record does not declare fails the
     /// closure test.

@@ -1,19 +1,9 @@
 //! The operational attempt receipt — the crash-visible half of process-loss
 //! reconciliation.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Cancellation ownership" — "If the process dies, Rust does not pretend
-//! `Drop` completed this work. R2 writes an operational attempt receipt before
-//! the external call. A receipt with `request_sent` and no terminal becomes
-//! `AmbiguousProcessLoss`; it is sufficient for diagnosis and later
-//! reconciliation but does not authorize automatic replay or mutate the Session
-//! transcript by itself." And §"Initial rulings" — the receipt is
-//! "an operational `attempt_receipt`, **not automatically in the minimal
-//! Session event log**".
-//!
-//! The types-only boundary follows the preflight
-//! `C:\fixtures\R2C5_PROCESS_LOSS_RECONCILIATION_PREFLIGHT_2026-08-13.md` (SHA-256
-//! `d3187f787c4a51ec1148d438bd2c4ad8df9e626c540eb4da105cfd91189bf31d`).
+//! The runtime writes an operational receipt before an external call. A
+//! request sent without a terminal outcome is classified as ambiguous
+//! process loss, without authorizing replay or changing the session log.
 //!
 //! # What this module is, and is not
 //!

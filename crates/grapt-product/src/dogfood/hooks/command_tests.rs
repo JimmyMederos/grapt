@@ -6,7 +6,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
 
-// The test harness may run tests concurrently, but this slice admits only one
+// The test harness may run tests concurrently, but hook dispatch admits only one
 // hook process tree at a time (including its cleanup assertion).
 static CHILD_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

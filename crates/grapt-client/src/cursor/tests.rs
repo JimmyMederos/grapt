@@ -145,8 +145,7 @@ fn a_forward_jump_is_applied_because_sequences_are_monotonic_with_gaps() {
     // `Seq` is a position in the aggregate's DURABLE LOG, not a count of what
     // the stream delivered (packages/schema/src/event.ts:15-19), and the
     // ratified constraint is explicit that within-aggregate sequences are
-    // "monotonic-with-gaps (never assume contiguity)"
-    // (SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md:175-179).
+    // Sequences are monotonic and can have gaps.
     //
     // Against a real product one prompt delivered seq 1,2,3,4,5,6,9 — entirely
     // legal — and the old rule called 9 a gap, dropped out of live, and

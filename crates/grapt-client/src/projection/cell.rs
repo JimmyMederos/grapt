@@ -50,7 +50,7 @@ pub struct Slice {
     pub compaction: Option<Box<crate::wire::Compaction>>,
     pub footer: Option<Box<crate::wire::AssistantFooter>>,
     pub kind: SliceKind,
-    /// Which tool call this slice presents, when it presents one.
+    /// The tool call presented by this part of the response, if present.
     ///
     /// Kept TYPED rather than as text because it is compared, not printed: a
     /// re-list that repeats a page must UPDATE the call it already shows

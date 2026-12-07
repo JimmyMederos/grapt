@@ -32,7 +32,7 @@ const MAX_COMPACTION_TOTAL_BYTES: usize = 256 * 1024;
 
 /// What a committed descriptor stands on.
 enum CommittedSummary<'a> {
-    /// SE's own summary text.
+    /// Grapt's own summary text.
     Text(&'a str),
     /// The provider's opaque compaction items.
     Provider(ProviderCompaction),
@@ -382,7 +382,7 @@ impl ProductCompactor {
         Ok(())
     }
 
-    /// SE's own summary. A summary call the provider refuses as a context
+    /// Grapt's own summary. A summary call the provider refuses as a context
     /// overflow is made again with less of the oldest history, as the
     /// prior-art compactors drop the oldest item and retry; a warm summary
     /// that returned valid text but did not shrink the context is made again

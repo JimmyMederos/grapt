@@ -31,4 +31,4 @@ $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdenti
 $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew -Hidden
 $trigger=New-ScheduledTaskTrigger -Daily -At '05:00'
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Write-Output 'Enabled seven-day retention for completed native SE Code temporary runs.'
+Write-Output 'Enabled seven-day retention for completed native Grapt temporary runs.'

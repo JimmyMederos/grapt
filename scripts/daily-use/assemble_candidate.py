@@ -61,7 +61,7 @@ HOST = "grapt-desktop.exe"
 # The one shipped executable: command line, interface and product service.
 CLI = "grapt.exe"
 # The migration binary the operator plan's rehearse, status, handoff,
-# disposition and restore commands run (R6-CUTOVER-SOAK-01 r13). A package
+# disposition and restore commands run. A package
 # without it cannot perform the supported switch or its rollback.
 MIGRATE = "grapt-migrate.exe"
 

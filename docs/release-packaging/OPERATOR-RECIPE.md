@@ -258,5 +258,5 @@ it could have produced either way.
   inventoried explicitly rather than dropped silently.
 - **Production migration.** `grapt-migrate` here is exercised as a delivered
   operator that runs and refuses correctly. Migrating real data is
-  R6-MIGRATION-RECOVERY-01's outcome, not this one's, and this package does not
+  migration recovery's outcome, not this one's, and this package does not
   claim production migration is complete.

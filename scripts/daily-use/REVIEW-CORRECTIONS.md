@@ -1,7 +1,5 @@
 # DAILY-USE-BACKEND-01 r2 review corrections
 
-Review source: REVIEW-EPSILON.md
-SHA256 a571939e1b3714f67477c9001f50f3da1e2d599314927e4875d98a3112973c1e.
 This is a correction checkpoint, not acceptance or landing evidence.
 
 ## Corrections

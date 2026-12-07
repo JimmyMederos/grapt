@@ -10,7 +10,8 @@ Run the packaged CLI using its full path. To install both commands for your user
 On Windows, run this in PowerShell:
 
 ```powershell
-& 'C:\path\to\package\grapt.exe' update --from 'C:\path\to\package'
+$package = (Resolve-Path .\package).Path
+& "$package\grapt.exe" update --from $package
 ```
 
 Upgrade across the rename with the new package's own binary: run the extracted
@@ -58,29 +59,31 @@ not remove a PATH entry added by an earlier ordinary installation.
 
 After installation, copy the printed PowerShell start command to run immediately
 without changing PATH. For example, with an installation in
-`C:\Users\example\AppData\Local\O'Brien Tools\Grapt`:
+`O'Brien Tools\Grapt` under your local app data directory:
 
 ```powershell
-& 'C:\Users\example\AppData\Local\O''Brien Tools\Grapt\bin\grapt.exe' code
+$bin = Join-Path $env:LOCALAPPDATA 'O''Brien Tools\Grapt\bin'
+& (Join-Path $bin grapt.exe) code
 ```
 
 Alternatively, prepend that installation's `bin` directory for this PowerShell
 session only, preserving the existing PATH:
 
 ```powershell
-$env:PATH = 'C:\Users\example\AppData\Local\O''Brien Tools\Grapt\bin' + ';' + $env:PATH
+$bin = Join-Path $env:LOCALAPPDATA 'O''Brien Tools\Grapt\bin'
+$env:PATH = $bin + ';' + $env:PATH
 grapt code
 ```
 
 Use your own installation path (the default is `$env:LOCALAPPDATA\grapt`).
-Keep the `&` and single quotes around an executable path; double any apostrophe
-inside a single-quoted PowerShell path, as above. The session-only recipe does not
+Use `&` to invoke an executable by path. Double an apostrophe inside a
+single-quoted PowerShell string, as above. The session-only recipe does not
 write USER or System Path and is not saved when you close the terminal.
 
 Update an installed portable package with its own command:
 
 ```powershell
-grapt update --from 'C:\path\to\next-package' --no-path
+grapt update --from (Resolve-Path .\next-package).Path --no-path
 ```
 
 Internal packages predating `--no-path` were never public releases and are not
@@ -92,9 +95,9 @@ check recovery without changing credentials, then explicitly restore the legacy
 format only when returning to an older package:
 
 ```powershell
-grapt recover-sign-in --profile 'C:\path\to\profile'
-grapt recover-sign-in --profile 'C:\path\to\profile' --restore-legacy
-grapt revert --profile 'C:\path\to\profile' --no-path
+grapt recover-sign-in --profile (Resolve-Path .\profile).Path
+grapt recover-sign-in --profile (Resolve-Path .\profile).Path --restore-legacy
+grapt revert --profile (Resolve-Path .\profile).Path --no-path
 ```
 
 Recovery runs as the signed-in Windows account, requires a private profile and
@@ -111,7 +114,7 @@ Linux:
 Windows PowerShell:
 
 ```powershell
-& 'C:\path\to\package\grapt.exe'
+& "$package\grapt.exe"
 ```
 
 If the package directory is already on your PATH, run:

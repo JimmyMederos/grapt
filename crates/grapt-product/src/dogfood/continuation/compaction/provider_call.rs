@@ -1,5 +1,5 @@
 //! The provider-side compaction an OpenAI Responses route tries first, and
-//! its fallback to SE's own summary.
+//! its fallback to Grapt's own summary.
 use super::*;
 use crate::dogfood::continuation::summary_owner::SummaryOwner;
 use grapt_runtime::AttemptReport;
@@ -8,16 +8,16 @@ use grapt_runtime::AttemptReport;
 pub(super) enum ServerAttempt {
     /// The provider's compaction is committed.
     Committed,
-    /// SE's own summary follows, with the recorded fallback reason.
+    /// Grapt's own summary follows, with the recorded fallback reason.
     Fallback(retained::ServerOutcome),
 }
 
 impl ProductCompactor {
-    /// One trigger policy: SE decided to compact; an OpenAI Responses route
-    /// may do it on the provider. Non-blocking provider refusals fall back to SE's own
+    /// Grapt uses a single trigger policy. When it decides to compact, an OpenAI Responses route
+    /// may do it on the provider. Non-blocking provider refusals fall back to Grapt's own
     /// summary in this run, with the reason recorded beside it. The
     /// provider's item covers the whole request it compacted, so it
-    /// retains from its own cut, not the one SE's summary could carry.
+    /// retains from its own cut, not the one Grapt's summary could carry.
     pub(super) async fn server_compaction(
         &mut self,
         context: &CompactionContext,

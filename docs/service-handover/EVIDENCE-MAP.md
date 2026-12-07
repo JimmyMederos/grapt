@@ -1,7 +1,6 @@
 # Service handover evidence map
 
-R6-SERVICE-HANDOVER-01 r1, accepted base
-`0aede982e9867e024f9aec237d5dcca2938f0ab3`. This map describes executable
+This map describes executable
 witness coverage. Final run receipts and independent acceptance are separate;
 the existence of a test or mutation row is not evidence that it passed.
 

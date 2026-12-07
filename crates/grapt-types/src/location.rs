@@ -2,9 +2,8 @@
 //! `WorkspaceId` is optional placement information, never an empty-string
 //! sentinel (optionality lives in `Option<WorkspaceId>` at use sites).
 //!
-//! `LocationId` is canonicalized from a validated [`LocationRef`]
-//! (`SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md` §"Identity
-//! and lifecycle inventory"). The oracle's `location.ts:canonicalKey` at the
+//! `LocationId` is canonicalized from a validated [`LocationRef`].
+//! The oracle's `location.ts:canonicalKey` at the
 //! frozen `42e4888cc0` is the measured law, and it is short enough to quote:
 //!
 //! ```text
@@ -23,7 +22,7 @@
 //!   `/tmp/a\b` and `/tmp/a/b` one Location when the oracle keeps them two.
 //! - Nothing else is normalized. In particular the oracle does **not** trim a
 //!   trailing separator, so `C:/work` and `C:/work/` are two Locations. Trimming
-//!   would also eat the separator that makes a drive root (`E:\`) a root at all.
+//!   would also remove the separator that defines a drive root.
 //!
 //! Two refs are the same Location when their canonical directory AND workspace
 //! both match, which is what [`LocationRef::canonical_id`] encodes.

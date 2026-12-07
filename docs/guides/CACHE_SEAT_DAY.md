@@ -52,8 +52,11 @@ Use the Node runtime and Product from the Windows row A package. This command
 reads existing durable usage; it does not start a service or call a provider:
 
 ```powershell
-& 'E:\package\plugin-runtime\node.exe' 'E:\kit\seat-day.mjs' `
-  --bundle 'E:\package' --service 'E:\seat-profile' --session 'ses_example'
+$bundle = (Resolve-Path .\package).Path
+$kit = (Resolve-Path .\kit).Path
+$profile = (Resolve-Path .\seat-profile).Path
+& "$bundle\plugin-runtime\node.exe" "$kit\seat-day.mjs" `
+  --bundle $bundle --service $profile --session 'ses_example'
 ```
 
 For a day, replace `--session` with explicit UTC boundaries:
@@ -167,7 +170,7 @@ premiums, fast/batch tiers, tool fees and negotiated discounts remain unreported
 OpenAI entries refuse input above 272,000 tokens because the pinned band no
 longer applies. Custom provider names and model aliases do not inherit rates.
 
-Use `--prices 'E:\exact-model-prices.json'` to override the built-in policy with
+Use `--prices .\exact-model-prices.json` to override the built-in policy with
 verified rates for another account or price band. Every estimate retains its
 policy version. Missing pricing or usage stays `unavailable`; an observed zero
 remains zero. `seat_day_cost` is available only when all attempts in the selected

@@ -104,7 +104,7 @@ async fn rejected_plugin_effect_cannot_report_success() -> Result<(), String> {
 fn no_built_in_schema_combines_alternatives_at_its_top_level() -> Result<(), String> {
     // Anthropic refuses the whole request when one tool's input schema has a
     // top-level combinator, on every host OpenRouter routes to. With the
-    // history tool's former top-level oneOf, SE's exact request got HTTP 400
+    // history tool's former top-level oneOf, Grapt's exact request got HTTP 400
     // "tools.5.custom.input_schema: input_schema does not support oneOf,
     // allOf, or anyOf at the top level"; flattened, it got HTTP 200
     // (the 2026-10-07 OpenRouter schema probe receipts).

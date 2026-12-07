@@ -9,18 +9,10 @@ Every pin below was re-verified against the trees on 2026-09-22.
 
 | pin | value |
 |---|---|
-| charter | `docs/campaigns/EVENT-STREAM-REPLAY-CURSOR-01.md` in the TS tree at commit `3faabc106d3c83ec04bcd8c563b4883f4904aca0`, revision 9, blob `63cacb750a0205fe1e2a9bc911247c06503a1d6c` (supersedes revision 8 at `7b4b02929872dba0ea244c30ba3f210371b842ea`, blob `c6123dcebc54284eb2f78e74f83339c13471b3ea`) |
 | accepted base | Rust `dev` = `0bacbff42f66f1a38f2215c02344ce7d23e9b2ff`, tree `80968d5ffcbc28577293c602d555279d11132fed` (canonical dev at the r9 composition release; supersedes `cf1719dd7d4d21d90d936848267eb9d0fe463b6b`, the r7-r8 base, which carries the LIVE-USAGE-ACCOUNTING-01 landing) |
 | author root | branch `event-replay-composition`, clean tree at r9 merge candidate `6f93e74a865c20e4560f5b23eaee16c213286eb2`; the r5 root is preserved with `event-replay-sha2` at candidate `2d183d98e39e302bd6d8fe2eac648a528589955c` (tree `c32a90ee60a71c0157f84ff05d4a6ecde9ca418a`) and `event-replay-current` untouched at `c6f1a302708bf61061be600bea94c93a47fd913a` |
 | law-pack | `fixtures/rust-reconstruction/law-pack.json` (TS tree), revision 9, blob `9d60bf2cb6f7ec08518167f87d0de6614de6dc3f` |
-| spec | `specs/secode-rust-reconstruction-r1-2026-08-07.md`, blob `f3ea2932903e413068de0e2cc819db843b5050fd` (identical at the charter commit and at TS HEAD) |
-| matrix | `docs/reports/SECODE_RUST_RATIFIED_ARCHITECTURE_SUPERSESSION_MATRIX_2026-08-08.md`, blob `745a981ab09001886ceb01d3fa88ede059512683` (identical at the charter commit and at TS HEAD) |
-| alpha-0 | `docs/reports/SECODE_RUST_INTERNAL_ALPHA_0_CONTRACT_2026-08-20.md`, blob `acfb90e4364cbf918e857053d352f613e6c208f6` (sections consumed per the charter: Renderer transport, volatile-event reconciliation, acceptance-11) |
-| health board | `docs/reports/SECODE_HEALTH_BOARD_2026-09-22.html`, blob `18291c55a0f084499d8fd5c3f48e2812fc402148` (diagnosis input, not authority) |
 | frozen v2 OpenAPI | `FROZEN_OPENAPI_SHA256 = "0c3801f00ebc474222dd8bcf026aac5d34c82bf23ef24ac7111f5d776e758f4b"`, 75 schemas, 23,820 bytes, DTO version `grapt.api.dogfood0.dto.v1`; pinned at `crates/grapt-api/src/u3a/dto.rs:19`, fixture `fixtures/rust-reconstruction/compat/openapi/openapi.json` asserted by `crates/grapt-api/tests/u3a_typed_contract.rs` |
-
-The spec and matrix blobs are byte-identical at the charter commit, at TS HEAD, and in the working
-tree; nothing in the governing set moved between the charter and this start.
 
 ### Revision history (J01 start -> r9)
 
