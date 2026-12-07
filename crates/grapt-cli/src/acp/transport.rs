@@ -105,14 +105,10 @@ where
                     Ok(FrameRead::Eof) => break Ok(()),
                     Ok(frame) => {
                         match dispatch.frame(frame, &mut tasks).await {
-                            Ok(Some(interrupt)) if interrupts.len() < maximum => {
-                                interrupts.spawn(interrupt);
-                            }
-                            Ok(Some(interrupt)) if queued_interrupts.len() < maximum => {
-                                queued_interrupts.push_back(interrupt);
-                            }
-                            Ok(Some(_)) => dispatch.peer.diagnostic(
-                                "ACP cancel interrupt dropped because the interrupt queue is full",
+                            Ok(Some(interrupt)) => dispatch.enqueue_cancel_interrupt(
+                                interrupt,
+                                &mut interrupts,
+                                &mut queued_interrupts,
                             ),
                             Ok(None) => {}
                             Err(error) => break Err(error),
@@ -156,6 +152,24 @@ struct ConnectionDispatch {
 }
 
 impl ConnectionDispatch {
+    fn enqueue_cancel_interrupt<F>(
+        &self,
+        interrupt: F,
+        running: &mut JoinSet<()>,
+        queued: &mut VecDeque<F>,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if running.len() < self.maximum {
+            running.spawn(interrupt);
+        } else if queued.len() < self.maximum {
+            queued.push_back(interrupt);
+        } else {
+            self.peer
+                .diagnostic("ACP cancel interrupt dropped because the interrupt queue is full");
+        }
+    }
+
     async fn frame(
         &self,
         frame: FrameRead,
