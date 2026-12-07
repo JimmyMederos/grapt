@@ -198,7 +198,7 @@
     },
     {
       "id": "QA33",
-      "law": "A malformed authentication subject names the subject's own bound instead of a credential rejection",
+      "law": "A malformed authentication subject reports the subject's byte limit",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
       "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
@@ -208,7 +208,7 @@
     },
     {
       "id": "QA34",
-      "law": "An empty authentication policy version names the policy-version rule instead of a client identity refusal",
+      "law": "An empty authentication policy version reports PolicyVersionMalformed",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
       "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
