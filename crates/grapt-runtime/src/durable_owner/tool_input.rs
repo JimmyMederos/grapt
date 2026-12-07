@@ -46,7 +46,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 reason: "tool name exceeds its canonical input bound".into(),
             });
         }
-        let message = self.message.as_ref().ok_or_else(|| OwnerError {
+        let message = self.message().ok_or_else(|| OwnerError {
             reason: "tool input arrived before its assistant opening".into(),
         })?;
         let tool = grapt_types::ToolDefinitionId::new(tool).ok_or_else(|| OwnerError {

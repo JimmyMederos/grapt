@@ -122,10 +122,13 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 ),
             });
         }
-        let attempt = self.attempt.clone().ok_or_else(|| OwnerError {
-            reason: "block arrived before any attempt opened".into(),
-        })?;
-        let message = self.message.clone().ok_or_else(|| OwnerError {
+        let attempt = self
+            .streaming_attempt()
+            .cloned()
+            .ok_or_else(|| OwnerError {
+                reason: "block arrived before any attempt opened".into(),
+            })?;
+        let message = self.message().cloned().ok_or_else(|| OwnerError {
             reason: "block arrived before its assistant opening committed".into(),
         })?;
         let block_kind = match &kind {
@@ -190,7 +193,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         block: u32,
         replay: Option<&[u8]>,
     ) -> Result<(), OwnerError> {
-        if !self.attempt_visible {
+        if !self.attempt_visible() {
             let position = self.blocks.iter().position(|(held, _)| *held == block);
             let Some(position) = position else {
                 return Err(OwnerError {
@@ -212,7 +215,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             {
                 return Ok(());
             }
-            self.attempt_visible = true;
+            self.mark_visible();
             return self.commit_held().await;
         }
         self.close_block_with_state(block, replay).await

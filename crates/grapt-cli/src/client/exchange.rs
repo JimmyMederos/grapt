@@ -28,11 +28,13 @@ pub(crate) struct Reply {
     body: Body,
 }
 
-enum Body {
-    Loopback(super::loopback::Body),
-    Remote(super::remote::Body),
+#[derive(Debug)]
+pub(super) enum Body {
+    Loopback(super::AsyncReply),
+    Remote(super::TlsReply),
     /// Read whole by the host under the call's own bounds.
     Local(Option<Vec<u8>>),
+    Events(super::LocalEvents),
 }
 
 impl ApiClient {
@@ -105,9 +107,16 @@ impl Exchange<'_> {
     pub(crate) async fn send(self) -> Result<Reply, ApiClientError> {
         match &self.client.backend {
             Backend::Loopback(loopback) => {
-                let allowance = self.timeout.unwrap_or(loopback.request_allowance());
-                let (head, body) = loopback
-                    .send(&self.request, &self.headers, allowance)
+                let allowance = self.timeout.unwrap_or(self.client.request_allowance);
+                let (head, body) = self
+                    .client
+                    .open_loopback(
+                        loopback,
+                        &self.request,
+                        &self.headers,
+                        "application/json",
+                        super::ReplyAllowance::Total(allowance),
+                    )
                     .await?;
                 Ok(Reply {
                     status: status(head.status)?,
@@ -117,21 +126,28 @@ impl Exchange<'_> {
             Backend::Remote(remote) => {
                 let (status, body) = remote
                     .send(
-                        &self.client.endpoint,
+                        self.client.endpoint.locate(&self.request)?,
                         &self.request,
                         &self.headers,
                         self.timeout,
                     )
-                    .await?;
+                    .await
+                    .map_err(ApiClientError::Transport)?;
                 Ok(Reply {
                     status,
                     body: Body::Remote(body),
                 })
             }
             Backend::InProcess(local) => {
-                let request = local.request(&self.request, &self.headers, "application/json");
-                let allowance = self.timeout.unwrap_or(local.request_allowance());
-                let reply = local.exchange(request, self.limit, allowance).await?;
+                let allowance = self.timeout.unwrap_or(self.client.request_allowance);
+                let bounds = grapt_api::ReplyBounds {
+                    success: self.limit,
+                    refusal: self.limit.min(MAX_ERROR_BODY_BYTES),
+                };
+                let reply = local
+                    .exchange(&self.request, &self.headers, bounds, allowance)
+                    .await
+                    .map_err(super::in_process::refused)?;
                 Ok(Reply {
                     status: status(reply.status)?,
                     body: Body::Local(Some(reply.body)),
@@ -145,12 +161,15 @@ impl Reply {
     pub(crate) fn status(&self) -> StatusCode {
         self.status
     }
+}
 
-    async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
-        match &mut self.body {
-            Body::Loopback(body) => body.chunk().await,
-            Body::Remote(body) => body.chunk().await,
+impl Body {
+    pub(super) async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiClientError> {
+        match self {
+            Body::Loopback(body) => body.chunk().await.map_err(ApiClientError::Transport),
+            Body::Remote(body) => body.chunk().await.map_err(ApiClientError::Transport),
             Body::Local(body) => Ok(body.take()),
+            Body::Events(events) => events.next().await.map_err(ApiClientError::Local),
         }
     }
 }
@@ -175,7 +194,7 @@ pub(super) async fn bounded_body(
     maximum: usize,
 ) -> Result<Vec<u8>, ApiClientError> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await? {
+    while let Some(chunk) = reply.body.chunk().await? {
         let next = bytes.len().saturating_add(chunk.len());
         if next > maximum {
             return Err(ApiClientError::ResponseTooLarge { maximum });

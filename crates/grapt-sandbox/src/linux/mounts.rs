@@ -5,7 +5,9 @@
 use super::targets::{self, Placeholder, Target};
 use crate::policy::Policy;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 const PRIVATE_TMP_BYTES: &str = "536870912"; // 512 MiB
@@ -16,16 +18,17 @@ enum Carveout<'a> {
     /// Readable but not writable; `file` holds a missing file's placeholder.
     Protected { file: Option<&'a [u8]> },
     /// Neither readable nor writable.
-    Denied,
+    Denied { helper: Option<&'a Path> },
 }
 
 pub(super) struct Mounts {
     pub arguments: Vec<OsString>,
     targets: Vec<Target>,
     registry: PathBuf,
+    helper_mount: Option<File>,
 }
 
-fn normalized(path: &Path) -> Result<PathBuf, String> {
+fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, String> {
     if path.components().count() >= 128 {
         return Err("sandbox protected target exceeds 128 ancestors".into());
     }
@@ -33,7 +36,25 @@ fn normalized(path: &Path) -> Result<PathBuf, String> {
     for component in path.components() {
         match component {
             Component::RootDir => result.push("/"),
-            Component::Normal(name) => result.push(name),
+            Component::Normal(name) => {
+                result.push(name);
+                match fs::symlink_metadata(&result) {
+                    Ok(metadata) if metadata.is_symlink() => {
+                        if writable.iter().any(|root| result.starts_with(root)) {
+                            return Err(format!(
+                                "sandbox protected path crosses a writable symlink: {}; replace it with the file or directory it names",
+                                result.display()
+                            ));
+                        }
+                        result = canonical(&result)?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!("sandbox protected path unavailable: {error}"))
+                    }
+                }
+            }
             Component::CurDir => {}
             Component::ParentDir if result != Path::new("/") => {
                 result.pop();
@@ -52,6 +73,10 @@ fn canonical(path: &Path) -> Result<PathBuf, String> {
 impl Mounts {
     pub fn native_leases(&self) -> impl Iterator<Item = &Path> {
         self.targets.iter().map(Target::lease_path)
+    }
+
+    pub fn helper_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.helper_mount.as_ref().map(AsFd::as_fd)
     }
 
     pub fn prepare(
@@ -75,6 +100,7 @@ impl Mounts {
             arguments: Vec::new(),
             targets: Vec::new(),
             registry: targets::registry()?,
+            helper_mount: None,
         };
         let mut readable = policy
             .readable_roots
@@ -94,15 +120,6 @@ impl Mounts {
             .collect::<Result<Vec<_>, _>>()?;
         readable.sort_by_key(|p| p.components().count());
         writable.sort_by_key(|p| p.components().count());
-        // A read-only bind covers names, while an existing writable hard-link
-        // alias can still change the same inode through another mount.
-        let carveouts = policy
-            .protected_paths
-            .iter()
-            .chain(&policy.denied_paths)
-            .cloned()
-            .collect::<Vec<_>>();
-        crate::aliases::check(&carveouts, &writable, shell_helper)?;
         let private_tmp = shell_helper.is_some();
         let host_root = readable.iter().any(|p| p == Path::new("/"));
         if host_root {
@@ -142,12 +159,11 @@ impl Mounts {
                 .chain(&writable)
                 .any(|root| helper.starts_with(root))
             {
-                // Restore the launcher alone inside private temp. The policy's
-                // protected and denied mounts below still take precedence.
+                // Private temp hides the host image. Restore only that file.
                 mounts.bind("--ro-bind", helper, helper);
             }
         }
-        mounts.bind_carveouts(policy, &writable)?;
+        mounts.bind_carveouts(policy, &writable, shell_helper)?;
         // Commands may have temp write authority, but cannot forge target
         // ownership or unlink leases belonging to another active namespace.
         let registry = mounts.registry.clone();
@@ -155,21 +171,44 @@ impl Mounts {
         Ok(mounts)
     }
 
-    fn bind_carveouts(&mut self, policy: &Policy, writable: &[PathBuf]) -> Result<(), String> {
-        let mut protected = policy
-            .protected_paths
-            .iter()
-            .map(|p| normalized(p))
-            .collect::<Result<Vec<_>, _>>()?;
-        let denied = policy
+    fn bind_carveouts(
+        &mut self,
+        policy: &Policy,
+        writable: &[PathBuf],
+        helper: Option<&Path>,
+    ) -> Result<(), String> {
+        let mut denied = policy
             .denied_paths
             .iter()
-            .map(|p| normalized(p))
+            .map(|p| resolved_carveout(p, writable))
             .collect::<Result<Vec<_>, _>>()?;
+        denied.sort();
+        denied.dedup();
+        // Count denied links separately: a read-only bind can still expose data.
+        crate::aliases::check_denied(&denied)?;
+        // Inspect the slots before resolving their ancestors so a protected
+        // leaf symlink still goes through the link checks.
+        let slots = policy
+            .protected_paths
+            .iter()
+            .filter(|path| !denied.iter().any(|root| path.starts_with(root)))
+            .cloned()
+            .collect::<Vec<_>>();
+        crate::aliases::check(&slots, writable, helper)?;
+        let mut protected = slots
+            .iter()
+            .map(|path| resolved_carveout(path, writable))
+            .collect::<Result<Vec<_>, _>>()?;
+        protected.retain(|path| !denied.iter().any(|root| path.starts_with(root)));
         let files = policy
             .file_placeholders
             .iter()
-            .map(|file| Ok((normalized(&file.path)?, file.contents.as_slice())))
+            .map(|file| {
+                Ok((
+                    resolved_carveout(&file.path, writable)?,
+                    file.contents.as_slice(),
+                ))
+            })
             .collect::<Result<Vec<_>, String>>()?;
         self.pin_parents(protected.iter().chain(&denied), writable)?;
         protected.sort_by_key(|p| p.components().count());
@@ -185,8 +224,14 @@ impl Mounts {
             self.mask(&path, writable, Carveout::Protected { file })?;
             covered.push(path);
         }
-        for path in &denied {
-            self.mask(path, writable, Carveout::Denied)?;
+        // A rule that denies the image itself still takes precedence.
+        let helper = helper.filter(|helper| !denied.iter().any(|path| path == helper));
+        let mut hidden = Vec::<PathBuf>::new();
+        for path in denied {
+            if !hidden.iter().any(|ancestor| path.starts_with(ancestor)) {
+                self.mask(&path, writable, Carveout::Denied { helper })?;
+                hidden.push(path);
+            }
         }
         Ok(())
     }
@@ -229,6 +274,29 @@ impl Mounts {
             source.as_os_str().into(),
             target.as_os_str().into(),
         ]);
+    }
+
+    fn bind_helper(&mut self, path: &Path) -> Result<(), String> {
+        let image = File::options()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|error| format!("sandbox helper cannot be pinned: {error}"))?;
+        if !image
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .is_file()
+            || image.as_raw_fd() < 3
+        {
+            return Err("sandbox helper pin is not an ordinary executable file descriptor".into());
+        }
+        self.arguments.extend([
+            "--ro-bind-fd".into(),
+            image.as_raw_fd().to_string().into(),
+            path.as_os_str().into(),
+        ]);
+        self.helper_mount = Some(image);
+        Ok(())
     }
 
     fn pin_parents<'a>(
@@ -277,7 +345,7 @@ impl Mounts {
         writable: &[PathBuf],
         carveout: Carveout<'_>,
     ) -> Result<(), String> {
-        let denied = matches!(carveout, Carveout::Denied);
+        let denied = matches!(carveout, Carveout::Denied { .. });
         if ["/proc", "/sys", "/dev"]
             .iter()
             .any(|system| path.starts_with(system) || Path::new(system).starts_with(path))
@@ -341,14 +409,17 @@ impl Mounts {
             }
         }
         let actual = canonical(path)?;
-        if denied {
+        if let Carveout::Denied { helper } = carveout {
             if actual.is_dir() {
-                self.arguments.extend([
-                    "--tmpfs".into(),
-                    actual.as_os_str().into(),
-                    "--remount-ro".into(),
-                    actual.as_os_str().into(),
-                ]);
+                self.arguments
+                    .extend(["--tmpfs".into(), actual.as_os_str().into()]);
+                if let Some(helper) = helper.filter(|helper| helper.starts_with(&actual)) {
+                    // Install a single pinned executable into the empty mask.
+                    // Seal its new parent along with the rest of the overlay.
+                    self.bind_helper(helper)?;
+                }
+                self.arguments
+                    .extend(["--remount-ro".into(), actual.as_os_str().into()]);
             } else {
                 self.bind("--ro-bind", Path::new("/dev/null"), &actual);
             }

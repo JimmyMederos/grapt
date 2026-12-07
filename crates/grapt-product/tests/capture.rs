@@ -20,7 +20,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -30,6 +30,15 @@ use grapt_store::{apply_migrations, EventStore, MigrationOutcome, ProductionMigr
 mod poll_deadline;
 use poll_deadline::PollDeadline;
 
+#[path = "support/barrier.rs"]
+mod barrier;
+use barrier::Barrier;
+
+#[allow(dead_code)]
+#[path = "support/http_request.rs"]
+mod http_request;
+use http_request::{answer, json_with_read_timeout, percent_encode, request};
+
 const AUTHORIZATION: &str = "Basic YWxwaGE6emVwaHly";
 // The product's bounded continuation can legitimately exceed 64 KiB before
 // its 4 MiB context wall. Keep the loopback transport bounded while allowing
@@ -38,85 +47,7 @@ const PROVIDER_HEADER_BYTES: usize = 64 * 1_024;
 // A legal 1 MiB tool artifact plus JSON framing must reach the scripted provider.
 const PROVIDER_BODY_BYTES: usize = 2 * 1_024 * 1_024;
 const PROVIDER_REQUEST_BYTES: usize = 2 * 1_024 * 1_024;
-const BARRIER_WAIT_POLLS: usize = 120;
-
-struct BarrierState {
-    arrived: usize,
-    generation: usize,
-}
-
-/// Reusable test barrier with a deterministic wait bound.
-///
-/// Process fixtures deliberately hold provider responses open. A missing
-/// admission must fail with its observed arrival count instead of retaining a
-/// carrier until an outer route timeout.
-struct Barrier {
-    parties: usize,
-    state: Mutex<BarrierState>,
-    wake: Condvar,
-}
-
-#[allow(dead_code)]
-impl Barrier {
-    fn new(parties: usize) -> Self {
-        assert!(parties > 0, "test barrier requires at least one party");
-        Self {
-            parties,
-            state: Mutex::new(BarrierState {
-                arrived: 0,
-                generation: 0,
-            }),
-            wake: Condvar::new(),
-        }
-    }
-
-    fn wait(&self) -> usize {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let generation = state.generation;
-        assert!(
-            state.arrived < self.parties,
-            "test barrier admitted more arrivals than parties"
-        );
-        state.arrived = match state.arrived.checked_add(1) {
-            Some(arrived) => arrived,
-            None => panic!("test barrier arrival count overflowed"),
-        };
-        if state.arrived == self.parties {
-            state.arrived = 0;
-            state.generation = match state.generation.checked_add(1) {
-                Some(generation) => generation,
-                None => panic!("test barrier generation overflowed"),
-            };
-            let released = state.generation;
-            self.wake.notify_all();
-            return released;
-        }
-        for _ in 0..BARRIER_WAIT_POLLS {
-            let (next, _) = match self.wake.wait_timeout(state, Duration::from_millis(250)) {
-                Ok(waited) => waited,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            state = next;
-            if state.generation != generation {
-                return state.generation;
-            }
-        }
-        panic!(
-            "test barrier generation {generation} exceeded {BARRIER_WAIT_POLLS} polls of 250ms; observed {} of {} parties",
-            state.arrived, self.parties
-        );
-    }
-}
-const SUCCESS: &str = concat!(
-    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Because.\"}\n\n",
-    "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
-    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from the live provider.\"}\n\n",
-    "data: {\"type\":\"response.output_text.done\"}\n\n",
-    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":4,\"total_tokens\":15,\"input_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":1},\"output_tokens_details\":{\"reasoning_tokens\":3}}}}\n\n"
-);
+const BARRIER_ALLOWANCE: Duration = Duration::from_secs(30);
 
 // The fixture modules are shared with the dogfood_headless root, which uses
 // every item; this journey uses a subset, so the remainder stays admitted.
@@ -153,105 +84,8 @@ use process_fixture::{await_ready, spawn};
 #[path = "capture/cmdline_stress.rs"]
 mod cmdline_stress;
 
-fn request(address: SocketAddr, method: &str, path: &str, body: &str) -> (u16, Vec<u8>) {
-    request_with_read_timeout(address, method, path, body, Duration::from_secs(8))
-}
-
-fn request_with_read_timeout(
-    address: SocketAddr,
-    method: &str,
-    path: &str,
-    body: &str,
-    read_timeout: Duration,
-) -> (u16, Vec<u8>) {
-    let mut stream = TcpStream::connect(address)
-        .unwrap_or_else(|error| panic!("connect {path} failed: {error}"));
-    stream
-        .set_read_timeout(Some(read_timeout))
-        .unwrap_or_else(|error| panic!("request timeout failed: {error}"));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {AUTHORIZATION}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .unwrap_or_else(|error| panic!("write {path} failed: {error}"));
-    let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).unwrap_or_else(|error| {
-        panic!(
-            "read {path} failed: {error}; received {} bytes, bounded prefix: {}",
-            bytes.len(),
-            String::from_utf8_lossy(&bytes[..bytes.len().min(2048)])
-        )
-    });
-    let split = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .unwrap_or_else(|| panic!("{path} returned no headers"));
-    let head = String::from_utf8_lossy(&bytes[..split]);
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|raw| raw.parse().ok())
-        .unwrap_or_else(|| panic!("{path} returned no status"));
-    (status, bytes[split + 4..].to_vec())
-}
-
-/// The unauthenticated form: the route must refuse before any query or
-/// cursor work exists.
-fn request_unauthenticated(address: SocketAddr, method: &str, path: &str) -> (u16, Vec<u8>) {
-    let mut stream = TcpStream::connect(address)
-        .unwrap_or_else(|error| panic!("connect {path} failed: {error}"));
-    stream
-        .set_read_timeout(Some(Duration::from_secs(8)))
-        .unwrap_or_else(|error| panic!("request timeout failed: {error}"));
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    stream
-        .write_all(request.as_bytes())
-        .unwrap_or_else(|error| panic!("write {path} failed: {error}"));
-    let mut bytes = Vec::new();
-    stream
-        .read_to_end(&mut bytes)
-        .unwrap_or_else(|error| panic!("read {path} failed: {error}"));
-    let split = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .unwrap_or_else(|| panic!("{path} returned no headers"));
-    let head = String::from_utf8_lossy(&bytes[..split]);
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|raw| raw.parse().ok())
-        .unwrap_or_else(|| panic!("{path} returned no status"));
-    (status, bytes[split + 4..].to_vec())
-}
-
 fn json(address: SocketAddr, method: &str, path: &str, body: &str) -> serde_json::Value {
-    let (status, bytes) = request(address, method, path, body);
-    assert_eq!(status, 200, "{path}: {}", String::from_utf8_lossy(&bytes));
-    serde_json::from_slice(&bytes)
-        .unwrap_or_else(|error| panic!("{path} response was not JSON: {error}"))
-}
-
-fn percent_encode(raw: &str) -> String {
-    raw.as_bytes()
-        .iter()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(*byte).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
-fn create(address: SocketAddr) -> String {
-    json(address, "POST", "/api/session", "{}")["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("created session had no id"))
-        .to_owned()
+    json_with_read_timeout(address, method, path, body, Duration::from_secs(8))
 }
 
 /// Create a session pinned to one location and return its id plus the
@@ -353,24 +187,18 @@ fn read_until(stream: &mut TcpStream, observed: &mut Vec<u8>, terminal: &str, co
 }
 
 fn data_frames(observed: &str) -> Vec<serde_json::Value> {
-    let mut frames = Vec::new();
-    for line in observed.lines() {
-        let Some(encoded) = line.strip_prefix("data: ") else {
-            continue;
-        };
-        match serde_json::from_str::<serde_json::Value>(encoded) {
-            Ok(value) => frames.push(value),
-            Err(_) => continue,
-        }
-    }
-    frames
+    observed
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|encoded| serde_json::from_str(encoded).ok())
+        .collect()
 }
 
 fn first_frame(observed: &str) -> serde_json::Value {
-    match data_frames(observed).into_iter().next() {
-        Some(value) => value,
-        None => panic!("stream carried no frame"),
-    }
+    data_frames(observed)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("stream carried no frame"))
 }
 
 fn assert_continuing(observed: &str) {
@@ -525,12 +353,12 @@ fn wire_kind(kind: &str) -> &str {
 }
 
 fn assert_rows_match_truth(rows: &[CapturedRow], truth: &[(String, u64, String)], label: &str) {
-    let mut stored: BTreeMap<(String, u64), &str> = BTreeMap::new();
-    for (aggregate, seq, kind) in truth {
-        stored.insert((aggregate.clone(), *seq), kind);
-    }
+    let stored: BTreeMap<_, _> = truth
+        .iter()
+        .map(|(aggregate, seq, kind)| ((aggregate, *seq), kind.as_str()))
+        .collect();
     for row in rows {
-        let key = (row.aggregate.clone(), row.seq);
+        let key = (&row.aggregate, row.seq);
         let kind = *stored
             .get(&key)
             .unwrap_or_else(|| panic!("{label}: coordinate {key:?} is not in the durable truth"));
@@ -581,22 +409,14 @@ fn assert_witnesses(stream: &str) {
         rows.iter()
             .any(|row| row.frame == FrameKind::Skipped && row.kind == wanted)
     };
-    assert!(
-        event("session.input.admitted"),
-        "journey carried no admitted input: {rows:?}"
-    );
-    assert!(
-        event("session.execution.started"),
-        "journey carried no execution start: {rows:?}"
-    );
-    assert!(
-        event("session.step.started"),
-        "journey carried no step start: {rows:?}"
-    );
-    assert!(
-        event("session.execution.succeeded"),
-        "journey carried no execution success: {rows:?}"
-    );
+    for (kind, label) in [
+        ("session.input.admitted", "admitted input"),
+        ("session.execution.started", "execution start"),
+        ("session.step.started", "step start"),
+        ("session.execution.succeeded", "execution success"),
+    ] {
+        assert!(event(kind), "journey carried no {label}: {rows:?}");
+    }
     assert!(
         skipped("session.created.1"),
         "journey carried no session creation: {rows:?}"
@@ -607,36 +427,52 @@ fn assert_witnesses(stream: &str) {
     );
 }
 
+fn held_output() -> (Script, Arc<Barrier>, Arc<Barrier>) {
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let script = Script::HeldOutput {
+        bytes: 1_024,
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    (script, entered, release)
+}
+
+fn post_prompt(address: SocketAddr, path: &str, prompt: &str, label: &str) {
+    let (status, body) = request(address, "POST", path, prompt);
+    assert_eq!(status, 200, "{label}: {}", String::from_utf8_lossy(&body));
+}
+
 #[test]
 fn capture_replay_and_restart_journey() {
     let _journey = process_journey_custody();
-    let root = root("capture-replay");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
+    let base = root("capture-replay");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     // Turn one holds its provider response between two latches: the first
     // stream opens on the exact mid-turn page (step rows committed,
     // response held, no reconcile yet), and the execution terminal
     // fires only while the stream is subscribed. Turn two runs normally on a continuing stream.
-    let entered = Arc::new(Barrier::new(2));
-    let release = Arc::new(Barrier::new(2));
-    let provider = ProviderFixture::start(vec![
-        Script::HeldOutput {
-            bytes: 1_024,
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        },
-        Script::Success,
-    ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let (held, entered, release) = held_output();
+    let provider = ProviderFixture::start(vec![held, Script::Success]);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
 
     // The route is authenticated before any other refusal exists.
-    let (status, body) = request_unauthenticated(address, "GET", "/api/capture/v1/events");
+    let unauthenticated = answer(
+        address,
+        "GET",
+        "/api/capture/v1/events",
+        "",
+        Duration::from_secs(8),
+        None,
+    );
     assert_eq!(
-        status,
+        unauthenticated.status,
         401,
         "unauthenticated capture: {}",
-        String::from_utf8_lossy(&body)
+        String::from_utf8_lossy(&unauthenticated.body)
     );
     let (status, body) = request(address, "GET", "/api/capture/v1/events?cursor=garbage", "");
     assert_eq!(
@@ -651,12 +487,11 @@ fn capture_replay_and_restart_journey() {
         String::from_utf8_lossy(&body)
     );
 
-    let session = create(address);
+    let (session, _) = create_at(address, &layout.workspace);
     let prompt_path = format!("/api/session/{session}/prompt");
     let prompt =
         r#"{"id":"msg_capture_replay_1","text":"hello replay","delivery":"queue","resume":true}"#;
-    let (status, body) = request(address, "POST", &prompt_path, prompt);
-    assert_eq!(status, 200, "prompt: {}", String::from_utf8_lossy(&body));
+    post_prompt(address, &prompt_path, prompt, "prompt");
     entered.wait();
     // The provider request is read and the response is held: the step rows
     // are committed and the turn owes the rest. The stream opens into that
@@ -664,7 +499,7 @@ fn capture_replay_and_restart_journey() {
     let (stream, observed) = capture_stream(address, "");
     release.wait();
     let stream_a = collect(stream, observed, EXECUTION_SUCCEEDED, 1);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
 
     let truth_a = durable_rows(&root.join("database.sqlite3"));
     assert!(
@@ -692,20 +527,14 @@ fn capture_replay_and_restart_journey() {
     // appends the new turn's rows. The second stream opens while the
     // restarted product is idle, so its replay is pure and the boundary
     // that ends it belongs to the second turn alone.
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let (stream, observed) = capture_stream(address, "");
     let prompt =
         r#"{"id":"msg_capture_replay_2","text":"hello restart","delivery":"queue","resume":true}"#;
-    let (status, body) = request(address, "POST", &prompt_path, prompt);
-    assert_eq!(
-        status,
-        200,
-        "restart prompt: {}",
-        String::from_utf8_lossy(&body)
-    );
+    post_prompt(address, &prompt_path, prompt, "restart prompt");
     let stream_b = collect(stream, observed, EXECUTION_SUCCEEDED, 2);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
 
     let truth_b = durable_rows(&root.join("database.sqlite3"));
     assert!(
@@ -728,36 +557,26 @@ fn capture_replay_and_restart_journey() {
 fn capture_replay_crosses_live_and_resumes_exactly_once() {
     const CHECKPOINT_TURNS: usize = 6;
     let _journey = process_journey_custody();
-    let root = root("capture-cross");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
+    let base = root("capture-cross");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     // Turn one holds its provider response between the two latches, so the
     // first stream opens mid-turn on a deterministic page: everything the
     // step committed is replay, everything the turn still owes is live.
     // The final turn runs normally on the resumed stream.
-    let entered = Arc::new(Barrier::new(2));
-    let release = Arc::new(Barrier::new(2));
-    let mut scripts = vec![Script::HeldOutput {
-        bytes: 1_024,
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    }];
+    let (held, entered, release) = held_output();
+    let mut scripts = vec![held];
     scripts.extend((0..CHECKPOINT_TURNS).map(|_| Script::Success));
     let provider = ProviderFixture::start(scripts);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
+    let (session, _) = create_at(address, &layout.workspace);
     let prompt_path = format!("/api/session/{session}/prompt");
 
     let prompt =
         r#"{"id":"msg_capture_cross_1","text":"first turn","delivery":"queue","resume":true}"#;
-    let (status, body) = request(address, "POST", &prompt_path, prompt);
-    assert_eq!(
-        status,
-        200,
-        "prompt one: {}",
-        String::from_utf8_lossy(&body)
-    );
+    post_prompt(address, &prompt_path, prompt, "prompt one");
     entered.wait();
     let (mut stream, mut observed) = capture_stream(address, "");
     release.wait();
@@ -765,18 +584,13 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     // execution's success before submitting another input. A wake admitted
     // but not yet executing is absent from /api/session/active, and several
     // queued inputs can run within one execution.
+    read_until(&mut stream, &mut observed, EXECUTION_SUCCEEDED, 1);
     for ordinal in 1..CHECKPOINT_TURNS {
-        read_until(&mut stream, &mut observed, EXECUTION_SUCCEEDED, ordinal);
         let body = serde_json::json!({"id":format!("msg_capture_checkpoint_{ordinal}"),
             "text":"checkpoint turn","delivery":"queue","resume":true});
         json(address, "POST", &prompt_path, &body.to_string());
+        read_until(&mut stream, &mut observed, EXECUTION_SUCCEEDED, ordinal + 1);
     }
-    read_until(
-        &mut stream,
-        &mut observed,
-        EXECUTION_SUCCEEDED,
-        CHECKPOINT_TURNS,
-    );
     let stream_1 = collect(stream, observed, "capture.cursor", 1);
     // A read can carry frames past the checkpoint. Resume from exactly the
     // prefix the token covers, rather than claiming its tail was checkpointed.
@@ -828,15 +642,13 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     let rows_2 = capture_rows(&stream_2);
     assert!(!rows_2.is_empty(), "the resumed stream carried no rows");
 
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     let truth = durable_rows(&root.join("database.sqlite3"));
 
-    assert_checkpoint_stream_union(stream_1, &stream_2, &rows_1, &rows_2, &truth);
+    assert_checkpoint_stream_union(&rows_1, &rows_2, &truth);
 }
 
 fn assert_checkpoint_stream_union(
-    stream_1: &str,
-    stream_2: &str,
     rows_1: &[CapturedRow],
     rows_2: &[CapturedRow],
     truth: &[(String, u64, String)],
@@ -849,19 +661,12 @@ fn assert_checkpoint_stream_union(
         .iter()
         .map(|row| (row.aggregate.clone(), row.seq))
         .collect();
-    for row in rows_2 {
-        assert!(
-            !held_1.contains(&(row.aggregate.clone(), row.seq)),
-            "the resumed stream re-presented a row the first stream already carried: ({}, {})",
-            row.aggregate,
-            row.seq
-        );
-    }
-    let union: HashSet<(String, u64)> = held_1
-        .iter()
-        .cloned()
-        .chain(held_2.iter().cloned())
-        .collect();
+    let repeated = held_1.intersection(&held_2).next();
+    assert_eq!(
+        repeated, None,
+        "the resumed stream re-presented a row the first stream already carried"
+    );
+    let union: HashSet<_> = held_1.union(&held_2).cloned().collect();
     let store: HashSet<(String, u64)> = truth
         .iter()
         .map(|(aggregate, seq, _)| (aggregate.clone(), *seq))
@@ -874,8 +679,8 @@ fn assert_checkpoint_stream_union(
         union.len(),
         store.len()
     );
-    assert_rows_match_truth(&capture_rows(stream_1), truth, "stream one rows");
-    assert_rows_match_truth(&capture_rows(stream_2), truth, "stream two rows");
+    assert_rows_match_truth(rows_1, truth, "stream one rows");
+    assert_rows_match_truth(rows_2, truth, "stream two rows");
 }
 
 #[test]
@@ -897,16 +702,8 @@ fn capture_location_interest_presents_only_its_own_location() {
     // Session B holds its provider response between the two latches, so its
     // early step rows commit while the location stream is live. Session A
     // runs normally, and its terminal settles the stream.
-    let entered = Arc::new(Barrier::new(2));
-    let release = Arc::new(Barrier::new(2));
-    let provider = ProviderFixture::start(vec![
-        Script::HeldOutput {
-            bytes: 1_024,
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        },
-        Script::Success,
-    ]);
+    let (held, entered, release) = held_output();
+    let provider = ProviderFixture::start(vec![held, Script::Success]);
     let mut child = spawn(&root, provider.address);
     let address = await_ready(&root, &mut child);
 
@@ -922,25 +719,23 @@ fn capture_location_interest_presents_only_its_own_location() {
 
     let prompt =
         r#"{"id":"msg_capture_loc_b","text":"held turn","delivery":"queue","resume":true}"#;
-    let (status, body) = request(
+    post_prompt(
         address,
-        "POST",
         &format!("/api/session/{session_b}/prompt"),
         prompt,
+        "prompt b",
     );
-    assert_eq!(status, 200, "prompt b: {}", String::from_utf8_lossy(&body));
     entered.wait();
     // B's step rows are now durable while the stream is subscribed: the
     // live-join window in which the location filter must keep them out.
     let prompt =
         r#"{"id":"msg_capture_loc_a","text":"closing turn","delivery":"queue","resume":true}"#;
-    let (status, body) = request(
+    post_prompt(
         address,
-        "POST",
         &format!("/api/session/{session_a}/prompt"),
         prompt,
+        "prompt a",
     );
-    assert_eq!(status, 200, "prompt a: {}", String::from_utf8_lossy(&body));
     let stream_a = collect(stream, observed, EXECUTION_SUCCEEDED, 1);
     release.wait();
     // A's terminal reached the continuing stream; B now completes and its remaining

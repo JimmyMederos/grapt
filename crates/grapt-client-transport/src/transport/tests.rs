@@ -159,18 +159,18 @@ fn completed_bursts_release_spare_capacity_without_losing_queued_or_partial_fram
     for part in large.split_inclusive(' ') {
         reader.push(part)?;
     }
-    assert!(reader.buffer.is_empty());
-    assert!(reader.buffer.capacity() <= 8_192);
+    assert!(reader.framer.buffer.is_empty());
+    assert!(reader.framer.buffer.capacity() <= 8_192);
     reader.push("data: second\n\ndata: par")?;
     assert_eq!(reader.take().as_deref(), Some(payload.as_str()));
     assert_eq!(reader.take().as_deref(), Some("second"));
     assert_eq!(reader.take(), None);
-    assert_eq!(reader.buffer, b"data: par");
-    let capacity = reader.buffer.capacity();
+    assert_eq!(reader.framer.buffer, b"data: par");
+    let capacity = reader.framer.buffer.capacity();
     reader.push("tial\n\n")?;
     assert_eq!(reader.take().as_deref(), Some("partial"));
     assert_eq!(
-        reader.buffer.capacity(),
+        reader.framer.buffer.capacity(),
         capacity,
         "small frames reuse capacity"
     );
@@ -185,8 +185,8 @@ fn incomplete_bursts_keep_their_content_until_completion_or_visible_overflow(
     let mut reader = SseReader::new(bounds);
     let partial = format!("data: {}", "x".repeat(bounds.max_frame_bytes / 2));
     reader.push(&partial)?;
-    assert_eq!(reader.buffer, partial.as_bytes());
-    assert!(reader.buffer.capacity() > 8_192);
+    assert_eq!(reader.framer.buffer, partial.as_bytes());
+    assert!(reader.framer.buffer.capacity() > 8_192);
     assert_eq!(reader.take(), None);
     assert_eq!(
         reader.push(&"x".repeat(bounds.max_frame_bytes)),
@@ -194,13 +194,13 @@ fn incomplete_bursts_keep_their_content_until_completion_or_visible_overflow(
             bound: bounds.max_frame_bytes
         })
     );
-    assert!(reader.buffer.is_empty());
-    assert!(reader.buffer.capacity() <= 8_192);
+    assert!(reader.framer.buffer.is_empty());
+    assert!(reader.framer.buffer.capacity() <= 8_192);
     assert!(reader.overflowed());
     reader.push(&format!(":{}\n\n", "x".repeat(32_768)))?;
     assert_eq!(reader.take(), None);
-    assert!(reader.buffer.is_empty());
-    assert!(reader.buffer.capacity() <= 8_192);
+    assert!(reader.framer.buffer.is_empty());
+    assert!(reader.framer.buffer.capacity() <= 8_192);
     assert!(
         reader.overflowed(),
         "releasing spare capacity preserves sticky overflow"
@@ -334,7 +334,7 @@ fn line_scans_keep_exact_frame_and_queue_bounds_across_chunks() {
     );
     assert_eq!(reader.take().as_deref(), Some("ok"));
     assert!(reader.overflowed());
-    assert!(reader.buffer.is_empty());
+    assert!(reader.framer.buffer.is_empty());
 
     let mut reader = SseReader::new(bounds);
     let frames = frame("one") + &frame("two") + &frame("three");

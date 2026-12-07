@@ -84,6 +84,7 @@ impl ShellRequest {
         {
             return Err("sandbox policy needs at most 128 absolute Unicode paths");
         }
+        self.validate_workdir_visibility()?;
         if self.policy.file_placeholders.len() > 128
             || self.policy.file_placeholders.iter().any(|placeholder| {
                 placeholder.contents.len() > 4096
@@ -109,6 +110,26 @@ impl ShellRequest {
             })
         {
             return Err("sandbox environment is malformed or exceeds its bound");
+        }
+        Ok(())
+    }
+
+    fn validate_workdir_visibility(&self) -> Result<(), &'static str> {
+        if self.policy.denied_paths.is_empty() {
+            return Ok(());
+        }
+        let workdir = std::fs::canonicalize(&self.working_directory)
+            .map_err(|_| "sandbox workdir is unavailable")?;
+        for path in &self.policy.denied_paths {
+            let denied = match std::fs::canonicalize(path) {
+                Ok(denied) => denied,
+                // An existing workdir cannot be beneath a missing directory.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err("sandbox cannot resolve a denied path"),
+            };
+            if workdir.starts_with(denied) {
+                return Err("sandbox workdir is private. Choose a workdir outside the service root and protected credential directories");
+            }
         }
         Ok(())
     }

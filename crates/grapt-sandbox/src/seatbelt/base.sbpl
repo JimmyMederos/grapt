@@ -116,3 +116,5 @@
 ; PTYs created before entering seatbelt may lack the extension; allow ioctl
 ; on those slave ttys so interactive shells detect a TTY and remain functional.
 (allow file-ioctl (regex #"^/dev/ttys[0-9]+"))
+; Darwin TIOCSTI injects input into the terminal's shared input queue.
+(deny file-ioctl (ioctl-command #x80017472))

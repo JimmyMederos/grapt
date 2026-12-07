@@ -336,16 +336,16 @@ fn tool_content_item(
     };
     let state = tool_state_dto(&tool.state)?;
     Ok(SessionMessageAssistantDtoContentItem::Tool(Box::new(
-        SessionMessageAssistantToolDto::new(
-            Required::new(SessionMessageAssistantToolDtoType::Tool),
-            Required::new(tool.id.clone()),
-            Required::new(dto_string(&tool.name)?),
-            Optional::absent(),
-            Optional::absent(),
-            Optional::absent(),
-            Required::new(state),
-            Required::new(tool_time::encode(tool.duration_ms)?),
-        ),
+        SessionMessageAssistantToolDto {
+            kind: Required::new(SessionMessageAssistantToolDtoType::Tool),
+            id: Required::new(tool.id.clone()),
+            name: Required::new(dto_string(&tool.name)?),
+            executed: Optional::absent(),
+            provider_state: Optional::absent(),
+            provider_result_state: Optional::absent(),
+            state: Required::new(state),
+            time: Required::new(tool_time::encode(tool.duration_ms)?),
+        },
     )))
 }
 

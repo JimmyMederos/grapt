@@ -175,11 +175,15 @@ impl NestedState {
     pub(super) fn contains(&self, call: &ToolCallId) -> bool {
         self.seen.contains(call)
     }
+    /// `top_call` answers whether a call identity already belongs to the
+    /// parent attempt's own call ledger, so a nested call can never reuse it.
+    /// A predicate, not the ledger: this module owes no import to the loop
+    /// that owns it.
     pub(super) async fn handle<O: AttemptOwner>(
         &mut self,
         request: NestedRequest,
         owner: &mut O,
-        top_calls: &BTreeMap<String, ToolCallId>,
+        top_call: impl Fn(&ToolCallId) -> bool + Send,
         tools: &dyn ToolRunner,
     ) -> Result<(), OwnerError> {
         match request {
@@ -193,7 +197,7 @@ impl NestedState {
             } => {
                 let rejection = if !self.parents.contains(&parent) {
                     Some(NestedCallError::Closed)
-                } else if self.seen.contains(&call) || top_calls.contains_key(call.as_str()) {
+                } else if self.seen.contains(&call) || top_call(&call) {
                     Some(NestedCallError::Duplicate)
                 } else if self.seen.len() >= NESTED_CALL_LIMIT {
                     Some(NestedCallError::Capacity)

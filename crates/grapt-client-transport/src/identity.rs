@@ -57,29 +57,9 @@ pub trait Spelled {
     fn spelled(&self) -> &str;
 }
 
-/// The typed identity behind a wire value, for the seams that HAND IT ON
-/// rather than render it.
-///
-/// `Spelled` is the route to text and is confined to the modules that paint or
-/// encode. A seam that speaks the domain's own type — a subscription naming its
-/// Session — needs the identity, not its spelling, so it uses this instead of
-/// reaching through `as_inner` and building a `String` nobody asked for. Like
-/// `Spelled`, it lives here because this module owns the seam; unlike it, the
-/// result is still typed, so nothing downstream can flatten it by accident.
-pub trait Typed {
-    /// The domain identity this wire value carries.
-    type Id: Clone;
-
-    /// The identity itself, not a spelling of it.
-    fn typed(&self) -> Self::Id;
-}
-
-impl Typed for SessionWireId {
-    type Id = grapt_types::SessionId;
-
-    fn typed(&self) -> Self::Id {
-        self.as_inner().clone()
-    }
+/// Pass a Session identity from the wire to a domain-facing subscription.
+pub fn session_identity(session: &SessionWireId) -> grapt_types::SessionId {
+    session.as_inner().clone()
 }
 
 impl Spelled for SessionWireId {

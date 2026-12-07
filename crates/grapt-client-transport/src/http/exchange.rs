@@ -36,6 +36,10 @@ impl Endpoint {
         }
     }
 
+    pub fn authenticated(&self) -> bool {
+        self.credential.is_some()
+    }
+
     pub fn address(&self) -> SocketAddr {
         self.address
     }
@@ -50,15 +54,12 @@ impl Endpoint {
         headers: &[(&str, String)],
         accept: &str,
     ) -> Vec<u8> {
-        let mut named: Vec<(&str, String)> = Vec::with_capacity(headers.len() + 3);
-        if let Some(credential) = &self.credential {
-            named.push(("Authorization", credential.header_value().to_owned()));
-        }
-        named.push(("Accept", accept.to_owned()));
-        named.extend(headers.iter().map(|(name, value)| (*name, value.clone())));
-        if request.body().is_some() {
-            named.push(("Content-Type", "application/json".to_owned()));
-        }
+        let named = outgoing::request_headers(
+            self.credential.as_ref().map(BasicCredential::header_value),
+            accept,
+            headers,
+            request.body().is_some(),
+        );
         let mut bytes = frame_head(
             self.address,
             request.operation().method(),
@@ -89,12 +90,19 @@ pub struct ReplyReader {
     framing: Option<Framing>,
     /// Decoded body bytes not yet taken.
     body: Vec<u8>,
-    ended: bool,
+    bound: Option<usize>,
 }
 
 impl ReplyReader {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(super) fn bounded(bound: usize) -> Self {
+        Self {
+            bound: Some(bound),
+            ..Self::new()
+        }
     }
 
     /// The head, once it has arrived.
@@ -104,12 +112,19 @@ impl ReplyReader {
 
     /// Whether the whole body has arrived.
     pub fn ended(&self) -> bool {
-        self.ended
+        self.framing.as_ref().is_some_and(Framing::ended)
     }
 
     /// The body bytes decoded since the last take, framing removed.
     pub fn take_body(&mut self) -> Vec<u8> {
         core::mem::take(&mut self.body)
+    }
+
+    pub(super) fn take_response(&mut self) -> Option<WireResponse> {
+        self.parsed.take().map(|head| WireResponse {
+            status: head.status,
+            body: self.take_body(),
+        })
     }
 
     /// Decode bytes the socket delivered.
@@ -122,15 +137,16 @@ impl ReplyReader {
             return Ok(());
         };
         if !(100..=999).contains(&head.status) {
-            return Err(after_send(&format!(
-                "the reply head named no valid status: {}",
-                head.status
-            )));
+            return Err(HttpError::HeadMalformed {
+                reason: format!("the reply head named no valid status: {}", head.status),
+            }
+            .into_transport());
         }
         self.head = Vec::new();
-        let framing = Framing::for_head(&head);
-        self.ended = framing.ended();
-        self.framing = Some(framing);
+        if let (Some(bound), Some(length)) = (self.bound, head.content_length) {
+            check_body_bound(length, bound)?;
+        }
+        self.framing = Some(Framing::for_head(&head));
         self.parsed = Some(ReplyHead {
             status: head.status,
             content_type: head.content_type,
@@ -141,31 +157,30 @@ impl ReplyReader {
     /// The server closed the connection: the end of a close-delimited
     /// body, and a failure anywhere else.
     pub fn close(&mut self) -> Result<(), TransportError> {
-        if self.ended {
-            return Ok(());
-        }
         match &mut self.framing {
-            Some(framing) => {
-                framing.close().map_err(|reason| after_send(&reason))?;
-                self.ended = true;
-                Ok(())
-            }
+            Some(framing) => framing.close().map_err(|reason| after_send(&reason)),
             None => Err(after_send("the reply ended before its head")),
         }
     }
 
     fn decode(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
-        if self.ended {
-            return Ok(());
-        }
         if let Some(framing) = &mut self.framing {
             framing
                 .decode(bytes, &mut self.body)
                 .map_err(|reason| after_send(&reason))?;
-            self.ended = framing.ended();
+        }
+        if let Some(bound) = self.bound {
+            check_body_bound(self.body.len(), bound)?;
         }
         Ok(())
     }
+}
+
+fn check_body_bound(length: usize, bound: usize) -> Result<(), TransportError> {
+    if length > bound {
+        return Err(TransportError::ResponseTooLarge { bound });
+    }
+    Ok(())
 }
 
 fn after_send(reason: &str) -> TransportError {

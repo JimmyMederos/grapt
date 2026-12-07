@@ -707,7 +707,7 @@ async fn execute_session_messages(
             view,
         } => json_or(
             application
-                .session_messages_view(principal, session_id, query, view)
+                .session_messages(principal, session_id, query, view)
                 .await,
             Endpoint::SessionMessages.success_status(),
             session_messages_error_response,

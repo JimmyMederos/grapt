@@ -8,6 +8,47 @@ fn contains(reading: &CommandReading, words: &[&str]) -> bool {
 }
 
 #[test]
+fn adapted_command_boundaries_keep_visible_argv_and_limit_grants() {
+    for text in [
+        "env -C sub git status",
+        "setsid -w git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+    ] {
+        assert!(
+            contains(&simple_commands(text), &["git", "status"]),
+            "{text}"
+        );
+    }
+    for text in ["git -P status", "git -C sub status"] {
+        let reading = simple_commands(text);
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "status"]),
+            "{text}"
+        );
+    }
+    let quoted = simple_commands("printf %s $'literal\\ttext'");
+    assert!(contains(&quoted, &["printf", "%s", "literal\ttext"]));
+    assert_eq!(classify("wsl", None), Some(Danger::Opaque));
+    assert_eq!(classify("chroot fixture", None), Some(Danger::Opaque));
+    for text in [
+        "git -C sub status",
+        "env -C sub git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+        "printf ok >&1file",
+        "printf %s $'literal\\ttext'",
+        "sh <<< 'printf ok'",
+        "printf %s {a,b}",
+    ] {
+        assert!(!simple_commands(text).is_complete(), "{text}");
+    }
+}
+
+#[test]
 fn sec03_reading_preserves_program_and_arguments_across_wrappers() {
     let reading = simple_commands("env nice -n 1 git status && cargo test");
     assert!(reading.is_complete());
@@ -206,4 +247,48 @@ fn sec03_fish_short_output_options_cannot_form_complete_grants() {
         assert!(contains(&reading, &["git", "status"]));
     }
     assert!(simple_commands("fish -N -c \"git status\"").is_complete());
+}
+
+#[test]
+fn opaque_git_execution_keeps_the_literal_subcommand_restriction() {
+    for command in [
+        "git -P rebase --show-current-patch",
+        "git -c color.ui=false rebase --show-current-patch",
+    ] {
+        let reading = simple_commands(command);
+        assert!(!reading.is_complete(), "{command}");
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "rebase", "--show-current-patch"]),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn env_split_string_keeps_trailing_words_without_relexing_them() {
+    for command in [
+        "env -S 'git -P' status 'two words'",
+        "env -S'git -P' status 'two words'",
+        "env --split-string 'git -P' status 'two words'",
+        "env --split-string='git -P' status 'two words'",
+    ] {
+        let reading = simple_commands(command);
+        assert!(!reading.is_complete(), "{command}");
+        assert!(
+            contains(&reading, &["git", "-P", "status", "two words"]),
+            "{command}"
+        );
+        assert!(
+            reading
+                .restriction_commands()
+                .iter()
+                .any(|words| words == &["git", "status", "two words"]),
+            "{command}"
+        );
+    }
+    let reading = simple_commands("env -S 'printf %s a;b' 'one argument'");
+    assert!(contains(&reading, &["printf", "%s", "a;b", "one argument"]));
 }

@@ -53,6 +53,25 @@ pub(crate) fn target(path: &str, query: &[(String, String)]) -> String {
     target
 }
 
+/// The headers of an exchange with caller-selected request policy.
+pub(crate) fn request_headers<'a>(
+    authorization: Option<&str>,
+    accept: &str,
+    extra: &[(&'a str, String)],
+    has_body: bool,
+) -> Vec<(&'a str, String)> {
+    let mut headers = Vec::with_capacity(extra.len() + 3);
+    if let Some(authorization) = authorization {
+        headers.push(("Authorization", authorization.to_owned()));
+    }
+    headers.push(("Accept", accept.to_owned()));
+    headers.extend(extra.iter().cloned());
+    if has_body {
+        headers.push(("Content-Type", "application/json".to_owned()));
+    }
+    headers
+}
+
 /// The headers one request carries, in order. Framing headers such as a
 /// socket's `Host` and `Content-Length` belong to the connection that frames.
 pub(crate) fn headers(
@@ -62,10 +81,7 @@ pub(crate) fn headers(
     resume: Option<&str>,
     has_body: bool,
 ) -> Vec<(&'static str, String)> {
-    let mut headers = vec![
-        ("Authorization", authorization.to_owned()),
-        ("Accept", "application/json".to_owned()),
-    ];
+    let mut headers = request_headers(Some(authorization), "application/json", &[], false);
     if method == Method::Get && path == "/api/event" {
         headers.push(("X-Grapt-Approver", "*".to_owned()));
         if let Some(id) = resume {

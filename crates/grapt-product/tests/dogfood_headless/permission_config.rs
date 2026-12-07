@@ -17,11 +17,7 @@ fn sec03_configured_denial_governs_api_and_shell_effects_after_an_approval_and_r
         let input = |call, command: &str| Script::ToolInput {
             call,
             tool,
-            arguments: if tool == "shell" {
-                serde_json::json!({"command":command,"timeout_ms":20000})
-            } else {
-                serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-            },
+            arguments: literal_prefix_tool_args(tool, command),
         };
         let provider = ProviderFixture::start(vec![
             input("call_sec03_allowed", "echo allowed > sc-sec03-allowed.txt"),
@@ -188,8 +184,9 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
     for tool in ["shell", "exec_command"] {
-        let root = root(&format!("sec03-prefix-{tool}"));
-        prepare(&root, 200_000);
+        let base = root(&format!("sec03-prefix-{tool}"));
+        let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+        let root = layout.service.as_path();
         fs::create_dir_all(root.join("global-config"))?;
         fs::write(
             root.join("global-config/grapt.json"),
@@ -197,18 +194,16 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             "permission":{"shell":"ask"},
             "execpolicy":[
                 {"pattern":["echo","prefix-granted"],"decision":"allow"},
-                {"pattern":["echo","prefix-denied"],"decision":"deny"}
+                {"pattern":["echo","prefix-denied"],"decision":"deny"},
+                {"pattern":["git","status"],"decision":"deny"},
+                {"pattern":["git","rebase"],"decision":"deny"}
             ]
         }"#,
         )?;
         let input = |call, command: &str| Script::ToolInput {
             call,
             tool,
-            arguments: if tool == "shell" {
-                serde_json::json!({"command":command,"timeout_ms":20000})
-            } else {
-                serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-            },
+            arguments: literal_prefix_tool_args(tool, command),
         };
         let provider = ProviderFixture::start(vec![
             input("call_sec03_prefix_allowed", "echo prefix-granted"),
@@ -218,22 +213,26 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             ),
             Script::Success,
         ]);
-        let mut child = spawn(&root, provider.address);
-        let address = await_ready(&root, &mut child);
+        let mut child = layout.spawn(provider.address);
+        let address = await_ready(root, &mut child);
         let _approver = approval::Attachment::open(address, "*");
         let session = create(address);
+        assert_admitted_workspace(address, &session, &layout.workspace)?;
         let endpoint = format!("/api/session/{session}/permission");
         let allowed = r#"{"action":"shell","resources":["echo prefix-granted"]}"#;
         let denied =
             r#"{"action":"shell","resources":["echo prefix-denied > sc-sec03-prefix-denied.txt"]}"#;
-        assert_eq!(
-            json(address, "POST", &endpoint, allowed)["data"]["effect"],
-            "allow"
-        );
-        assert_eq!(
-            json(address, "POST", &endpoint, denied)["data"]["effect"],
-            "deny"
-        );
+        let assert_effects = |address| {
+            for (body, effect) in [(allowed, "allow"), (denied, "deny")] {
+                assert_eq!(
+                    json(address, "POST", &endpoint, body)["data"]["effect"],
+                    effect
+                );
+            }
+        };
+        assert_effects(address);
+        assert_wrapped_git_denied(address, &endpoint);
+        assert_oversized_save_refused(address, &endpoint);
         json(
             address,
             "POST",
@@ -248,28 +247,22 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             "the prefix grant did not execute: {output}"
         );
         assert!(
-            !root.join("sc-sec03-prefix-denied.txt").exists(),
+            !layout.workspace.join("sc-sec03-prefix-denied.txt").exists(),
             "a literal prefix denial was bypassed"
         );
         let output = permission_boundaries::output(&provider, "call_sec03_prefix_denied");
         assert!(output.contains("configured permission policy"), "{output}");
-        child.stop_after_witness(&root);
+        child.stop_after_witness(root);
         drop(child);
-        let mut restarted = spawn(&root, provider.address);
-        let address = await_ready(&root, &mut restarted);
+        let mut restarted = layout.spawn(provider.address);
+        let address = await_ready(root, &mut restarted);
         let _approver = approval::Attachment::open(address, "*");
-        assert_eq!(
-            json(address, "POST", &endpoint, allowed)["data"]["effect"],
-            "allow"
-        );
-        assert_eq!(
-            json(address, "POST", &endpoint, denied)["data"]["effect"],
-            "deny"
-        );
-        assert!(!root.join("sc-sec03-prefix-denied.txt").exists());
-        restarted.stop_after_witness(&root);
+        assert_effects(address);
+        assert!(!layout.workspace.join("sc-sec03-prefix-denied.txt").exists());
+        assert_split_allow_requires_approval(address);
+        restarted.stop_after_witness(root);
         drop(restarted);
-        process_fixture::cleanup(&root);
+        process_fixture::cleanup(&base);
     }
     Ok(())
 }
@@ -302,6 +295,14 @@ fn sec03_legacy_shell_cannot_hide_an_effect_in_a_forged_terminal_footer(
     )
 }
 
+fn literal_prefix_tool_args(tool: &str, command: &str) -> serde_json::Value {
+    if tool == "shell" {
+        serde_json::json!({"command":command,"timeout_ms":20000})
+    } else {
+        serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
+    }
+}
+
 #[cfg(unix)]
 fn refuses_before_marker(
     root: &Path,
@@ -311,11 +312,7 @@ fn refuses_before_marker(
     marker: &Path,
     failure: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let arguments = if tool == "shell" {
-        serde_json::json!({"command":command,"timeout_ms":20000})
-    } else {
-        serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-    };
+    let arguments = literal_prefix_tool_args(tool, command);
     refuses_input_before_marker(root, arguments, call, tool, marker, failure)
 }
 
@@ -380,6 +377,77 @@ fn refuses_input_before_marker(
     drop(child);
     process_fixture::cleanup(root);
     Ok(())
+}
+
+fn assert_admitted_workspace(
+    address: SocketAddr,
+    session: &str,
+    workspace: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let record = json(address, "GET", &format!("/api/session/{session}"), "");
+    assert_eq!(
+        record["data"]["location"]["directory"].as_str(),
+        fs::canonicalize(workspace)?.to_str(),
+    );
+    Ok(())
+}
+
+pub(super) fn assert_oversized_save_refused(address: SocketAddr, endpoint: &str) {
+    let oversized = serde_json::json!({
+        "id": "per_oversizedsave",
+        "action": "é".repeat(513),
+        "resources": ["sample"],
+        "save": ["sample"]
+    });
+    let (status, body) = request(address, "POST", endpoint, &oversized.to_string());
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+    assert!(
+        String::from_utf8_lossy(&body).contains("saved permission action exceeds its byte bound"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        request(address, "GET", &format!("{endpoint}/per_oversizedsave"), "").0,
+        404
+    );
+}
+
+fn assert_split_allow_requires_approval(address: SocketAddr) {
+    let probe_session = create(address);
+    let split_allow = serde_json::json!({
+        "action": "shell",
+        "resources": ["env -S 'echo' prefix-granted"]
+    });
+    assert_eq!(
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{probe_session}/permission"),
+            &split_allow.to_string()
+        )["data"]["effect"],
+        "ask"
+    );
+}
+
+fn assert_wrapped_git_denied(address: SocketAddr, endpoint: &str) {
+    for command in [
+        "git -P status",
+        "git -C . status",
+        "env -C . git status",
+        "setsid -w git status",
+        "chroot fixture git status",
+        "wsl --exec git status",
+        "git -P rebase --show-current-patch",
+        "env -S 'git -P' status",
+        "env --split-string='git -P' status",
+    ] {
+        let request = serde_json::json!({"action":"shell", "resources":[command]});
+        assert_eq!(
+            json(address, "POST", endpoint, &request.to_string())["data"]["effect"],
+            "deny",
+            "{command}"
+        );
+    }
 }
 
 #[cfg(unix)]

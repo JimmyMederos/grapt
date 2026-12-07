@@ -14,6 +14,24 @@ const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_ACK: usize = 4096;
 const START_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Bootstrap only the native broker. The authenticated policy message carries
+/// the workspace and the command environment to the contained child.
+pub(in crate::dogfood::tools) fn broker_environment(
+) -> impl Iterator<Item = (&'static str, OsString)> {
+    ["SystemRoot", "LOCALAPPDATA"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+}
+
+pub(in crate::dogfood::tools) fn broker_directory(
+    image: &std::path::Path,
+) -> Result<PathBuf, String> {
+    image
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| "sandbox helper image has no parent".into())
+}
+
 #[derive(Serialize, Deserialize)]
 struct Request {
     command_line: String,
@@ -198,6 +216,9 @@ pub(in crate::dogfood::tools) fn forwarded_command(
     let channel = open(pipe)?;
     let mut command = windows_spawn::Command::new(program);
     command
+        .current_dir(broker_directory(std::path::Path::new(program))?)
+        .env_clear()
+        .envs(broker_environment())
         .arg(HANDLE_FLAG)
         .arg_handle(&channel)
         .map_err(|_| "sandbox IPC handle unavailable")?;

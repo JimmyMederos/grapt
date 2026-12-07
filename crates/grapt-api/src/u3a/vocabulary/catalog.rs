@@ -285,7 +285,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct AgentInfoDto => "Agent.Info" {
+    named pub struct AgentInfoDto => "Agent.Info" {
         required id: WireId<grapt_types::AgentId> => "id",
         required name: DtoString => "name",
         optional model: ModelRefDto => "model",
@@ -466,7 +466,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct ModelInfoDto => "Model.Info" {
+    named pub struct ModelInfoDto => "Model.Info" {
         required id: WireId<grapt_types::ModelId> => "id",
         required model_id: WireId<grapt_types::ModelId> => "modelID",
         required provider_id: WireId<grapt_types::ProviderId> => "providerID",
@@ -533,7 +533,7 @@ closed_object! {
 named_newtype! { pub struct PermissionRulesetDto(BoundedVec<PermissionRuleDto, MAX_NESTED_ITEMS>) => "Permission.Ruleset" }
 
 closed_object! {
-    pub struct ProjectDto => "Project" {
+    named pub struct ProjectDto => "Project" {
         required id: WireId<grapt_types::ProjectId> => "id",
         required worktree: DtoString => "worktree",
         optional vcs: ProjectVcsDto => "vcs",
@@ -655,7 +655,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct ProviderInfoDto => "Provider.Info" {
+    named pub struct ProviderInfoDto => "Provider.Info" {
         required id: WireId<grapt_types::ProviderId> => "id",
         optional integration_id: IntegrationIdDto => "integrationID",
         required name: DtoString => "name",

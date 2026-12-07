@@ -112,8 +112,6 @@ grapt-schema = { path = "../grapt-schema" }
 grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-service = { path = "../grapt-service" }
 grapt-session = { path = "../grapt-session" }
-grapt-service-state = { path = "../grapt-service-state" }
-grapt-shell = { path = "../grapt-shell" }
 grapt-stateengine-ipc = { path = "../grapt-stateengine-ipc" }
 grapt-store = { path = "../grapt-store" }
 grapt-subagent = { path = "../grapt-subagent" }

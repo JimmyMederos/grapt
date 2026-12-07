@@ -123,17 +123,129 @@ struct AttemptState<O> {
     owner: O,
     validator: StreamValidator,
     nested: nested::NestedState,
-    started_tools: BTreeMap<String, ToolCallId>,
-    settled_tools: BTreeMap<String, ToolOutcome>,
-    hosted_calls: BTreeMap<String, ToolCallId>,
-    observed_calls: BTreeMap<String, ToolCallId>,
-    calls: call_identity::CallIdentities,
+    /// Every provider tool call this attempt has seen, each carried through
+    /// its phases. The parallel maps this replaces — one per facet of a
+    /// call's life — could disagree: a call listed as started AND hosted, or
+    /// settled in one map while another still owed it a terminal. One entry
+    /// per call makes that unrepresentable.
+    calls: BTreeMap<ToolCallId, CallPhase>,
+    identities: call_identity::CallIdentities,
     tools_started: usize,
-    failure: Option<AttemptFailure>,
-    finish: Option<FinishReason>,
-    cancelled: Option<AttemptCancelCause>,
-    owner_error: Option<OwnerError>,
+    /// The typed detail of a `ProviderFailure` the stream carried, if any.
+    /// It survives every ending on purpose: an interrupt or an owner refusal
+    /// after a provider failure still reports the failure's class to the
+    /// Step driver, which needs it to decide what happens next.
     provider_failure: Option<ProviderFailureDetail>,
+    /// The one fact that ends this attempt, once known. See [`Ending`].
+    ending: Ending,
+}
+
+/// The one fact that ends an attempt.
+///
+/// The parallel `Option`s this replaces — a failure, a finish, a
+/// cancellation, an owner refusal — could all be `Some` at once, and every
+/// reader re-derived which one won. Here exactly one ending is held, and
+/// the transitions state the precedence once: an owner refusal outranks a
+/// cancellation, which outranks the stream's own terminal. A refusal does
+/// not erase an interrupt already observed: it is carried inside the
+/// refusal, so the report still names the cancellation.
+#[derive(Debug)]
+enum Ending {
+    /// Nothing terminal has been observed; the stream is still live.
+    Streaming,
+    /// The provider named a clean finish.
+    Finished(FinishReason),
+    /// The stream failed: a `ProviderFailure`, or a fragment the validator
+    /// or the driver itself refused.
+    Failed(AttemptFailure),
+    /// A cancellation was observed; it outranks the stream's own terminal.
+    Cancelled(AttemptCancelCause),
+    /// The durable owner refused a fact; it outranks everything. The
+    /// cancellation observed before the refusal rides along: the attempt
+    /// stops on the refusal, but the interrupt stays a fact.
+    Refused {
+        error: OwnerError,
+        cancelled: Option<AttemptCancelCause>,
+    },
+}
+
+impl Ending {
+    /// The provider named a clean finish. Recorded while the stream is
+    /// live; the read loop ends at the first stream terminal, so this never
+    /// displaces a cancellation or a refusal in practice.
+    fn finish(&mut self, reason: FinishReason) {
+        *self = Self::Finished(reason);
+    }
+
+    /// The stream failed. Recorded while the stream is live, like
+    /// [`Self::finish`].
+    fn fail(&mut self, failure: AttemptFailure) {
+        *self = Self::Failed(failure);
+    }
+
+    /// A cancellation was observed. It outranks the stream's ending; an
+    /// owner refusal keeps its seat, but the interrupt is still recorded
+    /// inside it.
+    fn cancel(&mut self, cause: AttemptCancelCause) {
+        match self {
+            Self::Refused { cancelled, .. } => *cancelled = Some(cause),
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) | Self::Cancelled(_) => {
+                *self = Self::Cancelled(cause)
+            }
+        }
+    }
+
+    /// The durable owner refused a fact: recorded over everything, because
+    /// the attempt stops rather than proceeding on unwritten state. An
+    /// interrupt observed before the refusal is carried into the refusal.
+    fn refuse(&mut self, error: OwnerError) {
+        let cancelled = match self {
+            Self::Cancelled(cause) => Some(*cause),
+            Self::Refused { cancelled, .. } => *cancelled,
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => None,
+        };
+        *self = Self::Refused { error, cancelled };
+    }
+
+    /// The cancellation's cause, when an interrupt was observed: as the
+    /// ending itself, or carried inside a refusal.
+    fn cause(&self) -> Option<AttemptCancelCause> {
+        match self {
+            Self::Cancelled(cause) => Some(*cause),
+            Self::Refused { cancelled, .. } => *cancelled,
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => None,
+        }
+    }
+
+    /// Whether an interrupt was observed, whether or not a later refusal
+    /// took the ending's seat.
+    fn is_cancelled(&self) -> bool {
+        match self {
+            Self::Cancelled(_) => true,
+            Self::Refused { cancelled, .. } => cancelled.is_some(),
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => false,
+        }
+    }
+
+    fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused { .. })
+    }
+}
+
+/// One provider tool call's life in this attempt: seen, then launched or
+/// hosted, then settled. The four parallel maps this replaces could list a
+/// call in more than one facet at once; one entry carried through its
+/// phases cannot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallPhase {
+    /// Seen in the provider stream; not yet launched or hosted.
+    Observed,
+    /// A local tool was launched; its terminal has not committed.
+    Started,
+    /// Provider-hosted; its result has not committed.
+    Hosted,
+    /// Its terminal committed.
+    Settled,
 }
 
 impl<O: AttemptOwner> AttemptState<O> {
@@ -143,17 +255,11 @@ impl<O: AttemptOwner> AttemptState<O> {
             owner,
             validator: StreamValidator::new(),
             nested: nested::NestedState::default(),
-            started_tools: BTreeMap::new(),
-            settled_tools: BTreeMap::new(),
-            hosted_calls: BTreeMap::new(),
-            observed_calls: BTreeMap::new(),
-            calls: call_identity::CallIdentities::default(),
+            calls: BTreeMap::new(),
+            identities: call_identity::CallIdentities::default(),
             tools_started: 0,
-            failure: None,
-            finish: None,
-            cancelled: None,
-            owner_error: None,
             provider_failure: None,
+            ending: Ending::Streaming,
         }
     }
 
@@ -192,31 +298,31 @@ impl<O: AttemptOwner> AttemptState<O> {
 
                 // Nested commits must acknowledge before their parent finishes.
                 Some(request) = io.nested_rx.recv() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()).await {
-                        self.owner_error = Some(error);
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, |call| self.calls.contains_key(call), io.tools.as_ref()).await {
+                        self.ending.refuse(error);
                         break;
                     }
                 }
 
                 // Tool terminals precede cancellation and new provider input.
                 Some(ToolMessage::Terminal { call, outcome }) = io.tool_rx.recv() => {
-                    if self.settled_tools.contains_key(call.as_str()) {
+                    if matches!(self.calls.get(&call), Some(CallPhase::Settled)) {
                         continue;
                     }
                     if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()).await {
-                        self.owner_error = Some(error);
+                        self.ending.refuse(error);
                         break;
                     }
-                    self.settled_tools.insert(call.as_str().to_owned(), outcome.clone());
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
-                        self.owner_error = Some(error);
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call: call.clone(), outcome }).await {
+                        self.ending.refuse(error);
                         break;
                     }
+                    self.calls.insert(call, CallPhase::Settled);
                 }
 
                 _ = io.cancel_rx.changed() => {
                     if let Some(cause) = *io.cancel_rx.borrow() {
-                        self.cancelled = Some(cause);
+                        self.ending.cancel(cause);
                         break;
                     }
                 }
@@ -225,15 +331,18 @@ impl<O: AttemptOwner> AttemptState<O> {
                     let Some(fragment) = fragment else {
                         // The reader can close after observing the Step's interrupt
                         // in the same poll as the channel becomes readable.
-                        self.cancelled = (*io.cancel_rx.borrow())
-                            .or_else(|| io.step.borrow().map(|by| AttemptCancelCause::Interrupted { by }));
+                        if let Some(cause) = (*io.cancel_rx.borrow())
+                            .or_else(|| io.step.borrow().map(|by| AttemptCancelCause::Interrupted { by }))
+                        {
+                            self.ending.cancel(cause);
+                        }
                         break;
                     };
                     match self.apply_fragment(fragment, io).await {
                         Ok(true) => break,
                         Ok(false) => {}
                         Err(error) => {
-                            self.owner_error = Some(error);
+                            self.ending.refuse(error);
                             break;
                         }
                     }
@@ -262,7 +371,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                     | AttemptFragment::HostedToolFailed { .. }
             );
             let durable = self
-                .calls
+                .identities
                 .assign(call, hosted, &self.attempt, &mut self.owner)
                 .await?;
             grapt_provider::replace_tool_call(&mut fragment, durable).map_err(|reason| {
@@ -274,7 +383,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         let accepted = match self.validator.accept(&fragment) {
             Ok(accepted) => accepted,
             Err(violation) => {
-                self.failure = Some(violation.attempt_failure());
+                self.ending.fail(violation.attempt_failure());
                 return Ok(true);
             }
         };
@@ -292,7 +401,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         let launch = match self.prepare_tool(&fragment) {
             Ok(launch) => launch,
             Err(failure) => {
-                self.failure = Some(failure);
+                self.ending.fail(failure);
                 return Ok(true);
             }
         };
@@ -306,22 +415,14 @@ impl<O: AttemptOwner> AttemptState<O> {
         )
         .await?;
         if let Some((call, outcome)) = hosted_terminal {
-            if !self.settled_tools.contains_key(call.as_str()) {
-                let key = call.as_str().to_owned();
-                commit(
-                    &mut self.owner,
-                    DurableFact::ToolTerminal {
-                        call,
-                        outcome: outcome.clone(),
-                    },
-                )
-                .await?;
-                self.settled_tools.insert(key, outcome);
+            if !matches!(self.calls.get(&call), Some(CallPhase::Settled)) {
+                let settled = call.clone();
+                commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await?;
+                self.calls.insert(settled, CallPhase::Settled);
             }
         }
         if let Some(tool) = launch {
-            self.started_tools
-                .insert(tool.call.as_str().to_owned(), tool.call.clone());
+            self.calls.insert(tool.call.clone(), CallPhase::Started);
             self.tools_started += 1;
             let nested = if io.tools.is_composition(&tool.name) {
                 self.nested.register(tool.call.clone());
@@ -364,7 +465,7 @@ impl<O: AttemptOwner> AttemptState<O> {
 
     fn record_provider_terminal(&mut self, fragment: &AttemptFragment) {
         if let AttemptFragment::ProviderTerminal { finish: reason, .. } = fragment {
-            self.finish = Some(*reason);
+            self.ending.finish(*reason);
         }
         if let AttemptFragment::ProviderFailure {
             class,
@@ -379,7 +480,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             // `{class:?}` Debug string, so the one datum the
             // driver needed was recoverable only by parsing
             // prose.
-            self.failure = Some(
+            self.ending.fail(
                 AttemptFailure::new(
                     AttemptTerminalReason::ProviderFailure {
                         class: class.to_terminal(),
@@ -418,14 +519,13 @@ impl<O: AttemptOwner> AttemptState<O> {
                 "provider call collides with a nested call identity",
             ));
         }
-        let key = call.as_str().to_owned();
-        if !self.observed_calls.contains_key(&key) {
-            if self.observed_calls.len() >= ATTEMPT_TOOL_CALL_LIMIT {
+        if !self.calls.contains_key(call) {
+            if self.calls.len() >= ATTEMPT_TOOL_CALL_LIMIT {
                 return Err(invalid_output(format!(
                     "attempt exceeded the {ATTEMPT_TOOL_CALL_LIMIT}-call tool limit"
                 )));
             }
-            self.observed_calls.insert(key, call.clone());
+            self.calls.insert(call.clone(), CallPhase::Observed);
         }
         match execution {
             ToolExecution::Local => {
@@ -438,8 +538,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 }))
             }
             ToolExecution::ProviderHosted => {
-                self.hosted_calls
-                    .insert(call.as_str().to_owned(), call.clone());
+                self.calls.insert(call.clone(), CallPhase::Hosted);
                 Ok(None)
             }
         }
@@ -451,19 +550,19 @@ impl<O: AttemptOwner> AttemptState<O> {
         reader_task: OwnedTask,
         provider_ending: &mut Result<FinishReason, AttemptFailure>,
     ) -> (usize, usize, Option<grapt_types::timing::TimingContext>) {
-        let refused = self.owner_error.is_some();
+        let refused = self.ending.is_refused();
         // Abort before the reader join yields: a failed attempt must not run an
         // effect if approval arrives during cleanup. Do not publish an interrupt
         // or watchdog cause for a provider failure.
         // Every fragment already queued after a clean terminal is a violation.
         // Detect it synchronously; the later drain retains the exact count.
         let queued_violation = provider_ending.is_ok() && !io.fragment_rx.is_empty();
-        if self.cancelled.is_some() || refused || provider_ending.is_err() || queued_violation {
+        if self.ending.is_cancelled() || refused || provider_ending.is_err() || queued_violation {
             self.nested.stop_admission();
             io.tasks.abort_all();
         }
 
-        if let Some(cause) = self.cancelled {
+        if let Some(cause) = self.ending.cause() {
             let _ = io.cancel_tx.send(Some(cause));
         }
         let timing = self.owner.timing_context();
@@ -490,7 +589,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         while let Ok(fragment) = io.fragment_rx.try_recv() {
             if refused {
                 drop(fragment);
-            } else if self.cancelled.is_some() {
+            } else if self.ending.is_cancelled() {
                 discarded += 1;
                 self.owner.observe(Observation::DiscardedOnCancel {
                     fragment: Box::new(fragment),
@@ -525,34 +624,35 @@ impl<O: AttemptOwner> AttemptState<O> {
             tokio::select! {
                 biased;
 
-                Some(request) = io.nested_rx.recv(), if self.owner_error.is_none() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.observed_calls, io.tools.as_ref()).await {
-                        self.owner_error = Some(error);
+                Some(request) = io.nested_rx.recv(), if !self.ending.is_refused() => {
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, |call| self.calls.contains_key(call), io.tools.as_ref()).await {
+                        self.ending.refuse(error);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
                     }
                 }
 
-                Some(ToolMessage::Terminal { call, outcome }) = io.tool_rx.recv(), if self.owner_error.is_none() => {
-                    if self.settled_tools.contains_key(call.as_str()) {
+                Some(ToolMessage::Terminal { call, outcome }) = io.tool_rx.recv(), if !self.ending.is_refused() => {
+                    if matches!(self.calls.get(&call), Some(CallPhase::Settled)) {
                         continue;
                     }
                     if let Err(error) = self.nested.close_parent(&mut self.owner, &call, io.tools.as_ref()).await {
-                        self.owner_error = Some(error);
+                        self.ending.refuse(error);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
                         continue;
                     }
-                    self.settled_tools.insert(call.as_str().to_owned(), outcome.clone());
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
-                        self.owner_error = Some(error);
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call: call.clone(), outcome }).await {
+                        self.ending.refuse(error);
                         io.tasks.abort_all();
+                    } else {
+                        self.calls.insert(call, CallPhase::Settled);
                     }
                 }
 
-                _ = io.cancel_rx.changed(), if self.cancelled.is_none() && self.owner_error.is_none() && provider_ended => {
+                _ = io.cancel_rx.changed(), if !self.ending.is_cancelled() && !self.ending.is_refused() && provider_ended => {
                     if let Some(cause) = *io.cancel_rx.borrow() {
-                        self.cancelled = Some(cause);
+                        self.ending.cancel(cause);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
                     }
@@ -578,64 +678,81 @@ impl<O: AttemptOwner> AttemptState<O> {
 
         // Anything that landed after the last task joined.
         while let Ok(ToolMessage::Terminal { call, outcome }) = io.tool_rx.try_recv() {
-            if self.settled_tools.contains_key(call.as_str()) {
+            if matches!(self.calls.get(&call), Some(CallPhase::Settled)) || self.ending.is_refused()
+            {
                 continue;
             }
-            self.settled_tools
-                .insert(call.as_str().to_owned(), outcome.clone());
-            if self.owner_error.is_none() {
-                if let Err(error) =
-                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
-                {
-                    self.owner_error = Some(error);
-                }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
             }
+            self.calls.insert(call, CallPhase::Settled);
         }
 
         // Classify anything that produced no terminal message as aborted, never as
         // success.
-        for (key, call) in self.unsettled(&self.started_tools) {
+        let cancelled = self.ending.cause();
+        for call in self.unsettled(CallPhase::Started) {
+            if self.ending.is_refused() {
+                continue;
+            }
             let known_unexecuted = io.tools.known_unexecuted(&call);
             let outcome = unsettled_tool_outcome(
                 &mut self.owner,
                 effects_settled,
-                self.cancelled,
+                cancelled,
                 known_unexecuted,
             );
-            self.settled_tools.insert(key, outcome.clone());
-            if self.owner_error.is_none() {
-                if let Err(error) =
-                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
-                {
-                    self.owner_error = Some(error);
-                }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
             }
+            self.calls.insert(call, CallPhase::Settled);
         }
-        for (key, call) in self.unsettled(&self.hosted_calls) {
-            self.settled_tools.insert(key, ToolOutcome::ResultMissing);
-            if self.owner_error.is_none() {
-                if let Err(error) = commit(
-                    &mut self.owner,
-                    DurableFact::ToolTerminal {
-                        call,
-                        outcome: ToolOutcome::ResultMissing,
-                    },
-                )
-                .await
-                {
-                    self.owner_error = Some(error);
-                }
+        for call in self.unsettled(CallPhase::Hosted) {
+            if self.ending.is_refused() {
+                continue;
             }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome: ToolOutcome::ResultMissing,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
+            }
+            self.calls.insert(call, CallPhase::Settled);
         }
     }
 
-    /// The calls in `calls` with no settled terminal, owned so no borrow of
-    /// the attempt's maps crosses a commit.
-    fn unsettled(&self, calls: &BTreeMap<String, ToolCallId>) -> Vec<(String, ToolCallId)> {
-        calls
+    /// The calls in one phase, owned so no borrow of the attempt's map
+    /// crosses a commit. A call enters [`CallPhase::Settled`] the moment its
+    /// terminal commits, so the phase is the unsettled test.
+    fn unsettled(&self, phase: CallPhase) -> Vec<ToolCallId> {
+        self.calls
             .iter()
-            .filter(|(key, _)| !self.settled_tools.contains_key(key.as_str()))
-            .map(|(key, call)| (key.clone(), call.clone()))
+            .filter(|(_, current)| **current == phase)
+            .map(|(call, _)| call.clone())
             .collect()
     }
 
@@ -646,19 +763,24 @@ impl<O: AttemptOwner> AttemptState<O> {
     ) {
         self.nested.stop_admission();
         while let Ok(request) = nested_rx.try_recv() {
-            if self.owner_error.is_none() {
+            if !self.ending.is_refused() {
                 if let Err(error) = self
                     .nested
-                    .handle(request, &mut self.owner, &self.observed_calls, tools)
+                    .handle(
+                        request,
+                        &mut self.owner,
+                        |call| self.calls.contains_key(call),
+                        tools,
+                    )
                     .await
                 {
-                    self.owner_error = Some(error);
+                    self.ending.refuse(error);
                 }
             }
         }
-        if self.owner_error.is_none() {
+        if !self.ending.is_refused() {
             if let Err(error) = self.nested.close_all(&mut self.owner, tools).await {
-                self.owner_error = Some(error);
+                self.ending.refuse(error);
             }
         }
     }
@@ -682,7 +804,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             discarded_on_cancel: discarded,
             post_terminal_fragments: post_terminal,
             visible_output: self.validator.visible_output() || self.owner.committed_output(),
-            cancelled: self.cancelled.is_some(),
+            cancelled: self.ending.is_cancelled(),
         }
     }
 

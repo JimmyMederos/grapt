@@ -146,6 +146,15 @@ fn remembered_patch_approval_cannot_lift_one_authority_file_and_once_recovers() 
     let address = await_ready(&root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
     let session = create(address);
+    let (status, body) = request(
+        address,
+        "POST",
+        &format!("/api/session/{session}/permission"),
+        &serde_json::json!({"action":"patch","resources":[ordinary],
+            "save":[authority],"agent":"agt_live_headless1"})
+        .to_string(),
+    );
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
     // Remember the concrete patch targets, then prove the ordinary one is covered.
     let seed = json(
         address,

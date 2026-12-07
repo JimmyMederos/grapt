@@ -34,6 +34,7 @@ pub(super) fn quiet_step() -> watch::Receiver<Option<grapt_types::InterruptionSo
     receiver
 }
 
+mod interrupt_refusal;
 mod nonclean_exit;
 mod reader_cancellation;
 
@@ -877,4 +878,63 @@ async fn missing_hosted_capture_port_refuses_success_instead_of_discarding_outpu
         .tool_terminals()
         .iter()
         .any(|(_, outcome)| matches!(outcome, ToolTerminalOutcome::Completed { .. })));
+}
+
+/// The ending algebra's precedence, stated as witnesses: the one ordering
+/// every reader of the old parallel `Option`s had to re-derive.
+mod ending_precedence {
+    use crate::owner::OwnerError;
+    use crate::supervisor::attempt_loop::Ending;
+    use crate::supervisor::AttemptCancelCause;
+    use grapt_provider::{AttemptFailure, FinishReason};
+    use grapt_types::{AttemptTerminalReason, InterruptionSource, ProviderFailureClass};
+
+    fn stream_failure() -> AttemptFailure {
+        AttemptFailure::new(
+            AttemptTerminalReason::ProviderFailure {
+                class: ProviderFailureClass::RateLimit,
+            },
+            "rate limited",
+        )
+    }
+
+    /// A refusal keeps its seat, and an interrupt observed before it stays
+    /// a fact the report must still name — exactly as the parallel fields
+    /// the algebra replaced did.
+    #[test]
+    fn a_refusal_never_erases_an_observed_interrupt() {
+        let interrupt = AttemptCancelCause::Interrupted {
+            by: InterruptionSource::User,
+        };
+        let mut ending = Ending::Streaming;
+        ending.cancel(interrupt);
+        ending.refuse(OwnerError {
+            reason: "the store refused".into(),
+        });
+        assert!(ending.is_refused() && ending.is_cancelled());
+        assert_eq!(ending.cause(), Some(interrupt));
+    }
+
+    #[test]
+    fn a_cancellation_outranks_the_streams_own_terminal() {
+        let mut ending = Ending::Streaming;
+        ending.fail(stream_failure());
+        ending.cancel(AttemptCancelCause::NoProgress);
+        assert!(ending.is_cancelled());
+        assert_eq!(ending.cause(), Some(AttemptCancelCause::NoProgress));
+
+        let mut ending = Ending::Streaming;
+        ending.finish(FinishReason::Stop);
+        ending.cancel(AttemptCancelCause::ProviderDeadline);
+        assert!(ending.is_cancelled());
+        assert_eq!(ending.cause(), Some(AttemptCancelCause::ProviderDeadline));
+    }
+
+    #[test]
+    fn a_live_stream_holds_no_ending() {
+        let ending = Ending::Streaming;
+        assert!(!ending.is_cancelled());
+        assert!(!ending.is_refused());
+        assert_eq!(ending.cause(), None);
+    }
 }

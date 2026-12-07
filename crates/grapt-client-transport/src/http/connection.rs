@@ -270,19 +270,18 @@ impl HttpConnection {
         )?;
         // The head is read with the full timeout, because a subscription that
         // has not yet answered is not idle — it is still being established.
-        let head = Self::read_head(&mut stream)?;
-        if !(200..300).contains(&head.status) {
+        let mut reply = ReplyReader::new();
+        let decoded = Self::read_head(&mut stream, &mut reply);
+        if let Some(head) = reply
+            .head()
+            .filter(|head| !(200..300).contains(&head.status))
+        {
             return Err(crate::subscription::refusal(head.status));
         }
+        decoded?;
         self.reader = crate::subscription::reader(self.bounds);
         self.stream_binding = Some(self.binding_for());
-        // Whatever arrived with the head is already stream content.
-        let mut framing = framing::Framing::for_head(&head);
-        let mut body = Vec::new();
-        if let Err(reason) = framing.decode(&head.body_prefix, &mut body) {
-            return Err(TransportError::Io { reason });
-        }
-        self.push_stream_body(&body)?;
+        self.push_stream_body(&reply.take_body())?;
         let stream = stream.stream;
         // Request/header acquisition above keeps its bounded blocking window.
         // Established advisory streams only drain available data, like the
@@ -292,7 +291,7 @@ impl HttpConnection {
             .map_err(|error| TransportError::Io {
                 reason: error.to_string(),
             })?;
-        self.install_stream(stream, framing);
+        self.install_stream(stream, reply);
         Ok(())
     }
 }

@@ -4,7 +4,7 @@ use grapt_types::{AgentId, IdAuthority, MessageId, SessionId, ToolCallId, ToolTe
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{registry_location, LiveExecutor, LiveLocation, PermissionToolRunner};
+use super::{registry_location, LiveExecutor, LiveLocation, ToolRunnerContext};
 
 impl LiveLocation {
     pub(super) fn shell_description(&self, workspace: &Path) -> Result<String, String> {
@@ -104,40 +104,29 @@ impl LiveExecutor {
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or_else(|| "shell interpolation call identity is invalid".to_owned())?;
         let policy = self.plugin_policy(&record)?;
-        let runner = PermissionToolRunner::new(
-            root,
-            session.clone(),
-            message,
-            agent,
-            principal,
-            record.project,
-            Arc::clone(&self.location.permissions),
-            Arc::clone(&self.location.tool_permissions),
-            self.location.access.gateway(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
-            Arc::clone(&self.location.tool_artifacts),
-            Arc::clone(&self.hub),
-            self.published.get(&session),
-            Arc::clone(&self.mcp),
-            Arc::clone(&self.plugins),
-            Arc::clone(&self.location.session_capabilities),
-            registry_location(&record.placement),
-            record.placement.clone(),
-            Arc::clone(&self.location.child_seam),
-            Arc::clone(&self.location.codemode_workers),
-            Arc::clone(&self.location.terminals),
-            policy,
-            self.location
-                .provider_snapshot()?
-                .targets
-                .0
-                .credential_environment_names()
-                .map(str::to_owned)
-                .collect(),
-        )
-        .with_hooks(hooks)
-        .with_shadow_ledger(Arc::clone(&self.location.shadow));
+        let runner = self
+            .location
+            .permission_runner(ToolRunnerContext {
+                root,
+                session,
+                message,
+                agent,
+                principal,
+                project: record.project,
+                location: registry_location(&record.placement),
+                approval_location: record.placement,
+                policy,
+                credential_environment: self
+                    .location
+                    .provider_snapshot()?
+                    .targets
+                    .0
+                    .credential_environment_names()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+            .with_hooks(hooks)
+            .with_shadow_ledger(Arc::clone(&self.location.shadow));
         match runner
             .run_plugin_host_effect(call, super::super::tools::SHELL_TOOL.to_owned(), input)
             .await
@@ -203,40 +192,29 @@ impl LiveExecutor {
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or_else(|| "integration command call identity is invalid".to_owned())?;
         let policy = self.plugin_policy(&record)?;
-        let runner = PermissionToolRunner::new(
-            root,
-            session.clone(),
-            message,
-            agent,
-            principal,
-            record.project,
-            Arc::clone(&self.location.permissions),
-            Arc::clone(&self.location.tool_permissions),
-            self.location.access.gateway(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
-            Arc::clone(&self.location.tool_artifacts),
-            Arc::clone(&self.hub),
-            self.published.get(&session),
-            Arc::clone(&self.mcp),
-            Arc::clone(&self.plugins),
-            Arc::clone(&self.location.session_capabilities),
-            registry_location(&record.placement),
-            record.placement.clone(),
-            Arc::clone(&self.location.child_seam),
-            Arc::clone(&self.location.codemode_workers),
-            Arc::clone(&self.location.terminals),
-            policy,
-            self.location
-                .provider_snapshot()?
-                .targets
-                .0
-                .credential_environment_names()
-                .map(str::to_owned)
-                .collect(),
-        )
-        .with_hooks(hooks)
-        .with_shadow_ledger(Arc::clone(&self.location.shadow));
+        let runner = self
+            .location
+            .permission_runner(ToolRunnerContext {
+                root,
+                session,
+                message,
+                agent,
+                principal,
+                project: record.project,
+                location: registry_location(&record.placement),
+                approval_location: record.placement,
+                policy,
+                credential_environment: self
+                    .location
+                    .provider_snapshot()?
+                    .targets
+                    .0
+                    .credential_environment_names()
+                    .map(str::to_owned)
+                    .collect(),
+            })
+            .with_hooks(hooks)
+            .with_shadow_ledger(Arc::clone(&self.location.shadow));
         match runner
             .run_plugin_host_effect(
                 call,

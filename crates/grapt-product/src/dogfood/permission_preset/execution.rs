@@ -156,7 +156,9 @@ impl<'a> Checks<'a> {
         self.shell
             .iter()
             .filter_map(|(check, reading)| {
-                let effect = decision(rules, reading.commands())?;
+                let restrictions = decision(rules, reading.restriction_commands())
+                    .filter(|effect| *effect != Effect::Allow);
+                let effect = decision(rules, reading.commands()).max(restrictions)?;
                 // Known restrictions survive partial input; partial input never grants.
                 if effect == Effect::Allow && (!self.allow_grants || !reading.is_complete()) {
                     return None;

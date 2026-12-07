@@ -23,13 +23,14 @@ fn tool_output(body: &str) -> String {
 
 fn prepare_preset_fixture(
     root: &Path,
+    service: &Path,
     profile_default: Option<&str>,
     global_default: Option<&str>,
     project_default: Option<&str>,
 ) -> PathBuf {
-    prepare(root, 200_000);
+    prepare(service, 200_000);
     if let Some(name) = profile_default {
-        let config = root.join("service.conf");
+        let config = service.join("service.conf");
         let mut text = fs::read_to_string(&config).unwrap_or_else(|error| panic!("{error}"));
         text.push_str(&format!("permission_preset={name}\n"));
         fs::write(&config, text).unwrap_or_else(|error| panic!("{error}"));
@@ -70,7 +71,14 @@ fn command_turn(
 ) -> (String, usize) {
     let _journey = process_journey_custody();
     let root = root(label);
-    let binary = prepare_preset_fixture(&root, profile_default, global_default, project_default);
+    let service = root.join("service");
+    let binary = prepare_preset_fixture(
+        &root,
+        &service,
+        profile_default,
+        global_default,
+        project_default,
+    );
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: CALL,
@@ -82,7 +90,7 @@ fn command_turn(
     let mut command = grapt_service::launcher_environment::command(&binary);
     command
         .args(["serve", "--service"])
-        .arg(&root)
+        .arg(&service)
         .args(["--port", "0"])
         .env("GRAPT_TEST_CATALOG_ROOT", &root)
         .env("GRAPT_TEST_HOME", root.join("home"))
@@ -92,8 +100,8 @@ fn command_turn(
             format!("http://{}", provider.address),
         );
     grapt_service::launcher_environment::scrub(&mut command);
-    let mut child = process_fixture::spawn_captured(&root, &mut command);
-    let address = await_ready(&root, &mut child);
+    let mut child = process_fixture::spawn_captured(&service, &mut command);
+    let address = await_ready(&service, &mut child);
     let session = json(
         address,
         "POST",
@@ -150,7 +158,7 @@ fn command_turn(
         .map_or(0, Vec::len);
     let calls = provider.calls.load(Ordering::SeqCst);
     let bodies = locked(&provider.bodies).clone();
-    child.stop_after_witness(&root);
+    child.stop_after_witness(&service);
     drop(child);
     process_fixture::cleanup(&root);
     assert_eq!(calls, 2, "the turn did not continue past the command");

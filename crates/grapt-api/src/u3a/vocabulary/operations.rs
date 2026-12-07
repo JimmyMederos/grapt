@@ -91,7 +91,7 @@ closed_object! { pub struct AgentLocationQueryDto => "operation:GET /api/agent.q
     optional_nullable(grapt_schema::tri_state_ledger::U3aAgentLocation) location: AgentLocationQueryValueDto => "location",
     optional session: WireId<grapt_types::SessionId> => "session",
 } }
-closed_object! { pub struct SessionListQueryDto => "inline:session-list-query" {
+closed_object! { named pub struct SessionListQueryDto => "inline:session-list-query" {
     optional_nullable(grapt_schema::tri_state_ledger::U3aSessionListWorkspace) workspace: WorkspaceIdDto => "workspace",
     optional_nullable(grapt_schema::tri_state_ledger::U3aSessionListLimit) limit: DtoString => "limit",
     optional_nullable(grapt_schema::tri_state_ledger::U3aSessionListOrder) order: PageOrderDto => "order",
@@ -306,7 +306,7 @@ closed_object! { pub struct SessionUndoRequestDto => "inline:session-undo-reques
     required input_id: WireId<grapt_types::MessageId> => "inputID",
     required target: DtoString => "target",
 } }
-closed_object! { pub struct SessionUndoSelectionDto => "inline:session-undo-selection" {
+closed_object! { named pub struct SessionUndoSelectionDto => "inline:session-undo-selection" {
     required session_id: WireId<grapt_types::SessionId> => "sessionID",
     required input_id: WireId<grapt_types::MessageId> => "inputID",
     required target: DtoString => "target",

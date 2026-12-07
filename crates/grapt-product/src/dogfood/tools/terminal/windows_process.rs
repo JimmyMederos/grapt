@@ -7,6 +7,7 @@
 use super::super::stop::{Root, Step, Stop, StopKind, CONFIRM_BOUND, REPORT_GRACE};
 use super::super::{shim_protocol, windows_job, windows_shim};
 use super::*;
+use crate::dogfood::tools::sandbox::windows::{broker_directory, broker_environment};
 use conpty_oxide::{blocking, ConPtyBackend, PtyController, SessionOptions, Size};
 use shim_protocol::{Evidence, ShellLaunch};
 use std::io::{Read, Write};
@@ -387,11 +388,16 @@ impl Start<'_> {
             windows_shim::Link::listen(self.observed_ms, context.concurrent(), &context)?;
         let mut command = blocking::Command::new(&shim);
         command
-            .current_dir(self.cwd)
             .env_clear()
             .args(windows_shim::arguments(&pipe, self.launch));
-        for (name, value) in self.spec.environment.iter() {
-            command.env(name, value);
+        if self.spec.environment.sandbox().is_some() {
+            command
+                .current_dir(broker_directory(&shim)?)
+                .envs(broker_environment());
+        } else {
+            command
+                .current_dir(self.cwd)
+                .envs(self.spec.environment.iter());
         }
         // Select the OS implementation explicitly; never load an adjacent DLL.
         let backend = ConPtyBackend::system()
@@ -450,10 +456,18 @@ impl Start<'_> {
             job.observe_msys();
         }
         let mut command = Command::new(launched_program);
+        if self.spec.environment.sandbox().is_some() {
+            command
+                .current_dir(broker_directory(Path::new(launched_program))?)
+                .env_clear()
+                .envs(broker_environment());
+        } else {
+            command
+                .current_dir(self.cwd)
+                .env_clear()
+                .envs(self.spec.environment.iter());
+        }
         command
-            .current_dir(self.cwd)
-            .env_clear()
-            .envs(self.spec.environment.iter())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

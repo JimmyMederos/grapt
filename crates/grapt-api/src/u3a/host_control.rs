@@ -11,7 +11,7 @@ closed_object! { pub struct HostServiceIdentityDto => "inline:host-service-ident
     required registration_version: BoundedString<512> => "registrationVersion",
 } }
 
-closed_object! { pub struct NativeNoticeRequestDto => "inline:native-notice-request" {
+closed_object! { named pub struct NativeNoticeRequestDto => "inline:native-notice-request" {
     required id: WireId<MessageId> => "id",
     required target_id: WireId<EventId> => "targetID",
     required binding: BoundedString<64> => "binding",
@@ -34,7 +34,7 @@ string_enum! { pub enum HostInputKindDto {
     Synthetic => "synthetic",
 } }
 
-closed_object! { pub struct HostInputAcceptanceDto => "inline:host-input-acceptance" {
+closed_object! { named pub struct HostInputAcceptanceDto => "inline:host-input-acceptance" {
     required id: WireId<MessageId> => "id",
     required session_id: WireId<SessionId> => "sessionID",
     required admitted_seq: NonNegativeU64 => "admittedSeq",

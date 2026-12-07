@@ -2,9 +2,34 @@
 use super::*;
 
 #[cfg(target_os = "linux")]
+const CONTAINED_INTERRUPT_PROBE: &str = r#"set -e
+for path in ../service/database.sqlite3 ../service/credential-fixture ../account-fixture/.aws/credentials; do
+    if cat "$path" >/dev/null 2>&1; then exit 90; fi
+done
+test -r CLAUDE.md
+if (printf changed > CLAUDE.md) 2>/dev/null; then exit 91; fi
+git diff --no-index -- CLAUDE.md workspace.txt > workspace.diff || test "$?" = 1
+grep -Fxq '+workspace fixture' workspace.diff
+python3 -c 'import errno, socket
+for flags in (0, socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+    try:
+        socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM | flags)
+    except OSError as error:
+        assert error.errno == errno.EPERM, error
+    else:
+        raise AssertionError("datagram socket pair admitted")
+left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+left.close()
+right.close()'
+printf POLICY_CHECKS_PASSED
+trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60"#;
+
+#[cfg(target_os = "linux")]
 #[test]
 fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
     let _journey = process_journey_custody();
     for tty in [false, true] {
         let base = root(if tty {
@@ -15,18 +40,26 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         let root = base.join("service");
         prepare(&root, 200_000);
         let install = base.join("install");
-        let home = base.join("home");
+        let home = base.join("account-fixture");
         let config = base.join("global-config");
         let workspace = base.join("workspace");
         for directory in [&install, &home, &config, &workspace] {
             fs::create_dir(directory)?;
         }
+        fs::create_dir(home.join(".aws"))?;
+        fs::write(home.join(".aws/credentials"), "fake cloud credentials\n")?;
+        fs::write(workspace.join("CLAUDE.md"), "fixture instruction\n")?;
+        fs::write(workspace.join("workspace.txt"), "workspace fixture\n")?;
+        assert!(root.join("database.sqlite3").is_file());
         let binary = install.join("grapt-server");
         fs::copy(shipped_cli::product_binary(), &binary)?;
+        let credential = root.join("credential-fixture");
+        fs::write(&credential, "fake service credential\n")?;
+        fs::set_permissions(credential, fs::Permissions::from_mode(0o600))?;
         fs::write(
             config.join("grapt.json"),
             serde_json::to_vec(&serde_json::json!({
-                "sandbox":{"enabled":true,"network":false,"writable_roots":[workspace]}
+                "sandbox":{"enabled":true,"network":false,"writable_roots":[base]}
             }))?,
         )?;
         unattended(&base);
@@ -34,7 +67,7 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
             Script::ToolInput {
                 call: "call_contained_start",
                 tool: "exec_command",
-                arguments: serde_json::json!({"cmd":"trap 'printf SIGINT_CAUGHT; exit 23' INT; printf READY; sleep 60",
+                arguments: serde_json::json!({"cmd": CONTAINED_INTERRUPT_PROBE,
                     "tty":tty,"yield_time_ms":1000,"timeout_ms":10_000}),
             },
             Script::Success,
@@ -79,6 +112,10 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
         permission_residuals::wait_session_idle(address, &session);
         assert_contained_command_started(&provider)?;
         assert_contained_command_interrupt_result(&provider, address, session)?;
+        assert_eq!(
+            fs::read_to_string(workspace.join("CLAUDE.md"))?,
+            "fixture instruction\n"
+        );
         child.stop_after_witness(&root);
         drop(child);
         process_fixture::cleanup(&base);
@@ -110,6 +147,12 @@ fn assert_contained_command_started(
                 && initial["enforcement"]["kind"] == "platform_sandbox"
                 && initial["enforcement"]["backend"] == "bwrap",
             "Contained command refused before interruption: {raw}"
+        );
+        assert!(
+            initial["output"]
+                .as_str()
+                .is_some_and(|output| output.contains("POLICY_CHECKS_PASSED")),
+            "{initial}"
         );
     }
     Ok(())
@@ -453,9 +496,10 @@ fn assert_revoked_sandbox_grant_denies_write(
 fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("terminal-io");
-    prepare(&root, 200_000);
-    unattended(&root);
+    let base = root("terminal-io");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+    let root = layout.service.as_path();
+    unattended(root);
     #[cfg(windows)]
     let command = "set /p reply=ready^> & set reply";
     #[cfg(not(windows))]
@@ -479,8 +523,8 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let session = create(address);
     json(
         address,
@@ -514,10 +558,10 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
     )
     .to_string();
     assert!(history.contains("reply=seat"), "{history}");
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     json(
         address,
         "POST",
@@ -542,8 +586,8 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
         "{outcome}"
     );
     assert!(outcome.contains("no input was delivered"), "{outcome}");
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
     Ok(())
 }

@@ -17,7 +17,8 @@ fn session_state(
     session: &SessionId,
     expected: Option<&ExecutionId>,
 ) -> Result<grapt_api::u3a::SessionStateDto, ReadError> {
-    let snapshot = grapt_service_state::read(connection, session).map_err(ReadError::Unreadable)?;
+    let snapshot =
+        grapt_session::service_state::read(connection, session).map_err(ReadError::Unreadable)?;
     active
         .validate_state(session, &snapshot)
         .map_err(ReadError::Unconfirmed)?;

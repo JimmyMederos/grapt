@@ -4,6 +4,7 @@ use grapt_client_transport::{
     bounds::Bounds,
     connection::{Connection, ResumeToken},
     http::{BasicCredential, HttpConnection},
+    transport::FramePoll,
 };
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,11 +19,15 @@ const HEAD_BOUND: usize = 16 * 1024;
 /// A loopback service that answers every subscribe with an open event stream
 /// and reports each request head, bounded in time and size.
 struct Service {
-    heads: mpsc::Receiver<String>,
+    heads: mpsc::Receiver<TestResult<String>>,
     connection: HttpConnection,
 }
 
 fn service() -> TestResult<Service> {
+    service_with_response(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_vec())
+}
+
+fn service_with_response(response: Vec<u8>) -> TestResult<Service> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -35,9 +40,11 @@ fn service() -> TestResult<Service> {
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
             };
-            let head = read_head(&mut peer).unwrap_or_default();
-            let _ = peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
-            open.push(peer);
+            let head = read_head(&mut peer).and_then(|head| {
+                peer.write_all(&response)?;
+                open.push(peer);
+                Ok(head)
+            });
             if sent.send(head).is_err() {
                 return;
             }
@@ -72,7 +79,7 @@ impl Service {
     /// Subscribe once and return the request head the service saw.
     fn subscribe(&mut self) -> TestResult<String> {
         self.connection.resubscribe();
-        Ok(self.heads.recv_timeout(Duration::from_secs(10))?)
+        self.heads.recv_timeout(Duration::from_secs(10))?
     }
 }
 
@@ -114,6 +121,46 @@ fn a_subscribe_under_the_tokens_binding_carries_its_id() -> TestResult {
     service.connection.resume_from(None);
     let withdrawn = service.subscribe()?;
     assert_eq!(resume_id(&withdrawn), None, "a withdrawn offer is not sent");
+    Ok(())
+}
+
+#[test]
+fn chunked_sse_with_id_last_resumes_across_lf_and_crlf_endings() -> TestResult {
+    for delimiter in ["\n\n", "\r\n\r\n", "\r\n\n", "\n\r\n"] {
+        let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        let (first, rest) = delimiter.split_at(1);
+        for chunk in ["data: {}\r\nid: e1-42", first, rest] {
+            write!(response, "{:x}\r\n{chunk}\r\n", chunk.len())?;
+        }
+        let mut service = service_with_response(response)?;
+        let initial = service.subscribe()?;
+        assert!(initial.contains("positions=1"));
+        assert_eq!(resume_id(&initial), None);
+        let binding = service.connection.stream_binding().ok_or("bound")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let id = loop {
+            match service.connection.poll_frame()? {
+                FramePoll::Positioned { id, data } => {
+                    assert_eq!(data, "{}");
+                    break id;
+                }
+                FramePoll::Idle if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                frame => {
+                    return Err(format!(
+                        "expected a positioned frame for {delimiter:?}, got {frame:?}"
+                    )
+                    .into())
+                }
+            }
+        };
+        service
+            .connection
+            .resume_from(Some(ResumeToken { binding, id }));
+        let resumed = service.subscribe()?;
+        assert_eq!(resume_id(&resumed), Some("e1-42"), "{delimiter:?}");
+    }
     Ok(())
 }
 
