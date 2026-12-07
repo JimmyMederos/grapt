@@ -48,7 +48,7 @@ pub(super) fn initialize(store: &mut EventStore) -> Result {
     grapt_session::instruction::InstructionService::ensure_tables_within(&tx)?;
     grapt_form::FormService::initialize_within(&tx)?;
     grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_session::subagent::SubagentService::ensure_schema_within(&tx)?;
+    grapt_session::subagent::service::ensure_schema_within(&tx)?;
     tx.commit()?.discard();
     Ok(())
 }

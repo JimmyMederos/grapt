@@ -1,18 +1,17 @@
 use super::{
-    admission, claim_id, completed, ev, fixtures, msg, op, open_running, parent_admissions,
-    service_for, ses, synthetic_claim, AggregateId, CasOutcome, ClaimOutcome, ClaimRoute,
-    DeliveryClaim, DeliveryClaimId, DeliveryLimits, DeliveryStatus, EventStore, InboxEvent,
-    InboxFold, OperationStatus, RuntimeGeneration, SubagentError, SubagentMode,
-    SubagentOperationId, SubagentService, TestResult,
+    claim_id, completed, fixtures, msg, op, open_background, open_running, parent_admissions,
+    parent_claim, service_for, ses, synthetic_claim, AggregateId, CasOutcome, ClaimOutcome,
+    ClaimRoute, DeliveryClaim, DeliveryLimits, DeliveryStatus, EventStore, InboxEvent, InboxFold,
+    OperationStatus, RuntimeGeneration, SubagentError, SubagentOperationId, SubagentService,
+    TestResult,
 };
+use crate::subagent::service;
 
 #[test]
 fn contending_claims_settle_exactly_once_across_threads() -> TestResult {
     use std::sync::{Arc, Barrier};
-    let dir = std::env::temp_dir().join(format!("grapt-subagent-race-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("sub.db");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("sub.db");
     {
         let limits = DeliveryLimits::new(64, 256 * 1024).ok_or("limits")?;
         let mut svc = SubagentService::new(EventStore::open(&db, "0.0.1")?, limits)?;
@@ -33,18 +32,8 @@ fn contending_claims_settle_exactly_once_across_threads() -> TestResult {
                     limits,
                 )
                 .map_err(|e| e.to_string())?;
-                let claim = DeliveryClaim {
-                    id: DeliveryClaimId::new(format!("dcl_{worker}")).ok_or("claim id")?,
-                    route: ClaimRoute::OperationDelivery,
-                    parent: "ses_parent"
-                        .parse()
-                        .map_err(|e: grapt_types::IdError| e.to_string())?,
-                    input: format!("msg_{worker}")
-                        .parse()
-                        .map_err(|e: grapt_types::IdError| e.to_string())?,
-                    generation: RuntimeGeneration::new(1),
-                };
-                let id = SubagentOperationId::new("sub_a").ok_or("op")?;
+                let claim = parent_claim(&format!("dcl_{worker}"), &format!("msg_{worker}"));
+                let id = op("sub_a");
                 gate.wait();
                 svc.claim(&id, &claim, 21).map_err(|e| e.to_string())
             },
@@ -60,16 +49,13 @@ fn contending_claims_settle_exactly_once_across_threads() -> TestResult {
         }
     }
     assert_eq!((won, lost), (1, 1), "exactly one claim wins");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
 #[test]
 fn a_delivered_operation_survives_service_replacement() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grapt-subagent-restart-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("sub.db");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("sub.db");
     let id = op("sub_a");
     {
         let mut store = EventStore::open(&db, "0.0.1")?;
@@ -80,27 +66,20 @@ fn a_delivered_operation_survives_service_replacement() -> TestResult {
         let mut svc = SubagentService::new(store, limits)?;
         open_running(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
         svc.settle(&id, &completed("r0")?, 20)?;
-        svc.claim(&id, &synthetic_claim("dcl_1", "ses_parent", "msg_x"), 21)?;
-        svc.deliver(
-            &id,
-            &claim_id("dcl_1"),
-            RuntimeGeneration::new(1),
-            &ev("evt_x"),
-            22,
-        )?;
+        svc.claim(&id, &parent_claim("dcl_1", "msg_x"), 21)?;
+        svc.deliver(&id, "dcl_1", 1, "evt_x", 22)?;
     }
     // The replacement is a NEW owner, so it would have to elect before it could
     // append — a legitimate ownership transfer, not a workaround. It elects
     // nothing because it only reads the delivered state back.
     let limits = DeliveryLimits::new(64, 256 * 1024).ok_or("limits")?;
     let reopened = SubagentService::new(EventStore::open(&db, "0.0.1")?, limits)?;
-    match reopened.get(&id)?.ok_or("op")?.1 {
+    match reopened.delivery(&id)? {
         DeliveryStatus::Delivered(held, ClaimRoute::OperationDelivery) => {
             assert_eq!(held.as_str(), "dcl_1")
         }
         other => panic!("expected delivered, got {other:?}"),
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -126,15 +105,9 @@ fn a_claim_cannot_target_a_foreign_parent() -> TestResult {
         Err(SubagentError::ClaimParentMismatch { .. })
     ));
     // Zero writes: still unclaimed, and no delivery can proceed.
-    assert_eq!(svc.get(&id)?.ok_or("op")?.1, DeliveryStatus::Unclaimed);
+    assert_eq!(svc.delivery(&id)?, DeliveryStatus::Unclaimed);
     assert_eq!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_1"),
-            RuntimeGeneration::new(1),
-            &ev("evt_x"),
-            22,
-        )?,
+        svc.deliver(&id, "dcl_1", 1, "evt_x", 22)?,
         CasOutcome::NotLive
     );
     assert_eq!(parent_admissions(&svc, "ses_parentB")?, 0);
@@ -152,7 +125,7 @@ fn a_malformed_persisted_claim_target_fails_closed() -> TestResult {
     let id = op("sub_a");
     open_running(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     svc.settle(&id, &completed("r0")?, 20)?;
-    svc.claim(&id, &synthetic_claim("dcl_1", "ses_parent", "msg_real"), 21)?;
+    svc.claim(&id, &parent_claim("dcl_1", "msg_real"), 21)?;
     let conn = svc.store().connection();
     conn.execute_batch("PRAGMA ignore_check_constraints=ON")?;
     conn.execute(
@@ -166,13 +139,7 @@ fn a_malformed_persisted_claim_target_fails_closed() -> TestResult {
     ));
     assert!(
         matches!(
-            svc.deliver(
-                &id,
-                &claim_id("dcl_1"),
-                RuntimeGeneration::new(1),
-                &ev("evt_x"),
-                23,
-            ),
+            svc.deliver(&id, "dcl_1", 1, "evt_x", 23),
             Err(SubagentError::Corruption { .. })
         ),
         "deliver fails closed"
@@ -186,6 +153,14 @@ fn a_malformed_persisted_claim_target_fails_closed() -> TestResult {
     assert_eq!(target, "bogus");
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 0);
     Ok(())
+}
+
+fn raw_status(svc: &SubagentService, id: &SubagentOperationId) -> rusqlite::Result<String> {
+    svc.store().connection().query_row(
+        "SELECT status FROM subagent_operation WHERE operation_id = ?1",
+        [id.as_str()],
+        |row| row.get(0),
+    )
 }
 
 #[test]
@@ -224,12 +199,7 @@ fn state_and_delivery_unions_are_bound_together() -> TestResult {
         "decoder rejects running+delivered"
     );
     // Zero mutation: still running, no admission.
-    let status: String = svc.store().connection().query_row(
-        "SELECT status FROM subagent_operation WHERE operation_id = ?1",
-        [id.as_str()],
-        |r| r.get(0),
-    )?;
-    assert_eq!(status, "running");
+    assert_eq!(raw_status(&svc, &id)?, "running");
     Ok(())
 }
 
@@ -240,15 +210,7 @@ fn a_transition_full_decodes_the_row_before_mutating() -> TestResult {
     // identity fails closed with zero writes.
     let mut svc = service_for(&["ses_parent"])?;
     let id = op("sub_a");
-    svc.open(
-        &admission(
-            "sub_a",
-            "ses_child1",
-            "ses_parent",
-            SubagentMode::Background,
-        ),
-        10,
-    )?;
+    open_background(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     // model_provider empty + model_id present: satisfies all-or-none but the
     // provider newtype is invalid.
     let conn = svc.store().connection();
@@ -261,25 +223,20 @@ fn a_transition_full_decodes_the_row_before_mutating() -> TestResult {
     // The child listing must refuse the same corrupt admission as transitions,
     // using this existing corruption fixture without a new write escape.
     assert!(matches!(
-        SubagentService::list_children_on(svc.store(), &ses("ses_parent"), None),
+        service::list_children_on(svc.store(), &ses("ses_parent"), None),
         Err(SubagentError::Corruption { .. })
     ));
     // start() is a cas_status transition; it must fail closed, not blindly CAS.
     assert!(matches!(
-        SubagentService::child_context_on(svc.store(), &ses("ses_child1")),
+        service::child_context_on(svc.store(), &ses("ses_child1")),
         Err(SubagentError::Corruption { .. })
     ));
     assert!(matches!(
-        svc.start(&id, RuntimeGeneration::new(1), 11),
+        svc.start(&id, 1, 11),
         Err(SubagentError::Corruption { .. })
     ));
     // Zero writes: still admitted.
-    let status: String = svc.store().connection().query_row(
-        "SELECT status FROM subagent_operation WHERE operation_id = ?1",
-        [id.as_str()],
-        |r| r.get(0),
-    )?;
-    assert_eq!(status, "admitted");
+    assert_eq!(raw_status(&svc, &id)?, "admitted");
     Ok(())
 }
 
@@ -299,12 +256,12 @@ fn recovery_full_decodes_every_row_before_the_bulk_update() -> TestResult {
     )?;
     conn.execute_batch("PRAGMA ignore_check_constraints=OFF")?;
     assert!(matches!(
-        svc.settle_dead_generation(RuntimeGeneration::new(2), 30),
+        svc.settle_dead_generation(2, 30),
         Err(SubagentError::Corruption { .. })
     ));
     // The good row was NOT mutated.
     assert_eq!(
-        svc.get(&op("sub_good"))?.ok_or("good")?.0,
+        svc.status(&op("sub_good"))?,
         OperationStatus::Running(RuntimeGeneration::new(1))
     );
     Ok(())
@@ -337,13 +294,7 @@ fn a_foreign_but_valid_persisted_target_parent_fails_closed() -> TestResult {
     ));
     assert!(
         matches!(
-            svc.deliver(
-                &id,
-                &claim_id("dcl_1"),
-                RuntimeGeneration::new(1),
-                &ev("evt_x"),
-                23,
-            ),
+            svc.deliver(&id, "dcl_1", 1, "evt_x", 23),
             Err(SubagentError::Corruption { .. })
         ),
         "deliver"
@@ -356,21 +307,13 @@ fn a_foreign_but_valid_persisted_target_parent_fails_closed() -> TestResult {
 fn an_out_of_range_generation_is_a_typed_refusal() -> TestResult {
     let mut svc = service_for(&["ses_parent"])?;
     let id = op("sub_a");
-    svc.open(
-        &admission(
-            "sub_a",
-            "ses_child1",
-            "ses_parent",
-            SubagentMode::Background,
-        ),
-        10,
-    )?;
+    open_background(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     assert!(matches!(
-        svc.start(&id, RuntimeGeneration::new(u64::MAX), 11),
+        svc.start(&id, u64::MAX, 11),
         Err(SubagentError::GenerationOutOfRange { .. })
     ));
     // Zero writes: still admitted.
-    assert_eq!(svc.get(&id)?.ok_or("op")?.0, OperationStatus::Admitted);
+    assert_eq!(svc.status(&id)?, OperationStatus::Admitted);
     Ok(())
 }
 

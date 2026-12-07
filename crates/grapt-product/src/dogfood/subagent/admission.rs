@@ -1,7 +1,7 @@
 //! Child Session creation and mode selection through the existing domain service.
 
 use grapt_runtime::SessionPorts;
-use grapt_session::subagent::{SubagentAdmission, SubagentMode, SubagentService};
+use grapt_session::subagent::{service as subagent_service, SubagentAdmission, SubagentMode};
 use grapt_session::SessionSeed;
 use grapt_types::{
     AgentId, ClockAuthority, DeterministicAuthorities, EffectiveGraphId, IdAuthority, OperationId,
@@ -156,8 +156,8 @@ pub(in crate::dogfood) fn admit_with_options(
                 tool_call,
                 effective_graph,
             };
-            SubagentService::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
-            SubagentService::open_on(inbox.store(), &admission, app.clock.now().as_millis())
+            subagent_service::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
+            subagent_service::open_on(inbox.store(), &admission, app.clock.now().as_millis())
                 .map_err(|error| error.to_string())?;
             Ok(AdmittedChild {
                 session,

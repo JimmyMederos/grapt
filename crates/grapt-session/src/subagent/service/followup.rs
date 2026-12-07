@@ -11,7 +11,13 @@ mod chain;
 mod claim;
 mod intent;
 mod queue;
+pub use claim::claim_followup_on;
 pub(super) use queue::highest_generation;
+pub use queue::{
+    cancel_child_followups_on, cancel_followup_on, cancel_stale_followups_on, existing_followup_on,
+    followup_cause_on, followup_on, followup_run_on, latest_followup_on, next_followup_on,
+    queue_followup_on, queued_followups_on,
+};
 
 #[derive(Debug)]
 pub(super) struct Chain {

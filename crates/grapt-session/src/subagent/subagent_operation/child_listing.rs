@@ -15,25 +15,23 @@ fn child_listing_is_parent_scoped_paginated_and_keeps_terminal_children() -> Tes
         )?;
     }
     open_running(&mut svc, "sub_other", "ses_foreign", "ses_other")?;
-    svc.start(&op("sub_000"), RuntimeGeneration::new(1), 11)?;
+    svc.start(&op("sub_000"), 1, 11)?;
     svc.settle(
         &op("sub_000"),
         &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
         12,
     )?;
-    let first = SubagentService::list_children_on(svc.store(), &ses("ses_parent"), None)?;
+    let first = service::list_children_on(svc.store(), &ses("ses_parent"), None)?;
     assert_eq!(first.children.len(), 64);
     assert_eq!(first.children[0].child, ses("ses_child_0"));
     assert_eq!(first.children[0].status, "cancelled");
     assert_eq!(first.children[1].status, "admitted");
     assert_eq!(first.next, Some(op("sub_063")));
-    let second =
-        SubagentService::list_children_on(svc.store(), &ses("ses_parent"), first.next.as_ref())?;
+    let second = service::list_children_on(svc.store(), &ses("ses_parent"), first.next.as_ref())?;
     assert_eq!(second.children.len(), 2);
     assert_eq!(second.children[0].operation, op("sub_064"));
     assert!(second.next.is_none());
-    let other =
-        SubagentService::list_children_on(svc.store(), &ses("ses_other"), first.next.as_ref())?;
+    let other = service::list_children_on(svc.store(), &ses("ses_other"), first.next.as_ref())?;
     assert_eq!(other.children.len(), 1);
     assert_eq!(other.children[0].child, ses("ses_foreign"));
     assert_eq!(other.children[0].status, "running");
@@ -52,7 +50,7 @@ fn listing_refuses_oversized_rows() -> TestResult {
     oversized.description = "x".repeat(1_048_577);
     svc.open(&oversized, 10)?;
     assert!(matches!(
-        SubagentService::list_children_on(svc.store(), &ses("ses_parent"), None),
+        service::list_children_on(svc.store(), &ses("ses_parent"), None),
         Err(SubagentError::Corruption { .. })
     ));
     Ok(())

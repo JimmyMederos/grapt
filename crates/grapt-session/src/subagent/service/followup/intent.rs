@@ -162,8 +162,8 @@ pub(super) fn run(
             "run has an inconsistent predecessor or followup binding",
         ));
     }
-    let stored = SubagentService::decode_bounded_row(conn, operation)?;
-    let previous = SubagentService::decode_bounded_row(conn, &predecessor)?;
+    let stored = decode_bounded_row(conn, operation)?;
+    let previous = decode_bounded_row(conn, &predecessor)?;
     if stored.child != child
         || previous.child != child
         || stored.parent != previous.parent

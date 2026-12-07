@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_session::subagent::{SubagentCancelReason, SubagentService, SubagentTerminal};
+use grapt_session::subagent::{
+    service as subagent_service, SubagentCancelReason, SubagentTerminal,
+};
 use grapt_types::{CasOutcome, ClockAuthority, SessionId, SubagentOperationId};
 use tokio::sync::{oneshot, watch, Mutex};
 use tokio::task::JoinSet;
@@ -229,9 +231,9 @@ async fn settle(
             .exclusive(move |inbox| {
                 let store = inbox.store_mut();
                 if submission_failed {
-                    SubagentService::settle_failed_submission_on(store, &id, &terminal, now)
+                    subagent_service::settle_failed_submission_on(store, &id, &terminal, now)
                 } else {
-                    SubagentService::settle_admitted_on(store, &id, &terminal, now)
+                    subagent_service::settle_admitted_on(store, &id, &terminal, now)
                 }
                 .map_err(|error| error.to_string())
             })

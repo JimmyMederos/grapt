@@ -294,18 +294,6 @@ pub enum OperationStatus {
     ExternallyAmbiguous(AmbiguityEvidence),
 }
 
-/// The delivery status of an operation row, after strict decode.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeliveryStatus {
-    Unclaimed,
-    Delivering(DeliveryClaimId, ClaimRoute),
-    Delivered(DeliveryClaimId, ClaimRoute),
-    Failed(DeliveryClaimId, ClaimRoute),
-    Quarantined(DeliveryClaimId, ClaimRoute),
-    Acknowledged(DeliveryClaimId, ClaimRoute, DeliverySettlement),
-    Cleaned(DeliveryClaimId, ClaimRoute, DeliverySettlement),
-}
-
 /// The durable outcome of parent notification. It stays attached through
 /// acknowledgment and cleanup so failure and quarantine never collapse into a
 /// generic "delivered" bit after restart.

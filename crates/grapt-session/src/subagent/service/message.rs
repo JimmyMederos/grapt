@@ -36,7 +36,7 @@ fn root(conn: &rusqlite::Connection, session: &SessionId) -> Result<SessionId, S
         if current.as_str().len() > 512 || !seen.insert(current.clone()) {
             return Err(refused("agent family has an oversized address or a cycle"));
         }
-        match SubagentService::child_context_within(conn, &current)? {
+        match reads::child_context_within(conn, &current)? {
             Some(context) => current = context.parent,
             None => return Ok(current),
         }
@@ -122,116 +122,114 @@ pub(super) fn validate_request(request: &AgentMessageRequest<'_>) -> Result<(), 
     Ok(())
 }
 
-impl SubagentService {
-    /// A read-only check before the product elects the recipient's writer.
-    /// Admission repeats it under its immediate transaction.
-    pub fn authorize_message_on(
-        store: &EventStore,
-        sender: &SessionId,
-        target: &SessionId,
-    ) -> Result<(), SubagentError> {
-        authorize(store.connection(), sender, target)
-    }
+/// A read-only check before the product elects the recipient's writer.
+/// Admission repeats it under its immediate transaction.
+pub fn authorize_message_on(
+    store: &EventStore,
+    sender: &SessionId,
+    target: &SessionId,
+) -> Result<(), SubagentError> {
+    authorize(store.connection(), sender, target)
+}
 
-    /// Queue one non-user message and refuse cancelled mail, including cancellation while SQLite admits the
-    /// write or prepares its projections.
-    pub fn send_message_unless_cancelled_on(
-        store: &mut EventStore,
-        request: &AgentMessageRequest<'_>,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<AgentMessageReceipt, SubagentError> {
-        let cancellation = || refused("cancelled before admission");
-        if cancelled() {
-            return Err(cancellation());
-        }
-        validate_request(request)?;
-        let held = store.held_writers();
-        let tx = store.governed_transaction()?;
-        let receipt = Self::admit_message_within(&tx, &held, request, "send_message")?;
-        tx.commit_unless_cancelled(cancelled)?
-            .ok_or_else(cancellation)?
-            .discard();
-        Ok(receipt)
+/// Queue one non-user message and refuse cancelled mail, including cancellation while SQLite admits the
+/// write or prepares its projections.
+pub fn send_message_unless_cancelled_on(
+    store: &mut EventStore,
+    request: &AgentMessageRequest<'_>,
+    cancelled: impl Fn() -> bool,
+) -> Result<AgentMessageReceipt, SubagentError> {
+    let cancellation = || refused("cancelled before admission");
+    if cancelled() {
+        return Err(cancellation());
     }
+    validate_request(request)?;
+    let held = store.held_writers();
+    let tx = store.governed_transaction()?;
+    let receipt = admit_message_within(&tx, &held, request, "send_message")?;
+    tx.commit_unless_cancelled(cancelled)?
+        .ok_or_else(cancellation)?
+        .discard();
+    Ok(receipt)
+}
 
-    pub(super) fn admit_message_within(
-        tx: &GovernedTransaction<'_>,
-        held: &HeldWriters,
-        request: &AgentMessageRequest<'_>,
-        tool: &str,
-    ) -> Result<AgentMessageReceipt, SubagentError> {
-        validate_request(request)?;
-        let aggregate = AggregateId::Session(request.target.clone());
-        let writer = held
-            .token(&aggregate)
-            .map_err(|error| refused(error.to_string()))?;
-        authorize(tx, request.sender, request.target)?;
-        let source = source(tx, request.sender, request.call, tool)?;
-        let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
-            .parse()
-            .map_err(|error| refused(format!("mail identity: {error}")))?;
-        let event: EventId = format!("evt_agent_message_{}", source.as_str())
-            .parse()
-            .map_err(|error| refused(format!("mail event identity: {error}")))?;
-        let message = AgentMessage {
-            session: request.target.clone(),
-            input: input.clone(),
-            sender: request.sender.clone(),
-            call: request.call.clone(),
-            text: request.text.to_owned(),
-        };
-        let data = message.encode();
-        AgentMessage::decode(&data).map_err(refused)?;
-        let existing: Option<(Option<String>, Option<String>, i64)> = tx.query_row(
-            "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
+pub(super) fn admit_message_within(
+    tx: &GovernedTransaction<'_>,
+    held: &HeldWriters,
+    request: &AgentMessageRequest<'_>,
+    tool: &str,
+) -> Result<AgentMessageReceipt, SubagentError> {
+    validate_request(request)?;
+    let aggregate = AggregateId::Session(request.target.clone());
+    let writer = held
+        .token(&aggregate)
+        .map_err(|error| refused(error.to_string()))?;
+    authorize(tx, request.sender, request.target)?;
+    let source = source(tx, request.sender, request.call, tool)?;
+    let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
+        .parse()
+        .map_err(|error| refused(format!("mail identity: {error}")))?;
+    let event: EventId = format!("evt_agent_message_{}", source.as_str())
+        .parse()
+        .map_err(|error| refused(format!("mail event identity: {error}")))?;
+    let message = AgentMessage {
+        session: request.target.clone(),
+        input: input.clone(),
+        sender: request.sender.clone(),
+        call: request.call.clone(),
+        text: request.text.to_owned(),
+    };
+    let data = message.encode();
+    AgentMessage::decode(&data).map_err(refused)?;
+    let existing: Option<(Option<String>, Option<String>, i64)> = tx.query_row(
+        "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
                 CASE WHEN length(CAST(data AS BLOB))<=397312 THEN data END, seq
              FROM event WHERE id=?1 AND aggregate_family='session' AND type='session.input.admitted.1'",
-            [event.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-        if let Some((target, raw, seq)) = existing {
-            let prior: serde_json::Value = serde_json::from_str(
-                &raw.ok_or_else(|| refused("prior agent message exceeds its bound"))?,
-            )
-            .map_err(|error| refused(error.to_string()))?;
-            if target.as_deref() != Some(request.target.as_str()) || prior != data {
-                return Err(refused(
-                    "the sender call already queued a different message",
-                ));
-            }
-            let seq = u64::try_from(seq).map_err(|_| refused("negative mail sequence"))?;
-            return Ok(AgentMessageReceipt { input, seq });
+        [event.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+    if let Some((target, raw, seq)) = existing {
+        let prior: serde_json::Value = serde_json::from_str(
+            &raw.ok_or_else(|| refused("prior agent message exceeds its bound"))?,
+        )
+        .map_err(|error| refused(error.to_string()))?;
+        if target.as_deref() != Some(request.target.as_str()) || prior != data {
+            return Err(refused(
+                "the sender call already queued a different message",
+            ));
         }
-        let (count, bytes): (i64, i64) = tx.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(length(CAST(e.data AS BLOB))),0) FROM event e
+        let seq = u64::try_from(seq).map_err(|_| refused("negative mail sequence"))?;
+        return Ok(AgentMessageReceipt { input, seq });
+    }
+    let (count, bytes): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(length(CAST(e.data AS BLOB))),0) FROM event e
              WHERE e.aggregate_family='session' AND e.aggregate_id=?1 AND e.type='session.input.admitted.1'
              AND json_extract(e.data,'$.input.type')='agent-message'
              AND NOT EXISTS(SELECT 1 FROM event c WHERE c.id='evt_agent_mail_' || json_extract(e.data,'$.inputID'))",
-            [request.target.as_str()], |row| Ok((row.get(0)?,row.get(1)?)))?;
-        let encoded = serde_json::to_vec(&data).map_err(|error| refused(error.to_string()))?;
-        if !(0..64).contains(&count)
-            || usize::try_from(bytes)
-                .ok()
-                .and_then(|bytes| bytes.checked_add(encoded.len()))
-                .is_none_or(|bytes| bytes > 1024 * 1024)
-        {
-            return Err(refused("the recipient's agent mailbox is full"));
-        }
-        let appended = EventStore::append_within(
-            tx,
-            AppendInput {
-                id: &event,
-                aggregate,
-                writer,
-                kind_name: "session.input.admitted",
-                version: EventVersion::new(1).ok_or_else(|| refused("mail version"))?,
-                created_ms: request.created_ms,
-                data: &data,
-            },
-            &mut [&mut crate::inbox::InboxProjector],
-        )
-        .map_err(|error| refused(error.to_string()))?;
-        let seq = match appended {
-            Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
-        };
-        Ok(AgentMessageReceipt { input, seq })
+        [request.target.as_str()], |row| Ok((row.get(0)?,row.get(1)?)))?;
+    let encoded = serde_json::to_vec(&data).map_err(|error| refused(error.to_string()))?;
+    if !(0..64).contains(&count)
+        || usize::try_from(bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_add(encoded.len()))
+            .is_none_or(|bytes| bytes > 1024 * 1024)
+    {
+        return Err(refused("the recipient's agent mailbox is full"));
     }
+    let appended = EventStore::append_within(
+        tx,
+        AppendInput {
+            id: &event,
+            aggregate,
+            writer,
+            kind_name: "session.input.admitted",
+            version: EventVersion::new(1).ok_or_else(|| refused("mail version"))?,
+            created_ms: request.created_ms,
+            data: &data,
+        },
+        &mut [&mut crate::inbox::InboxProjector],
+    )
+    .map_err(|error| refused(error.to_string()))?;
+    let seq = match appended {
+        Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
+    };
+    Ok(AgentMessageReceipt { input, seq })
 }

@@ -2,14 +2,13 @@
 
 use super::*;
 
-impl SubagentService {
-    /// Bound persisted bytes before the shared strict decoder materializes them.
-    pub(super) fn decode_bounded_row(
-        conn: &rusqlite::Connection,
-        operation: &SubagentOperationId,
-    ) -> Result<DecodedRow, SubagentError> {
-        let within_bound: bool = conn.query_row(
-            "SELECT length(CAST(child_session_id AS BLOB)) <= 512 AND
+/// Bound persisted bytes before the shared strict decoder materializes them.
+pub(super) fn decode_bounded_row(
+    conn: &rusqlite::Connection,
+    operation: &SubagentOperationId,
+) -> Result<DecodedRow, SubagentError> {
+    let within_bound: bool = conn.query_row(
+        "SELECT length(CAST(child_session_id AS BLOB)) <= 512 AND
                  length(CAST(family_operation_id AS BLOB)) +
                  length(CAST(child_session_id AS BLOB)) + length(CAST(agent AS BLOB)) +
                  length(CAST(parent_session_id AS BLOB)) + length(CAST(description AS BLOB)) +
@@ -33,100 +32,97 @@ impl SubagentService {
                  COALESCE(length(CAST(target_parent AS BLOB)), 0) +
                  COALESCE(length(CAST(target_input AS BLOB)), 0) <= 1048576
                  FROM subagent_operation WHERE operation_id = ?1",
-            [operation.as_str()],
-            |row| row.get(0),
-        )?;
-        if !within_bound {
-            return Err(SubagentError::Corruption {
-                operation: operation.clone(),
-                reason: "listed row exceeds the 1 MiB decode or 512-byte child address bound"
-                    .into(),
-            });
-        }
-        Self::decode_row(conn, operation)?.ok_or_else(|| SubagentError::Corruption {
+        [operation.as_str()],
+        |row| row.get(0),
+    )?;
+    if !within_bound {
+        return Err(SubagentError::Corruption {
             operation: operation.clone(),
-            reason: "selected operation disappeared".into(),
+            reason: "listed row exceeds the 1 MiB decode or 512-byte child address bound".into(),
+        });
+    }
+    decode_row(conn, operation)?.ok_or_else(|| SubagentError::Corruption {
+        operation: operation.clone(),
+        reason: "selected operation disappeared".into(),
+    })
+}
+
+/// Strictly decode a full operation row. EVERY persisted identity — child,
+/// agent, immutable parent route, and (when claimed) claim id / target
+/// parent / target input — is decoded to its validated newtype here, so a
+/// malformed persisted value is `Corruption` and callers never act on a raw
+/// string. Accepts any `&Connection` (a `Transaction` derefs to one).
+pub(super) fn decode_row(
+    conn: &rusqlite::Connection,
+    operation: &SubagentOperationId,
+) -> Result<Option<DecodedRow>, SubagentError> {
+    let corrupt = |reason: String| SubagentError::Corruption {
+        operation: operation.clone(),
+        reason,
+    };
+    let id_corrupt =
+        |field: &'static str| move |e: grapt_types::IdError| corrupt(format!("{field}: {e}"));
+    let Some(StoredOperation {
+        family_operation,
+        child,
+        agent,
+        parent,
+        description,
+        mode,
+        run_generation,
+        lifecycle,
+        delivery,
+    }) = StoredOperation::read(conn, operation)?
+    else {
+        return Ok(None);
+    };
+
+    let _family_operation = OperationId::new(family_operation)
+        .ok_or_else(|| corrupt("family operation id is empty".into()))?;
+    let child: SessionId = child.parse().map_err(id_corrupt("child session id"))?;
+    let _agent = AgentId::new(agent).ok_or_else(|| corrupt("agent id is empty".into()))?;
+    if description.is_empty() {
+        return Err(corrupt("description is empty".into()));
+    }
+    let parent: SessionId = parent.parse().map_err(id_corrupt("parent session id"))?;
+    let mode =
+        SubagentMode::from_label(&mode).ok_or_else(|| corrupt(format!("mode {mode:?} invalid")))?;
+    // The remaining admission identities (model, tool call, effective graph)
+    // are validated to their newtypes too — fail closed before any caller
+    // transitions or derives a delivery from this row.
+    reads::validate_admission_identities(conn, operation)?;
+    let run_generation = run_generation
+        .map(|raw| {
+            u64::try_from(raw)
+                .map(RuntimeGeneration::new)
+                .map_err(|_| corrupt(format!("run generation {raw} is negative")))
         })
-    }
+        .transpose()?;
 
-    /// Strictly decode a full operation row. EVERY persisted identity — child,
-    /// agent, immutable parent route, and (when claimed) claim id / target
-    /// parent / target input — is decoded to its validated newtype here, so a
-    /// malformed persisted value is `Corruption` and callers never act on a raw
-    /// string. Accepts any `&Connection` (a `Transaction` derefs to one).
-    pub(super) fn decode_row(
-        conn: &rusqlite::Connection,
-        operation: &SubagentOperationId,
-    ) -> Result<Option<DecodedRow>, SubagentError> {
-        let corrupt = |reason: String| SubagentError::Corruption {
+    let status = lifecycle.decode(operation)?;
+    let delivery = delivery.decode(operation, &status, &parent)?;
+
+    Ok(Some(DecodedRow {
+        child,
+        parent,
+        mode,
+        run_generation,
+        status,
+        delivery,
+    }))
+}
+
+pub(super) fn exactly_one(
+    operation: &SubagentOperationId,
+    affected: usize,
+) -> Result<(), SubagentError> {
+    if affected == 1 {
+        Ok(())
+    } else {
+        Err(SubagentError::Corruption {
             operation: operation.clone(),
-            reason,
-        };
-        let id_corrupt =
-            |field: &'static str| move |e: grapt_types::IdError| corrupt(format!("{field}: {e}"));
-        let Some(StoredOperation {
-            family_operation,
-            child,
-            agent,
-            parent,
-            description,
-            mode,
-            run_generation,
-            lifecycle,
-            delivery,
-        }) = StoredOperation::read(conn, operation)?
-        else {
-            return Ok(None);
-        };
-
-        let _family_operation = OperationId::new(family_operation)
-            .ok_or_else(|| corrupt("family operation id is empty".into()))?;
-        let child: SessionId = child.parse().map_err(id_corrupt("child session id"))?;
-        let _agent = AgentId::new(agent).ok_or_else(|| corrupt("agent id is empty".into()))?;
-        if description.is_empty() {
-            return Err(corrupt("description is empty".into()));
-        }
-        let parent: SessionId = parent.parse().map_err(id_corrupt("parent session id"))?;
-        let mode = SubagentMode::from_label(&mode)
-            .ok_or_else(|| corrupt(format!("mode {mode:?} invalid")))?;
-        // The remaining admission identities (model, tool call, effective graph)
-        // are validated to their newtypes too — fail closed before any caller
-        // transitions or derives a delivery from this row.
-        Self::validate_admission_identities(conn, operation)?;
-        let run_generation = run_generation
-            .map(|raw| {
-                u64::try_from(raw)
-                    .map(RuntimeGeneration::new)
-                    .map_err(|_| corrupt(format!("run generation {raw} is negative")))
-            })
-            .transpose()?;
-
-        let status = lifecycle.decode(operation)?;
-        let delivery = delivery.decode(operation, &status, &parent)?;
-
-        Ok(Some(DecodedRow {
-            subagent: operation.clone(),
-            child,
-            parent,
-            mode,
-            run_generation,
-            status,
-            delivery,
-        }))
-    }
-
-    pub(super) fn exactly_one(
-        operation: &SubagentOperationId,
-        affected: usize,
-    ) -> Result<(), SubagentError> {
-        if affected == 1 {
-            Ok(())
-        } else {
-            Err(SubagentError::Corruption {
-                operation: operation.clone(),
-                reason: format!("transition affected {affected} rows (expected exactly 1)"),
-            })
-        }
+            reason: format!("transition affected {affected} rows (expected exactly 1)"),
+        })
     }
 }
 
@@ -377,7 +373,7 @@ impl StoredDelivery {
                 if time_acknowledged.is_some() && delivery_raw != "delivered" {
                     return Err(corrupt("acknowledged delivery is not delivered".into()));
                 }
-                let settlement = delivery_settlement(
+                let _settlement = delivery_settlement(
                     operation,
                     &delivery_raw,
                     delivery_settlement_raw.as_deref(),
@@ -390,8 +386,10 @@ impl StoredDelivery {
                     input: claim_input,
                     generation,
                     delivered: delivery_raw == "delivered",
-                    settlement,
+                    #[cfg(test)]
+                    settlement: _settlement,
                     acknowledged: time_acknowledged.is_some(),
+                    #[cfg(test)]
                     cleaned: time_cleaned.is_some(),
                 }
             }

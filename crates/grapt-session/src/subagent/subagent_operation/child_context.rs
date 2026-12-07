@@ -1,7 +1,8 @@
 use super::{
     admission, op, service_for, ses, EventStore, OperationStatus, RuntimeGeneration,
-    SubagentCancelReason, SubagentMode, SubagentService, SubagentTerminal, TestResult,
+    SubagentCancelReason, SubagentMode, SubagentTerminal, TestResult,
 };
+use crate::subagent::service;
 
 #[test]
 fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
@@ -11,15 +12,15 @@ fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
         ("sub_background", "ses_background", SubagentMode::Background),
     ] {
         svc.open(&admission(id, child, "ses_parent", mode), 10)?;
-        let context = SubagentService::child_context_on(svc.store(), &ses(child))?
-            .ok_or("missing child context")?;
+        let context =
+            service::child_context_on(svc.store(), &ses(child))?.ok_or("missing child context")?;
         assert_eq!(context.operation, op(id));
         assert_eq!(context.parent, ses("ses_parent"));
         assert_eq!(context.mode, mode);
         assert_eq!(context.status, OperationStatus::Admitted);
 
-        svc.start(&op(id), RuntimeGeneration::new(7), 11)?;
-        let running = SubagentService::child_context_on(svc.store(), &ses(child))?
+        svc.start(&op(id), 7, 11)?;
+        let running = service::child_context_on(svc.store(), &ses(child))?
             .ok_or("missing running context")?;
         assert_eq!(
             running.status,
@@ -28,7 +29,7 @@ fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
         assert_eq!(running.parent, context.parent);
         assert_eq!(running.mode, context.mode);
         assert_eq!(
-            SubagentService::child_operation_on(svc.store(), &ses(child))?,
+            service::child_operation_on(svc.store(), &ses(child))?,
             Some((running.operation, running.status))
         );
         svc.settle(
@@ -37,7 +38,7 @@ fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
             12,
         )?;
         assert!(matches!(
-            SubagentService::child_context_on(svc.store(), &ses(child))?
+            service::child_context_on(svc.store(), &ses(child))?
                 .ok_or("missing terminal context")?
                 .status,
             OperationStatus::Terminal(SubagentTerminal::Cancelled(
@@ -46,7 +47,7 @@ fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
         ));
     }
     assert_eq!(
-        SubagentService::child_context_on(svc.store(), &ses("ses_unknown"))?,
+        service::child_context_on(svc.store(), &ses("ses_unknown"))?,
         None
     );
     Ok(())
@@ -56,7 +57,7 @@ fn child_context_preserves_parent_mode_and_current_lifecycle() -> TestResult {
 fn reading_child_context_does_not_install_an_absent_schema() -> TestResult {
     let store = EventStore::open_in_memory()?;
     assert_eq!(
-        SubagentService::child_context_on(&store, &ses("ses_unknown"))?,
+        service::child_context_on(&store, &ses("ses_unknown"))?,
         None
     );
     let installed: bool = store.connection().query_row(

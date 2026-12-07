@@ -62,213 +62,210 @@ pub(super) fn next(
     Ok(queued(conn, child)?.into_iter().next())
 }
 
-impl SubagentService {
-    /// Reconcile an exact retry without reserving another process-local wake.
-    /// Source and body remain checked even when admission capacity is full.
-    pub fn existing_followup_on(
-        store: &EventStore,
-        message: &AgentMessageRequest<'_>,
-    ) -> Result<Option<FollowupReceipt>, SubagentError> {
-        crate::subagent::service::message::validate_request(message)?;
-        let conn = store.connection();
-        crate::subagent::service::message::authorize(conn, message.sender, message.target)?;
-        let source = crate::subagent::service::message::source(
-            conn,
-            message.sender,
-            message.call,
-            "followup_task",
-        )?;
-        let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
-            .parse()
-            .map_err(|error| refused(format!("followup message identity: {error}")))?;
-        let Some(stored) = intent::read(conn, &input)? else {
-            return Ok(None);
-        };
-        if stored.child != *message.target
-            || stored.sender != *message.sender
-            || stored.text != message.text
-        {
-            return Err(refused(
-                "the sender call already queued a different followup",
-            ));
-        }
-        Ok(Some(stored.receipt))
+/// Reconcile an exact retry without reserving another process-local wake.
+/// Source and body remain checked even when admission capacity is full.
+pub fn existing_followup_on(
+    store: &EventStore,
+    message: &AgentMessageRequest<'_>,
+) -> Result<Option<FollowupReceipt>, SubagentError> {
+    crate::subagent::service::message::validate_request(message)?;
+    let conn = store.connection();
+    crate::subagent::service::message::authorize(conn, message.sender, message.target)?;
+    let source = crate::subagent::service::message::source(
+        conn,
+        message.sender,
+        message.call,
+        "followup_task",
+    )?;
+    let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
+        .parse()
+        .map_err(|error| refused(format!("followup message identity: {error}")))?;
+    let Some(stored) = intent::read(conn, &input)? else {
+        return Ok(None);
+    };
+    if stored.child != *message.target
+        || stored.sender != *message.sender
+        || stored.text != message.text
+    {
+        return Err(refused(
+            "the sender call already queued a different followup",
+        ));
     }
-    /// FIFO selection precedes acquisition of the child's execution mutex.
-    pub fn next_followup_on(
-        store: &EventStore,
-        child: &SessionId,
-    ) -> Result<Option<FollowupReceipt>, SubagentError> {
-        next(store.connection(), child)
-    }
+    Ok(Some(stored.receipt))
+}
+/// FIFO selection precedes acquisition of the child's execution mutex.
+pub fn next_followup_on(
+    store: &EventStore,
+    child: &SessionId,
+) -> Result<Option<FollowupReceipt>, SubagentError> {
+    next(store.connection(), child)
+}
 
-    pub fn queued_followups_on(
-        store: &EventStore,
-        child: &SessionId,
-    ) -> Result<usize, SubagentError> {
-        Ok(queued(store.connection(), child)?.len())
-    }
+pub fn queued_followups_on(store: &EventStore, child: &SessionId) -> Result<usize, SubagentError> {
+    Ok(queued(store.connection(), child)?.len())
+}
 
-    /// Admit mail and its wake custody atomically. An exact retry returns the
-    /// existing state and must not receive a second process-local wake owner.
-    pub fn queue_followup_on(
-        store: &mut EventStore,
-        message: &AgentMessageRequest<'_>,
-        generation: RuntimeGeneration,
-    ) -> Result<FollowupReceipt, SubagentError> {
-        crate::subagent::service::message::validate_request(message)?;
-        let generation = generation_to_i64(generation)?;
-        if generation <= 0 {
-            return Err(refused("followup requires a runtime generation"));
-        }
-        let held = store.held_writers();
-        let tx = store.governed_transaction()?;
-        crate::subagent::service::message::authorize(&tx, message.sender, message.target)?;
-        let source = crate::subagent::service::message::source(
-            &tx,
-            message.sender,
-            message.call,
-            "followup_task",
-        )?;
-        let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
-            .parse()
-            .map_err(|error| refused(format!("followup message identity: {error}")))?;
-        if let Some(existing) = intent::read(&tx, &input)? {
-            Self::admit_message_within(&tx, &held, message, "followup_task")?;
-            tx.commit()?.discard();
-            return Ok(existing.receipt);
-        }
-        let chain = read_chain(&tx, message.target)?
-            .ok_or_else(|| refused("followup cannot target a root Session"))?;
-        if matches!(
-            chain.current.status,
-            OperationStatus::Admitted | OperationStatus::ExternallyAmbiguous(_)
-        ) {
-            return Err(refused("the child must finish admission or reconcile its ambiguous operation before followup"));
-        }
-        let (pending, total): (i64, i64) = tx.query_row(
-            "SELECT COALESCE(SUM(child_session_id=?1),0),COUNT(*)
+/// Admit mail and its wake custody atomically. An exact retry returns the
+/// existing state and must not receive a second process-local wake owner.
+pub fn queue_followup_on(
+    store: &mut EventStore,
+    message: &AgentMessageRequest<'_>,
+    generation: RuntimeGeneration,
+) -> Result<FollowupReceipt, SubagentError> {
+    crate::subagent::service::message::validate_request(message)?;
+    let generation = generation_to_i64(generation)?;
+    if generation <= 0 {
+        return Err(refused("followup requires a runtime generation"));
+    }
+    let held = store.held_writers();
+    let tx = store.governed_transaction()?;
+    crate::subagent::service::message::authorize(&tx, message.sender, message.target)?;
+    let source = crate::subagent::service::message::source(
+        &tx,
+        message.sender,
+        message.call,
+        "followup_task",
+    )?;
+    let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
+        .parse()
+        .map_err(|error| refused(format!("followup message identity: {error}")))?;
+    if let Some(existing) = intent::read(&tx, &input)? {
+        admit_message_within(&tx, &held, message, "followup_task")?;
+        tx.commit()?.discard();
+        return Ok(existing.receipt);
+    }
+    let chain = read_chain(&tx, message.target)?
+        .ok_or_else(|| refused("followup cannot target a root Session"))?;
+    if matches!(
+        chain.current.status,
+        OperationStatus::Admitted | OperationStatus::ExternallyAmbiguous(_)
+    ) {
+        return Err(refused(
+            "the child must finish admission or reconcile its ambiguous operation before followup",
+        ));
+    }
+    let (pending, total): (i64, i64) = tx.query_row(
+        "SELECT COALESCE(SUM(child_session_id=?1),0),COUNT(*)
              FROM subagent_followup WHERE state='queued'",
-            [message.target.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if !(0..MAX_PENDING).contains(&pending) || !(0..64).contains(&total) {
-            return Err(refused("followup wake capacity is unavailable"));
-        }
-        let mail = Self::admit_message_within(&tx, &held, message, "followup_task")?;
-        tx.execute(
-            "INSERT INTO subagent_followup(message_id,child_session_id,sender_session_id,
+        [message.target.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !(0..MAX_PENDING).contains(&pending) || !(0..64).contains(&total) {
+        return Err(refused("followup wake capacity is unavailable"));
+    }
+    let mail = admit_message_within(&tx, &held, message, "followup_task")?;
+    tx.execute(
+        "INSERT INTO subagent_followup(message_id,child_session_id,sender_session_id,
               call_id,admitted_seq,owner_generation,state,time_created,time_updated)
              VALUES (?1,?2,?3,?4,?5,?6,'queued',?7,?7)",
-            rusqlite::params![
-                mail.input.as_str(),
-                message.target.as_str(),
-                message.sender.as_str(),
-                message.call.as_str(),
-                i64::try_from(mail.seq).map_err(|_| refused("followup position overflow"))?,
-                generation,
-                message.created_ms
-            ],
-        )?;
-        tx.commit()?.discard();
-        Ok(FollowupReceipt {
-            message: mail.input,
-            seq: mail.seq,
-            state: FollowupState::Queued,
-            admitted: true,
-        })
-    }
+        rusqlite::params![
+            mail.input.as_str(),
+            message.target.as_str(),
+            message.sender.as_str(),
+            message.call.as_str(),
+            i64::try_from(mail.seq).map_err(|_| refused("followup position overflow"))?,
+            generation,
+            message.created_ms
+        ],
+    )?;
+    tx.commit()?.discard();
+    Ok(FollowupReceipt {
+        message: mail.input,
+        seq: mail.seq,
+        state: FollowupState::Queued,
+        admitted: true,
+    })
+}
 
-    pub fn followup_on(
-        store: &EventStore,
-        message: &MessageId,
-    ) -> Result<Option<FollowupReceipt>, SubagentError> {
-        Ok(intent::read(store.connection(), message)?.map(|intent| intent.receipt))
-    }
+pub fn followup_on(
+    store: &EventStore,
+    message: &MessageId,
+) -> Result<Option<FollowupReceipt>, SubagentError> {
+    Ok(intent::read(store.connection(), message)?.map(|intent| intent.receipt))
+}
 
-    pub fn followup_run_on(
-        store: &EventStore,
-        operation: &SubagentOperationId,
-    ) -> Result<Option<FollowupRun>, SubagentError> {
-        Ok(intent::run(store.connection(), operation)?.map(|binding| binding.run))
-    }
+pub fn followup_run_on(
+    store: &EventStore,
+    operation: &SubagentOperationId,
+) -> Result<Option<FollowupRun>, SubagentError> {
+    Ok(intent::run(store.connection(), operation)?.map(|binding| binding.run))
+}
 
-    pub fn followup_cause_on(
-        store: &EventStore,
-        operation: &SubagentOperationId,
-    ) -> Result<Option<MessageId>, SubagentError> {
-        Ok(intent::run(store.connection(), operation)?.map(|binding| binding.cause))
-    }
+pub fn followup_cause_on(
+    store: &EventStore,
+    operation: &SubagentOperationId,
+) -> Result<Option<MessageId>, SubagentError> {
+    Ok(intent::run(store.connection(), operation)?.map(|binding| binding.cause))
+}
 
-    pub fn latest_followup_on(
-        store: &EventStore,
-        child: &SessionId,
-    ) -> Result<Option<FollowupReceipt>, SubagentError> {
-        let conn = store.connection();
-        if !installed(conn)? {
-            return Ok(None);
-        }
-        let raw: Option<Option<String>> = conn
-            .query_row(
-                "SELECT CASE WHEN length(CAST(message_id AS BLOB))<=512 THEN message_id END
+pub fn latest_followup_on(
+    store: &EventStore,
+    child: &SessionId,
+) -> Result<Option<FollowupReceipt>, SubagentError> {
+    let conn = store.connection();
+    if !installed(conn)? {
+        return Ok(None);
+    }
+    let raw: Option<Option<String>> = conn
+        .query_row(
+            "SELECT CASE WHEN length(CAST(message_id AS BLOB))<=512 THEN message_id END
              FROM subagent_followup WHERE child_session_id=?1 ORDER BY admitted_seq DESC LIMIT 1",
-                [child.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(raw) = raw else { return Ok(None) };
-        let message: MessageId = raw
-            .ok_or_else(|| refused("followup address exceeds its read bound"))?
-            .parse()
-            .map_err(|error| refused(format!("followup address: {error}")))?;
-        let stored = intent::read(conn, &message)?
-            .ok_or_else(|| refused("followup disappeared during listing"))?;
-        if stored.child != *child {
-            return Err(refused("listed followup changed its child"));
-        }
-        Ok(Some(stored.receipt))
-    }
-
-    pub fn cancel_followup_on(
-        store: &mut EventStore,
-        message: &MessageId,
-        generation: RuntimeGeneration,
-        reason: FollowupCancelReason,
-        created_ms: i64,
-    ) -> Result<usize, SubagentError> {
-        cancel(
-            store,
-            CancelScope::Owned(message, generation),
-            reason,
-            created_ms,
+            [child.as_str()],
+            |row| row.get(0),
         )
+        .optional()?;
+    let Some(raw) = raw else { return Ok(None) };
+    let message: MessageId = raw
+        .ok_or_else(|| refused("followup address exceeds its read bound"))?
+        .parse()
+        .map_err(|error| refused(format!("followup address: {error}")))?;
+    let stored = intent::read(conn, &message)?
+        .ok_or_else(|| refused("followup disappeared during listing"))?;
+    if stored.child != *child {
+        return Err(refused("listed followup changed its child"));
     }
+    Ok(Some(stored.receipt))
+}
 
-    pub fn cancel_child_followups_on(
-        store: &mut EventStore,
-        child: &SessionId,
-        created_ms: i64,
-    ) -> Result<usize, SubagentError> {
-        cancel(
-            store,
-            CancelScope::Child(child),
-            FollowupCancelReason::Interrupted,
-            created_ms,
-        )
-    }
+pub fn cancel_followup_on(
+    store: &mut EventStore,
+    message: &MessageId,
+    generation: RuntimeGeneration,
+    reason: FollowupCancelReason,
+    created_ms: i64,
+) -> Result<usize, SubagentError> {
+    cancel(
+        store,
+        CancelScope::Owned(message, generation),
+        reason,
+        created_ms,
+    )
+}
 
-    pub fn cancel_stale_followups_on(
-        store: &mut EventStore,
-        generation: RuntimeGeneration,
-        created_ms: i64,
-    ) -> Result<usize, SubagentError> {
-        cancel(
-            store,
-            CancelScope::Stale(generation),
-            FollowupCancelReason::ProcessLoss,
-            created_ms,
-        )
-    }
+pub fn cancel_child_followups_on(
+    store: &mut EventStore,
+    child: &SessionId,
+    created_ms: i64,
+) -> Result<usize, SubagentError> {
+    cancel(
+        store,
+        CancelScope::Child(child),
+        FollowupCancelReason::Interrupted,
+        created_ms,
+    )
+}
+
+pub fn cancel_stale_followups_on(
+    store: &mut EventStore,
+    generation: RuntimeGeneration,
+    created_ms: i64,
+) -> Result<usize, SubagentError> {
+    cancel(
+        store,
+        CancelScope::Stale(generation),
+        FollowupCancelReason::ProcessLoss,
+        created_ms,
+    )
 }
 
 enum CancelScope<'a> {

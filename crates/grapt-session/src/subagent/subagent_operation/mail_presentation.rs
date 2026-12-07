@@ -15,7 +15,7 @@ mod agent_messages;
 fn mail_store() -> Result<EventStore, Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
     crate::inbox::Inbox::ensure_tables(store.connection())?;
-    SubagentService::ensure_schema_on(&store)?;
+    service::ensure_schema_on(&store)?;
     for parent in ["ses_mail_parent", "ses_mail_foreign"] {
         store.elect_writer(&AggregateId::Session(ses(parent)))?;
     }
@@ -29,9 +29,9 @@ fn finished_mail(store: &mut EventStore, name: &str, terminal: SubagentTerminal)
         "ses_mail_parent",
         SubagentMode::Background,
     );
-    SubagentService::open_on(store, &admission, 10)?;
-    SubagentService::start_on(store, &op(name), RuntimeGeneration::new(1), 11)?;
-    SubagentService::settle_on(store, &op(name), &terminal, 12)?;
+    service::open_on(store, &admission, 10)?;
+    service::start_on(store, &op(name), RuntimeGeneration::new(1), 11)?;
+    service::settle_on(store, &op(name), &terminal, 12)?;
     Ok(())
 }
 
@@ -42,6 +42,32 @@ fn publish_mail(store: &mut EventStore) -> TestResult {
         DeliveryLimits::new(64, 1024 * 1024).ok_or("limits")?,
     )?;
     Ok(())
+}
+
+fn published_mail(name: &str, output: &str) -> Result<EventStore, Box<dyn std::error::Error>> {
+    let mut store = mail_store()?;
+    finished_mail(&mut store, name, completed(output)?)?;
+    publish_mail(&mut store)?;
+    Ok(store)
+}
+
+fn mail_batch(
+    store: &EventStore,
+    session: &str,
+    step: u32,
+) -> Result<Option<OperationMailBatch>, Box<dyn std::error::Error>> {
+    Ok(OperationMailBatch::prepare(
+        store,
+        &ses(session),
+        StepNumber::new(step).ok_or("step")?,
+    )?)
+}
+
+fn replay_mail(
+    store: &EventStore,
+    session: &str,
+) -> Result<Vec<(u64, String)>, PresentedRowsError> {
+    presented_rows_classified(store, &ses(session), None, None, u64::MAX, None)
 }
 
 fn capture_mail(
@@ -112,19 +138,8 @@ fn captured_mail(store: &EventStore) -> Result<i64, Box<dyn std::error::Error>> 
 
 #[test]
 fn missing_send_permit_never_captures_or_acknowledges_agent_result() -> TestResult {
-    let mut store = mail_store()?;
-    finished_mail(
-        &mut store,
-        "no_permit",
-        completed("a retained child result")?,
-    )?;
-    publish_mail(&mut store)?;
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("missing batch")?;
+    let mut store = published_mail("no_permit", "a retained child result")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("missing batch")?;
     assert!(
         capture_mail(&mut store, &batch, "ses_mail_parent", 1, false, true).is_err(),
         "a result was captured without a send permit"
@@ -145,19 +160,8 @@ fn missing_send_permit_never_captures_or_acknowledges_agent_result() -> TestResu
 
 #[test]
 fn capture_cotransacts_with_permit_and_survives_acknowledgement() -> TestResult {
-    let mut store = mail_store()?;
-    finished_mail(
-        &mut store,
-        "retained",
-        completed("quoted child output\nnot user speech")?,
-    )?;
-    publish_mail(&mut store)?;
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("missing batch")?;
+    let mut store = published_mail("retained", "quoted child output\nnot user speech")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("missing batch")?;
     capture_mail(&mut store, &batch, "ses_mail_parent", 1, true, false)?;
     assert_eq!(
         captured_mail(&store)?,
@@ -166,8 +170,7 @@ fn capture_cotransacts_with_permit_and_survives_acknowledgement() -> TestResult 
     );
     assert_eq!(pending_mail(&store)?, 1);
     capture_mail(&mut store, &batch, "ses_mail_parent", 1, true, true)?;
-    let replay =
-        presented_rows_classified(&store, &ses("ses_mail_parent"), None, None, u64::MAX, None)?;
+    let replay = replay_mail(&store, "ses_mail_parent")?;
     assert_eq!(
         replay.iter().map(|(_, text)| text).collect::<Vec<_>>(),
         batch.contents().iter().collect::<Vec<_>>(),
@@ -176,43 +179,19 @@ fn capture_cotransacts_with_permit_and_survives_acknowledgement() -> TestResult 
     SubagentService::acknowledge_presented_on(&mut store, &ses("ses_mail_parent"))?;
     assert_eq!(pending_mail(&store)?, 0);
     assert_eq!(
-        presented_rows_classified(&store, &ses("ses_mail_parent"), None, None, u64::MAX, None)?,
+        replay_mail(&store, "ses_mail_parent")?,
         replay,
         "capacity release erased the delivered result"
     );
-    assert!(presented_rows_classified(
-        &store,
-        &ses("ses_mail_foreign"),
-        None,
-        None,
-        u64::MAX,
-        None
-    )?
-    .is_empty());
-    assert!(OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(2).ok_or("step")?
-    )?
-    .is_none());
+    assert!(replay_mail(&store, "ses_mail_foreign")?.is_empty());
+    assert!(mail_batch(&store, "ses_mail_parent", 2)?.is_none());
     Ok(())
 }
 
 #[test]
 fn another_sessions_permit_cannot_capture_agent_result() -> TestResult {
-    let mut store = mail_store()?;
-    finished_mail(
-        &mut store,
-        "foreign_permit",
-        completed("private child output")?,
-    )?;
-    publish_mail(&mut store)?;
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("missing batch")?;
+    let mut store = published_mail("foreign_permit", "private child output")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("missing batch")?;
     assert!(capture_mail(&mut store, &batch, "ses_mail_foreign", 1, true, true).is_err());
     assert_eq!(captured_mail(&store)?, 0);
     assert_eq!(pending_mail(&store)?, 1);
@@ -262,12 +241,7 @@ fn an_oversized_result_is_refused_without_consuming_it() -> TestResult {
         },
     )?;
     publish_mail(&mut store)?;
-    assert!(OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?
-    )
-    .is_err());
+    assert!(mail_batch(&store, "ses_mail_parent", 1).is_err());
     assert_eq!(captured_mail(&store)?, 0);
     assert_eq!(pending_mail(&store)?, 1);
     Ok(())
@@ -275,9 +249,7 @@ fn an_oversized_result_is_refused_without_consuming_it() -> TestResult {
 
 #[test]
 fn generic_append_cannot_fabricate_a_result_presentation() -> TestResult {
-    let mut store = mail_store()?;
-    finished_mail(&mut store, "generic", completed("a real source")?)?;
-    publish_mail(&mut store)?;
+    let mut store = published_mail("generic", "a real source")?;
     let parent = ses("ses_mail_parent");
     let source: i64 = store.connection().query_row(
         "SELECT admitted_seq FROM session_operation_delivery_pending",
@@ -322,15 +294,8 @@ fn generic_append_cannot_fabricate_a_result_presentation() -> TestResult {
 /// its exact text for every existing caller.
 #[test]
 fn a_presented_mail_capacity_refusal_is_classified_and_keeps_its_text() -> TestResult {
-    let mut store = mail_store()?;
-    finished_mail(&mut store, "bounded", completed("child output")?)?;
-    publish_mail(&mut store)?;
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("missing batch")?;
+    let mut store = published_mail("bounded", "child output")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("missing batch")?;
     capture_mail(&mut store, &batch, "ses_mail_parent", 1, true, true)?;
     let session = ses("ses_mail_parent");
     let mut budget = 0usize;

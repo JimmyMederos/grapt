@@ -1,35 +1,25 @@
 use super::{
-    admission, claim_id, completed, msg, op, open_running, service_for, ses, synthetic_claim,
-    AggregateId, AmbiguityEvidence, CasOutcome, ClaimOutcome, ClaimRoute, DeliveryClaim,
-    DeliveryLimits, DeliveryStatus, EventStore, OperationStatus, RuntimeGeneration,
+    admission, claim_id, completed, msg, op, open_background, open_running, parent_claim,
+    service_for, ses, AggregateId, AmbiguityEvidence, CasOutcome, ClaimOutcome, ClaimRoute,
+    DeliveryClaim, DeliveryLimits, DeliveryStatus, EventStore, OperationStatus, RuntimeGeneration,
     SubagentCancelReason, SubagentError, SubagentMode, SubagentService, SubagentTerminal,
     TestResult,
 };
+use crate::subagent::service;
 
 #[test]
 fn the_lifecycle_is_admit_then_start_then_settle() -> TestResult {
     let mut svc = service_for(&["ses_parent"])?;
     let id = op("sub_a");
-    svc.open(
-        &admission(
-            "sub_a",
-            "ses_child1",
-            "ses_parent",
-            SubagentMode::Background,
-        ),
-        10,
-    )?;
+    open_background(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     assert_eq!(
-        svc.get(&id)?.ok_or("op")?.0,
+        svc.status(&id)?,
         OperationStatus::Admitted,
         "opens Admitted, not Running"
     );
+    assert_eq!(svc.start(&id, 7, 11)?, CasOutcome::Applied);
     assert_eq!(
-        svc.start(&id, RuntimeGeneration::new(7), 11)?,
-        CasOutcome::Applied
-    );
-    assert_eq!(
-        svc.get(&id)?.ok_or("op")?.0,
+        svc.status(&id)?,
         OperationStatus::Running(RuntimeGeneration::new(7))
     );
     assert_eq!(svc.settle(&id, &completed("r0")?, 12)?, CasOutcome::Applied);
@@ -41,10 +31,7 @@ fn the_lifecycle_is_admit_then_start_then_settle() -> TestResult {
         "terminal does NOT imply delivered"
     );
     // start on a non-admitted op does not apply.
-    assert_eq!(
-        svc.start(&id, RuntimeGeneration::new(8), 13)?,
-        CasOutcome::AlreadyTerminal
-    );
+    assert_eq!(svc.start(&id, 8, 13)?, CasOutcome::AlreadyTerminal);
     Ok(())
 }
 
@@ -59,7 +46,7 @@ fn an_ambiguous_operation_reconciles_and_never_auto_replays() -> TestResult {
     };
     assert_eq!(svc.mark_ambiguous(&id, &evidence, 20)?, CasOutcome::Applied);
     assert_eq!(
-        svc.get(&id)?.ok_or("op")?.0,
+        svc.status(&id)?,
         OperationStatus::ExternallyAmbiguous(evidence.clone())
     );
     // No auto-replay: settle (running-only) does not apply to an ambiguous op.
@@ -77,7 +64,7 @@ fn an_ambiguous_operation_reconciles_and_never_auto_replays() -> TestResult {
         CasOutcome::Applied
     );
     assert_eq!(
-        svc.get(&id)?.ok_or("op")?.0,
+        svc.status(&id)?,
         OperationStatus::Terminal(SubagentTerminal::Cancelled(
             SubagentCancelReason::Interrupted
         ))
@@ -94,27 +81,23 @@ fn a_dead_generation_running_operation_settles_process_loss_and_never_replays() 
     svc.settle(&live, &completed("r0")?, 12)?;
     open_running(&mut svc, "sub_dead", "ses_child2", "ses_parent")?;
 
-    let settled = svc.settle_dead_generation(RuntimeGeneration::new(2), 30)?;
+    let settled = svc.settle_dead_generation(2, 30)?;
     assert_eq!(
         settled,
         vec![op("sub_dead")],
         "only the running dead-gen op"
     );
     assert_eq!(
-        svc.get(&dead)?.ok_or("dead")?.0,
+        svc.status(&dead)?,
         OperationStatus::Terminal(SubagentTerminal::Cancelled(
             SubagentCancelReason::ProcessLoss
         ))
     );
     assert_eq!(
-        svc.get(&live)?.ok_or("live")?.0,
+        svc.status(&live)?,
         OperationStatus::Terminal(completed("r0")?)
     );
-    assert!(
-        svc.settle_dead_generation(RuntimeGeneration::new(3), 31)?
-            .is_empty(),
-        "no replay"
-    );
+    assert!(svc.settle_dead_generation(3, 31)?.is_empty(), "no replay");
     Ok(())
 }
 
@@ -124,24 +107,13 @@ fn a_dead_generation_running_operation_settles_process_loss_and_never_replays() 
 fn an_admitted_operation_a_dead_runtime_never_started_settles_process_loss() -> TestResult {
     let mut svc = service_for(&["ses_parent"])?;
     let orphan = op("sub_orphan");
-    svc.open(
-        &admission(
-            "sub_orphan",
-            "ses_child1",
-            "ses_parent",
-            SubagentMode::Background,
-        ),
-        10,
-    )?;
-    assert_eq!(
-        svc.get(&orphan)?.ok_or("orphan")?.0,
-        OperationStatus::Admitted
-    );
+    open_background(&mut svc, "sub_orphan", "ses_child1", "ses_parent")?;
+    assert_eq!(svc.status(&orphan)?, OperationStatus::Admitted);
 
-    let settled = svc.settle_dead_generation(RuntimeGeneration::new(1), 30)?;
+    let settled = svc.settle_dead_generation(1, 30)?;
     assert_eq!(settled, vec![orphan.clone()]);
     assert_eq!(
-        svc.get(&orphan)?.ok_or("orphan")?.0,
+        svc.status(&orphan)?,
         OperationStatus::Terminal(SubagentTerminal::Cancelled(
             SubagentCancelReason::ProcessLoss
         ))
@@ -153,9 +125,7 @@ fn an_admitted_operation_a_dead_runtime_never_started_settles_process_loss() -> 
         |row| row.get(0),
     )?;
     assert_eq!(active, 0, "the parent still has an unsettled child");
-    assert!(svc
-        .settle_dead_generation(RuntimeGeneration::new(2), 31)?
-        .is_empty());
+    assert!(svc.settle_dead_generation(2, 31)?.is_empty());
     Ok(())
 }
 
@@ -188,14 +158,10 @@ fn a_claim_route_must_match_the_operation_mode() -> TestResult {
         ),
         10,
     )?;
-    svc.start(&op("sub_fg"), RuntimeGeneration::new(1), 11)?;
+    svc.start(&op("sub_fg"), 1, 11)?;
     svc.settle(&op("sub_fg"), &completed("r0")?, 20)?;
     assert!(matches!(
-        svc.claim(
-            &op("sub_fg"),
-            &synthetic_claim("dcl_2", "ses_parent", "msg_y"),
-            21
-        ),
+        svc.claim(&op("sub_fg"), &parent_claim("dcl_2", "msg_y"), 21),
         Err(SubagentError::MisroutedClaim { .. })
     ));
     Ok(())
@@ -208,19 +174,19 @@ fn the_claim_is_an_exactly_once_arbiter() -> TestResult {
     open_running(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     // Cannot claim a running (non-terminal) op.
     assert_eq!(
-        svc.claim(&id, &synthetic_claim("dcl_1", "ses_parent", "msg_x"), 15)?,
+        svc.claim(&id, &parent_claim("dcl_1", "msg_x"), 15)?,
         ClaimOutcome::Lost
     );
     svc.settle(&id, &completed("r0")?, 20)?;
     assert_eq!(
-        svc.claim(&id, &synthetic_claim("dcl_1", "ses_parent", "msg_x"), 21)?,
+        svc.claim(&id, &parent_claim("dcl_1", "msg_x"), 21)?,
         ClaimOutcome::Won
     );
     assert_eq!(
-        svc.claim(&id, &synthetic_claim("dcl_2", "ses_parent", "msg_z"), 22)?,
+        svc.claim(&id, &parent_claim("dcl_2", "msg_z"), 22)?,
         ClaimOutcome::Lost
     );
-    match svc.get(&id)?.ok_or("op")?.1 {
+    match svc.delivery(&id)? {
         DeliveryStatus::Delivering(held, ClaimRoute::OperationDelivery) => {
             assert_eq!(held.as_str(), "dcl_1")
         }
@@ -243,10 +209,10 @@ fn the_same_lifecycle_runs_against_a_borrowed_store() -> TestResult {
     // would be a second state machine over one table.
     let mut store = EventStore::open_in_memory()?;
     store.elect_writer(&AggregateId::Session("ses_parent".parse()?))?;
-    SubagentService::ensure_schema_on(&store)?;
+    service::ensure_schema_on(&store)?;
 
     let id = op("sub_borrowed");
-    SubagentService::open_on(
+    service::open_on(
         &store,
         &admission(
             "sub_borrowed",
@@ -257,12 +223,12 @@ fn the_same_lifecycle_runs_against_a_borrowed_store() -> TestResult {
         10,
     )?;
     assert_eq!(
-        SubagentService::start_on(&mut store, &id, RuntimeGeneration::new(7), 11)?,
+        service::start_on(&mut store, &id, RuntimeGeneration::new(7), 11)?,
         CasOutcome::Applied,
         "an admitted operation starts"
     );
     assert_eq!(
-        SubagentService::settle_on(&mut store, &id, &completed("r0")?, 12)?,
+        service::settle_on(&mut store, &id, &completed("r0")?, 12)?,
         CasOutcome::Applied,
         "and a running one settles"
     );
@@ -281,9 +247,6 @@ fn the_same_lifecycle_runs_against_a_borrowed_store() -> TestResult {
 
     // And the CAS still refuses a transition from a terminal state.
     let mut store = svc;
-    assert_eq!(
-        store.start(&id, RuntimeGeneration::new(8), 13)?,
-        CasOutcome::AlreadyTerminal
-    );
+    assert_eq!(store.start(&id, 8, 13)?, CasOutcome::AlreadyTerminal);
     Ok(())
 }

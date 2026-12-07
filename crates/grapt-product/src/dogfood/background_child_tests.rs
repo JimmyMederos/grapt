@@ -56,7 +56,7 @@ impl Fixture {
         let child = self.child.clone();
         self.app
             .on_writer(move |inbox| {
-                SubagentService::child_operation_on(inbox.store(), &child)
+                subagent_service::child_operation_on(inbox.store(), &child)
                     .map_err(|error| error.to_string())
             })??
             .map(|(_, status)| status)
@@ -579,7 +579,7 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
             )?
             .1
             .discard();
-        SubagentService::send_message_unless_cancelled_on(
+        subagent_service::send_message_unless_cancelled_on(
             held.store_mut(),
             &grapt_session::subagent::AgentMessageRequest {
                 sender: &child,

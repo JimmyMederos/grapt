@@ -117,7 +117,7 @@ fn record_on(store: &EventStore, session: &SessionId) -> Result<SessionRecord, S
 }
 
 fn child_on(store: &EventStore, session: &SessionId) -> Result<bool, String> {
-    grapt_session::subagent::SubagentService::child_context_on(store, session)
+    grapt_session::subagent::service::child_context_on(store, session)
         .map(|context| context.is_some())
         .map_err(|error| error.to_string())
 }

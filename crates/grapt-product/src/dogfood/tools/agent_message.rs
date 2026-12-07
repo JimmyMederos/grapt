@@ -77,7 +77,7 @@ pub(super) async fn run(
         let recipient = target.clone();
         gateway
             .exclusive_blocking(move |inbox| {
-                grapt_session::subagent::SubagentService::authorize_message_on(
+                grapt_session::subagent::service::authorize_message_on(
                     inbox.store(),
                     &source,
                     &recipient,
@@ -93,19 +93,18 @@ pub(super) async fn run(
         let created_ms = application.clock.now().as_millis();
         gateway
             .exclusive_blocking(move |inbox| {
-                let receipt =
-                    grapt_session::subagent::SubagentService::send_message_unless_cancelled_on(
-                        inbox.store_mut(),
-                        &grapt_session::subagent::AgentMessageRequest {
-                            sender: &sender,
-                            target: &target,
-                            call: &call,
-                            text: &text,
-                            created_ms,
-                        },
-                        cancelled,
-                    )
-                    .map_err(|error| error.to_string())?;
+                let receipt = grapt_session::subagent::service::send_message_unless_cancelled_on(
+                    inbox.store_mut(),
+                    &grapt_session::subagent::AgentMessageRequest {
+                        sender: &sender,
+                        target: &target,
+                        call: &call,
+                        text: &text,
+                        created_ms,
+                    },
+                    cancelled,
+                )
+                .map_err(|error| error.to_string())?;
                 // The advisory releases a waiting tool; only the inbox fact owns the mail.
                 activity.send_replace(());
                 serde_json::to_vec(&serde_json::json!({"agent_id":target.as_str(),

@@ -1,7 +1,7 @@
 //! Reconcile through the existing subagent and inbox owners at safe boundaries.
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 use grapt_session::inbox::InboxGateway;
-use grapt_session::subagent::{DeliveryLimits, SubagentService};
+use grapt_session::subagent::{service as subagent_service, DeliveryLimits};
 use grapt_types::SessionId;
 
 pub(super) fn reconcile_on(
@@ -10,7 +10,7 @@ pub(super) fn reconcile_on(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<bool>, String> {
     let limits = DeliveryLimits::new(64, 1024 * 1024).ok_or("invalid agent mailbox bounds")?;
-    SubagentService::reconcile_mail_on(store, parent, limits, cancelled)
+    subagent_service::reconcile_mail_on(store, parent, limits, cancelled)
         .map_err(|error| error.to_string())
 }
 
@@ -34,7 +34,7 @@ fn prepare_on(
     parent: &SessionId,
     step: grapt_types::StepNumber,
 ) -> Result<Option<OperationMailBatch>, String> {
-    let cause = match SubagentService::child_context_on(store, parent)
+    let cause = match subagent_service::child_context_on(store, parent)
         .map_err(|error| error.to_string())?
     {
         Some(context)
@@ -43,7 +43,7 @@ fn prepare_on(
                 grapt_session::subagent::OperationStatus::Running(_)
             ) =>
         {
-            SubagentService::followup_cause_on(store, &context.operation)
+            subagent_service::followup_cause_on(store, &context.operation)
                 .map_err(|error| error.to_string())?
         }
         _ => None,

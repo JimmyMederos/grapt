@@ -1,7 +1,7 @@
 use super::{
-    admission, claim_id, completed, ev, msg, op, open_running, parent_admissions, service_for, ses,
-    synthetic_claim, CasOutcome, ClaimOutcome, ClaimRoute, DeliveryClaim, DeliveryStatus,
-    OperationStatus, RuntimeGeneration, SubagentError, SubagentMode, TestResult,
+    admission, claim_id, completed, msg, op, open_background, open_running, parent_admissions,
+    parent_claim, service_for, ses, CasOutcome, ClaimOutcome, ClaimRoute, DeliveryClaim,
+    DeliveryStatus, OperationStatus, RuntimeGeneration, SubagentError, SubagentMode, TestResult,
 };
 
 #[test]
@@ -10,20 +10,10 @@ fn delivery_requires_the_exact_claim_id_and_cotransacts() -> TestResult {
     let id = op("sub_a");
     open_running(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
     svc.settle(&id, &completed("r0")?, 20)?;
-    svc.claim(
-        &id,
-        &synthetic_claim("dcl_1", "ses_parent", "msg_deliver"),
-        21,
-    )?;
+    svc.claim(&id, &parent_claim("dcl_1", "msg_deliver"), 21)?;
     // A foreign claim id cannot deliver.
     assert_eq!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_wrong"),
-            RuntimeGeneration::new(1),
-            &ev("evt_a"),
-            22,
-        )?,
+        svc.deliver(&id, "dcl_wrong", 1, "evt_a", 22)?,
         CasOutcome::NotLive
     );
     assert_eq!(
@@ -33,17 +23,11 @@ fn delivery_requires_the_exact_claim_id_and_cotransacts() -> TestResult {
     );
     // The exact claim delivers, admitting exactly one operation-delivery fact.
     assert_eq!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_1"),
-            RuntimeGeneration::new(1),
-            &ev("evt_b"),
-            23,
-        )?,
+        svc.deliver(&id, "dcl_1", 1, "evt_b", 23)?,
         CasOutcome::Applied
     );
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 1);
-    match svc.get(&id)?.ok_or("op")?.1 {
+    match svc.delivery(&id)? {
         DeliveryStatus::Delivered(held, ClaimRoute::OperationDelivery) => {
             assert_eq!(held.as_str(), "dcl_1")
         }
@@ -51,13 +35,7 @@ fn delivery_requires_the_exact_claim_id_and_cotransacts() -> TestResult {
     }
     // Duplicate delivery is refused and admits nothing more.
     assert_eq!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_1"),
-            RuntimeGeneration::new(1),
-            &ev("evt_c"),
-            24,
-        )?,
+        svc.deliver(&id, "dcl_1", 1, "evt_c", 24)?,
         CasOutcome::AlreadyTerminal
     );
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 1);
@@ -70,29 +48,11 @@ fn the_delivery_payload_is_derived_from_stored_facts() -> TestResult {
     // it cannot contradict them — the caller supplies no text/metadata.
     let mut svc = service_for(&["ses_parent"])?;
     let id = op("sub_a");
-    svc.open(
-        &admission(
-            "sub_a",
-            "ses_child1",
-            "ses_parent",
-            SubagentMode::Background,
-        ),
-        10,
-    )?;
-    svc.start(&id, RuntimeGeneration::new(1), 11)?;
+    open_background(&mut svc, "sub_a", "ses_child1", "ses_parent")?;
+    svc.start(&id, 1, 11)?;
     svc.settle(&id, &completed("bounded result")?, 20)?;
-    svc.claim(
-        &id,
-        &synthetic_claim("dcl_1", "ses_parent", "msg_child1"),
-        21,
-    )?;
-    svc.deliver(
-        &id,
-        &claim_id("dcl_1"),
-        RuntimeGeneration::new(1),
-        &ev("evt_a"),
-        22,
-    )?;
+    svc.claim(&id, &parent_claim("dcl_1", "msg_child1"), 21)?;
+    svc.deliver(&id, "dcl_1", 1, "evt_a", 22)?;
     let data: String = svc.store().connection().query_row(
         "SELECT data FROM event WHERE aggregate_id = 'ses_parent' AND type = 'session.input.admitted.1'",
         [],
@@ -121,7 +81,7 @@ fn a_tool_result_claim_cannot_be_delivered_as_an_operation_fact() -> TestResult 
         ),
         10,
     )?;
-    svc.start(&id, RuntimeGeneration::new(1), 11)?;
+    svc.start(&id, 1, 11)?;
     svc.settle(&id, &completed("r0")?, 20)?;
     let tool_claim = DeliveryClaim {
         id: claim_id("dcl_1"),
@@ -132,13 +92,7 @@ fn a_tool_result_claim_cannot_be_delivered_as_an_operation_fact() -> TestResult 
     };
     assert_eq!(svc.claim(&id, &tool_claim, 21)?, ClaimOutcome::Won);
     assert!(matches!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_1"),
-            RuntimeGeneration::new(1),
-            &ev("evt_a"),
-            22,
-        ),
+        svc.deliver(&id, "dcl_1", 1, "evt_a", 22),
         Err(SubagentError::WrongRouteForDelivery { .. })
     ));
     Ok(())
@@ -161,11 +115,11 @@ fn recovery_decodes_all_ids_before_mutating() -> TestResult {
                  'running', 1, 'unclaimed', 1, 1)",
         [],
     )?;
-    let err = svc.settle_dead_generation(RuntimeGeneration::new(2), 30);
+    let err = svc.settle_dead_generation(2, 30);
     assert!(matches!(err, Err(SubagentError::CorruptOperationId { .. })));
     // The good row was NOT mutated (still running, not cancelled).
     assert_eq!(
-        svc.get(&op("sub_good"))?.ok_or("good")?.0,
+        svc.status(&op("sub_good"))?,
         OperationStatus::Running(RuntimeGeneration::new(1))
     );
     Ok(())
@@ -207,35 +161,15 @@ fn a_failed_admission_rolls_back_the_whole_delivery_atomically() -> TestResult {
         open_running(&mut svc, id, child, "ses_parent")?;
         svc.settle(&op(id), &completed("r0")?, 20)?;
     }
-    svc.claim(
-        &op("sub_a"),
-        &synthetic_claim("dcl_a", "ses_parent", "msg_a"),
-        21,
-    )?;
-    svc.claim(
-        &op("sub_b"),
-        &synthetic_claim("dcl_b", "ses_parent", "msg_b"),
-        21,
-    )?;
+    svc.claim(&op("sub_a"), &parent_claim("dcl_a", "msg_a"), 21)?;
+    svc.claim(&op("sub_b"), &parent_claim("dcl_b", "msg_b"), 21)?;
     // A delivers with evt_shared → commits.
-    svc.deliver(
-        &op("sub_a"),
-        &claim_id("dcl_a"),
-        RuntimeGeneration::new(1),
-        &ev("evt_shared"),
-        22,
-    )?;
+    svc.deliver(&op("sub_a"), "dcl_a", 1, "evt_shared", 22)?;
     // B reuses evt_shared → append fails, the whole delivery rolls back.
     assert!(svc
-        .deliver(
-            &op("sub_b"),
-            &claim_id("dcl_b"),
-            RuntimeGeneration::new(1),
-            &ev("evt_shared"),
-            23,
-        )
+        .deliver(&op("sub_b"), "dcl_b", 1, "evt_shared", 23)
         .is_err());
-    match svc.get(&op("sub_b"))?.ok_or("b")?.1 {
+    match svc.delivery(&op("sub_b"))? {
         DeliveryStatus::Delivering(held, _) => assert_eq!(held.as_str(), "dcl_b"),
         other => panic!("b must still be delivering, got {other:?}"),
     }

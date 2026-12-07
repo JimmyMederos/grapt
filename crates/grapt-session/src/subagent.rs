@@ -22,11 +22,11 @@ mod subagent_operation;
 
 pub use operation::{
     ArtifactBackedOutput, ClaimRoute, DeliveryClaim, DeliveryLimits, DeliverySettlement,
-    DeliveryStatus, OperationStatus, OutputVerificationError, SubagentAdmission,
-    SubagentCancelReason, SubagentMode, SubagentTerminal,
+    OperationStatus, OutputVerificationError, SubagentAdmission, SubagentCancelReason,
+    SubagentMode, SubagentTerminal,
 };
 pub use service::{
     AgentMessageReceipt, AgentMessageRequest, ChildOperation, ChildOperationContext,
     ChildOperationPage, ClaimOutcome, FollowupCancelReason, FollowupDecision, FollowupReceipt,
-    FollowupRun, FollowupStart, FollowupState, SubagentError, SubagentService,
+    FollowupRun, FollowupStart, FollowupState, SubagentError,
 };

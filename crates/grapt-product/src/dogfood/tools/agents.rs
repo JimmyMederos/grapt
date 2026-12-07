@@ -88,18 +88,16 @@ fn list_on(
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
 ) -> Result<Vec<u8>, String> {
-    let page = grapt_session::subagent::SubagentService::list_children_on(store, parent, after)
+    let page = grapt_session::subagent::service::list_children_on(store, parent, after)
         .map_err(|error| error.to_string())?;
     let agents: Vec<_> = page
         .children
         .iter()
         .map(|child| {
-            let queued =
-                grapt_session::subagent::SubagentService::queued_followups_on(store, &child.child)
-                    .map_err(|error| error.to_string())?;
-            let latest =
-                grapt_session::subagent::SubagentService::latest_followup_on(store, &child.child)
-                    .map_err(|error| error.to_string())?;
+            let queued = grapt_session::subagent::service::queued_followups_on(store, &child.child)
+                .map_err(|error| error.to_string())?;
+            let latest = grapt_session::subagent::service::latest_followup_on(store, &child.child)
+                .map_err(|error| error.to_string())?;
             Ok(serde_json::json!({
                 "agent_id": child.child.as_str(),
                 "operation_id": child.operation.as_str(),
@@ -110,7 +108,7 @@ fn list_on(
             }))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let caller = grapt_session::subagent::SubagentService::child_context_on(store, parent)
+    let caller = grapt_session::subagent::service::child_context_on(store, parent)
         .map_err(|error| error.to_string())?;
     serde_json::to_vec(&serde_json::json!({
         "agent_id": parent.as_str(),

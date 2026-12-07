@@ -39,7 +39,7 @@ impl DurableContinuation {
             None
         };
         let child = if inherited_before.is_some() {
-            grapt_session::subagent::SubagentService::child_context_on(inbox.store(), &self.session)
+            grapt_session::subagent::service::child_context_on(inbox.store(), &self.session)
                 .map_err(|error| error.to_string())?
         } else {
             None

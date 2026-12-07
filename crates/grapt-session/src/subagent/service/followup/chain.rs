@@ -118,7 +118,7 @@ fn read_child_rows(
                 reason: "invalid child operation identity".into(),
             }
         })?;
-        let stored = SubagentService::decode_bounded_row(conn, &operation)?;
+        let stored = decode_bounded_row(conn, &operation)?;
         if stored.child != *child {
             return Err(refused("operation changed its child binding"));
         }

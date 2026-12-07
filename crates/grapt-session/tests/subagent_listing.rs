@@ -1,11 +1,11 @@
-use grapt_session::subagent::SubagentService;
+use grapt_session::subagent::service as subagent_service;
 use grapt_store::EventStore;
 
 #[test]
 fn listing_does_not_create_schema() -> Result<(), Box<dyn std::error::Error>> {
     let store = EventStore::open_in_memory()?;
     let parent = "ses_parent".parse()?;
-    assert!(SubagentService::list_children_on(&store, &parent, None)?
+    assert!(subagent_service::list_children_on(&store, &parent, None)?
         .children
         .is_empty());
     let count: i64 = store.connection().query_row(

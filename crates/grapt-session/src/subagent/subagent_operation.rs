@@ -7,10 +7,11 @@
 //! recovery. Identity is SubagentOperationId, distinct from the child SessionId.
 
 use crate::inbox::{InboxEvent, InboxFold};
+use crate::subagent::service::{self, DeliveryStatus, SubagentService};
 use crate::subagent::{
     ArtifactBackedOutput, ClaimOutcome, ClaimRoute, DeliveryClaim, DeliveryLimits,
-    DeliverySettlement, DeliveryStatus, OperationStatus, SubagentAdmission, SubagentCancelReason,
-    SubagentError, SubagentMode, SubagentService, SubagentTerminal,
+    DeliverySettlement, OperationStatus, SubagentAdmission, SubagentCancelReason, SubagentError,
+    SubagentMode, SubagentTerminal,
 };
 use grapt_artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
@@ -116,6 +117,10 @@ fn synthetic_claim(id: &str, parent: &str, input: &str) -> DeliveryClaim {
     }
 }
 
+fn parent_claim(id: &str, input: &str) -> DeliveryClaim {
+    synthetic_claim(id, "ses_parent", input)
+}
+
 /// A service whose store has already been elected writer for every parent
 /// session the test may deliver into. Election happens here, on the bare store
 /// before the service takes it, because the append path never elects on a
@@ -131,13 +136,15 @@ fn service_for(parents: &[&str]) -> Result<SubagentService, Box<dyn std::error::
     Ok(SubagentService::new(store, limits)?)
 }
 
+fn open_background(svc: &mut SubagentService, id: &str, child: &str, parent: &str) -> TestResult {
+    svc.open(&admission(id, child, parent, SubagentMode::Background), 10)?;
+    Ok(())
+}
+
 /// Open + start a background operation running under generation 1.
 fn open_running(svc: &mut SubagentService, id: &str, child: &str, parent: &str) -> TestResult {
-    svc.open(&admission(id, child, parent, SubagentMode::Background), 10)?;
-    assert_eq!(
-        svc.start(&op(id), RuntimeGeneration::new(1), 11)?,
-        CasOutcome::Applied
-    );
+    open_background(svc, id, child, parent)?;
+    assert_eq!(svc.start(&op(id), 1, 11)?, CasOutcome::Applied);
     Ok(())
 }
 

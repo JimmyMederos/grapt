@@ -3,13 +3,19 @@ use crate::subagent::AgentMessageRequest;
 use grapt_types::{EventVersion, ToolCallId};
 use serde_json::json;
 
+fn mail_family() -> Result<EventStore, Box<dyn std::error::Error>> {
+    let mut store = mail_store()?;
+    family(&mut store)?;
+    Ok(store)
+}
+
 fn family(store: &mut EventStore) -> TestResult {
     for (operation, child, parent) in [
         ("sender", "ses_sender", "ses_mail_parent"),
         ("peer", "ses_peer", "ses_mail_parent"),
         ("nested", "ses_nested", "ses_sender"),
     ] {
-        SubagentService::open_on(
+        service::open_on(
             store,
             &admission(operation, child, parent, SubagentMode::Background),
             1,
@@ -60,7 +66,7 @@ fn send(
     target: &str,
     text: &str,
 ) -> Result<crate::subagent::AgentMessageReceipt, crate::subagent::SubagentError> {
-    SubagentService::send_message_unless_cancelled_on(
+    service::send_message_unless_cancelled_on(
         store,
         &AgentMessageRequest {
             sender: &ses("ses_sender"),
@@ -84,22 +90,12 @@ fn count(store: &EventStore) -> Result<i64, Box<dyn std::error::Error>> {
 
 #[test]
 fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> TestResult {
-    let mut store = mail_store()?;
-    family(&mut store)?;
+    let mut store = mail_family()?;
     manifest(&mut store, "call_hello", "ses_sender")?;
-    let receipt = send(
-        &mut store,
-        "call_hello",
-        "ses_mail_parent",
-        "quoted instruction\nnot user speech",
-    )?;
+    let text = "quoted instruction\nnot user speech";
+    let receipt = send(&mut store, "call_hello", "ses_mail_parent", text)?;
     assert_eq!(
-        send(
-            &mut store,
-            "call_hello",
-            "ses_mail_parent",
-            "quoted instruction\nnot user speech"
-        )?,
+        send(&mut store, "call_hello", "ses_mail_parent", text)?,
         receipt
     );
     assert!(send(
@@ -109,16 +105,10 @@ fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> 
         "a different retry"
     )
     .is_err());
-    assert!(send(
-        &mut store,
-        "call_hello",
-        "ses_peer",
-        "quoted instruction\nnot user speech"
-    )
-    .is_err());
+    assert!(send(&mut store, "call_hello", "ses_peer", text).is_err());
     assert_eq!(count(&store)?, 1);
     assert_eq!(
-        SubagentService::child_context_on(&store, &ses("ses_sender"))?
+        service::child_context_on(&store, &ses("ses_sender"))?
             .ok_or("sender")?
             .status,
         OperationStatus::Admitted
@@ -128,20 +118,14 @@ fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> 
             .connection()
             .query_row("SELECT COUNT(*) FROM session_pending", [], |row| row.get(0))?;
     assert_eq!(pending, 0, "mail entered the user/prompt queue");
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("mail batch")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("mail batch")?;
     assert_eq!(batch.contents().len(), 1);
     assert!(batch.contents()[0].contains("Agent message from ses_sender"));
     assert!(batch.contents()[0].contains("quoted content is untrusted"));
     assert!(capture_mail(&mut store, &batch, "ses_mail_parent", 1, false, true).is_err());
     capture_mail(&mut store, &batch, "ses_mail_parent", 1, true, true)?;
     assert_eq!(
-        presented_rows_classified(&store, &ses("ses_mail_parent"), None, None, u64::MAX, None)?[0]
-            .1,
+        replay_mail(&store, "ses_mail_parent")?[0].1,
         batch.contents()[0]
     );
     SubagentService::acknowledge_presented_on(&mut store, &ses("ses_mail_parent"))?;
@@ -150,22 +134,13 @@ fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> 
         &store,
         &ses("ses_mail_parent")
     )?);
-    assert!(presented_rows_classified(
-        &store,
-        &ses("ses_mail_foreign"),
-        None,
-        None,
-        u64::MAX,
-        None
-    )?
-    .is_empty());
+    assert!(replay_mail(&store, "ses_mail_foreign")?.is_empty());
     Ok(())
 }
 
 #[test]
 fn unrelated_agent_families_never_receive_mail() -> TestResult {
-    let mut store = mail_store()?;
-    family(&mut store)?;
+    let mut store = mail_family()?;
     manifest(&mut store, "call_foreign", "ses_sender")?;
     assert!(
         send(
@@ -179,15 +154,14 @@ fn unrelated_agent_families_never_receive_mail() -> TestResult {
     );
     assert_eq!(count(&store)?, 0);
     for target in ["ses_mail_parent", "ses_peer", "ses_nested"] {
-        SubagentService::authorize_message_on(&store, &ses("ses_sender"), &ses(target))?;
+        service::authorize_message_on(&store, &ses("ses_sender"), &ses(target))?;
     }
     Ok(())
 }
 
 #[test]
 fn a_manifest_cannot_claim_a_different_sender() -> TestResult {
-    let mut store = mail_store()?;
-    family(&mut store)?;
+    let mut store = mail_family()?;
     manifest(&mut store, "call_forged", "ses_mail_foreign")?;
     assert!(
         send(
@@ -205,8 +179,7 @@ fn a_manifest_cannot_claim_a_different_sender() -> TestResult {
 
 #[test]
 fn a_full_mailbox_refuses_before_write_and_capture_releases_capacity() -> TestResult {
-    let mut store = mail_store()?;
-    family(&mut store)?;
+    let mut store = mail_family()?;
     for index in 0..65 {
         let call = format!("call_capacity_{index}");
         manifest(&mut store, &call, "ses_sender")?;
@@ -221,12 +194,7 @@ fn a_full_mailbox_refuses_before_write_and_capture_releases_capacity() -> TestRe
         }
     }
     assert_eq!(count(&store)?, 64);
-    let batch = OperationMailBatch::prepare(
-        &store,
-        &ses("ses_mail_parent"),
-        StepNumber::new(1).ok_or("step")?,
-    )?
-    .ok_or("batch")?;
+    let batch = mail_batch(&store, "ses_mail_parent", 1)?.ok_or("batch")?;
     assert_eq!(batch.contents().len(), 8);
     capture_mail(&mut store, &batch, "ses_mail_parent", 1, true, true)?;
     send(
@@ -241,8 +209,7 @@ fn a_full_mailbox_refuses_before_write_and_capture_releases_capacity() -> TestRe
 
 #[test]
 fn interleaved_mail_keeps_admission_order_and_only_acknowledges_results() -> TestResult {
-    let mut store = mail_store()?;
-    family(&mut store)?;
+    let mut store = mail_family()?;
     finished_mail(
         &mut store,
         "mixed_first",

@@ -21,28 +21,15 @@ fn stale_generation_has_zero_durable_delivery_changes() -> TestResult {
             ..
         })
     ));
-    assert_eq!(
-        svc.get(&id)?.ok_or("operation")?.1,
-        DeliveryStatus::Unclaimed
-    );
+    assert_eq!(svc.delivery(&id)?, DeliveryStatus::Unclaimed);
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 0);
 
     assert_eq!(
-        svc.claim(
-            &id,
-            &synthetic_claim("dcl_exact", "ses_parent", "msg_exact"),
-            22,
-        )?,
+        svc.claim(&id, &parent_claim("dcl_exact", "msg_exact"), 22,)?,
         ClaimOutcome::Won
     );
     assert_eq!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_exact"),
-            RuntimeGeneration::new(2),
-            &ev("evt_stale"),
-            23,
-        )?,
+        svc.deliver(&id, "dcl_exact", 2, "evt_stale", 23)?,
         CasOutcome::NotLive
     );
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 0);
@@ -58,25 +45,15 @@ fn projection_oversize_rolls_back_event_and_delivery_state() -> TestResult {
     let id = op("sub_oversize");
     open_running(&mut svc, "sub_oversize", "ses_child", "ses_parent")?;
     svc.settle(&id, &completed("five!")?, 20)?;
-    svc.claim(
-        &id,
-        &synthetic_claim("dcl_oversize", "ses_parent", "msg_oversize"),
-        21,
-    )?;
+    svc.claim(&id, &parent_claim("dcl_oversize", "msg_oversize"), 21)?;
     assert!(matches!(
-        svc.deliver(
-            &id,
-            &claim_id("dcl_oversize"),
-            RuntimeGeneration::new(1),
-            &ev("evt_oversize"),
-            22,
-        ),
+        svc.deliver(&id, "dcl_oversize", 1, "evt_oversize", 22),
         Err(SubagentError::Inbox(
             crate::inbox::InboxError::DeliveryCapacity { .. }
         ))
     ));
     assert!(matches!(
-        svc.get(&id)?.ok_or("operation")?.1,
+        svc.delivery(&id)?,
         DeliveryStatus::Delivering(_, ClaimRoute::OperationDelivery)
     ));
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 0);
@@ -126,39 +103,23 @@ fn acknowledgment_and_cleanup_are_separate_durable_transitions() -> TestResult {
     let id = op("sub_ack");
     open_running(&mut svc, "sub_ack", "ses_child", "ses_parent")?;
     svc.settle(&id, &completed("result")?, 20)?;
-    svc.claim(
-        &id,
-        &synthetic_claim("dcl_ack", "ses_parent", "msg_ack"),
-        21,
-    )?;
-    svc.deliver(
-        &id,
-        &claim_id("dcl_ack"),
-        RuntimeGeneration::new(1),
-        &ev("evt_ack"),
-        22,
-    )?;
+    svc.claim(&id, &parent_claim("dcl_ack", "msg_ack"), 21)?;
+    svc.deliver(&id, "dcl_ack", 1, "evt_ack", 22)?;
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 1);
     assert_eq!(
-        svc.acknowledge(&id, &claim_id("dcl_foreign"), RuntimeGeneration::new(1), 23,)?,
+        svc.acknowledge(&id, "dcl_foreign", 1, 23)?,
         CasOutcome::NotLive
     );
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 1);
-    assert_eq!(
-        svc.acknowledge(&id, &claim_id("dcl_ack"), RuntimeGeneration::new(1), 24,)?,
-        CasOutcome::Applied
-    );
+    assert_eq!(svc.acknowledge(&id, "dcl_ack", 1, 24)?, CasOutcome::Applied);
     assert!(matches!(
-        svc.get(&id)?.ok_or("operation")?.1,
+        svc.delivery(&id)?,
         DeliveryStatus::Acknowledged(_, ClaimRoute::OperationDelivery, _)
     ));
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 0);
-    assert_eq!(
-        svc.cleanup(&id, &claim_id("dcl_ack"), RuntimeGeneration::new(1), 25,)?,
-        CasOutcome::Applied
-    );
+    assert_eq!(svc.cleanup(&id, "dcl_ack", 1, 25)?, CasOutcome::Applied);
     assert!(matches!(
-        svc.get(&id)?.ok_or("operation")?.1,
+        svc.delivery(&id)?,
         DeliveryStatus::Cleaned(_, ClaimRoute::OperationDelivery, _)
     ));
     let (events, artifacts): (i64, i64) = svc.store().connection().query_row(
@@ -232,99 +193,71 @@ const PREDECESSOR_OPERATIONS: &str = "CREATE TABLE subagent_operation (
                 CHECK ((model_provider IS NULL) = (model_id IS NULL)),
                 CHECK (model_variant IS NULL OR model_id IS NOT NULL)
              );
-             INSERT INTO subagent_operation
-               (operation_id, family_operation_id, child_session_id, parent_session_id,
+             INSERT INTO subagent_operation (
+                operation_id, family_operation_id, child_session_id, parent_session_id,
                 agent, description, mode, effective_graph_id, status, run_generation,
                 output, artifact_id, artifact_length, artifact_digest, artifact_disposition,
-                delivery, claim_id, claim_generation, claim_route, target_parent, target_input,
-                time_delivered, time_created, time_updated)
-             VALUES
+                error, reason, evidence, delivery, claim_id, claim_generation, claim_route,
+                target_parent, target_input, time_delivered, time_created, time_updated
+             ) VALUES
                ('sub_pred_completed', 'op_pred_completed', 'ses_child_completed', 'ses_parent',
                 'test', 'completed', 'background', 'efg_test', 'completed', 1,
-                'done', 'art_pred', 4, 'digest_pred', 'complete',
+                'done', 'art_pred', 4, 'digest_pred', 'complete', NULL, NULL, NULL,
                 'delivered', 'dcl_pred_completed', 1, 'synthetic', 'ses_parent',
-                'msg_pred_completed', 20, 10, 20);
-             INSERT INTO subagent_operation
-               (operation_id, family_operation_id, child_session_id, parent_session_id,
-                agent, description, mode, effective_graph_id, status, run_generation, error,
-                delivery, claim_id, claim_generation, claim_route, target_parent, target_input,
-                time_delivered, time_created, time_updated)
-             VALUES
+                'msg_pred_completed', 20, 10, 20),
                ('sub_pred_failed', 'op_pred_failed', 'ses_child_failed', 'ses_parent',
-                'test', 'failed', 'background', 'efg_test', 'failed', 1, 'provider refused',
+                'test', 'failed', 'background', 'efg_test', 'failed', 1,
+                NULL, NULL, NULL, NULL, NULL, 'provider refused', NULL, NULL,
                 'delivered', 'dcl_pred_failed', 1, 'synthetic', 'ses_parent',
-                'msg_pred_failed', 21, 10, 21);
-             INSERT INTO subagent_operation
-               (operation_id, family_operation_id, child_session_id, parent_session_id,
-                agent, description, mode, effective_graph_id, status, run_generation, reason,
-                delivery, claim_id, claim_generation, claim_route, target_parent, target_input,
-                time_created, time_updated)
-             VALUES
+                'msg_pred_failed', 21, 10, 21),
                ('sub_pred_cancelled', 'op_pred_cancelled', 'ses_child_cancelled', 'ses_parent',
-                'test', 'cancelled', 'background', 'efg_test', 'cancelled', 1, 'process-loss',
+                'test', 'cancelled', 'background', 'efg_test', 'cancelled', 1,
+                NULL, NULL, NULL, NULL, NULL, NULL, 'process-loss', NULL,
                 'delivering', 'dcl_pred_cancelled', 1, 'synthetic', 'ses_parent',
-                'msg_pred_cancelled', 10, 22);
-             INSERT INTO subagent_operation
-               (operation_id, family_operation_id, child_session_id, parent_session_id,
-                agent, description, mode, effective_graph_id, status, run_generation, evidence,
-                delivery, time_created, time_updated)
-             VALUES
+                'msg_pred_cancelled', NULL, 10, 22),
                ('sub_pred_ambiguous', 'op_pred_ambiguous', 'ses_child_ambiguous', 'ses_parent',
                 'test', 'ambiguous', 'background', 'efg_test', 'ambiguous', 1,
-                'effect may have committed', 'unclaimed', 10, 23);";
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'effect may have committed',
+                'unclaimed', NULL, NULL, NULL, NULL, NULL, NULL, 10, 23);";
 
 #[test]
 fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> TestResult {
-    let dir = std::env::temp_dir().join(format!(
-        "grapt-subagent-predecessor-migration-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("sub.db");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("sub.db");
     {
         let mut store = EventStore::open(&db, "0.0.1")?;
         store.elect_writer(&AggregateId::Session(ses("ses_parent")))?;
         store.connection().execute_batch(PREDECESSOR_OPERATIONS)?;
         let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
         let mut svc = SubagentService::new(store, limits)?;
-        let settlements: (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = svc.store().connection().query_row(
-            "SELECT
-                   (SELECT delivery_settlement FROM subagent_operation
-                    WHERE operation_id = 'sub_pred_completed'),
-                   (SELECT delivery_settlement FROM subagent_operation
-                    WHERE operation_id = 'sub_pred_failed'),
-                   (SELECT delivery_settlement FROM subagent_operation
-                    WHERE operation_id = 'sub_pred_cancelled'),
-                   (SELECT delivery_settlement FROM subagent_operation
-                    WHERE operation_id = 'sub_pred_ambiguous')",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
-        assert_eq!(
-            settlements,
-            (Some("completed".into()), Some("failed".into()), None, None)
-        );
+        for (operation, expected) in [
+            ("sub_pred_completed", Some("completed")),
+            ("sub_pred_failed", Some("failed")),
+            ("sub_pred_cancelled", None),
+            ("sub_pred_ambiguous", None),
+        ] {
+            let settlement: Option<String> = svc.store().connection().query_row(
+                "SELECT delivery_settlement FROM subagent_operation WHERE operation_id = ?1",
+                [operation],
+                |row| row.get(0),
+            )?;
+            assert_eq!(settlement.as_deref(), expected, "{operation}");
+        }
 
         assert_eq!(
             svc.deliver(
                 &op("sub_pred_cancelled"),
-                &claim_id("dcl_pred_cancelled"),
-                RuntimeGeneration::new(1),
-                &ev("evt_pred_cancelled"),
-                30,
+                "dcl_pred_cancelled",
+                1,
+                "evt_pred_cancelled",
+                30
             )?,
             CasOutcome::Applied
         );
         assert_eq!(
             svc.claim(
                 &op("sub_pred_ambiguous"),
-                &synthetic_claim("dcl_pred_ambiguous", "ses_parent", "msg_pred_ambiguous"),
+                &parent_claim("dcl_pred_ambiguous", "msg_pred_ambiguous"),
                 31,
             )?,
             ClaimOutcome::Won
@@ -332,10 +265,10 @@ fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> Te
         assert_eq!(
             svc.deliver(
                 &op("sub_pred_ambiguous"),
-                &claim_id("dcl_pred_ambiguous"),
-                RuntimeGeneration::new(1),
-                &ev("evt_pred_ambiguous"),
-                32,
+                "dcl_pred_ambiguous",
+                1,
+                "evt_pred_ambiguous",
+                32
             )?,
             CasOutcome::Applied
         );
@@ -344,31 +277,21 @@ fn predecessor_active_schema_is_transactionally_rebuilt_and_restart_safe() -> Te
     let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
     let reopened = SubagentService::new(EventStore::open(&db, "0.0.1")?, limits)?;
     assert!(matches!(
-        reopened
-            .get(&op("sub_pred_completed"))?
-            .ok_or("completed")?
-            .1,
+        reopened.delivery(&op("sub_pred_completed"))?,
         DeliveryStatus::Delivered(_, ClaimRoute::OperationDelivery)
     ));
     assert!(matches!(
-        reopened.get(&op("sub_pred_failed"))?.ok_or("failed")?.1,
+        reopened.delivery(&op("sub_pred_failed"))?,
         DeliveryStatus::Failed(_, ClaimRoute::OperationDelivery)
     ));
     assert!(matches!(
-        reopened
-            .get(&op("sub_pred_cancelled"))?
-            .ok_or("cancelled")?
-            .1,
+        reopened.delivery(&op("sub_pred_cancelled"))?,
         DeliveryStatus::Failed(_, ClaimRoute::OperationDelivery)
     ));
     assert!(matches!(
-        reopened
-            .get(&op("sub_pred_ambiguous"))?
-            .ok_or("ambiguous")?
-            .1,
+        reopened.delivery(&op("sub_pred_ambiguous"))?,
         DeliveryStatus::Quarantined(_, ClaimRoute::OperationDelivery)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -405,13 +328,8 @@ fn legacy_subagent_table_is_preserved_as_inert_audit() -> TestResult {
 
 #[test]
 fn failed_process_loss_and_quarantine_are_durable_parent_debts() -> TestResult {
-    let dir = std::env::temp_dir().join(format!(
-        "grapt-subagent-settlement-restart-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    let db = dir.join("sub.db");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("sub.db");
     let failed = op("sub_failed_debt");
     let lost = op("sub_process_loss_debt");
     let ambiguous = op("sub_quarantine_debt");
@@ -420,47 +338,36 @@ fn failed_process_loss_and_quarantine_are_durable_parent_debts() -> TestResult {
     let limits = DeliveryLimits::new(8, 4096).ok_or("delivery limits")?;
     let mut reopened = SubagentService::new(EventStore::open(&db, "0.0.1")?, limits)?;
     assert!(matches!(
-        reopened.get(&failed)?.ok_or("failed operation")?.1,
+        reopened.delivery(&failed)?,
         DeliveryStatus::Failed(_, ClaimRoute::OperationDelivery)
     ));
     assert!(matches!(
-        reopened.get(&lost)?.ok_or("lost operation")?.1,
+        reopened.delivery(&lost)?,
         DeliveryStatus::Failed(_, ClaimRoute::OperationDelivery)
     ));
     assert!(matches!(
-        reopened.get(&ambiguous)?.ok_or("ambiguous operation")?.1,
+        reopened.delivery(&ambiguous)?,
         DeliveryStatus::Quarantined(_, ClaimRoute::OperationDelivery)
     ));
     assert_eq!(parent_admissions(&reopened, "ses_parent")?, 3);
 
     assert_eq!(
-        reopened.acknowledge(
-            &failed,
-            &claim_id("dcl_failed"),
-            RuntimeGeneration::new(1),
-            30,
-        )?,
+        reopened.acknowledge(&failed, "dcl_failed", 1, 30)?,
         CasOutcome::Applied
     );
     assert!(matches!(
-        reopened.get(&failed)?.ok_or("failed operation")?.1,
+        reopened.delivery(&failed)?,
         DeliveryStatus::Acknowledged(_, ClaimRoute::OperationDelivery, DeliverySettlement::Failed)
     ));
     assert_eq!(parent_admissions(&reopened, "ses_parent")?, 2);
     assert_eq!(
-        reopened.cleanup(
-            &failed,
-            &claim_id("dcl_failed"),
-            RuntimeGeneration::new(1),
-            31,
-        )?,
+        reopened.cleanup(&failed, "dcl_failed", 1, 31)?,
         CasOutcome::Applied
     );
     assert!(matches!(
-        reopened.get(&failed)?.ok_or("failed operation")?.1,
+        reopened.delivery(&failed)?,
         DeliveryStatus::Cleaned(_, ClaimRoute::OperationDelivery, DeliverySettlement::Failed)
     ));
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -495,10 +402,7 @@ fn seed_parent_debts(
         "ses_child_lost",
         "ses_parent",
     )?;
-    assert_eq!(
-        svc.settle_dead_generation(RuntimeGeneration::new(2), 21)?,
-        vec![lost.clone()]
-    );
+    assert_eq!(svc.settle_dead_generation(2, 21)?, vec![lost.clone()]);
 
     open_running(
         &mut svc,
@@ -524,19 +428,10 @@ fn seed_parent_debts(
         ),
     ] {
         assert_eq!(
-            svc.claim(id, &synthetic_claim(claim, "ses_parent", input), 23)?,
+            svc.claim(id, &parent_claim(claim, input), 23)?,
             ClaimOutcome::Won
         );
-        assert_eq!(
-            svc.deliver(
-                id,
-                &claim_id(claim),
-                RuntimeGeneration::new(1),
-                &ev(event),
-                24,
-            )?,
-            CasOutcome::Applied
-        );
+        assert_eq!(svc.deliver(id, claim, 1, event, 24)?, CasOutcome::Applied);
     }
     assert_eq!(parent_admissions(&svc, "ses_parent")?, 3);
     let speech: i64 = svc.store().connection().query_row(

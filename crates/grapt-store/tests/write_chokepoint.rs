@@ -329,12 +329,19 @@ fn only_the_store_may_open_a_transaction() {
 #[test]
 fn each_durable_domain_uses_the_chokepoint() {
     let crates = workspace_crates();
+    let session = crates.join("grapt-session/src");
+    let test_modules = ["inbox/native_mail_wake", "subagent/subagent_operation"]
+        .map(|module| session.join(module));
     for &name in CHOKEPOINT_SOURCES {
         let root = crates.join(name);
         let found: usize = rust_sources(&root)
             .iter()
             .filter(|path| {
                 (name != "grapt-session/src" || autocommit_owner(path, &crates) == "grapt-session")
+                    && !test_modules.iter().any(|module| {
+                        path.starts_with(module)
+                            || path.as_path() == module.with_extension("rs").as_path()
+                    })
                     && !path.components().any(|part| part.as_os_str() == "tests")
                     && !path.file_stem().is_some_and(|name| {
                         name == "tests" || name.to_string_lossy().ends_with("_tests")
@@ -497,35 +504,30 @@ fn subagent_inventory_is_bound_to_six_transition_paths_and_exact_fixture_files()
     let service = read(&crate_root.join("src/subagent/service.rs"));
     let delivery = read(&crate_root.join("src/subagent/service/delivery.rs"));
     for transition in [
-        "pub fn claim_on(",
-        "pub fn deliver_on(",
-        "pub fn acknowledge_on(",
+        "fn claim_using(",
+        "fn deliver_using(",
+        "fn acknowledge_using(",
     ] {
-        assert!(
-            delivery.contains(transition),
-            "named delivery transition {transition:?} is absent"
-        );
+        let body = named_test_body(&delivery, transition);
+        let body = body.split("\n}").next().unwrap_or_default();
+        assert_eq!(code_hits(body, CHOKEPOINT_CALL).len(), 1, "{transition}");
     }
     assert_eq!(
         code_hits(&delivery, CHOKEPOINT_CALL).len(),
         3,
         "the delivery owner must retain its three governed transitions"
     );
-    for transition in [
-        "pub fn cleanup(",
-        "pub fn settle_dead_generation(",
-        "fn cas_status(",
-    ] {
-        assert!(
-            service.contains(transition),
-            "named subagent transition {transition:?} is absent"
-        );
+    for transition in ["pub fn settle_dead_generation_on(", "fn cas_status_on("] {
+        let body = named_test_body(&service, transition);
+        let body = body.split("\n}").next().unwrap_or_default();
+        assert_eq!(code_hits(body, CHOKEPOINT_CALL).len(), 1, "{transition}");
     }
-    assert_eq!(
-        code_hits(&service, CHOKEPOINT_CALL).len(),
-        3,
-        "the remaining three named subagent transitions must retain their inventory"
-    );
+    assert_eq!(code_hits(&service, CHOKEPOINT_CALL).len(), 2);
+    let fixture = read(&crate_root.join("src/subagent/service/tests.rs"));
+    let cleanup = named_test_body(&fixture, "pub fn cleanup(");
+    let cleanup = cleanup.split("\n    }").next().unwrap_or_default();
+    assert_eq!(code_hits(cleanup, CHOKEPOINT_CALL).len(), 1);
+    assert_eq!(code_hits(&fixture, CHOKEPOINT_CALL).len(), 1);
     let mail = read(&crate_root.join("src/subagent/subagent_operation/mail_presentation.rs"));
     assert_eq!(
         code_hits(&mail, CHOKEPOINT_CALL).len(),

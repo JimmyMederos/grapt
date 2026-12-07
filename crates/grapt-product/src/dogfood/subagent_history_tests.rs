@@ -103,7 +103,7 @@ fn forked_admission_preserves_the_permission_ceiling_mode_placement_and_requeste
     );
     let session = admitted.session.clone();
     let (context, raw, pending) = on_writer(&app, move |held| {
-        let context = SubagentService::child_context_on(held.store(), &session)?;
+        let context = subagent_service::child_context_on(held.store(), &session)?;
         let raw: String = held.store().connection().query_row(
             "SELECT data FROM event WHERE aggregate_id=?1 AND type='session.input.admitted.1'",
             [session.as_str()],
