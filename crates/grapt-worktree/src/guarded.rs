@@ -85,7 +85,22 @@ pub(super) fn read(root: &Path, relative: &Path, limit: usize) -> Result<Vec<u8>
 }
 
 pub(super) fn write(root: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WorktreeError> {
+    // Root resolution is read-only: no mutation has been attempted yet.
     let root = Directory::root(root)?;
+    // The copy creates parent directories and exclusively creates every file,
+    // so any failure inside it follows an attempted mutation. Classify it
+    // MayHaveChanged once, here, so a partial write can never surface as
+    // NotStarted; the operation boundary only adds its own context.
+    copy_files(&root, files).map_err(|error| match error {
+        WorktreeError::NotStarted(message) => WorktreeError::MayHaveChanged(message),
+        changed => changed,
+    })
+}
+
+/// Copy every setup file into `root`, refusing to overwrite. [`write`] owns
+/// the effect classification of its failures: this copy attempts mutation
+/// from its first step, so none of them may surface as NotStarted.
+fn copy_files(root: &Directory, files: &[(PathBuf, Vec<u8>)]) -> Result<(), WorktreeError> {
     for (relative, bytes) in files {
         let parent = root.parent(relative, true)?;
         let mut file = parent

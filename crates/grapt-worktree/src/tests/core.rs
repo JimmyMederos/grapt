@@ -285,6 +285,37 @@ async fn setup_copies_explicit_root_relative_files_and_refuses_unsafe_allowlists
     Ok(())
 }
 
+#[test]
+fn a_partial_setup_write_never_claims_not_started() -> TestResult {
+    let scratch = Scratch::new()?;
+    let checkout = scratch.0.join("checkout");
+    std::fs::create_dir(&checkout)?;
+    // A file already present in the checkout contests the second setup file.
+    std::fs::write(checkout.join("second"), "user data\n")?;
+    let error = crate::guarded::write(
+        &checkout,
+        &[
+            (PathBuf::from("first"), b"first file\n".to_vec()),
+            (PathBuf::from("second"), b"contested\n".to_vec()),
+        ],
+    )
+    .err()
+    .ok_or("a contested setup file must refuse the write")?;
+    // The first file was written before the contested refusal, so the failure
+    // reports an attempted mutation instead of claiming nothing started.
+    assert_eq!(error.effect(), WorktreeEffect::MayHaveChanged, "{error}");
+    assert!(error.to_string().contains("second"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("first"))?,
+        "first file\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("second"))?,
+        "user data\n"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn merge_and_remove_preserve_local_and_unmerged_work_before_fast_forward() -> TestResult {
     let scratch = Scratch::new()?;

@@ -39,7 +39,7 @@ pub(super) fn registry() -> Result<PathBuf, SandboxError> {
 /// their inode lease, even if opened by two different profiles.
 pub(super) fn ipc_directory(profile: &str) -> Result<PathBuf, SandboxError> {
     if profile.len() != 32 || !profile.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(SandboxError::Preparation(
+        return Err(SandboxError::Invalid(
             "sandbox IPC profile identity is malformed".into(),
         ));
     }
@@ -458,10 +458,12 @@ impl Target {
 /// The trusted PID 1 retains POSIX read locks until its namespace exits.
 /// Bubblewrap forbids --lock-file with --as-pid-1. Read-only, close-on-exec
 /// descriptors let this helper own the same cleanup fence without exposing
-/// writable registry handles to the command it spawns.
+/// writable registry handles to the command it spawns. It runs only inside
+/// the contained helper after bwrap installed its namespaces, so every
+/// failure here is a `SandboxError::Helper`.
 pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, SandboxError> {
     if paths.len() > 128 {
-        return Err(SandboxError::Preparation(
+        return Err(SandboxError::Helper(
             "sandbox native lease count exceeds bound".into(),
         ));
     }
@@ -479,18 +481,18 @@ pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, SandboxError> 
             .custom_flags(nix::libc::O_NOFOLLOW)
             .open(path)
             .map_err(|error| {
-                SandboxError::Preparation(format!("sandbox native lease absent: {error}"))
+                SandboxError::Helper(format!("sandbox native lease absent: {error}"))
             })?;
         if !current(&file, Path::new(path)) {
-            return Err(SandboxError::Preparation(
+            return Err(SandboxError::Helper(
                 "sandbox native lease changed before startup".into(),
             ));
         }
         nix::fcntl::fcntl(&file, nix::fcntl::FcntlArg::F_SETLK(&native)).map_err(|error| {
-            SandboxError::Preparation(format!("sandbox native lease unavailable: {error}"))
+            SandboxError::Helper(format!("sandbox native lease unavailable: {error}"))
         })?;
         if !current(&file, Path::new(path)) {
-            return Err(SandboxError::Preparation(
+            return Err(SandboxError::Helper(
                 "sandbox native lease changed during startup".into(),
             ));
         }
@@ -592,6 +594,31 @@ mod tests {
         }
         assert!(!path.try_exists()?);
         fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_ipc_profile_is_invalid_request_input() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let error = crate::linux::Bwrap::ipc_directory("short")
+            .err()
+            .ok_or("a malformed profile must be refused")?;
+        assert!(matches!(error, SandboxError::Invalid(_)), "{error:?}");
+        assert_eq!(error.message(), "sandbox IPC profile identity is malformed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_contained_helper_lease_failure_is_a_helper_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // native_ready runs inside the contained helper after bwrap installed
+        // its namespaces, so a lease that cannot be opened is a helper failure.
+        let absent =
+            std::env::temp_dir().join(format!("grapt-native-lease-absent-{}", std::process::id()));
+        let error = native_ready(&[absent.to_str().ok_or("temp path is not UTF-8")?.to_owned()])
+            .err()
+            .ok_or("an absent native lease must be refused")?;
+        assert!(matches!(error, SandboxError::Helper(_)), "{error:?}");
         Ok(())
     }
 }
