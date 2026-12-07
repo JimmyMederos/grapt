@@ -39,7 +39,9 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text() -> Resul
         for scroll in [0, 7] {
             let mut ui = Ui::new(false);
             ui.composer.insert_str("KEEP_AGENT_DRAFT\nsecond line");
-            ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+            ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
+                Vec::new(),
+            )));
             ui.navigation.edges = (true, true);
             ui.transcript.from_top = true;
             ui.transcript.scroll = scroll;
@@ -51,7 +53,7 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text() -> Resul
             assert!(!ui.navigation.loading());
             assert_eq!(ui.transcript.scroll, scroll);
             assert!(ui.transcript.from_top);
-            assert!(ui.agent_picker.is_some());
+            assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Agents(_))));
             assert_eq!(ui.composer.lines(), ["KEEP_AGENT_DRAFT", "second line"]);
         }
     }

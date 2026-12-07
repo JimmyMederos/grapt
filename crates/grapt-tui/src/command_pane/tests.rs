@@ -64,7 +64,7 @@ fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_tha
     ui.composer.insert_str("/status edited");
     ui.command_update(completion("/status", true, None, Some(View::Status)));
     assert_eq!(keys::draft(&ui), "/status edited");
-    assert!(ui.usage_pane.is_some());
+    assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Usage(_))));
     ui.command_update(completion("/status edited", true, None, None));
     assert!(keys::draft(&ui).is_empty());
 }
@@ -85,7 +85,10 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
         .map(|i| format!("line {i} with 中 and a long readable explanation"))
         .chain(["TAIL result".into()])
         .collect();
-    ui.command_pane = Some(Pane::new(rows));
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: Pane::new(rows),
+        mcp: None,
+    });
     for (width, height) in [(40, 16), (100, 30), (9, 7), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
@@ -124,7 +127,7 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
         &mut ui,
         &backend,
     )?;
-    assert!(ui.command_pane.is_none());
+    assert!(ui.modal.is_none());
     assert!(keys::paste(" visible", &mut ui));
     Ok(())
 }
@@ -157,8 +160,9 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
         Some(grapt_client::wire::session_id("ses_first_visible")?),
         false,
     );
-    ui.command_pane = Some(Pane::new(vec!["old workspace result".into()]));
-    ui.models = Some(crate::models::Picker::default());
+    ui.modal = Some(crate::ui::ActiveModal::Models(
+        crate::models::Picker::default(),
+    ));
     ui.session_update(
         Some(grapt_client::wire::session_id("ses_hidden_current")?),
         true,
@@ -168,7 +172,17 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
         "the selected session is not in the bounded picker page"
     );
     assert!(ui.running());
-    assert!(ui.command_pane.is_none() && ui.models.is_none());
+    assert!(ui.modal.is_none());
+    // A later switch clears an open command pane the same way.
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: Pane::new(vec!["old workspace result".into()]),
+        mcp: None,
+    });
+    ui.session_update(
+        Some(grapt_client::wire::session_id("ses_next_switch")?),
+        true,
+    );
+    assert!(ui.modal.is_none());
     assert_eq!(keys::draft(&ui), "KEEP pending edit");
     assert_eq!(ui.pending.as_deref(), Some("/diff"));
     keys::handle_key(
@@ -180,9 +194,9 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
         rx.try_recv()?,
         crate::backend::Command::InterruptAndResume(_)
     ));
-    assert!(ui.picker.is_none());
+    assert!(ui.modal.is_none());
     ui.session_update(
-        Some(grapt_client::wire::session_id("ses_hidden_current")?),
+        Some(grapt_client::wire::session_id("ses_next_switch")?),
         false,
     );
     assert!(!ui.running());

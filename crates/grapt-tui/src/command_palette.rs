@@ -176,7 +176,9 @@ impl Picker {
     }
 }
 pub fn key(key: KeyEvent, action: Option<Action>, ui: &mut Ui) -> Option<Target> {
-    let mut picker = ui.command_palette.take()?;
+    let Some(crate::ui::ActiveModal::Palette(mut picker)) = ui.modal.take() else {
+        return None;
+    };
     if key.code == KeyCode::Esc || action == Some(Action::Palette) {
         return None;
     }
@@ -185,14 +187,14 @@ pub fn key(key: KeyEvent, action: Option<Action>, ui: &mut Ui) -> Option<Target>
     }
     let target = picker.key(key, ui);
     if target.is_none() {
-        ui.command_palette = Some(picker);
+        ui.modal = Some(crate::ui::ActiveModal::Palette(picker));
     }
     target
 }
 pub fn draw(ui: &mut Ui, frame: &mut Frame<'_>, area: Rect) {
-    if let Some(mut picker) = ui.command_palette.take() {
+    if let Some(crate::ui::ActiveModal::Palette(mut picker)) = ui.modal.take() {
         picker.draw(frame, area, ui.palette, ui);
-        ui.command_palette = Some(picker);
+        ui.modal = Some(crate::ui::ActiveModal::Palette(picker));
     }
 }
 

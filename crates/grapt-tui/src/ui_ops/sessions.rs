@@ -1,13 +1,13 @@
 use crate::{
     backend::{Backend, Command},
     sessions::{Message, Picker, Request},
-    ui::Ui,
+    ui::{ActiveModal, Ui},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 
 pub fn poll_search(ui: &mut Ui, backend: &Backend, now: Duration) -> bool {
-    let Some(picker) = &mut ui.picker else {
+    let Some(ActiveModal::Sessions(picker)) = &mut ui.modal else {
         return false;
     };
     match picker.poll_search_with(now, |query| {
@@ -46,24 +46,24 @@ pub fn handle(
     backend: &Backend,
     now: Duration,
 ) -> Result<bool, String> {
-    let Some(mut picker) = ui.picker.take() else {
+    let Some(ActiveModal::Sessions(mut picker)) = ui.modal.take() else {
         return Ok(false);
     };
     if picker.is_pending() {
         if key.code != KeyCode::Esc {
-            ui.picker = Some(picker);
+            ui.modal = Some(ActiveModal::Sessions(picker));
         }
         return Ok(false);
     }
     if key.code == KeyCode::Esc {
         if picker.cancel_edit() {
-            ui.picker = Some(picker);
+            ui.modal = Some(ActiveModal::Sessions(picker));
         }
         return Ok(false);
     }
     if picker.has_edit() {
         handle_edit(key, &mut picker, ui, backend);
-        ui.picker = Some(picker);
+        ui.modal = Some(ActiveModal::Sessions(picker));
         return Ok(false);
     }
     let selected = picker.selected(&ui.agents, &ui.session_pins).cloned();
@@ -115,7 +115,7 @@ pub fn handle(
     if picker.query() != previous_query {
         picker.schedule(now);
     }
-    ui.picker = Some(picker);
+    ui.modal = Some(ActiveModal::Sessions(picker));
     Ok(false)
 }
 
@@ -124,7 +124,7 @@ pub fn session_message(ui: &mut Ui, message: Message) {
         Message::Unavailable { id } => {
             ui.agents.retain(|row| row.row.id != id);
             ui.views.forget(&id);
-            if let Some(picker) = &mut ui.picker {
+            if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
                 picker.remove_unavailable(&id, &ui.agents, &ui.session_pins);
             }
             ui.status = match ui.session_pins.remove(&id) {
@@ -133,7 +133,7 @@ pub fn session_message(ui: &mut Ui, message: Message) {
             };
         }
         Message::Search(search) => {
-            if let Some(picker) = &mut ui.picker {
+            if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
                 picker.accept_search(search, &ui.agents, &ui.session_pins);
             }
         }
@@ -145,7 +145,7 @@ pub fn session_message(ui: &mut Ui, message: Message) {
             if let (Request::Delete { id }, Ok(())) = (&request, &result) {
                 ui.agents.retain(|row| &row.row.id != id);
             }
-            if let Some(picker) = &mut ui.picker {
+            if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
                 picker.settle_managed(&request, result.is_ok(), &ui.agents, &ui.session_pins);
             }
             ui.status = match result {

@@ -75,7 +75,7 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
         &before,
         "routine usage must stay in the details view"
     );
-    ui.usage_pane = Some(crate::usage::Pane::default());
+    ui.modal = Some(crate::ui::ActiveModal::Usage(crate::usage::Pane::default()));
     terminal.draw(|f| presenter.render(&mut ui, f, true))?;
     let text = terminal
         .backend()
@@ -144,9 +144,10 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::e
     ui.composer.insert_str("retained draft");
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec![
-        "CORE COMMAND RESULT".into()
-    ]));
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["CORE COMMAND RESULT".into()]),
+        mcp: None,
+    });
     for input in [true, false] {
         terminal.draw(|frame| presenter.render(&mut ui, frame, input))?;
         let text: String = terminal
@@ -162,7 +163,7 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::e
             "an overlay must not cache a clean conversation frame"
         );
     }
-    ui.command_pane = None;
+    ui.modal = None;
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     let text: String = terminal
         .backend()
@@ -197,16 +198,18 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
         .collect::<Result<Vec<_>, grapt_client::wire::WireError>>()?;
     let mut ui = Ui::new(false);
     ui.composer.insert_str("KEPT draft");
-    ui.agent_picker = Some(crate::agents::Picker::new(agents));
+    ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
+        agents,
+    )));
     for code in [KeyCode::Down, KeyCode::Char('x'), KeyCode::Up, KeyCode::Esc] {
         assert!(
-            ui.agent_picker.is_some(),
+            matches!(ui.modal, Some(crate::ui::ActiveModal::Agents(_))),
             "the picker closed before {code:?}"
         );
         crate::keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut ui, &backend)?;
         assert_eq!(crate::keys::draft(&ui), "KEPT draft", "after {code:?}");
     }
-    assert!(ui.agent_picker.is_none(), "Escape left the picker open");
+    assert!(ui.modal.is_none(), "Escape left the picker open");
     assert!(received.try_recv().is_err(), "the picker submitted work");
     Ok(())
 }
@@ -216,14 +219,16 @@ fn agent_picker_temporarily_disables_completions_and_preserves_the_editor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = Ui::new(false);
     ui.composer.insert_str("/rew");
-    ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+    ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
+        Vec::new(),
+    )));
     let mut presenter = Presenter::default();
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(!ui.mentions_enabled());
     assert!(!ui.slash.visible());
     assert_eq!(crate::keys::draft(&ui), "/rew");
-    ui.agent_picker = None;
+    ui.modal = None;
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     assert!(ui.mentions_enabled());
     assert!(ui.slash.visible());
@@ -245,10 +250,13 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints(
     let mut ui = Ui::new(false);
     ui.policy = Some("Bypass permissions on | Preset: bypass | effective: bypass".into());
     ui.bypass_permissions = true;
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec!["PERMISSIONS".into()]));
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["PERMISSIONS".into()]),
+        mcp: None,
+    });
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
-    ui.command_pane = None;
+    ui.modal = None;
     for status in ["Connected", "Service reconnecting", "Connected"] {
         ui.status = status.into();
         ui.composer.insert_str("x");
@@ -320,9 +328,12 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert!(!screen(&terminal).contains("retrying"));
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec!["STATUS".into()]));
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["STATUS".into()]),
+        mcp: None,
+    });
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
-    ui.command_pane = None;
+    ui.modal = None;
     ui.composer.insert_str(" still here");
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
@@ -352,7 +363,7 @@ fn paused_mail_minute_invalidates_retained_chrome_without_other_input() {
 }
 
 #[test]
-fn the_overlay_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
+fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let (backend, _received, _) = crate::test_support::backend();
@@ -366,9 +377,13 @@ fn the_overlay_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
             policy,
             notice,
         };
-        Some(crate::grants::Pane::new(snapshot))
+        crate::ui::ActiveModal::Grants(crate::grants::Pane::new(snapshot))
     };
-    let command = || Some(crate::command_pane::Pane::new(vec!["COMMAND PANE".into()]));
+    let usage = || crate::ui::ActiveModal::Usage(crate::usage::Pane::default());
+    let command = || crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["COMMAND PANE".into()]),
+        mcp: None,
+    };
     let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 18))?;
     let (mut ui, mut presenter) = (Ui::new(false), Presenter::default());
     let mut paint = |ui: &mut Ui| -> Result<String, Box<dyn std::error::Error>> {
@@ -380,35 +395,49 @@ fn the_overlay_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
             .map(|cell| cell.symbol())
             .collect())
     };
-    // The panes opened, then what is painted on top before each Esc.
-    let rows: [(_, _, _, &[&str]); 3] = [
-        (grants(), None, command(), &["GRANTS", "COMMAND"]),
-        (
-            None,
-            Some(Default::default()),
-            command(),
-            &["live session", "COMMAND"],
-        ),
-        (grants(), None, None, &["GRANTS"]),
+    // One modal paints alone; Esc closes it and leaves no ghost of it.
+    let rows: [(crate::ui::ActiveModal, &str); 3] = [
+        (grants(), "GRANTS"),
+        (usage(), "live session"),
+        (command(), "COMMAND PANE"),
     ];
-    for (grants, usage, command, shown) in rows {
-        (ui.grants_pane, ui.usage_pane, ui.command_pane) = (grants, usage, command);
-        for &top in shown {
-            let painted = paint(&mut ui)?;
-            assert!(painted.contains(top), "{top} is not on top");
-            assert!(
-                top == "COMMAND" || !painted.contains("COMMAND PANE"),
-                "under {top}"
-            );
-            let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-            crate::keys::handle_key(esc, &mut ui, &backend)?;
-        }
-        assert!(ui.overlay().is_none());
+    for (modal, shown) in rows {
+        ui.modal = Some(modal);
+        let painted = paint(&mut ui)?;
+        assert!(painted.contains(shown), "{shown} is not painted");
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        crate::keys::handle_key(esc, &mut ui, &backend)?;
+        assert!(ui.modal.is_none());
         assert!(
-            !paint(&mut ui)?.contains(shown[0]),
-            "a closed pane stayed painted"
+            !paint(&mut ui)?.contains(shown),
+            "a closed modal stayed painted"
         );
     }
+    // A modal opened over another replaces it: the slot holds one, so the
+    // first is gone for keys and paint alike.
+    ui.modal = Some(grants());
+    assert!(paint(&mut ui)?.contains("GRANTS"));
+    crate::keys::handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))));
+    let painted = paint(&mut ui)?;
+    assert!(
+        painted.contains("Search:"),
+        "the replacing modal is not painted"
+    );
+    assert!(
+        !painted.contains("GRANTS"),
+        "the replaced modal stayed painted"
+    );
+    crate::keys::handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(ui.modal.is_none());
     let chord = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
     crate::keys::handle_at(chord, &mut ui, &backend, std::time::Duration::ZERO)?;
     let wait = ui

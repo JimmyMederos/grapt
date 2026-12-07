@@ -33,7 +33,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         row.row.detail.directory = Some(if index == 1 { "/a" } else { "/z" }.into());
     }
     ui.composer.insert_str("unchanged draft");
-    ui.picker = Some(Picker::new(&ui.agents));
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
     handle_key(
         KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
@@ -41,9 +41,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         &backend,
     )?;
     assert_eq!(
-        ui.picker
-            .as_ref()
-            .and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
+        open_picker(&ui).and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
         Some(&ui.agents[2].row.id)
     );
     handle_key(ctrl('g'), &mut ui, &backend)?;
@@ -53,9 +51,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         &backend,
     )?;
     assert_eq!(
-        ui.picker
-            .as_ref()
-            .and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
+        open_picker(&ui).and_then(|p| p.selected(&ui.agents, &ui.session_pins)),
         Some(&ui.agents[1].row.id)
     );
     ui.session_pins = pins;
@@ -88,7 +84,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
         std::time::Duration::from_millis(10),
     )?;
     assert!(matches!(commands.try_recv()?, Command::Models));
-    assert!(ui.models.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
     assert_eq!(crate::draft(&ui), "unchanged draft");
     Ok(())
 }
@@ -129,7 +125,7 @@ fn assert_delayed_session_search(
     backend: &crate::backend::Backend,
     commands: &crate::Commands,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ui.picker = Some(Picker::new(&ui.agents));
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
     crate::keys::paste("Remote", ui);
     crate::ui_ops::sessions::poll_search(ui, backend, std::time::Duration::from_millis(149));
     assert!(commands.try_recv().is_err());
@@ -146,9 +142,7 @@ fn assert_delayed_session_search(
             reach: grapt_client::CatalogReach::Read,
         }),
     );
-    assert!(ui
-        .picker
-        .as_ref()
+    assert!(open_picker(ui)
         .and_then(|p| p.selected(&ui.agents, &ui.session_pins))
         .is_none());
     crate::ui_ops::sessions::session_message(
@@ -181,7 +175,7 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
     ui.agents = agents()?.into_iter().take(2).collect();
     let id = ui.agents[0].row.id.clone();
     ui.session_pins.toggle(id.clone())?;
-    ui.picker = Some(Picker::new(&ui.agents));
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
     ui.composer.insert_str("human draft");
     let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -236,7 +230,7 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
     assert!(ui.agents.iter().all(|row| row.row.id != id));
     let missing = ui.agents[0].clone();
     ui.session_pins.toggle(missing.row.id.clone())?;
-    ui.picker = Some(Picker::new(&ui.agents));
+    ui.modal = Some(ActiveModal::Sessions(Picker::new(&ui.agents)));
     crate::keys::paste(&missing.row.title, &mut ui);
     crate::ui_ops::sessions::session_message(
         &mut ui,
@@ -253,9 +247,7 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
         },
     );
     assert!(!ui.session_pins.contains(&missing.row.id));
-    assert!(ui
-        .picker
-        .as_ref()
+    assert!(open_picker(&ui)
         .is_some_and(|picker| picker.selected(&ui.agents, &ui.session_pins).is_none()));
     assert_eq!(crate::draft(&ui), "human draft");
     Ok(())

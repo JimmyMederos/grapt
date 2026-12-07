@@ -52,7 +52,11 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
         // arms a quit there, and the next one leaves.
         return Some(busy && ui.quit.confirm_or_arm(now));
     }
-    if ui.command_palette.take().is_some() || ui.settings.take().is_some() {
+    if matches!(
+        ui.modal,
+        Some(crate::ui::ActiveModal::Palette(_)) | Some(crate::ui::ActiveModal::Settings(_))
+    ) {
+        ui.modal = None;
         ui.clipboard.reset();
         return Some(false);
     }

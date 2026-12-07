@@ -175,9 +175,10 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     ui.composer.insert_str("UNSENT prompt");
     ui.forms = board()?;
     ui.forms.paste("saved answer");
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec![
-        "COMMAND SNAPSHOT".into()
-    ]));
+    ui.modal = Some(crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["COMMAND SNAPSHOT".into()]),
+        mcp: None,
+    });
     let (commands, received) = crate::command_channel();
     let updates = crate::backend::Handoff::default();
     let (wake, _) = mpsc::sync_channel(1);
@@ -205,7 +206,7 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
         Some(&FormValue::Text("saved answer".into()))
     );
     keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
-    assert!(ui.command_pane.is_none() && ui.forms.focused);
+    assert!(ui.modal.is_none() && ui.forms.focused);
     terminal.draw(|frame| ui.draw(frame))?;
     let shown: String = terminal
         .backend()

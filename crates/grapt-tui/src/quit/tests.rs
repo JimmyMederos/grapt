@@ -21,7 +21,9 @@ fn ctrl_c() -> KeyEvent {
 fn first_control_c_interrupts_running_work_even_behind_a_picker() -> TestResult {
     let (mut ui, backend, received, _ready) = fixture();
     ui.session_update(None, true);
-    ui.picker = Some(crate::sessions::Picker::new(&[]));
+    ui.modal = Some(crate::ui::ActiveModal::Sessions(
+        crate::sessions::Picker::new(&[]),
+    ));
     ui.composer.insert_str("keep this draft");
     assert_eq!(
         key(ctrl_c(), &mut ui, &backend, Duration::ZERO),

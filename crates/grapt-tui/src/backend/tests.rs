@@ -220,16 +220,19 @@ fn assert_activity_routing(
         assert_eq!(selected_running(client), !idle);
         assert_eq!(selected_activity(client), Some(!idle));
         ui.session_update(client.selected().cloned(), selected_running(client));
-        ui.picker = None;
+        ui.modal = None;
         crate::keys::handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), ui, backend)?;
         if idle {
-            assert!(ui.picker.is_some(), "idle Escape opens sessions");
+            assert!(
+                matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))),
+                "idle Escape opens sessions"
+            );
             assert!(matches!(
                 received.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
         } else {
-            assert!(ui.picker.is_none());
+            assert!(ui.modal.is_none());
             assert!(matches!(
                 received.try_recv()?,
                 Command::InterruptAndResume(_)

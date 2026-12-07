@@ -75,7 +75,7 @@ fn cancel_and_session_changes_restore_the_editor_and_cursor(
     )?;
     assert_eq!(crate::draft(&ui), "draft 中👩‍💻");
     assert_eq!(ui.composer.cursor(), cursor);
-    assert!(ui.picker.is_none());
+    assert!(ui.modal.is_none());
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,

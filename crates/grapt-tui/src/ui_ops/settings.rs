@@ -1,10 +1,10 @@
 use crate::settings::{Notice, Setting};
 use crate::transcript::palette::Palette;
-use crate::ui::Ui;
+use crate::ui::{ActiveModal, Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub fn key(key: KeyEvent, ui: &mut Ui) {
-    let Some(mut picker) = ui.settings.take() else {
+    let Some(ActiveModal::Settings(mut picker)) = ui.modal.take() else {
         return;
     };
     match key.code {
@@ -53,5 +53,5 @@ pub fn key(key: KeyEvent, ui: &mut Ui) {
         }
         _ => {}
     }
-    ui.settings = Some(picker);
+    ui.modal = Some(ActiveModal::Settings(picker));
 }

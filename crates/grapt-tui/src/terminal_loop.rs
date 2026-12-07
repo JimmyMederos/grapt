@@ -535,9 +535,9 @@ impl TerminalLoop<'_> {
     fn idle_timer(&self, now: std::time::Duration) -> Option<std::time::Duration> {
         let search = self
             .ui
-            .picker
+            .modal
             .as_ref()
-            .and_then(|picker| picker.search_wait(now));
+            .and_then(|modal| modal.search_wait(now));
         [
             self.ui.mail_recovery.wait(now),
             self.ui.chords.wait(now, &self.ui.bindings),

@@ -3,7 +3,7 @@ use crate::backend::tests::boundary_fixture::{Fixture, Result};
 use crate::backend::{
     commands, first_prompt, followups, view::Ledger, Command, CommandId, Handoff, Outcome, Settled,
 };
-use crate::ui::Ui;
+use crate::ui::{ActiveModal, Ui};
 use grapt_client::{
     wire::session_id, Bounds, Client, ContractDouble, Fault, Operation, Transport, WireRequest,
 };
@@ -75,8 +75,14 @@ fn review_ledger_two_command_results_survive_a_pending_view_and_apply_in_order()
         let mut ui = Ui::new(false);
         ui.session_update(Some(fixture.session.clone()), false);
         assert!(crate::deliver(&mut ui, outcomes, true));
-        assert_eq!(ui.models.is_some(), commands[1] == "/models");
-        assert_eq!(ui.usage_pane.is_some(), commands[1] == "/status");
+        assert_eq!(
+            matches!(ui.modal, Some(ActiveModal::Models(_))),
+            commands[1] == "/models"
+        );
+        assert_eq!(
+            matches!(ui.modal, Some(ActiveModal::Usage(_))),
+            commands[1] == "/status"
+        );
         assert!(
             fixture.backend.updates.take().is_none(),
             "outcomes delivered only once"
@@ -116,9 +122,9 @@ fn review_ledger_two_submissions_and_two_model_results_keep_both_ids() -> Result
     assert!(matches!(outcomes[0].outcome, Outcome::Model(true)));
     assert!(matches!(outcomes[1].outcome, Outcome::Model(false)));
     let mut ui = Ui::new(false);
-    ui.models = Some(crate::models::Picker::default());
+    ui.modal = Some(ActiveModal::Models(crate::models::Picker::default()));
     crate::deliver(&mut ui, outcomes, true);
-    assert!(ui.models.is_none());
+    assert!(ui.modal.is_none());
     Ok(())
 }
 
@@ -320,7 +326,7 @@ fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
             ui.composer.lines(),
             &[if submission_first { "" } else { "expanded" }]
         );
-        assert!(ui.usage_pane.is_some());
+        assert!(matches!(ui.modal, Some(ActiveModal::Usage(_))));
     }
 }
 
@@ -356,11 +362,11 @@ fn review_ledger_search_and_opening_completion_apply_in_both_orders() -> Result 
         } else {
             &found.row.id
         };
+        let Some(ActiveModal::Sessions(picker)) = &ui.modal else {
+            return Err("picker".into());
+        };
         assert_eq!(
-            ui.picker
-                .as_ref()
-                .ok_or("picker")?
-                .selected(&ui.agents, &ui.session_pins),
+            picker.selected(&ui.agents, &ui.session_pins),
             Some(expected)
         );
     }
@@ -384,10 +390,10 @@ fn review_ledger_models_open_before_same_view_rows_fill_the_picker() -> Result {
         Some(vec![fixture.model.clone()]),
         None,
     );
-    assert_eq!(
-        ui.models.as_ref().ok_or("model picker")?.selected(),
-        Some(&fixture.model)
-    );
+    let Some(ActiveModal::Models(picker)) = &ui.modal else {
+        return Err("model picker".into());
+    };
+    assert_eq!(picker.selected(), Some(&fixture.model));
     Ok(())
 }
 
@@ -422,7 +428,7 @@ fn review_ledger_send_second_producer_and_panic_quit_mint_one_identity_sequence(
 #[test]
 fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() -> Result {
     let mut ui = Ui::new(false);
-    ui.models = Some(crate::models::Picker::default());
+    ui.modal = Some(ActiveModal::Models(crate::models::Picker::default()));
     ui.composer.insert_str("new draft");
     let safety = done(
         "old",
@@ -441,13 +447,12 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
         settled(accepted("old draft")),
     ];
     crate::deliver(&mut ui, outcomes, false);
-    assert!(ui.models.is_some());
-    assert!(ui.usage_pane.is_none());
-    assert!(ui.command_pane.is_none());
+    assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
     assert_eq!(ui.composer.lines(), &["new draft"]);
     assert!(ui.publish_command_result(None));
     assert_eq!(ui.command_notice.as_deref(), Some("prior effect"));
-    assert!(ui.command_pane.is_some());
+    // The deferred safety pane takes the one slot; nothing else is open.
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
     assert_eq!(ui.composer.lines(), &["new draft"]);
     for current in [true, false] {
         let mut ui = Ui::new(false);
@@ -502,7 +507,7 @@ fn review_ledger_navigation_reshapes_every_pending_completion() -> Result {
     let mut ui = Ui::new(false);
     ui.composer.insert_str("old draft");
     crate::deliver(&mut ui, results.ledger.take(), true);
-    assert!(ui.usage_pane.is_none() && ui.models.is_none());
+    assert!(ui.modal.is_none());
     assert_eq!(ui.composer.lines(), &["old draft"]);
     Ok(())
 }
@@ -573,7 +578,7 @@ fn review_ledger_submission_and_completion_survive_the_pending_view_in_both_orde
         ui.composer.insert_str("human task");
         crate::deliver(&mut ui, outcomes, true);
         assert_eq!(ui.composer.lines(), &[""]);
-        assert!(ui.usage_pane.is_some());
+        assert!(matches!(ui.modal, Some(ActiveModal::Usage(_))));
     }
     Ok(())
 }

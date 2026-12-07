@@ -1,5 +1,8 @@
 use super::*;
-use crate::{backend::Command, ui::Ui};
+use crate::{
+    backend::Command,
+    ui::{ActiveModal, Ui},
+};
 use std::{
     fs,
     path::PathBuf,
@@ -42,13 +45,14 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
     ui.composer.insert_str("keep draft");
     let (backend, commands, _) = backend();
     crate::keys::handle_at(ctrl('y'), &mut ui, &backend, Duration::ZERO)?;
-    assert!(ui.command_palette.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
     assert!(matches!(commands.try_recv(), Ok(Command::Commands)));
     crate::keys::handle_at(ctrl('y'), &mut ui, &backend, Duration::ZERO)?;
-    assert!(ui.command_palette.is_none());
+    assert!(ui.modal.is_none());
+    // Help is disabled and Models rebound, so neither F1 nor F3 opens a modal.
     crate::keys::handle_at(event(KeyCode::F(1)), &mut ui, &backend, Duration::ZERO)?;
     crate::keys::handle_at(event(KeyCode::F(3)), &mut ui, &backend, Duration::ZERO)?;
-    assert!(ui.command_pane.is_none() && ui.models.is_none());
+    assert!(ui.modal.is_none());
     assert!(commands.try_recv().is_err());
     crate::keys::handle_at(ctrl('b'), &mut ui, &backend, Duration::ZERO)?;
     assert!(ui.chords.hint().is_some());
@@ -58,7 +62,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
         &backend,
         Duration::from_millis(10),
     )?;
-    assert!(ui.models.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
     assert!(matches!(commands.try_recv(), Ok(Command::Models)));
     assert_eq!(crate::keys::draft(&ui), "keep draft");
     let help = crate::backend::commands::help_lines_for(&ui.bindings).join("\n");
@@ -74,7 +78,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
     ui.composer.insert_str("/palette");
     crate::keys::handle_at(event(KeyCode::Enter), &mut ui, &backend, Duration::ZERO)?;
     assert!(
-        ui.command_palette.is_some(),
+        matches!(ui.modal, Some(ActiveModal::Palette(_))),
         "a disabled shortcut retains slash access"
     );
     assert!(matches!(commands.try_recv(), Ok(Command::Commands)));
@@ -95,11 +99,12 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
         Duration::from_secs(2),
     )?;
     assert_eq!(crate::keys::draft(&ui), "draftl");
-    assert!(ui.picker.is_none());
+    assert!(ui.modal.is_none());
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, Duration::from_secs(3))?;
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec![
-        "asynchronous result".into()
-    ]));
+    ui.modal = Some(ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(vec!["asynchronous result".into()]),
+        mcp: None,
+    });
     crate::keys::handle_at(
         event(KeyCode::Char('l')),
         &mut ui,
@@ -107,7 +112,7 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
         Duration::from_millis(3010),
     )?;
     assert!(ui.chords.pending.is_none());
-    assert!(ui.picker.is_none());
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
     assert_eq!(crate::keys::draft(&ui), "draftl");
     crate::keys::handle_at(
         event(KeyCode::Esc),
@@ -122,7 +127,7 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
         &backend,
         Duration::from_millis(4010),
     )?;
-    assert!(ui.picker.is_none());
+    assert!(ui.modal.is_none());
     assert!(ui.chords.hint().is_none());
     assert!(commands.try_recv().is_err());
     ui.bindings = config::parse(r#"{"keybindings":{"bindings":{"questions":"leader q"}}}"#)?;
@@ -163,7 +168,10 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
     )?;
     assert!(matches!(commands.try_recv(), Ok(Command::Models)));
     crate::keys::handle_at(ctrl('u'), &mut ui, &backend, Duration::from_millis(6010))?;
-    assert!(ui.command_palette.is_none(), "the model filter owns Ctrl+U");
+    assert!(
+        matches!(ui.modal, Some(ActiveModal::Models(_))),
+        "the model filter owns Ctrl+U"
+    );
     crate::keys::handle_at(
         event(KeyCode::Esc),
         &mut ui,
@@ -175,7 +183,7 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
     assert!(ui.recall.searching());
     crate::keys::handle_at(ctrl('s'), &mut ui, &backend, Duration::from_millis(7010))?;
     assert!(
-        ui.command_palette.is_none() && ui.recall.searching(),
+        ui.modal.is_none() && ui.recall.searching(),
         "history search owns Ctrl+S"
     );
     Ok(())
@@ -237,7 +245,7 @@ fn terminal_function_keys_reach_configured_actions_without_touching_the_draft() 
             return Err("function key decoded as another event".into());
         };
         crate::keys::handle_at(key, &mut ui, &backend, Duration::ZERO)?;
-        assert!(ui.models.is_some());
+        assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
         assert!(matches!(commands.try_recv(), Ok(Command::Models)));
         assert_eq!(crate::keys::draft(&ui), "unchanged draft");
         crate::keys::handle_at(event(KeyCode::Esc), &mut ui, &backend, Duration::ZERO)?;
@@ -264,7 +272,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
             Some(false)
         );
         assert!(crate::keys::draft(&ui).is_empty());
-        assert!(ui.models.is_none());
+        assert!(ui.modal.is_none());
     }
     let mut ui = Ui::new(false);
     ui.composer.insert_str("preserved draft");
@@ -275,7 +283,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
         &backend,
         Duration::from_millis(10),
     )?;
-    assert!(ui.chords.hint().is_none() && ui.picker.is_none());
+    assert!(ui.chords.hint().is_none() && ui.modal.is_none());
     assert_eq!(crate::keys::draft(&ui), "preserved draft");
     assert!(commands.try_recv().is_err());
     for key in ["ctrl-c", "ctrl-shift-c"] {
@@ -302,7 +310,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
         None
     );
     crate::keys::handle_at(key, &mut ui, &backend, Duration::from_millis(20))?;
-    assert!(ui.models.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
     assert!(matches!(commands.try_recv(), Ok(Command::Models)));
     assert_eq!(crate::keys::draft(&ui), "preserved draft");
     Ok(())
@@ -313,17 +321,17 @@ fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> Result<(), Str
     let (backend, _, _) = backend();
     let mut ui = Ui::new(false);
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
-    assert!(ui.command_pane.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
     crate::keys::handle_at(event(KeyCode::Esc), &mut ui, &backend, Duration::ZERO)?;
     ui.composer.insert_str("why");
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
-    assert!(ui.command_pane.is_none());
+    assert!(ui.modal.is_none());
     assert_eq!(crate::keys::draft(&ui), "why?");
     ui.composer.edit(|area| {
         area.clear();
     });
     crate::keys::paste("?", &mut ui);
-    assert!(ui.command_pane.is_none());
+    assert!(ui.modal.is_none());
     assert_eq!(crate::keys::draft(&ui), "?");
     Ok(())
 }

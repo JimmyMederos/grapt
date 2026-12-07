@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     backend::{Backend, Command},
     handle_key,
-    ui::Ui,
+    ui::{ActiveModal, Ui},
 };
 use crossterm::event::{KeyEvent, KeyModifiers};
 use grapt_client::wire::{decode_model_variant, model_id, provider_id};
@@ -29,6 +29,14 @@ fn row(index: usize, variant: &str) -> Result<ModelRow, Box<dyn std::error::Erro
 
 fn press(ui: &mut Ui, backend: &Backend, key: KeyCode) -> Result<(), String> {
     handle_key(KeyEvent::new(key, KeyModifiers::NONE), ui, backend).map(|_| ())
+}
+
+/// The open model picker, when the one modal is it.
+fn open_picker(ui: &Ui) -> Option<&Picker> {
+    match &ui.modal {
+        Some(ActiveModal::Models(picker)) => Some(picker),
+        _ => None,
+    }
 }
 
 use crate::test_support::backend;
@@ -73,12 +81,12 @@ fn model_selection_waits_for_the_result_and_failure_keeps_the_draft() -> TestRes
     assert!(commands.try_recv().is_err());
     assert_eq!(crate::draft(&ui), "unsent 中👩‍💻 draft");
     ui.model_update(Some(model.clone()), None, Some(false));
-    assert!(ui.models.as_ref().is_some_and(|picker| !picker.pending));
+    assert!(open_picker(&ui).is_some_and(|picker| !picker.pending));
     assert_eq!(ui.model, Some(model.clone()));
     press(&mut ui, &backend, KeyCode::Enter)?;
     assert!(matches!(commands.try_recv()?, Command::Model(_)));
     ui.model_update(Some(model), None, Some(true));
-    assert!(ui.models.is_none());
+    assert!(ui.modal.is_none());
     assert_eq!(crate::draft(&ui), "unsent 中👩‍💻 draft");
     press(&mut ui, &backend, KeyCode::Enter)?;
     assert!(matches!(commands.try_recv()?, Command::Submit(_)));
@@ -200,7 +208,7 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
         press(&mut ui, &backend, KeyCode::Char('界'))?;
         crate::keys::paste(&"é".repeat(120), &mut ui);
         assert_eq!(
-            ui.models.as_ref().map(|p| p.query.as_str()),
+            open_picker(&ui).map(|p| p.query.as_str()),
             Some(query.as_str())
         );
         handle_key(
@@ -212,12 +220,12 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
             &backend,
         )?;
         assert_eq!(
-            ui.models.as_ref().map(|p| p.query.as_str()),
+            open_picker(&ui).map(|p| p.query.as_str()),
             Some(query.as_str())
         );
         let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
         handle_key(clear, &mut ui, &backend)?;
-        let picker = ui.models.as_ref().ok_or("model picker closed")?;
+        let picker = open_picker(&ui).ok_or("model picker closed")?;
         assert!(picker.query.is_empty());
         assert_eq!(picker.entries().len(), 2);
         assert_eq!(picker.selected(), Some(&chosen));
@@ -233,10 +241,10 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
         assert!(shown.contains("Ctrl+U clear filter") && shown.contains("Model001"));
         crate::keys::paste(&"界".repeat(85), &mut ui);
         crate::keys::paste("é", &mut ui);
-        assert_eq!(ui.models.as_ref().map(|p| p.query.len()), Some(255));
+        assert_eq!(open_picker(&ui).map(|p| p.query.len()), Some(255));
         assert!(ui.status.contains("too long"));
         handle_key(clear, &mut ui, &backend)?;
-        let picker = ui.models.as_ref().ok_or("model picker closed")?;
+        let picker = open_picker(&ui).ok_or("model picker closed")?;
         assert!(picker.query.is_empty());
         assert_eq!(picker.entries().len(), 2);
         assert!(picker.selected().is_some());
@@ -248,10 +256,7 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
         assert!(matches!(commands.try_recv()?, Command::Model(_)));
         handle_key(clear, &mut ui, &backend)?;
         press(&mut ui, &backend, KeyCode::Enter)?;
-        assert!(ui
-            .models
-            .as_ref()
-            .is_some_and(|p| p.pending && p.query.is_empty()));
+        assert!(open_picker(&ui).is_some_and(|p| p.pending && p.query.is_empty()));
         assert!(
             commands.try_recv().is_err(),
             "pending choice cannot select twice"

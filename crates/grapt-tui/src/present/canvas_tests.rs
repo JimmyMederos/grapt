@@ -36,9 +36,11 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
         for target in [&mut ui, &mut fresh] {
             target.transcript.scroll = step * 3;
             if step == 2 {
-                target.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+                target.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
+                    Vec::new(),
+                )));
             } else if step == 3 {
-                target.agent_picker = None;
+                target.modal = None;
             } else if step == 5 {
                 target.composer.insert_str("draft\nsecond line\nthird line");
             } else if step == 8 {
