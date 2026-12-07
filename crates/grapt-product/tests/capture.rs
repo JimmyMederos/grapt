@@ -247,13 +247,6 @@ fn percent_encode(raw: &str) -> String {
         .collect()
 }
 
-fn create(address: SocketAddr) -> String {
-    json(address, "POST", "/api/session", "{}")["data"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("created session had no id"))
-        .to_owned()
-}
-
 /// Create a session pinned to one location and return its id plus the
 /// directory the product resolved for it, exactly as the session reads it
 /// back. The capture query must carry that read-back value verbatim: the
@@ -610,9 +603,10 @@ fn assert_witnesses(stream: &str) {
 #[test]
 fn capture_replay_and_restart_journey() {
     let _journey = process_journey_custody();
-    let root = root("capture-replay");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
+    let base = root("capture-replay");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     // Turn one holds its provider response between two latches: the first
     // stream opens on the exact mid-turn page (step rows committed,
     // response held, no reconcile yet), and the execution terminal
@@ -627,8 +621,8 @@ fn capture_replay_and_restart_journey() {
         },
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
 
     // The route is authenticated before any other refusal exists.
     let (status, body) = request_unauthenticated(address, "GET", "/api/capture/v1/events");
@@ -651,7 +645,7 @@ fn capture_replay_and_restart_journey() {
         String::from_utf8_lossy(&body)
     );
 
-    let session = create(address);
+    let (session, _) = create_at(address, &layout.workspace);
     let prompt_path = format!("/api/session/{session}/prompt");
     let prompt =
         r#"{"id":"msg_capture_replay_1","text":"hello replay","delivery":"queue","resume":true}"#;
@@ -664,7 +658,7 @@ fn capture_replay_and_restart_journey() {
     let (stream, observed) = capture_stream(address, "");
     release.wait();
     let stream_a = collect(stream, observed, EXECUTION_SUCCEEDED, 1);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
 
     let truth_a = durable_rows(&root.join("database.sqlite3"));
     assert!(
@@ -692,8 +686,8 @@ fn capture_replay_and_restart_journey() {
     // appends the new turn's rows. The second stream opens while the
     // restarted product is idle, so its replay is pure and the boundary
     // that ends it belongs to the second turn alone.
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let (stream, observed) = capture_stream(address, "");
     let prompt =
         r#"{"id":"msg_capture_replay_2","text":"hello restart","delivery":"queue","resume":true}"#;
@@ -705,7 +699,7 @@ fn capture_replay_and_restart_journey() {
         String::from_utf8_lossy(&body)
     );
     let stream_b = collect(stream, observed, EXECUTION_SUCCEEDED, 2);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
 
     let truth_b = durable_rows(&root.join("database.sqlite3"));
     assert!(
@@ -728,9 +722,10 @@ fn capture_replay_and_restart_journey() {
 fn capture_replay_crosses_live_and_resumes_exactly_once() {
     const CHECKPOINT_TURNS: usize = 6;
     let _journey = process_journey_custody();
-    let root = root("capture-cross");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 120_000);
+    let base = root("capture-cross");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     // Turn one holds its provider response between the two latches, so the
     // first stream opens mid-turn on a deterministic page: everything the
     // step committed is replay, everything the turn still owes is live.
@@ -744,9 +739,9 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     }];
     scripts.extend((0..CHECKPOINT_TURNS).map(|_| Script::Success));
     let provider = ProviderFixture::start(scripts);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let session = create(address);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
+    let (session, _) = create_at(address, &layout.workspace);
     let prompt_path = format!("/api/session/{session}/prompt");
 
     let prompt =
@@ -828,7 +823,7 @@ fn capture_replay_crosses_live_and_resumes_exactly_once() {
     let rows_2 = capture_rows(&stream_2);
     assert!(!rows_2.is_empty(), "the resumed stream carried no rows");
 
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     let truth = durable_rows(&root.join("database.sqlite3"));
 
     assert_checkpoint_stream_union(stream_1, &stream_2, &rows_1, &rows_2, &truth);

@@ -158,7 +158,8 @@ impl PermissionHttpState {
             event,
             created_ms,
         } = command;
-        if validate_rule_coordinates(rule.project.as_str(), &rule.action).is_err()
+        if validate_rule_coordinates(rule.project.as_str(), &rule.action, ProjectionSource::Live)
+            .is_err()
             || rule.resource.len() > MAX_RULE_RESOURCE_BYTES
         {
             return Err(PermissionHttpError::Replay(

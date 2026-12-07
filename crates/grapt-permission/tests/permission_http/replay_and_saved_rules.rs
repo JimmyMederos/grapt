@@ -659,15 +659,14 @@ fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
     );
     drop(log);
     std::fs::remove_dir_all(&dir)?;
-    let restored: (String, String, String) = target.connection().query_row(
-        "SELECT project_id, action, resource FROM permission_http_rule",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    assert_eq!(
-        restored,
-        (project()?.as_str().to_owned(), action, "sample".to_owned())
-    );
+    let project = project()?;
+    let rules = PermissionHttpState::saved_rules(&target, Some(&project))?;
+    let [rule] = rules.as_slice() else {
+        return Err("expected exactly one restored saved rule".into());
+    };
+    assert_eq!(rule.project, project);
+    assert_eq!(rule.action, action);
+    assert_eq!(rule.resource, "sample");
     Ok(())
 }
 

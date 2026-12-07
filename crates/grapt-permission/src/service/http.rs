@@ -10,8 +10,7 @@ use super::{
     ProjectionSource, Status,
 };
 use crate::event::{
-    reply_as_str, PermissionReplySource, MAX_RULE_ACTION_BYTES, MAX_RULE_PROJECT_BYTES,
-    MAX_RULE_RESOURCE_BYTES,
+    reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
 };
 use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
@@ -245,7 +244,7 @@ impl PermissionHttpState {
         let mut rows = query.query(rusqlite::params![
             project.map(ProjectId::as_str),
             MAX_RULE_PROJECT_BYTES as i64,
-            MAX_RULE_ACTION_BYTES as i64,
+            ProjectionSource::Historical.max_saved_action_bytes() as i64,
             MAX_RULE_RESOURCE_BYTES as i64,
         ])?;
         let mut result = Vec::new();
@@ -860,7 +859,8 @@ fn validate_http_rule_save(
     action: &str,
     patterns: &[String],
 ) -> Result<(), PermissionHttpError> {
-    validate_rule_save(project.as_str(), action, patterns).map_err(invalid_rule_save)?;
+    validate_rule_save(project.as_str(), action, patterns, ProjectionSource::Live)
+        .map_err(invalid_rule_save)?;
     if patterns
         .iter()
         .any(|entry| entry.is_empty() || entry.contains('\0'))

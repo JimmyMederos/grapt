@@ -192,11 +192,15 @@ fn project_http_asked(
     Ok(())
 }
 
-fn validate_rule_coordinates(project: &str, action: &str) -> Result<(), &'static str> {
+fn validate_rule_coordinates(
+    project: &str,
+    action: &str,
+    source: ProjectionSource,
+) -> Result<(), &'static str> {
     if !(1..=MAX_RULE_PROJECT_BYTES).contains(&project.len()) {
         return Err("saved permission project exceeds its byte bound");
     }
-    if !(1..=MAX_RULE_ACTION_BYTES).contains(&action.len()) {
+    if !(1..=source.max_saved_action_bytes()).contains(&action.len()) {
         return Err("saved permission action exceeds its byte bound");
     }
     Ok(())
@@ -206,8 +210,9 @@ fn validate_rule_save(
     project: &str,
     action: &str,
     patterns: &[String],
+    source: ProjectionSource,
 ) -> Result<(), &'static str> {
-    validate_rule_coordinates(project, action)?;
+    validate_rule_coordinates(project, action, source)?;
     if patterns
         .iter()
         .any(|pattern| pattern.len() > MAX_RULE_RESOURCE_BYTES)
@@ -249,12 +254,9 @@ fn project_always_rule(
             "permission {request}: saved resources exceed the replay bound"
         ));
     }
-    match source {
-        ProjectionSource::Live if !patterns.is_empty() => {
-            validate_rule_save(&project, &action, &patterns)
-                .map_err(|reason| format!("permission {request}: {reason}"))?;
-        }
-        ProjectionSource::Live | ProjectionSource::Historical => {}
+    if !patterns.is_empty() {
+        validate_rule_save(&project, &action, &patterns, source)
+            .map_err(|reason| format!("permission {request}: {reason}"))?;
     }
     for pattern in patterns {
         tx.execute(
@@ -284,6 +286,17 @@ enum ProjectionSource {
     Live,
     // Previously committed coordinates predate the current live-write limits.
     Historical,
+}
+
+impl ProjectionSource {
+    fn max_saved_action_bytes(self) -> usize {
+        match self {
+            Self::Live => MAX_RULE_ACTION_BYTES,
+            // Before live saves had an action limit, the whole HTTP request
+            // was bounded to 64 KiB. Keep that ceiling for replay and reads.
+            Self::Historical => 64 * 1024,
+        }
+    }
 }
 
 /// Projects permission decisions and saved-rule withdrawals. The service

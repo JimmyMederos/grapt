@@ -68,6 +68,95 @@ fn http_permission_creation_and_resolution_publish_the_committed_preview() {
 }
 
 #[test]
+fn saved_inventory_serves_historical_action_after_replay() -> Result<(), Box<dyn std::error::Error>>
+{
+    use grapt_permission::PermissionHttpState;
+    use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
+    use grapt_types::EventVersion;
+    use serde_json::json;
+
+    let _journey = process_journey_custody();
+    let base = root("saved-action-replay");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 60_000);
+    let service = layout.service.as_path();
+    let provider = ProviderFixture::start(Vec::new());
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(service, &mut child);
+    let location = json!({"location":{"directory":layout.workspace}});
+    let session = json(address, "POST", "/api/session", &location.to_string());
+    let session = session["data"]["id"].as_str().ok_or("missing session id")?;
+    let action = "é".repeat(513);
+    let path = format!("/api/session/{session}/permission");
+    let create = json!({"id":"per_overlong_live", "action":action,
+        "resources":["sample"], "save":["sample"]});
+    assert_eq!(request(address, "POST", &path, &create.to_string()).0, 400);
+    assert_eq!(
+        request(address, "GET", &format!("{path}/per_overlong_live"), "").0,
+        404
+    );
+    let inventory = "/api/permission/saved";
+    assert_eq!(json(address, "GET", inventory, "")["data"], json!([]));
+    child.stop_after_witness(service);
+    drop(child);
+
+    let database = service.join("database.sqlite3");
+    {
+        let mut store = EventStore::open(&database, env!("CARGO_PKG_VERSION"))?;
+        let aggregate = AggregateId::Session(session.parse()?);
+        let count: i64 = store.connection().query_row(
+            "SELECT count(*) FROM event WHERE type = 'permission.asked.2'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 0, "the rejected live save committed an ask");
+        store.elect_writer(&aggregate)?;
+        let held = store.held_writers();
+        let tx = store.governed_transaction()?;
+        let ask = json!({"id":"per_legacy_action", "sessionID":session, "action":action,
+            "agentID":"agt_live_headless1", "projectID":"prj_legacy_action",
+            "resources":["sample"], "save":["sample"], "metadata":null, "source":null,
+            "ownerSubject":"human-test", "ownerClient":"client-test"});
+        let reply = json!({"requestID":"per_legacy_action", "sessionID":session, "reply":"always",
+            "principal":"human-test", "clientID":"client-test", "replyRequestID":"req-legacy",
+            "nonce":"nonce-legacy", "source":"direct-reply"});
+        for (id, kind_name, data) in [
+            ("evt_legacy_asked", "permission.asked", &ask),
+            ("evt_legacy_reply", "permission.replied", &reply),
+        ] {
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &id.parse()?,
+                    aggregate: aggregate.clone(),
+                    writer: held.token(&aggregate)?,
+                    kind_name,
+                    version: EventVersion::new(2).ok_or("invalid event version")?,
+                    created_ms: 1,
+                    data,
+                },
+                &mut [],
+            )?;
+        }
+        tx.commit()?.discard();
+        let log = EventLog::open_read_only(&database)?;
+        PermissionHttpState::rebuild_from_event_log(&mut store, &log)?;
+    }
+
+    let mut restarted = layout.spawn(provider.address);
+    let address = await_ready(service, &mut restarted);
+    assert_eq!(
+        json(address, "GET", inventory, "")["data"],
+        json!([{
+            "id":"psv_YcTm-3zvyb8X6vh-RB3O1aK6P6PvBQ9ZsxFcXjIIn0g",
+            "projectID":"prj_legacy_action", "action":action, "resource":"sample"
+        }])
+    );
+    restarted.stop_after_witness(service);
+    Ok(())
+}
+
+#[test]
 fn interrupted_patch_ask_publishes_cancellation_and_preserves_the_original_file() {
     patch_cancellation(false);
 }
