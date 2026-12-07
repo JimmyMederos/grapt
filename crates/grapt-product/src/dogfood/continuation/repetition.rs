@@ -49,7 +49,7 @@ impl ContinuationRead<'_, '_> {
             return Ok(true);
         };
         let head = retained.source_head.value();
-        if grapt_inbox::operation_mail::has_presented_since(
+        if grapt_session::inbox::operation_mail::has_presented_since(
             inbox.store(),
             &self.continuation.session,
             retained.source_head,
@@ -70,7 +70,7 @@ impl ContinuationRead<'_, '_> {
                 return Ok(true)
             }
             Ok(_) => {}
-            Err(grapt_inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(true),
+            Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(true),
             Err(error) => return Err(format!("inputs since compaction are unreadable: {error}")),
         }
         let messages = SessionHistoryStore::over(inbox.store())
@@ -93,7 +93,7 @@ impl ContinuationRead<'_, '_> {
             return Ok(None);
         };
         let head = retained.source_head;
-        if grapt_inbox::operation_mail::has_presented_since(
+        if grapt_session::inbox::operation_mail::has_presented_since(
             inbox.store(),
             &self.continuation.session,
             head,
@@ -108,14 +108,15 @@ impl ContinuationRead<'_, '_> {
         ) {
             Ok(users)
                 if users.iter().any(|user| {
-                    user.seq > head.value() && user.kind == grapt_inbox::PromotedInputKind::User
+                    user.seq > head.value()
+                        && user.kind == grapt_session::inbox::PromotedInputKind::User
                 }) =>
             {
                 return Ok(None)
             }
             Ok(_) => {}
             // A longer page than the continuation bound is new input as well.
-            Err(grapt_inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(None),
+            Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(None),
             Err(error) => return Err(format!("inputs since compaction are unreadable: {error}")),
         }
         let store = inbox.store();

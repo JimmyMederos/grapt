@@ -2,8 +2,8 @@
 //! with the Session's event log, and compaction runs through the product
 //! compactor inside the owning Step's cancellation context.
 
-use grapt_inbox::InboxGateway;
 use grapt_runtime::{CompactionError, HistoryGeneration, HistorySource};
+use grapt_session::inbox::InboxGateway;
 use grapt_types::SessionId;
 
 #[derive(Debug)]

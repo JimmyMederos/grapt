@@ -178,7 +178,7 @@ pub(crate) fn agent(
     let child = application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), &target)
+            grapt_session::subagent::service::child_context_on(inbox.store(), &target)
         })
         .map_err(gateway_refusal)?
         .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use grapt_event::session_message::AssistantMessageOpenedFact;
 use grapt_event::session_step_ended::StepEndedFact;
-use grapt_inbox::Inbox;
 use grapt_runtime::SessionPorts;
+use grapt_session::inbox::Inbox;
 use grapt_session::SessionSeed;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
@@ -188,7 +188,7 @@ fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
         false,
     )?;
     let seq = match admission.outcome {
-        grapt_inbox::AdmitOutcome::Admitted { seq, .. } => seq,
+        grapt_session::inbox::AdmitOutcome::Admitted { seq, .. } => seq,
         other => panic!("fresh admission reconciled: {other:?}"),
     };
     let mut held = inbox;
@@ -203,7 +203,7 @@ fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
     let promoted = held
         .promote_next(
             &created.session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut || event("evt_input_promoted"),
             clock.now().as_millis(),
         )?
@@ -439,8 +439,8 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
         )
         .unwrap_or_else(|error| panic!("later admission failed: {error}"));
     let later_seq = match admission.outcome {
-        grapt_inbox::AdmitOutcome::Admitted { seq, .. } => seq,
-        grapt_inbox::AdmitOutcome::Reconciled { .. } => {
+        grapt_session::inbox::AdmitOutcome::Admitted { seq, .. } => seq,
+        grapt_session::inbox::AdmitOutcome::Reconciled { .. } => {
             panic!("the later input must be freshly admitted")
         }
     };

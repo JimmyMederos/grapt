@@ -466,7 +466,7 @@ async fn invocation_cap_counts_logical_steps_and_survives_a_steer(
         inbox
             .exclusive(move |inbox| {
                 inbox.admit_with_options(
-                    grapt_inbox::AdmitRequest {
+                    grapt_session::inbox::AdmitRequest {
                         event_id: &event,
                         session: &capped,
                         input: &input,
@@ -475,7 +475,7 @@ async fn invocation_cap_counts_logical_steps_and_survives_a_steer(
                         resume: true,
                         created_ms: CREATED_MS,
                     },
-                    grapt_inbox::UserInputOptions {
+                    grapt_session::inbox::UserInputOptions {
                         max_steps: input_cap.and_then(std::num::NonZeroU32::new),
                         ..Default::default()
                     },

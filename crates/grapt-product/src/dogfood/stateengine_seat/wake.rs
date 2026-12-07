@@ -27,7 +27,7 @@ use super::mail::Notice;
 mod custody;
 
 /// The metadata key that marks a mail wake and names its notice.
-const MARK: &str = grapt_inbox::SEAT_MAIL_WAKE;
+const MARK: &str = grapt_session::inbox::SEAT_MAIL_WAKE;
 /// The most bound Sessions one notice wakes.
 const MAX_BOUND: usize = 64;
 const TEXT: &str = "StateEngine has new mail for this seat. Read it through your \

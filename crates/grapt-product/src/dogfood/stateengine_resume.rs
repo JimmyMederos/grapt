@@ -6,9 +6,9 @@ use super::continuity_principal::{bounded_string, Principal};
 use super::mcp::{LaunchIdentity, McpRegistry, PublishedTools};
 use super::session_capability_store::SessionCapabilityStore;
 use grapt_api::u3a::ContinuityAttentionInfo;
-use grapt_inbox::{Inbox, InboxGateway};
-use grapt_instruction::InstructionService;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_session::inbox::{Inbox, InboxGateway};
+use grapt_session::instruction::InstructionService;
 use grapt_store::EventStore;
 use grapt_types::{AgentId, ContextWindowId, IdAuthority, Secret, SessionId};
 use serde_json::{json, Value};
@@ -53,7 +53,7 @@ pub(super) use grapt_session::execution::ContinuityFailure as ContinuityUnavaila
 
 /// The committed binding marks a Session that cannot admit a provider call
 /// before StateEngine continuity. Configuration alone grants no such role.
-pub(super) fn is_required<S: grapt_inbox::ExposedStore>(
+pub(super) fn is_required<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
 ) -> Result<bool, ContinuityUnavailable> {

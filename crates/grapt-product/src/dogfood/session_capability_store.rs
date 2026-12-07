@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use grapt_api::u3a::{ContinuityAttentionInfo, ContinuityDegradedReason};
 
-use grapt_instruction::InstructionService;
+use grapt_session::instruction::InstructionService;
 use grapt_types::{LocationRef, Secret, SessionId};
 use serde_json::{json, Value};
 
@@ -169,7 +169,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
 /// capability as needing a rebind, so a window sees it before any turn.
 pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
     attention: &super::continuity_attention::ContinuityAttention,
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     custody: &Mutex<SessionCapabilityStore<ResumeProof>>,
 ) {
     // Seeding runs once at composition, before any capability is admitted.
@@ -226,8 +226,8 @@ pub(in crate::dogfood) fn seed_rebind<ResumeProof>(
 
 /// Only this product boundary knows the StateEngine metadata keys. An absent
 /// process capability for a durable binding is a rebind refusal.
-pub(in crate::dogfood) fn call_metadata<ResumeProof, S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(in crate::dogfood) fn call_metadata<ResumeProof, S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     custody: &SessionCapabilityStore<ResumeProof>,
     session: &SessionId,
     server: &str,
@@ -275,7 +275,7 @@ mod tests {
     use super::{call_metadata, SessionCapabilityStore};
 
     type SessionCapabilities = SessionCapabilityStore<()>;
-    use grapt_instruction::InstructionService;
+    use grapt_session::instruction::InstructionService;
     use grapt_types::{InstructionKey, SessionId};
     use serde_json::json;
 
@@ -284,7 +284,8 @@ mod tests {
     ) -> Result<(), String> {
         let store = grapt_store::EventStore::open(std::path::Path::new(":memory:"), "scc-metadata")
             .map_err(|error| error.to_string())?;
-        let mut inbox = grapt_inbox::Inbox::new(store).map_err(|error| error.to_string())?;
+        let mut inbox =
+            grapt_session::inbox::Inbox::new(store).map_err(|error| error.to_string())?;
         let session = "ses_scc_bound"
             .parse::<SessionId>()
             .map_err(|error| error.to_string())?;

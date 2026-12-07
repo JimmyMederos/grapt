@@ -171,9 +171,9 @@ impl From<&str> for ContextError {
     }
 }
 
-impl From<grapt_inbox::operation_mail::PresentedRowsError> for ContextError {
-    fn from(error: grapt_inbox::operation_mail::PresentedRowsError) -> Self {
-        use grapt_inbox::operation_mail::PresentedRowsError;
+impl From<grapt_session::inbox::operation_mail::PresentedRowsError> for ContextError {
+    fn from(error: grapt_session::inbox::operation_mail::PresentedRowsError) -> Self {
+        use grapt_session::inbox::operation_mail::PresentedRowsError;
         match error {
             PresentedRowsError::Rows { limit } => Self::capacity(
                 Bound::CapturedMail,

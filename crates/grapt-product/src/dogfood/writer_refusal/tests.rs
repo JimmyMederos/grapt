@@ -1,7 +1,7 @@
 //! A held or full writer is a retryable wait, a read the caller gave up on
 //! never runs, and history reads never wait for the writer.
 use crate::dogfood::{read_refusal::ReadRefusal, ServerApplication};
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 

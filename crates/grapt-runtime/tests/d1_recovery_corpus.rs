@@ -12,8 +12,8 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use grapt_event::AggregateId;
-use grapt_inbox::{AdmitOutcome, AdmitRequest, Inbox, PromoteScope};
 use grapt_runtime::{recover_process_loss_attempts, ProcessLossRecoveryReport};
+use grapt_session::inbox::{AdmitOutcome, AdmitRequest, Inbox, PromoteScope};
 use grapt_session::{SessionHistoryStore, StepTerminal};
 use grapt_store::{AttemptRecordCeiling, EventStore, ReserveInput, TerminalCoordinates};
 use grapt_types::{

@@ -61,7 +61,7 @@ impl LiveExecutor {
     }
 }
 
-fn head<S: grapt_inbox::ExposedStore>(
+fn head<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<u64>, String> {

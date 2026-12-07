@@ -1,7 +1,7 @@
 //! The actual durable continuation reconstructs user pixels after restart.
 use super::*;
 use base64::Engine as _;
-use grapt_inbox::{AdmitRequest, PromoteScope};
+use grapt_session::inbox::{AdmitRequest, PromoteScope};
 /// Capture a small PNG as the user's image and return its immutable reference.
 fn capture_user_png(fixture: &Fixture) -> Result<grapt_types::ArtifactRef, String> {
     let mut png = Cursor::new(Vec::new());

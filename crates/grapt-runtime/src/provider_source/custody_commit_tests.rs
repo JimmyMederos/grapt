@@ -2,7 +2,7 @@
 //! thread, even when the caller stops waiting first.
 use std::sync::mpsc;
 
-use grapt_inbox::InboxGatewayOwner;
+use grapt_session::inbox::InboxGatewayOwner;
 use grapt_store::commit_executor::CommitExecutor;
 use grapt_store::gateway::GatewayConfig;
 

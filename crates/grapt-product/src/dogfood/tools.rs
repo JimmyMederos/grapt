@@ -51,7 +51,6 @@ use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
 #[cfg(test)]
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::InboxGateway;
 use grapt_permission::{
     PermissionHttpSource, PermissionHttpState, ToolAuthorizationError, ToolPermissionAuthority,
 };
@@ -60,6 +59,7 @@ use grapt_runtime::{
     BoundedArtifactWriter, BoundedProgressSink, BoundedToolInput, BoxFuture, GovernedToolExecutor,
     GovernedToolRunner, ToolCancellation, ToolExecutionTerminal, ToolRunner,
 };
+use grapt_session::inbox::InboxGateway;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, CapabilityId, ClockAuthority, EffectClass, EgressAuthority, EventId,

@@ -351,7 +351,7 @@ fn fork_whole_session(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<Sessi
             inbox.store_mut(),
             &authorities,
             &session,
-            &mut [&mut grapt_inbox::InboxProjector],
+            &mut [&mut grapt_session::inbox::InboxProjector],
         )
         .map(|forked| forked.session)
         .map_err(|error| error.to_string())
@@ -397,7 +397,7 @@ fn fork_before_call(
             &authorities,
             &session,
             &call,
-            &mut [&mut grapt_inbox::InboxProjector],
+            &mut [&mut grapt_session::inbox::InboxProjector],
         )
         .map(|forked| forked.session)
         .map_err(|error| error.to_string())

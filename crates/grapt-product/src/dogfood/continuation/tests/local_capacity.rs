@@ -44,7 +44,9 @@ fn local_capacity_after_planning_is_typed_and_admission_recovers_with_one_free_r
 #[test]
 fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_subagent::{SubagentAdmission, SubagentMode, SubagentService, SubagentTerminal};
+    use grapt_session::subagent::{
+        service as subagent_service, SubagentAdmission, SubagentMode, SubagentTerminal,
+    };
     use grapt_types::{
         CasOutcome, EffectiveGraphId, OperationId, RuntimeGeneration, SubagentOperationId,
     };
@@ -72,12 +74,12 @@ fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
         let operation = operation.clone();
         let (started, settled) = fixture.on_writer(move |inbox| {
             let store = inbox.store_mut();
-            SubagentService::ensure_schema_on(store).map_err(|error| error.to_string())?;
-            SubagentService::open_on(store, &admission, 10).map_err(|error| error.to_string())?;
+            subagent_service::ensure_schema_on(store).map_err(|error| error.to_string())?;
+            subagent_service::open_on(store, &admission, 10).map_err(|error| error.to_string())?;
             let started =
-                SubagentService::start_on(store, &operation, RuntimeGeneration::new(1), 11)
+                subagent_service::start_on(store, &operation, RuntimeGeneration::new(1), 11)
                     .map_err(|error| error.to_string())?;
-            let settled = SubagentService::settle_on(
+            let settled = subagent_service::settle_on(
                 store,
                 &operation,
                 &SubagentTerminal::Failed {
@@ -113,7 +115,7 @@ fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
     // Preparing a request must neither use a query-only writer nor consume mail.
     let reader = pool.checkout()?;
     assert!(
-        grapt_inbox::operation_mail::OperationMailBatch::has_unpresented_results(
+        grapt_session::inbox::operation_mail::OperationMailBatch::has_unpresented_results(
             reader.store(),
             &fixture.session,
         )?

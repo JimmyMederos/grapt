@@ -160,10 +160,6 @@ TESTS = {
         'the_pooled_structural_check_reports_the_first_failure_in_reference_order':
             'crates/grapt-artifact/tests/carry_structural.rs',
     },
-    'grapt-inbox': {
-        'full_page_reads_two_hundred_distinct_admissions':
-            'crates/grapt-inbox/tests/admission_coordinates.rs',
-    },
     'grapt-provider': {
         'provider_probes_are_rejected_by_the_compiler':
             'crates/grapt-provider/tests/compile_fail.rs',

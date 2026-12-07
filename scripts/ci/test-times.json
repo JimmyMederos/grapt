@@ -72,21 +72,6 @@
     "grapt-image": {
       "total": 25.733
     },
-    "grapt-inbox": {
-      "total": 0.035
-    },
-    "grapt-inbox::inbox_admission": {
-      "total": 0.26700000000000007
-    },
-    "grapt-inbox::integration": {
-      "total": 2.059
-    },
-    "grapt-instruction": {
-      "total": 0.024
-    },
-    "grapt-instruction::integration": {
-      "total": 0.5
-    },
     "grapt-login": {
       "total": 4.445999999999998
     },
@@ -2010,7 +1995,16 @@
       "total": 8.348
     },
     "grapt-session": {
-      "total": 21.872
+      "total": 24.67
+    },
+    "grapt-session::inbox": {
+      "total": 2.059
+    },
+    "grapt-session::inbox_admission": {
+      "total": 0.26700000000000007
+    },
+    "grapt-session::instruction": {
+      "total": 0.5
     },
     "grapt-session::integration": {
       "total": 20.434
@@ -2038,9 +2032,6 @@
     },
     "grapt-store::write_chokepoint": {
       "total": 13.396999999999998
-    },
-    "grapt-subagent::subagent_operation": {
-      "total": 2.739
     },
     "grapt-tools": {
       "total": 1.7109999999999996

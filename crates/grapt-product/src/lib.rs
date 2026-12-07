@@ -36,6 +36,8 @@ mod provider_error_text;
 mod ready;
 mod receipt;
 mod retire_service;
+#[cfg(test)]
+mod retired_mail_fixture;
 mod server;
 mod server_composition;
 mod server_log;

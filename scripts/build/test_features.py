@@ -3,7 +3,6 @@
 FEATURES = {
     "grapt-cli": ("loopback-testkit",),
     "grapt-connections": ("loopback-testkit",),
-    "grapt-instruction": ("frozen-fixture",),
     "grapt-login": ("loopback-testkit",),
     "grapt-mcp": ("loopback-testkit",),
     "grapt-plugin": ("loopback-testkit",),
@@ -13,6 +12,7 @@ FEATURES = {
     "grapt-release": ("frozen-fixture",),
     "grapt-runtime": ("loopback-testkit",),
     "grapt-service": ("frozen-fixture",),
+    "grapt-session": ("frozen-fixture", "subagent"),
     "grapt-tools": ("codemode", "web"),
 }
 

@@ -14,7 +14,7 @@ const USER_TOKENS: usize = 4096;
 
 pub(super) const LEDGER_LABEL: &str = "[Harness-retained settled tool calls from durable history. Exact records, not model-written; omitted tool output is recoverable with the history tool.]\n";
 
-pub(super) fn prefix<S: grapt_inbox::ExposedStore>(
+pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
@@ -30,7 +30,7 @@ pub(super) fn prefix<S: grapt_inbox::ExposedStore>(
                 .collect(),
         );
     }
-    let sequences = grapt_inbox::promoted_read::newest_user_sequences(
+    let sequences = grapt_session::inbox::promoted_read::newest_user_sequences(
         inbox.store(),
         session,
         current,

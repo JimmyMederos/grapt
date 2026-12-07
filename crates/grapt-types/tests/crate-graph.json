@@ -83,21 +83,6 @@
    "deps": [],
    "dev": []
   },
-  "grapt-inbox": {
-   "deps": [
-    "grapt-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-instruction": {
-   "deps": [
-    "grapt-event",
-    "grapt-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-login": {
    "deps": [
     "grapt-types"
@@ -161,8 +146,6 @@
     "grapt-event",
     "grapt-form",
     "grapt-image",
-    "grapt-inbox",
-    "grapt-instruction",
     "grapt-login",
     "grapt-mcp",
     "grapt-permission",
@@ -178,7 +161,6 @@
     "grapt-session",
     "grapt-stateengine-ipc",
     "grapt-store",
-    "grapt-subagent",
     "grapt-tools",
     "grapt-types",
     "grapt-worktree"
@@ -208,7 +190,6 @@
    "deps": [
     "grapt-artifact",
     "grapt-event",
-    "grapt-inbox",
     "grapt-provider",
     "grapt-session",
     "grapt-store",
@@ -237,6 +218,7 @@
   },
   "grapt-session": {
    "deps": [
+    "grapt-artifact",
     "grapt-event",
     "grapt-store",
     "grapt-types"
@@ -250,15 +232,6 @@
   "grapt-store": {
    "deps": [
     "grapt-event",
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-subagent": {
-   "deps": [
-    "grapt-artifact",
-    "grapt-inbox",
-    "grapt-store",
     "grapt-types"
    ],
    "dev": []

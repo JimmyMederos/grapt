@@ -26,7 +26,7 @@ pub(crate) struct Observer {
     pub root: PathBuf,
     pub session: grapt_types::SessionId,
     pub execution: grapt_types::ExecutionId,
-    pub gateway: grapt_inbox::InboxGateway,
+    pub gateway: grapt_session::inbox::InboxGateway,
     pub ids: std::sync::Arc<grapt_store::OsRandomIds>,
     pub clock: std::sync::Arc<grapt_store::SystemClock>,
 }

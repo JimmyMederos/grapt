@@ -258,7 +258,7 @@ fn fork_child_session(
     let (minting, forked) = (Arc::clone(ids), parent.clone());
     fixture.on_writer(move |inbox| {
         let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
-        let mut projector = grapt_inbox::InboxProjector;
+        let mut projector = grapt_session::inbox::InboxProjector;
         grapt_session::fork_session(
             inbox.store_mut(),
             &authorities,

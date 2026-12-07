@@ -140,7 +140,7 @@ pub(super) fn anchor_descriptor(
 /// Run `work` on the fixture's writer with its artifacts and Session.
 pub(super) fn on_fixture<R: Send + 'static>(
     fixture: &Fixture,
-    work: impl FnOnce(&grapt_inbox::LentInbox<'_>, &FilesystemArtifactStore, &SessionId) -> R
+    work: impl FnOnce(&grapt_session::inbox::LentInbox<'_>, &FilesystemArtifactStore, &SessionId) -> R
         + Send
         + 'static,
 ) -> Result<R, String> {

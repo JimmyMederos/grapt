@@ -228,7 +228,7 @@ fn execution_rows(fixture: &Fixture, pairs: usize, base: u64) -> Result<(), Stri
 }
 
 fn execution_rows_on(
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
     pairs: usize,
     base: u64,

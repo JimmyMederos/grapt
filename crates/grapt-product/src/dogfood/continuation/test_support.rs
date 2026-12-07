@@ -6,7 +6,7 @@ use super::*;
 #[cfg(test)]
 pub(in crate::dogfood) fn on_test_writer<R: Send + 'static>(
     gateway: &InboxGateway,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
 ) -> Result<R, String> {
     crate::dogfood::read_projection::blocking(|| gateway.exclusive_blocking(work))
         .map_err(|error| error.to_string())
@@ -28,7 +28,7 @@ pub(in crate::dogfood) fn promote_test_input(
     let (session, input, text) = (session.clone(), input.clone(), text.to_owned());
     on_test_writer(gateway, move |inbox| {
         inbox
-            .admit(grapt_inbox::AdmitRequest {
+            .admit(grapt_session::inbox::AdmitRequest {
                 event_id: &admitted,
                 session: &session,
                 input: &input,
@@ -41,7 +41,7 @@ pub(in crate::dogfood) fn promote_test_input(
         let result = inbox
             .promote_next(
                 &session,
-                grapt_inbox::PromoteScope::InputAtIdle,
+                grapt_session::inbox::PromoteScope::InputAtIdle,
                 &mut || promoted.clone(),
                 1234,
             )

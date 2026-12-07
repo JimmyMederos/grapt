@@ -16,7 +16,7 @@ pub(crate) struct Presentation {
 /// final check holds the writer until its offer is made, so no commit, the
 /// journal's or an execution's lifecycle, lands between the two.
 pub(super) struct Journal {
-    gateway: grapt_inbox::InboxGateway,
+    gateway: grapt_session::inbox::InboxGateway,
     order: Mutex<()>,
 }
 
@@ -29,7 +29,9 @@ impl Journal {
 
     fn on_writer<R: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<R, String>
+            + Send
+            + 'static,
     ) -> Result<R, String> {
         crate::dogfood::read_projection::blocking(|| self.gateway.exclusive_blocking(work))
             .map_err(|error| error.to_string())?
@@ -77,7 +79,7 @@ impl Journal {
 }
 
 impl SessionStatusEmitter {
-    pub(crate) fn with_journal(mut self, gateway: grapt_inbox::InboxGateway) -> Self {
+    pub(crate) fn with_journal(mut self, gateway: grapt_session::inbox::InboxGateway) -> Self {
         self.journal = Some(Journal {
             gateway,
             order: Mutex::new(()),
@@ -99,7 +101,9 @@ impl SessionStatusEmitter {
         execution: &ExecutionId,
         change: Change,
         current: impl FnOnce() -> Result<Option<State>, String>,
-        admit: impl FnOnce(&grapt_inbox::LentInbox<'_>) -> Result<bool, String> + Send + 'static,
+        admit: impl FnOnce(&grapt_session::inbox::LentInbox<'_>) -> Result<bool, String>
+            + Send
+            + 'static,
         completed: impl FnOnce(bool),
         present: impl Fn(&Snapshot) -> Result<Presentation, String>,
     ) -> Result<(), String> {

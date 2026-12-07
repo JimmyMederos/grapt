@@ -325,15 +325,6 @@
     "crates/grapt-product/src/session_cleanup/evidence/lifecycle.rs": {
       "super::super": 1
     },
-    "crates/grapt-subagent/src/service/followup/claim.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-subagent/src/service/followup/intent.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-subagent/src/service/followup/queue.rs": {
-      "super::super": 6
-    },
     "crates/grapt-tui/src/backend/forms/transaction.rs": {
       "super::super": 1
     },

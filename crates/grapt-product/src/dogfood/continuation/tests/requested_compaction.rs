@@ -54,7 +54,7 @@ fn a_requested_compaction_is_planned_only_before_the_chains_first_attempt() -> R
     let session = fixture.session.clone();
     fixture.on_writer(move |inbox| {
         inbox
-            .admit_compaction(grapt_inbox::CompactionAdmitRequest {
+            .admit_compaction(grapt_session::inbox::CompactionAdmitRequest {
                 event_id: &event,
                 session: &session,
                 input: &request,

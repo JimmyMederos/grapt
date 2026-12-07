@@ -1,6 +1,6 @@
 //! Synthetic admission shares the live connection carrying interactive asks.
 use super::*;
-use grapt_inbox::SyntheticAdmitRequest;
+use grapt_session::inbox::SyntheticAdmitRequest;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use grapt_types::{DeliveryMode, DeterministicAuthorities, ProjectId};
 
@@ -32,7 +32,7 @@ fn a_synthetic_input_does_not_disconnect_other_sessions_live_subscribers(
         resume: false,
         created_ms: 1,
     })?;
-    let grapt_inbox::AdmitOutcome::Admitted { seq, .. } = admitted else {
+    let grapt_session::inbox::AdmitOutcome::Admitted { seq, .. } = admitted else {
         return Err("synthetic admission did not commit".into());
     };
     let hub = crate::dogfood::event_hub()?;

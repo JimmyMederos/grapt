@@ -118,7 +118,7 @@ fn standalone_child_context(
     store: &grapt_store::EventStore,
     session: &SessionId,
 ) -> Result<Option<String>, RefreshError> {
-    let Some(child) = grapt_subagent::SubagentService::child_context_on(store, session)
+    let Some(child) = grapt_session::subagent::service::child_context_on(store, session)
         .map_err(|error| error.to_string())?
     else {
         return Ok(None);

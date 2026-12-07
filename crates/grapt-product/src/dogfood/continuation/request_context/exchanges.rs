@@ -69,7 +69,7 @@ impl InputAssociations {
     /// The promoted input before the message opened. Association survives
     /// transcript compaction. Read only the durable input identity; older
     /// prompt text must stay in the summary.
-    fn promoted_input<S: grapt_inbox::ExposedStore>(
+    fn promoted_input<S: grapt_session::inbox::ExposedStore>(
         &mut self,
         inbox: &Inbox<S>,
         session: &SessionId,
@@ -88,7 +88,7 @@ impl InputAssociations {
 
     /// A busy Steer advances the latest input while the running execution
     /// and its tool runner retain their original input.
-    fn require_permission_input<S: grapt_inbox::ExposedStore>(
+    fn require_permission_input<S: grapt_session::inbox::ExposedStore>(
         &mut self,
         inbox: &Inbox<S>,
         session: &SessionId,
@@ -117,7 +117,7 @@ impl InputAssociations {
 impl DurableContinuation {
     /// Push every call below the ceiling with its outcome. Returns how many
     /// complete exchanges belong to the current input.
-    pub(super) fn push_tool_exchanges<S: grapt_inbox::ExposedStore>(
+    pub(super) fn push_tool_exchanges<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         conversation: &mut Conversation,

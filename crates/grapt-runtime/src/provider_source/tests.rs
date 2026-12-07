@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::deterministic::ScriptBuilder;
 use grapt_provider::request::ProviderRequest;
 use grapt_provider::{
     AttemptOpener, CodexDeadlines, FinishReason, OpenerCredential,
     PhysicalAttemptAuthoritySnapshot, ProviderFailureClass, Script, TokenUsage,
 };
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AttemptRecordCeiling, EventStore};
 use grapt_types::usage::UsageField;

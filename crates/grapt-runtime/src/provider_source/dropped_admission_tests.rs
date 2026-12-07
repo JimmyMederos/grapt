@@ -4,7 +4,7 @@
 //! one for a Step that ended while it read.
 use std::sync::mpsc;
 
-use grapt_inbox::{InboxGateway, InboxGatewayOwner};
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_store::commit_executor::CommitExecutor;
 use grapt_store::gateway::GatewayConfig;
 

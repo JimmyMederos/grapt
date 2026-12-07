@@ -73,7 +73,7 @@ pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), S
 /// it; fresh stores install it in `schemas::install_fresh` and steady restarts
 /// perform zero writes.
 pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), String> {
-    grapt_inbox::Inbox::ensure_tables(store.connection())
+    grapt_session::inbox::Inbox::ensure_tables(store.connection())
         .map_err(|error| format!("inbox schema setup failed: {error}"))?;
     if table_exists(store.connection(), "pending_resume")? {
         return Ok(());
@@ -233,7 +233,7 @@ pub(super) fn upsert_row_within(
     )
     .map_err(|error| format!("pending_resume upsert failed: {error}"))?;
     if let Some(input_id) = active_input {
-        grapt_inbox::Inbox::register_resume_input_within(
+        grapt_session::inbox::Inbox::register_resume_input_within(
             tx,
             writer,
             session,
@@ -243,7 +243,7 @@ pub(super) fn upsert_row_within(
         .map_err(|error| format!("resume input registration failed: {error}"))?;
         Ok(0)
     } else if matches!(state, ResumeState::Completed | ResumeState::Stopped) {
-        grapt_inbox::Inbox::retire_resume_inputs_within(tx, writer, session)
+        grapt_session::inbox::Inbox::retire_resume_inputs_within(tx, writer, session)
             .map_err(|error| format!("resume input retirement failed: {error}"))
     } else {
         Ok(0)
@@ -501,8 +501,10 @@ pub(super) fn interrupted_turn(
         Some("user") if origin.user_origin.as_deref() != Some("seat-startup") => {
             Some(u64::try_from(origin.seq).map_err(|_| "turn origin seq negative".to_owned())?)
         }
-        Some("synthetic") => grapt_inbox::Inbox::resume_input_origin(conn, session, &input_id)
-            .map_err(|error| format!("resume input lineage lookup failed: {error}"))?,
+        Some("synthetic") => {
+            grapt_session::inbox::Inbox::resume_input_origin(conn, session, &input_id)
+                .map_err(|error| format!("resume input lineage lookup failed: {error}"))?
+        }
         _ => None,
     };
     Ok(origin_seq.map(|origin_seq| InterruptedTurn {

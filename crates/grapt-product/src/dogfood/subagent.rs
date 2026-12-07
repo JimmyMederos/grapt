@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use grapt_subagent::{SubagentMode, SubagentService};
+use grapt_session::subagent::{service as subagent_service, SubagentMode};
 use grapt_types::{AgentId, ClockAuthority, SessionId, SubagentOperationId, ToolCallId};
 
 use super::{
@@ -155,17 +155,17 @@ fn child_routing(
 /// The generation is one past the highest ever recorded, so this process cannot
 /// be mistaken for its predecessor and cannot settle its OWN live operations.
 pub(super) fn adopt_runtime(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     now_ms: i64,
 ) -> Result<grapt_types::RuntimeGeneration, String> {
     gateway
         .exclusive_blocking(move |inbox| {
-            SubagentService::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
-            let generation = SubagentService::next_generation_on(inbox.store())
+            subagent_service::ensure_schema_on(inbox.store()).map_err(|error| error.to_string())?;
+            let generation = subagent_service::next_generation_on(inbox.store())
                 .map_err(|error| error.to_string())?;
-            SubagentService::settle_dead_generation_on(inbox.store_mut(), generation, now_ms)
+            subagent_service::settle_dead_generation_on(inbox.store_mut(), generation, now_ms)
                 .map_err(|error| error.to_string())?;
-            SubagentService::cancel_stale_followups_on(inbox.store_mut(), generation, now_ms)
+            subagent_service::cancel_stale_followups_on(inbox.store_mut(), generation, now_ms)
                 .map_err(|error| error.to_string())?;
             Ok(generation)
         })
@@ -187,14 +187,14 @@ pub(super) fn claim_single_prompt(
         .control_gateway()
         .exclusive_blocking(move |inbox| {
             let Some((operation, _status)) =
-                SubagentService::child_operation_on(inbox.store(), &session)
+                subagent_service::child_operation_on(inbox.store(), &session)
                     .map_err(|e| e.to_string())?
             else {
                 return Ok(());
             };
             // Claim under this process's generation so a restart can
             // distinguish live operations from those a dead runtime left.
-            match SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
+            match subagent_service::start_on(inbox.store_mut(), &operation, generation, now)
                 .map_err(|e| e.to_string())?
             {
                 CasOutcome::Applied => Ok(()),
@@ -217,19 +217,19 @@ pub(super) fn allow_human_prompt(
     application: &ServerApplication,
     session: &SessionId,
 ) -> Result<(), String> {
-    use grapt_subagent::OperationStatus;
+    use grapt_session::subagent::OperationStatus;
     let target = session.clone();
     let context = application
         .control_gateway()
-        .exclusive_blocking(move |inbox| SubagentService::child_context_on(inbox.store(), &target))
+        .exclusive_blocking(move |inbox| subagent_service::child_context_on(inbox.store(), &target))
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     match context.map(|context| context.status) {
         Some(OperationStatus::ExternallyAmbiguous(_)) => {
             Err("the subagent outcome is ambiguous; resolve it before prompting".into())
         }
-        Some(OperationStatus::Terminal(grapt_subagent::SubagentTerminal::Cancelled(
-            grapt_subagent::SubagentCancelReason::ProcessLoss,
+        Some(OperationStatus::Terminal(grapt_session::subagent::SubagentTerminal::Cancelled(
+            grapt_session::subagent::SubagentCancelReason::ProcessLoss,
         ))) => Err("the subagent was lost with its runtime; start a successor instead".into()),
         Some(OperationStatus::Admitted) => {
             Err("the subagent is starting; retry once it is running".into())
@@ -252,8 +252,8 @@ pub(super) fn interrupt_target_context(
     application: &ServerApplication,
     parent: &SessionId,
     child: &SessionId,
-) -> Result<grapt_subagent::ChildOperationContext, String> {
-    use grapt_subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
+) -> Result<grapt_session::subagent::ChildOperationContext, String> {
+    use grapt_session::subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
     use grapt_types::CasOutcome;
 
     let app = application.clone();
@@ -262,12 +262,12 @@ pub(super) fn interrupt_target_context(
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            let context = SubagentService::child_context_on(inbox.store(), &child)
+            let context = subagent_service::child_context_on(inbox.store(), &child)
                 .map_err(|error| error.to_string())?
                 .filter(|context| context.parent == parent)
                 .ok_or("the target is not a direct child of this session")?;
             // The writer orders this cancellation against every followup claim.
-            SubagentService::cancel_child_followups_on(
+            subagent_service::cancel_child_followups_on(
                 inbox.store_mut(),
                 &child,
                 app.clock.now().as_millis(),
@@ -276,7 +276,7 @@ pub(super) fn interrupt_target_context(
             app.wake_slots.cancel_waiters(&child);
             if context.status == OperationStatus::Admitted {
                 let now = app.clock.now().as_millis();
-                let settled = SubagentService::settle_admitted_on(
+                let settled = subagent_service::settle_admitted_on(
                     inbox.store_mut(),
                     &context.operation,
                     &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
@@ -302,7 +302,7 @@ pub(super) fn interrupt_target_context(
 pub(super) fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
-    terminal: &grapt_subagent::SubagentTerminal,
+    terminal: &grapt_session::subagent::SubagentTerminal,
 ) -> Result<(), String> {
     let now = application.clock.now().as_millis();
     let operation = operation.clone();
@@ -310,7 +310,7 @@ pub(super) fn settle(
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            SubagentService::settle_on(inbox.store_mut(), &operation, &terminal, now)
+            subagent_service::settle_on(inbox.store_mut(), &operation, &terminal, now)
                 .map_err(|error| error.to_string())?;
             Ok::<_, String>(())
         })
@@ -337,7 +337,7 @@ pub(super) fn settle(
 pub(super) fn completed(
     application: &ServerApplication,
     answer: &str,
-) -> Result<grapt_subagent::SubagentTerminal, String> {
+) -> Result<grapt_session::subagent::SubagentTerminal, String> {
     use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
     let store = application.executor.artifacts();
@@ -356,7 +356,7 @@ pub(super) fn completed(
     // lives in the artifact; this is the summary the durable row carries, and
     // a large child answer must not be able to grow that row without limit.
     let projection: String = answer.chars().take(MAX_PROJECTION_CHARS).collect();
-    let output = grapt_subagent::ArtifactBackedOutput::verify(
+    let output = grapt_session::subagent::ArtifactBackedOutput::verify(
         store,
         captured.reference().clone(),
         captured.disposition(),
@@ -364,7 +364,7 @@ pub(super) fn completed(
         MAX_PROJECTION_BYTES,
     )
     .map_err(|error| format!("the child's output did not verify: {error:?}"))?;
-    Ok(grapt_subagent::SubagentTerminal::Completed { output })
+    Ok(grapt_session::subagent::SubagentTerminal::Completed { output })
 }
 
 /// Characters kept in the durable projection. Deliberately below

@@ -11,7 +11,7 @@ type Sendable = Box<dyn std::error::Error + Send + Sync>;
 /// Run `work` on the application's writer thread, with the application.
 fn on_app_writer<R: Send + 'static>(
     app: &ServerApplication,
-    work: impl FnOnce(&ServerApplication, &mut grapt_inbox::LentInbox<'_>) -> Result<R, Sendable>
+    work: impl FnOnce(&ServerApplication, &mut grapt_session::inbox::LentInbox<'_>) -> Result<R, Sendable>
         + Send
         + 'static,
 ) -> Result<R, Box<dyn std::error::Error>> {

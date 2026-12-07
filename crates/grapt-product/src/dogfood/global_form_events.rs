@@ -3,7 +3,7 @@ use grapt_api::{
     u3a::{AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64},
     DogfoodEventHub,
 };
-use grapt_inbox::{ExposedStore, Inbox};
+use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{EventId, FormId};
 use serde_json::{json, Value};
 

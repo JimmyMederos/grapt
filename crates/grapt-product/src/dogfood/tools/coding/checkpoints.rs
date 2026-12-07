@@ -12,7 +12,7 @@ pub(in crate::dogfood) use owner::{RestoreFailure, Workspace};
 use super::super::mcp_call::EffectFailure;
 use super::patch;
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_types::{
     ClockAuthority, IdAuthority, MessageId, SessionId, ToolCallId, ToolFailureReason,
 };

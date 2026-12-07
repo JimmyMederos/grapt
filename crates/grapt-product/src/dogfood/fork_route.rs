@@ -27,7 +27,7 @@ impl ServerApplication {
         let forked = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-                let mut inbox_projector = grapt_inbox::InboxProjector;
+                let mut inbox_projector = grapt_session::inbox::InboxProjector;
                 match (through, before) {
                     (_, Some(before)) => grapt_session::fork_session_before_prompt(
                         inbox.store_mut(),

@@ -257,12 +257,12 @@ impl ProductCompactor {
                 .gateway
                 .exclusive(move |inbox| {
                     let failure = if aborted {
-                        grapt_inbox::CompactionFailure::Aborted
+                        grapt_session::inbox::CompactionFailure::Aborted
                     } else {
-                        grapt_inbox::CompactionFailure::Failed(&reason)
+                        grapt_session::inbox::CompactionFailure::Failed(&reason)
                     };
                     inbox
-                        .fail_compaction(grapt_inbox::CompactionFailRequest {
+                        .fail_compaction(grapt_session::inbox::CompactionFailRequest {
                             event_id: &event,
                             session: &session,
                             failure,

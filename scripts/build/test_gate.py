@@ -290,7 +290,6 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(set(command[command.index('--features')+1].split(',')), {
             'grapt-cli/loopback-testkit',
             'grapt-connections/loopback-testkit',
-            'grapt-instruction/frozen-fixture',
             'grapt-login/loopback-testkit',
             'grapt-mcp/loopback-testkit',
             'grapt-plugin/loopback-testkit',
@@ -304,6 +303,8 @@ class ExecutionTests(unittest.TestCase):
             'grapt-release/frozen-fixture',
             'grapt-runtime/loopback-testkit',
             'grapt-service/frozen-fixture',
+            'grapt-session/frozen-fixture',
+            'grapt-session/subagent',
             'grapt-tools/codemode',
             'grapt-tools/web',
         })

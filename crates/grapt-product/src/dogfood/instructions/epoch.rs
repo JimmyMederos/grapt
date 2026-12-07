@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI (Apache-2.0).
 //! Modified: typed durable instruction keys and sequences replace text matching.
 use super::*;
-use grapt_instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
+use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
 use std::collections::BTreeMap;
 fn message(content: String) -> CodexInputItem {
     CodexInputItem::Message(InputMessage {
@@ -90,7 +90,9 @@ pub(super) fn prepare(
 }
 /// The epoch baseline: each visible instruction as its own system message,
 /// then the tool catalog when it differs from the frozen one.
-fn initial_messages(initial: &[grapt_instruction::ResolvedInstruction]) -> Vec<CodexInputItem> {
+fn initial_messages(
+    initial: &[grapt_session::instruction::ResolvedInstruction],
+) -> Vec<CodexInputItem> {
     let initial_frozen = initial
         .iter()
         .find(|instruction| instruction.key.as_str() == super::tool_epoch::FROZEN)

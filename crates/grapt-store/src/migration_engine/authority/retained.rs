@@ -232,7 +232,8 @@ pub(super) fn open(path: &Path, options: &OpenOptions) -> std::io::Result<Arc<Ge
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

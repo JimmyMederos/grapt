@@ -356,21 +356,21 @@ fn promoted_rows(
     from: u64,
     until: u64,
     budget: &mut usize,
-) -> Result<Vec<grapt_inbox::promoted_read::PromotedRow>, WindowError> {
-    grapt_inbox::promoted_read::window_rows(
+) -> Result<Vec<grapt_session::inbox::promoted_read::PromotedRow>, WindowError> {
+    grapt_session::inbox::promoted_read::window_rows(
         store,
         session,
         EventSeq::new(from),
         EventSeq::new(until),
-        grapt_inbox::promoted_read::PromotedReadLimits {
+        grapt_session::inbox::promoted_read::PromotedReadLimits {
             max_rows: MAX_RECENT_WINDOW_ROWS,
             max_identity_bytes: MAX_RECENT_ID_BYTES,
         },
         budget,
         |budget, lengths| {
             let label = match lengths.kind {
-                grapt_inbox::PromotedInputKind::User => USER_LABEL,
-                grapt_inbox::PromotedInputKind::Synthetic => SYNTHETIC_LABEL,
+                grapt_session::inbox::PromotedInputKind::User => USER_LABEL,
+                grapt_session::inbox::PromotedInputKind::Synthetic => SYNTHETIC_LABEL,
             };
             let charge = lengths
                 .identity_bytes
@@ -390,7 +390,7 @@ fn promoted_rows(
 
 /// The window conversation: promoted inputs plus the folded assistant
 /// messages, each serialized per the oracle, in durable sequence order.
-fn conversation_entries<S: grapt_inbox::ExposedStore>(
+fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
@@ -403,7 +403,7 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
     let mut budget: usize = MAX_RECENT_MATERIALIZATION_BYTES;
     let mut entries: Vec<ConversationEntry> = Vec::new();
     for row in promoted_rows(inbox.store(), session, from, until, &mut budget)? {
-        let user = row.kind == grapt_inbox::PromotedInputKind::User;
+        let user = row.kind == grapt_session::inbox::PromotedInputKind::User;
         let label = if user { USER_LABEL } else { SYNTHETIC_LABEL };
         entries.push(ConversationEntry {
             seq: row.seq.value(),
@@ -413,7 +413,7 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
     }
     let from_seq = EventSeq::new(from);
     let until_seq = EventSeq::new(until);
-    for (seq, text) in grapt_inbox::operation_mail::presented_rows_classified(
+    for (seq, text) in grapt_session::inbox::operation_mail::presented_rows_classified(
         inbox.store(),
         session,
         Some(from_seq),
@@ -422,7 +422,7 @@ fn conversation_entries<S: grapt_inbox::ExposedStore>(
         Some(&mut budget),
     )
     .map_err(|error| {
-        use grapt_inbox::operation_mail::PresentedRowsError;
+        use grapt_session::inbox::operation_mail::PresentedRowsError;
         match error {
             PresentedRowsError::Failed(detail) => WindowError::Failed(detail),
             capacity => WindowError::Capacity(capacity.to_string()),
@@ -688,7 +688,7 @@ use window::window_recent;
 /// The live-path projection: the public recent value the in-progress
 /// compaction will publish, from the committed chain's retained cut. The
 /// caller holds the inbox guard; this function never re-locks.
-pub(super) fn prepare_recent<S: grapt_inbox::ExposedStore>(
+pub(super) fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,

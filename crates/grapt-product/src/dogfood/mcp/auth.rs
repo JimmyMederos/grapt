@@ -2,11 +2,11 @@
 mod login;
 mod refresh;
 
-use grapt_inbox::InboxGateway;
 use grapt_mcp::client::{
     oauth::{credential_lock::CredentialLock, http::MetadataHttp, tokens::OAuthCredential},
     BearerLease,
 };
+use grapt_session::inbox::InboxGateway;
 use grapt_store::{
     gateway::WriteFailure,
     mcp_credential::{self, McpCredentialKey, McpCredentialRevision, McpCredentialSnapshot},

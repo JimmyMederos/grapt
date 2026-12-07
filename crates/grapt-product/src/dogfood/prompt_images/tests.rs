@@ -136,7 +136,7 @@ async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_req
             .exclusive(move |inbox| inbox.pending_inputs(&owner))
             .await??;
         assert_eq!(pending.len(), 1);
-        let refs = grapt_inbox::user_image_references(pending[0].metadata.as_ref())?;
+        let refs = grapt_session::inbox::user_image_references(pending[0].metadata.as_ref())?;
         assert_eq!(refs.len(), 1, "HTTP admission lost pixels");
     }
     let ordinary = json!({"text":"x".repeat(65536)}).to_string();

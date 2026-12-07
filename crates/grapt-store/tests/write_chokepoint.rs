@@ -18,16 +18,17 @@
 //! forbidden name is legal only on a wholly-commented line, so the failure mode
 //! is a false alarm on a trailing comment — reviewable — never a false pass.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Domains whose durable writers use the store-owned transaction boundary.
-const CHOKEPOINT_OWNERS: &[&str] = &[
-    "grapt-inbox",
-    "grapt-form",
-    "grapt-subagent",
-    "grapt-permission",
-    "grapt-instruction",
-    "grapt-session",
+const CHOKEPOINT_SOURCES: &[&str] = &[
+    "grapt-form/src",
+    "grapt-permission/src",
+    "grapt-session/src",
+    "grapt-session/src/inbox",
+    "grapt-session/src/instruction",
+    "grapt-session/src/subagent",
 ];
 
 /// The raw accessor F3B1b removed. Nothing may reintroduce it.
@@ -82,7 +83,7 @@ const CHOKEPOINT_CALL: &str = "governed_transaction()";
 // (tests/session_list_acceptance_corpus/execution.rs), shell +8 (src/service.rs
 // 5: PSF's BEGIN IMMEDIATE, COMMIT, ROLLBACK and the CREATE/ALTER through the
 // same `conn`; tests/shell_operation.rs 3), subagent +15
-// (tests/subagent_operation/recovery_concurrency.rs). No other crate moved.
+// (src/subagent/subagent_operation/recovery_concurrency.rs). No other crate moved.
 // SC-REL-04: each owner schema-atomicity fixture explicitly selects DELETE (+1
 // form/inbox/shell). Product's commit-observer unit uses one checkpoint and
 // its negative native witness uses two (+3); exact fixture bindings below keep
@@ -108,11 +109,11 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // Native-mail fixtures install the read seam and simulate binding revocation.
     // Retry-mode tests remove a promoted projection and damage a pending mode;
     // both in-memory corruption writes are bound to their exact fixture below.
-    ("grapt-inbox", 18),
+    ("grapt-session::inbox", 18),
     // REL-15 fork_sequence_restart fixtures delete a projection to prove rebuild,
     // seed the exact legacy fork cache, and corrupt its through-sequence to prove
     // refusal. These three test-only projection writes add no production writer.
-    ("grapt-instruction", 12),
+    ("grapt-session::instruction", 12),
     // One in-memory denial fixture drops approval storage before admission.
     ("grapt-permission", 3),
     // Fault fixtures use commit/progress hooks; only owned query-only and read-projection setup remains.
@@ -123,7 +124,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     ("grapt-session", 21),
     // Followup schema creation stays in the existing schema owner; two
     // in-memory recovery writes remove only its additive tables.
-    ("grapt-subagent", 26),
+    ("grapt-session::subagent", 26),
 ];
 
 fn workspace_crates() -> PathBuf {
@@ -328,12 +329,20 @@ fn only_the_store_may_open_a_transaction() {
 #[test]
 fn each_durable_domain_uses_the_chokepoint() {
     let crates = workspace_crates();
-    for name in CHOKEPOINT_OWNERS {
+    let session = crates.join("grapt-session/src");
+    let test_modules = ["inbox/native_mail_wake", "subagent/subagent_operation"]
+        .map(|module| session.join(module));
+    for &name in CHOKEPOINT_SOURCES {
         let root = crates.join(name);
-        let found: usize = rust_sources(&root.join("src"))
+        let found: usize = rust_sources(&root)
             .iter()
             .filter(|path| {
-                !path.components().any(|part| part.as_os_str() == "tests")
+                (name != "grapt-session/src" || autocommit_owner(path, &crates) == "grapt-session")
+                    && !test_modules.iter().any(|module| {
+                        path.starts_with(module)
+                            || path.as_path() == module.with_extension("rs").as_path()
+                    })
+                    && !path.components().any(|part| part.as_os_str() == "tests")
                     && !path.file_stem().is_some_and(|name| {
                         name == "tests" || name.to_string_lossy().ends_with("_tests")
                     })
@@ -355,8 +364,8 @@ fn each_durable_domain_uses_the_chokepoint() {
 
 #[test]
 fn admission_mode_lookup_and_corruption_writes_are_exactly_bound() {
-    let root = workspace_crates().join("grapt-inbox");
-    let owner = read(&root.join("src/admission/existing.rs"));
+    let root = workspace_crates().join("grapt-session");
+    let owner = read(&root.join("src/inbox/admission/existing.rs"));
     let lookup = named_test_body(&owner, "pub fn admitted_delivery(");
     assert_eq!(code_hits(lookup, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(lookup), 0);
@@ -409,12 +418,7 @@ fn lifecycle_hook_inventory_is_bound_to_advisory_owner_and_governed_wire_fixture
 
 #[test]
 fn r3_delivery_inventory_is_bound_to_its_two_named_inbox_witnesses() {
-    let source = read(
-        &workspace_crates()
-            .join("grapt-inbox")
-            .join("tests")
-            .join("inbox_admission.rs"),
-    );
+    let source = read(&workspace_crates().join("grapt-session/tests/inbox_admission.rs"));
     let contention = named_test_body(
         &source,
         "fn concurrent_operation_deliveries_share_one_atomic_last_slot()",
@@ -449,7 +453,7 @@ fn r3_delivery_inventory_is_bound_to_its_two_named_inbox_witnesses() {
 #[test]
 fn native_mail_inventory_is_bound_to_admission_hold_and_in_memory_fixtures() {
     let crates = workspace_crates();
-    let owner = read(&crates.join("grapt-inbox/src/admission/native_mail.rs"));
+    let owner = read(&crates.join("grapt-session/src/inbox/admission/native_mail.rs"));
     assert_eq!(code_hits(&owner, CHOKEPOINT_CALL).len(), 2);
     let admission = match owner.split_once("pub fn admit_native_mail_wake(") {
         Some((_, tail)) => match tail.split_once("pub fn pending_native_mail_wake(") {
@@ -465,7 +469,7 @@ fn native_mail_inventory_is_bound_to_admission_hold_and_in_memory_fixtures() {
     assert_eq!(code_hits(admission, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(code_hits(hold, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(&owner), 0);
-    let state = read(&crates.join("grapt-inbox/src/admission/native_mail_state.rs"));
+    let state = read(&crates.join("grapt-session/src/inbox/admission/native_mail_state.rs"));
     assert_eq!(code_hits(&state, CHOKEPOINT_CALL).len(), 3);
     let resume = match state
         .split_once("pub fn resume_native_mail_target(")
@@ -476,10 +480,10 @@ fn native_mail_inventory_is_bound_to_admission_hold_and_in_memory_fixtures() {
     };
     assert_eq!(code_hits(resume, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(&state), 0);
-    let state_fixture = read(&crates.join("grapt-inbox/tests/native_mail_wake/state.rs"));
+    let state_fixture = read(&crates.join("grapt-session/src/inbox/native_mail_wake/state.rs"));
     assert_eq!(code_hits(&state_fixture, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(&state_fixture), 0);
-    let fixture = read(&crates.join("grapt-inbox/tests/native_mail_wake.rs"));
+    let fixture = read(&crates.join("grapt-session/src/inbox/native_mail_wake.rs"));
     assert!(fixture.contains("initialize(EventStore::open_in_memory()?)"));
     assert_eq!(
         autocommit_hits(named_test_body(&fixture, "fn initialize(")),
@@ -495,63 +499,52 @@ fn native_mail_inventory_is_bound_to_admission_hold_and_in_memory_fixtures() {
 }
 
 #[test]
-fn subagent_inventory_is_bound_to_seven_transition_paths_and_exact_fixture_files() {
-    let crate_root = workspace_crates().join("grapt-subagent");
-    let service = read(&crate_root.join("src").join("service.rs"));
-    let delivery = read(&crate_root.join("src/service/delivery.rs"));
+fn subagent_inventory_is_bound_to_six_transition_paths_and_exact_fixture_files() {
+    let crate_root = workspace_crates().join("grapt-session");
+    let service = read(&crate_root.join("src/subagent/service.rs"));
+    let delivery = read(&crate_root.join("src/subagent/service/delivery.rs"));
     for transition in [
-        "pub fn claim_on(",
-        "pub fn deliver_on(",
-        "pub fn acknowledge_on(",
+        "fn claim_using(",
+        "fn deliver_using(",
+        "fn acknowledge_using(",
     ] {
-        assert!(
-            delivery.contains(transition),
-            "named delivery transition {transition:?} is absent"
-        );
+        let body = named_test_body(&delivery, transition);
+        let body = body.split("\n}").next().unwrap_or_default();
+        assert_eq!(code_hits(body, CHOKEPOINT_CALL).len(), 1, "{transition}");
     }
     assert_eq!(
         code_hits(&delivery, CHOKEPOINT_CALL).len(),
         3,
         "the delivery owner must retain its three governed transitions"
     );
-    for transition in [
-        "pub fn cleanup(",
-        "pub fn reopen_if_undelivered(",
-        "pub fn settle_dead_generation(",
-        "fn cas_status(",
-    ] {
-        assert!(
-            service.contains(transition),
-            "named subagent transition {transition:?} is absent"
-        );
+    for transition in ["pub fn settle_dead_generation_on(", "fn cas_status_on("] {
+        let body = named_test_body(&service, transition);
+        let body = body.split("\n}").next().unwrap_or_default();
+        assert_eq!(code_hits(body, CHOKEPOINT_CALL).len(), 1, "{transition}");
     }
-    assert_eq!(
-        code_hits(&service, CHOKEPOINT_CALL).len(),
-        4,
-        "the remaining four named subagent transitions must retain their inventory"
-    );
-    let mail = read(&crate_root.join("tests/subagent_operation/mail_presentation.rs"));
+    assert_eq!(code_hits(&service, CHOKEPOINT_CALL).len(), 2);
+    let fixture = read(&crate_root.join("src/subagent/service/tests.rs"));
+    let cleanup = named_test_body(&fixture, "pub fn cleanup(");
+    let cleanup = cleanup.split("\n    }").next().unwrap_or_default();
+    assert_eq!(code_hits(cleanup, CHOKEPOINT_CALL).len(), 1);
+    assert_eq!(code_hits(&fixture, CHOKEPOINT_CALL).len(), 1);
+    let mail = read(&crate_root.join("src/subagent/subagent_operation/mail_presentation.rs"));
     assert_eq!(
         code_hits(&mail, CHOKEPOINT_CALL).len(),
         2,
         "result-mail fixtures own only reservation/capture and generic-append refusal transactions"
     );
 
-    let expected_autocommit = [
-        ("src/service.rs", 3),
-        ("tests/subagent_operation/delivery_persistence.rs", 3),
-        ("tests/subagent_operation/durable_delivery_r3.rs", 2),
-        // 1 chained + 15 writes through a local `conn`
-        // binding of the accessor, which the scan now counts.
-        ("tests/subagent_operation/recovery_concurrency.rs", 16),
-        (
-            "tests/subagent_operation/mail_presentation/agent_messages/followups.rs",
-            2,
-        ),
-    ];
-    for (relative, expected) in expected_autocommit {
+    assert_eq!(autocommit_hits(&service), 3);
+    let fixtures = crate_root.join("src/subagent/subagent_operation");
+    for (relative, expected) in [
+        ("delivery_persistence.rs", 3),
+        ("durable_delivery_r3.rs", 2),
+        ("recovery_concurrency.rs", 16),
+        ("mail_presentation/agent_messages/followups.rs", 2),
+    ] {
         assert_eq!(
-            autocommit_hits(&read(&crate_root.join(relative))),
+            autocommit_hits(&read(&fixtures.join(relative))),
             expected,
             "subagent autocommit inventory drifted in {relative}"
         );
@@ -716,7 +709,7 @@ fn rollback_journal_overrides_belong_only_to_schema_atomicity_fixtures() {
     let crates = workspace_crates();
     for (owner, path) in [
         ("form", "grapt-form/tests/schema_single_commit.rs"),
-        ("inbox", "grapt-inbox/tests/schema_single_commit.rs"),
+        ("inbox", "grapt-session/tests/inbox/schema_single_commit.rs"),
         ("shell", "grapt-store/tests/shell_schema.rs"),
     ] {
         let source = read(&crates.join(path));
@@ -751,19 +744,47 @@ fn runtime_autocommit_is_limited_to_read_only_and_projection_fixtures() {
     }
 }
 
-/// Every crate whose read-accessor autocommit count differs from `inventory`,
-/// ALL of them, so one failure names every drift rather than only the first.
-fn inventory_drift(crates: &Path, inventory: &[(&str, usize)]) -> Vec<String> {
-    let mut drift = Vec::new();
-    for (name, expected) in inventory {
-        let found: usize = rust_sources(&crates.join(name))
-            .iter()
-            .map(|path| autocommit_hits(&read(path)))
-            .sum();
-        if found != *expected {
-            drift.push(format!("{name}: expected {expected}, found {found}"));
+/// Keep each Session domain's reviewed sites independently counted after consolidation.
+fn autocommit_owner(path: &Path, crates: &Path) -> String {
+    let Ok(relative) = path.strip_prefix(crates.join("grapt-session")) else {
+        return crate_of(path, crates);
+    };
+    let component = relative.iter().nth(1).and_then(|part| part.to_str());
+    match component {
+        Some("inbox" | "inbox.rs" | "inbox_admission" | "inbox_admission.rs") => {
+            "grapt-session::inbox"
+        }
+        Some("instruction" | "instruction.rs") => "grapt-session::instruction",
+        Some("subagent" | "subagent.rs") => "grapt-session::subagent",
+        _ => "grapt-session",
+    }
+    .to_owned()
+}
+
+/// Report every owner whose read-accessor autocommit count differs.
+fn inventory_drift(
+    crates: &Path,
+    inventory: impl IntoIterator<Item = (&'static str, usize)>,
+) -> Vec<String> {
+    let mut counts = BTreeMap::new();
+    for file in rust_sources(crates) {
+        let count = autocommit_hits(&read(&file));
+        if count > 0 && crate_of(&file, crates) != "grapt-store" {
+            *counts.entry(autocommit_owner(&file, crates)).or_insert(0) += count;
         }
     }
+    let mut drift = Vec::new();
+    for (owner, expected) in inventory {
+        let found = counts.remove(owner).unwrap_or_default();
+        if found != expected {
+            drift.push(format!("{owner}: expected {expected}, found {found}"));
+        }
+    }
+    drift.extend(
+        counts
+            .into_iter()
+            .map(|(owner, count)| format!("{owner}: {count} unreviewed writes")),
+    );
     drift
 }
 
@@ -782,7 +803,7 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert!(rollback.contains("DROP TRIGGER refuse_presented"));
     assert_eq!(autocommit_hits(&read(&form.join("src/service.rs"))), 0);
 
-    let fixture = read(&crates.join("grapt-inbox/tests/inbox_gateway.rs"));
+    let fixture = read(&crates.join("grapt-session/tests/inbox/inbox_gateway.rs"));
     let writer = named_test_body(
         &fixture,
         "fn a_memory_store_projection_runs_on_the_writer_and_cannot_write()",
@@ -794,26 +815,8 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     let schema = read(&crates.join("grapt-store/src/shell_schema.rs"));
     assert_eq!(code_hits(&schema, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(&schema), 0);
-    let drift = inventory_drift(&crates, AUTOCOMMIT_SITES);
-    assert!(
-        drift.is_empty(),
-        "autocommit read-accessor inventory drifted in {} crate(s):\n  {}",
-        drift.len(),
-        drift.join("\n  ")
-    );
-    let inventoried: Vec<&str> = AUTOCOMMIT_SITES.iter().map(|(name, _)| *name).collect();
-    for source in rust_sources(&crates) {
-        let owner = crate_of(&source, &crates);
-        if owner == "grapt-store" || inventoried.contains(&owner.as_str()) {
-            continue;
-        }
-        assert_eq!(
-            autocommit_hits(&read(&source)),
-            0,
-            "{} opens an unreviewed autocommit write through the read accessor",
-            source.display()
-        );
-    }
+    let drift = inventory_drift(&crates, AUTOCOMMIT_SITES.iter().copied());
+    assert!(drift.is_empty(), "autocommit inventory drift: {drift:#?}");
 }
 
 #[test]
@@ -852,12 +855,11 @@ fn the_autocommit_scan_catches_single_and_multiline_chains() {
 #[test]
 fn the_inventory_check_reports_every_drift_at_once() {
     let crates = workspace_crates();
-    let wrong: Vec<(&str, usize)> = AUTOCOMMIT_SITES
+    let wrong = AUTOCOMMIT_SITES
         .iter()
-        .take(2)
-        .map(|(name, expected)| (*name, expected + 1))
-        .collect();
-    let drift = inventory_drift(&crates, &wrong);
+        .enumerate()
+        .map(|(index, (name, expected))| (*name, expected + usize::from(index < 2)));
+    let drift = inventory_drift(&crates, wrong);
     assert_eq!(
         drift.len(),
         2,
@@ -918,9 +920,11 @@ fn the_scan_reaches_the_crates_it_claims_to() {
         sources.len(),
         crates.display()
     );
-    for name in CHOKEPOINT_OWNERS {
+    for &name in CHOKEPOINT_SOURCES {
         assert!(
-            sources.iter().any(|path| crate_of(path, &crates) == *name),
+            sources
+                .iter()
+                .any(|path| path.starts_with(crates.join(name))),
             "the walk never reached {name}"
         );
     }
@@ -948,7 +952,7 @@ fn fixture_rows_are_bound_to_named_counterexample_fixtures() {
             "fixture-row injection drifted in {name}"
         );
     }
-    let restart = crates.join("grapt-inbox/tests/native_mail_wake.rs");
+    let restart = crates.join("grapt-session/src/inbox/native_mail_wake.rs");
     assert_eq!(code_hits(&read(&restart), "fixture_rows()").len(), 1);
     for path in rust_sources(&crates) {
         if path.starts_with(&root) || path == restart {

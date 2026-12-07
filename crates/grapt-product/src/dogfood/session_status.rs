@@ -118,7 +118,7 @@ impl SessionStatusEmitter {
         ids: &Arc<OsRandomIds>,
         clock: &Arc<SystemClock>,
         hub: &Arc<DogfoodEventHub>,
-        gateway: &grapt_inbox::InboxGateway,
+        gateway: &grapt_session::inbox::InboxGateway,
     ) -> Arc<Self> {
         Arc::new(
             Self::new(Arc::clone(ids), Arc::clone(clock), Arc::clone(hub))

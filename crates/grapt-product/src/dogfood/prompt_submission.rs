@@ -2,8 +2,8 @@ use grapt_api::u3a::{
     ApplicationFuture, PromptRequestDto, PromptResponseDto, SessionPromptApplicationError, WireId,
 };
 use grapt_api::SealedPrincipal;
-use grapt_inbox::AdmitOutcome;
 use grapt_runtime::SessionPorts;
+use grapt_session::inbox::AdmitOutcome;
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, ExecutionId, IdAuthority, MessageId,
     SessionId,
@@ -201,12 +201,13 @@ impl ServerApplication {
         seat_startup: bool,
         images: &[grapt_types::ArtifactRef],
     ) -> Result<(u64, Value, bool), SessionPromptApplicationError> {
-        let max_steps = grapt_inbox::admission::options::max_steps(request.get("metadata"))
-            .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        let max_steps =
+            grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
+                .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let origin = if seat_startup {
-            grapt_inbox::UserInputOrigin::SeatStartup
+            grapt_session::inbox::UserInputOrigin::SeatStartup
         } else {
-            grapt_inbox::UserInputOrigin::Human
+            grapt_session::inbox::UserInputOrigin::Human
         };
         let app = self.clone();
         let admitted_session = session.clone();
@@ -224,7 +225,7 @@ impl ServerApplication {
                         &admitted_text,
                         delivery,
                         resume,
-                        grapt_inbox::UserInputOptions {
+                        grapt_session::inbox::UserInputOptions {
                             images: &admitted_images,
                             origin,
                             max_steps,
@@ -277,7 +278,7 @@ impl ServerApplication {
         let request = serde_json::to_value(request).map_err(|error| {
             SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
         })?;
-        let _ = grapt_inbox::admission::options::max_steps(request.get("metadata"))
+        let _ = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
         let record = self.prompt_record(session)?;
         if record.launch.is_none() {
@@ -509,7 +510,7 @@ impl ServerApplication {
         seq: u64,
         created_ms: i64,
         delivery: DeliveryMode,
-        origin: grapt_inbox::UserInputOrigin,
+        origin: grapt_session::inbox::UserInputOrigin,
     ) -> Value {
         let mut body = json!({
             "data": {
@@ -522,7 +523,7 @@ impl ServerApplication {
                 "delivery": match delivery { DeliveryMode::Steer => "steer", DeliveryMode::Queue => "queue" },
             }
         });
-        if origin == grapt_inbox::UserInputOrigin::SeatStartup {
+        if origin == grapt_session::inbox::UserInputOrigin::SeatStartup {
             body["data"]["data"]["metadata"] = json!({"origin":"seat-startup"});
         }
         body

@@ -3,7 +3,7 @@
 // Modified by Grapt: direct-child routing through the durable operation owner.
 
 use super::*;
-use grapt_subagent::OperationStatus;
+use grapt_session::subagent::OperationStatus;
 
 pub(super) const INTERRUPT_AGENT_TOOL: &str = "interrupt_agent";
 pub(super) const INTERRUPT_AGENT_DESCRIPTION: &str = "Interrupt a direct child by agent_id; returns prior durable status. Running interruption is asynchronous; settled children stay settled.";

@@ -92,7 +92,7 @@ impl LiveApplication {
             .inbox_gateway()
             .exclusive(move |inbox| {
                 let subagent =
-                    grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
+                    grapt_session::subagent::service::child_context_on(inbox.store(), &child)
                         .map_err(|error| error.to_string())?
                         .is_some();
                 let mail = match &started_by {
@@ -195,7 +195,7 @@ pub(super) async fn already_promoted(
     let input = input.clone();
     gateway
         .exclusive(move |inbox| {
-            if grapt_subagent::SubagentService::child_context_on(inbox.store(), &session)
+            if grapt_session::subagent::service::child_context_on(inbox.store(), &session)
                 .map_err(|error| error.to_string())?
                 .is_none()
             {

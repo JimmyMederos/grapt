@@ -1,6 +1,6 @@
 //! A live inbox gateway over a fixture store: the writer thread and reader
 //! pool fixtures share, as the application does.
-use grapt_inbox::{InboxGateway, InboxGatewayOwner, LentInbox};
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner, LentInbox};
 use grapt_store::EventStore;
 
 pub(crate) struct TestGateway {

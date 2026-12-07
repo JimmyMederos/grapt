@@ -23,7 +23,7 @@ async fn prehistory(root: &Path, session: &str, shape: (u32, u32), output: &str)
             Box::new(SystemClock),
         )
     };
-    let store_owner = grapt_inbox::InboxGatewayOwner::start(
+    let store_owner = grapt_session::inbox::InboxGatewayOwner::start(
         EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
         grapt_store::gateway::GatewayConfig::default(),
     )?;

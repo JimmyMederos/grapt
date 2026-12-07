@@ -95,7 +95,7 @@ async fn the_continuity_pair_is_read_while_the_writer_is_held() -> TestResult {
     let authorities = authorities()?;
     let fixture = TestGateway::start(grapt_store::EventStore::open_in_memory()?)?;
     fixture.on_writer(|inbox| {
-        grapt_instruction::InstructionService::ensure_tables(inbox.store_mut())
+        grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())
     })??;
     let session = session_on(&fixture, dir.path(), &authorities)?;
     let probe = fixture.gateway();
@@ -182,7 +182,7 @@ async fn an_unreadable_ownership_query_answers_an_error() -> TestResult {
     let session: SessionId = "ses_unreadable_owner"
         .parse()
         .map_err(|_| "session id refused")?;
-    let owner = grapt_inbox::InboxGatewayOwner::start(
+    let owner = grapt_session::inbox::InboxGatewayOwner::start(
         grapt_store::EventStore::open(&dir.path().join("store.sqlite"), "closed")?,
         grapt_store::gateway::GatewayConfig::default(),
     )?;

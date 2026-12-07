@@ -327,16 +327,16 @@ async fn instruction_update_committed_between_call_and_result_follows_the_comple
         let (session, source) = (fixture.session.clone(), source.clone());
         let (id, value) = (id.to_owned(), value.to_owned());
         fixture.on_writer(move |inbox| -> Result<(), String> {
-            grapt_instruction::InstructionService::refresh(
+            grapt_session::instruction::InstructionService::refresh(
                 inbox.store_mut(),
-                grapt_instruction::RefreshInput {
+                grapt_session::instruction::RefreshInput {
                     event: id.parse().map_err(|error| format!("{error}"))?,
                     session: session.clone(),
                     created_ms: FixedClock.now().as_millis(),
                     required: vec![source.clone()],
-                    observations: vec![grapt_instruction::SourceObservation::Available {
+                    observations: vec![grapt_session::instruction::SourceObservation::Available {
                         key: source.clone(),
-                        value: grapt_instruction::InstructionValue::Text(value),
+                        value: grapt_session::instruction::InstructionValue::Text(value),
                     }],
                 },
             )
@@ -360,7 +360,7 @@ async fn instruction_update_committed_between_call_and_result_follows_the_comple
     let history = {
         let session = fixture.session.clone();
         fixture.on_writer(move |inbox| -> Result<_, String> {
-            grapt_instruction::InstructionService::request_history(inbox.store(), &session)
+            grapt_session::instruction::InstructionService::request_history(inbox.store(), &session)
                 .map_err(|error| error.to_string())?
                 .ok_or_else(|| "instruction history missing".to_owned())
         })??

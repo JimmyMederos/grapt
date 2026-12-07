@@ -1,8 +1,9 @@
 //! Background terminals belong to the existing service-owned prompt future.
 
 use super::{backend_result::ExecutionFailure, subagent, ServerApplication};
-use grapt_subagent::{
-    OperationStatus, SubagentCancelReason, SubagentMode, SubagentService, SubagentTerminal,
+use grapt_session::subagent::{
+    service as subagent_service, OperationStatus, SubagentCancelReason, SubagentMode,
+    SubagentTerminal,
 };
 use grapt_types::{ExecutionId, SessionId, SubagentOperationId};
 use tokio::sync::watch;
@@ -29,7 +30,7 @@ impl BackgroundChild {
         let context = application
             .inbox_gateway()
             .exclusive_blocking(move |inbox| {
-                SubagentService::child_context_on(inbox.store(), &target)
+                subagent_service::child_context_on(inbox.store(), &target)
                     .map_err(|error| error.to_string())
             })
             .map_err(|error| error.to_string())??;
@@ -73,7 +74,7 @@ impl BackgroundChild {
     /// its drop owner before the next await can abandon the claimed operation.
     pub(super) fn for_followup(
         application: &ServerApplication,
-        run: &grapt_subagent::FollowupRun,
+        run: &grapt_session::subagent::FollowupRun,
         cancellation: watch::Receiver<bool>,
         wake_cancellation: watch::Receiver<bool>,
     ) -> Self {

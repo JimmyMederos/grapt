@@ -2,7 +2,7 @@
 //! and the receivers its scheduled execution settles. Data only: admitting
 //! and scheduling it is `prompt_submission`'s.
 use grapt_api::u3a::SessionLookupApplicationError;
-use grapt_inbox::InboxError;
+use grapt_session::inbox::InboxError;
 use grapt_types::{DeliveryMode, MessageId, SessionId};
 use serde_json::Value;
 
@@ -34,7 +34,7 @@ pub(in crate::dogfood) struct Synthetic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::dogfood) enum SyntheticAdmission {
     Ordinary,
-    /// A StateEngine seat's mail wake, marked by [`grapt_inbox::SEAT_MAIL_WAKE`]:
+    /// A StateEngine seat's mail wake, marked by [`grapt_session::inbox::SEAT_MAIL_WAKE`]:
     /// a stop holding the Session refuses it, a mail wake still pending there
     /// is driven in its place, and one already taken is not driven again.
     SeatMail,

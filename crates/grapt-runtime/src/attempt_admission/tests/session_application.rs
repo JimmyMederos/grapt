@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::{Clock, EventIds};
-use grapt_inbox::{AdmitRequest, InboxGateway};
+use grapt_session::inbox::{AdmitRequest, InboxGateway};
 use grapt_store::{AggregateId, AppendInput};
 use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId};
 use serde_json::json;

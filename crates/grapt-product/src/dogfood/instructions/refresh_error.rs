@@ -13,9 +13,9 @@ impl RefreshError {
             .then_some(grapt_types::CompactionTrigger::StructuralBound)
     }
 
-    pub(super) fn history(error: grapt_instruction::InstructionError) -> Self {
+    pub(super) fn history(error: grapt_session::instruction::InstructionError) -> Self {
         match error {
-            grapt_instruction::InstructionError::EntryBound {
+            grapt_session::instruction::InstructionError::EntryBound {
                 bound: "instruction epoch request bytes",
             } => Self::EpochCapacity,
             error => Self::Failed(error.to_string()),
@@ -34,8 +34,8 @@ impl fmt::Display for RefreshError {
 
 impl std::error::Error for RefreshError {}
 
-impl From<grapt_instruction::InstructionError> for RefreshError {
-    fn from(error: grapt_instruction::InstructionError) -> Self {
+impl From<grapt_session::instruction::InstructionError> for RefreshError {
+    fn from(error: grapt_session::instruction::InstructionError) -> Self {
         Self::Failed(error.to_string())
     }
 }
@@ -58,9 +58,10 @@ mod tests {
 
     #[test]
     fn only_the_typed_epoch_capacity_requests_compaction() {
-        let error = RefreshError::history(grapt_instruction::InstructionError::EntryBound {
-            bound: "instruction epoch request bytes",
-        });
+        let error =
+            RefreshError::history(grapt_session::instruction::InstructionError::EntryBound {
+                bound: "instruction epoch request bytes",
+            });
         assert_eq!(
             error.compaction_trigger(),
             Some(grapt_types::CompactionTrigger::StructuralBound)
@@ -68,7 +69,7 @@ mod tests {
         assert_eq!(error.to_string(), super::super::EPOCH_CONTEXT_BOUND);
         for error in [
             RefreshError::from(super::super::EPOCH_CONTEXT_BOUND),
-            RefreshError::history(grapt_instruction::InstructionError::EntryBound {
+            RefreshError::history(grapt_session::instruction::InstructionError::EntryBound {
                 bound: "instruction request history",
             }),
         ] {

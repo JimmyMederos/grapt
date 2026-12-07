@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId};
 

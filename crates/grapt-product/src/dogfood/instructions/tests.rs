@@ -74,7 +74,7 @@ impl Fixture {
     fn on_writer<R: Send + 'static>(
         &self,
         work: impl FnOnce(
-                &mut grapt_inbox::LentInbox<'_>,
+                &mut grapt_session::inbox::LentInbox<'_>,
             ) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
             + Send
             + 'static,
@@ -83,7 +83,7 @@ impl Fixture {
             .on_writer(work)?
             .map_err(|error| error as Box<dyn std::error::Error>)
     }
-    fn history(&self) -> Result<grapt_instruction::InstructionHistory, String> {
+    fn history(&self) -> Result<grapt_session::instruction::InstructionHistory, String> {
         let session = self.effective.session.clone();
         self.inbox
             .on_writer(move |inbox| {
@@ -820,7 +820,7 @@ fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
             created_ms: 2,
             data: &data,
         };
-        let projector = &mut grapt_instruction::InstructionProjector;
+        let projector = &mut grapt_session::instruction::InstructionProjector;
         inbox
             .store_mut()
             .append(input, &mut [projector])?
@@ -979,7 +979,6 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     assert!(text(&unavailable).contains("MCP discovery is temporarily incomplete"));
     let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "mcp-epoch-reopen")?;
     store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    InstructionService::rebuild(&mut store, &fixture.effective.session)?;
     fixture.replace_store(store)?;
     let reopened = fixture
         .effective
@@ -1010,7 +1009,7 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
                 created_ms: 1_000,
                 data: &data,
             },
-            &mut [&mut grapt_instruction::InstructionProjector],
+            &mut [&mut grapt_session::instruction::InstructionProjector],
         )?;
         notices.discard();
         Ok(())
@@ -1075,7 +1074,7 @@ fn production_requests_keep_the_tools_header_after_catalog_failure_and_change(
     assert!(!removed.input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("Use fixture_lookup for exact record identifiers."))));
     let current = fixture.effective.refresh_with_tools(Some((&[], false)))?;
     assert!(current.updates.iter().any(|update| update.changes.iter().any(
-        |change| matches!(change, grapt_instruction::InstructionChange::Removed { key } if key.as_str() == "core/mcp-guidance")
+        |change| matches!(change, grapt_session::instruction::InstructionChange::Removed { key } if key.as_str() == "core/mcp-guidance")
     )));
     Ok(())
 }

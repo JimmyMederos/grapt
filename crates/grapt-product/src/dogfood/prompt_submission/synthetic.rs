@@ -2,7 +2,7 @@
 //! resume, scheduled as an execution the Session starts at its next boundary.
 use super::*;
 use crate::dogfood::synthetic_input::{Scheduled, Synthetic, SyntheticAdmission, SyntheticRefusal};
-use grapt_inbox::{InboxError, SeatMailWake};
+use grapt_session::inbox::{InboxError, SeatMailWake};
 
 impl ServerApplication {
     #[allow(
@@ -148,7 +148,7 @@ impl ServerApplication {
         let hub = Arc::clone(&self.hub);
         self.control_gateway()
             .exclusive(move |inbox| {
-                let request = grapt_inbox::SyntheticAdmitRequest {
+                let request = grapt_session::inbox::SyntheticAdmitRequest {
                     event_id: &event,
                     session: &session,
                     input: &input,
@@ -165,12 +165,12 @@ impl ServerApplication {
                         SeatMailWake::Admitted(admission) => admission,
                         // The pending wake is driven as if retried.
                         SeatMailWake::Pending { input, seq } => {
-                            let wake = grapt_inbox::WakeDisposition::WakeAdvised;
+                            let wake = grapt_session::inbox::WakeDisposition::WakeAdvised;
                             return Ok((AdmitOutcome::Reconciled { wake }, input, seq));
                         }
                         // Already taken: driving it again could only take other work.
                         SeatMailWake::Settled => {
-                            let wake = grapt_inbox::WakeDisposition::Settled;
+                            let wake = grapt_session::inbox::WakeDisposition::Settled;
                             AdmitOutcome::Reconciled { wake }
                         }
                     },

@@ -339,7 +339,7 @@ async fn a_large_pending_prompt_keeps_no_session_from_its_wake() -> TestResult {
         .app
         .inbox_gateway()
         .exclusive(move |inbox| {
-            inbox.admit(grapt_inbox::AdmitRequest {
+            inbox.admit(grapt_session::inbox::AdmitRequest {
                 event_id: &event,
                 session: &session,
                 input: &input,
@@ -425,7 +425,7 @@ async fn a_mail_wake_under_a_hold_takes_no_queued_human_input() -> TestResult {
         .app
         .inbox_gateway()
         .exclusive(move |inbox| {
-            Ok::<_, grapt_inbox::InboxError>((
+            Ok::<_, grapt_session::inbox::InboxError>((
                 inbox.pending_inputs(&session)?,
                 inbox.native_mail_hold(&session)?,
             ))
@@ -472,7 +472,7 @@ async fn queue_human(fixture: &Fixture, id: &str) -> TestResult<MessageId> {
         .app
         .inbox_gateway()
         .exclusive(move |inbox| {
-            inbox.admit(grapt_inbox::AdmitRequest {
+            inbox.admit(grapt_session::inbox::AdmitRequest {
                 event_id: &event,
                 session: &session,
                 input: &human,

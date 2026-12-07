@@ -5,7 +5,7 @@ use grapt_provider::{CompactionTarget, ReasoningEffort};
 use std::collections::BTreeMap;
 
 pub(super) fn updates(
-    users: &[grapt_inbox::PromotedMessage],
+    users: &[grapt_session::inbox::PromotedMessage],
     messages: &[grapt_session::history::AssistantMessage],
     ceiling: u64,
     target: Option<&CompactionTarget>,

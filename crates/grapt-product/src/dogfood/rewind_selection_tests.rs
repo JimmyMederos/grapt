@@ -17,7 +17,7 @@ fn fixture() -> Result<(Inbox, [SessionId; 2]), Box<dyn std::error::Error>> {
     )?;
     let mut ports = SessionPorts::new(&mut inbox, &authorities);
     let sessions = [ports.create(&seed)?.session, ports.create(&seed)?.session];
-    grapt_instruction::InstructionService::ensure_tables(inbox.store_mut())?;
+    grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())?;
     Ok((inbox, sessions))
 }
 
@@ -37,7 +37,7 @@ fn promote_with_delivery(
 ) -> Result<MessageId, Box<dyn std::error::Error>> {
     let input = message(&format!("msg_rewind_{suffix}"));
     let admitted = event(&format!("evt_rewind_{suffix}_admitted"));
-    inbox.admit(grapt_inbox::AdmitRequest {
+    inbox.admit(grapt_session::inbox::AdmitRequest {
         event_id: &admitted,
         session,
         input: &input,
@@ -50,9 +50,9 @@ fn promote_with_delivery(
         .promote_next(
             session,
             if delivery == DeliveryMode::Steer {
-                grapt_inbox::PromoteScope::Steer
+                grapt_session::inbox::PromoteScope::Steer
             } else {
-                grapt_inbox::PromoteScope::InputAtIdle
+                grapt_session::inbox::PromoteScope::InputAtIdle
             },
             &mut || event(&format!("evt_rewind_{suffix}_promoted")),
             FixedClock.now().as_millis(),
@@ -78,7 +78,7 @@ fn rw_cut_preserves_prior_and_new_work_without_erasing_the_ledger(
         inbox.store_mut(),
         &authorities,
         &selected,
-        &mut [&mut grapt_instruction::InstructionProjector],
+        &mut [&mut grapt_session::instruction::InstructionProjector],
     )?;
     assert_eq!(seq, selected.tip().value() + 1);
     let rows = inbox.promoted_messages(&session, 10)?;
@@ -153,7 +153,7 @@ fn rw_pending_input_and_unknown_projection_refuse_without_a_cut(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut inbox, [session, _]) = fixture()?;
     let first = promote(&mut inbox, &session, "before_pending")?;
-    inbox.admit(grapt_inbox::AdmitRequest {
+    inbox.admit(grapt_session::inbox::AdmitRequest {
         event_id: &event("evt_rewind_pending"),
         session: &session,
         input: &message("msg_rewind_pending"),
@@ -214,7 +214,7 @@ fn a_rewind_selection_is_bound_to_its_visible_prompt_and_session(
     let admitted = event("evt_rewind_admitted");
     let text = "Explain the change to λ without editing files.";
     let now = FixedClock.now().as_millis();
-    inbox.admit(grapt_inbox::AdmitRequest {
+    inbox.admit(grapt_session::inbox::AdmitRequest {
         event_id: &admitted,
         session: &session,
         input: &input,
@@ -230,7 +230,7 @@ fn a_rewind_selection_is_bound_to_its_visible_prompt_and_session(
     let promoted = inbox
         .promote_next(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut || event("evt_rewind_promoted"),
             now + 1,
         )?

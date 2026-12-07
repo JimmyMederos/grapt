@@ -398,7 +398,7 @@ impl DurableContinuation {
     }
 
     /// The assistant messages of the quoted window.
-    fn summary_messages<S: grapt_inbox::ExposedStore>(
+    fn summary_messages<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         window_from: Option<grapt_types::EventSeq>,
@@ -417,7 +417,7 @@ impl DurableContinuation {
 
     /// The safe cuts, ascending, and the opening of the exact tail Grapt's own
     /// summary keeps verbatim.
-    fn candidate_cuts<S: grapt_inbox::ExposedStore>(
+    fn candidate_cuts<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         context: &RequestContext,
@@ -510,7 +510,7 @@ impl DurableContinuation {
     /// not carry: its cut stops at the first content after the head the
     /// request was planned at, or at the next input its own context stopped
     /// before, and later rows stay exact.
-    fn coverage_bound<S: grapt_inbox::ExposedStore>(
+    fn coverage_bound<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
     ) -> Result<Option<u64>, String> {
@@ -531,7 +531,7 @@ impl DurableContinuation {
 
     /// The original users and recovery reference the rebuilt request carries
     /// before the summary of [from, head].
-    fn summary_prefix<S: grapt_inbox::ExposedStore>(
+    fn summary_prefix<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         compaction: &grapt_types::CompactionId,
@@ -689,7 +689,7 @@ impl SummaryPreparation {
 }
 
 /// The first row after `head` a request planned at `head` could not carry.
-fn first_content_after<S: grapt_inbox::ExposedStore>(
+fn first_content_after<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     head: u64,

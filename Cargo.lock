@@ -1730,33 +1730,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grapt-inbox"
-version = "0.1.0"
-dependencies = [
- "grapt-store",
- "grapt-types",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "trybuild",
-]
-
-[[package]]
-name = "grapt-instruction"
-version = "0.1.0"
-dependencies = [
- "grapt-event",
- "grapt-store",
- "grapt-types",
- "rusqlite",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "grapt-login"
 version = "0.1.0"
 dependencies = [
@@ -1905,8 +1878,6 @@ dependencies = [
  "grapt-event",
  "grapt-form",
  "grapt-image",
- "grapt-inbox",
- "grapt-instruction",
  "grapt-login",
  "grapt-mcp",
  "grapt-permission",
@@ -1922,7 +1893,6 @@ dependencies = [
  "grapt-session",
  "grapt-stateengine-ipc",
  "grapt-store",
- "grapt-subagent",
  "grapt-tools",
  "grapt-tui-driver",
  "grapt-types",
@@ -1998,7 +1968,6 @@ version = "0.1.0"
 dependencies = [
  "grapt-artifact",
  "grapt-event",
- "grapt-inbox",
  "grapt-provider",
  "grapt-session",
  "grapt-store",
@@ -2059,6 +2028,7 @@ dependencies = [
 name = "grapt-session"
 version = "0.1.0"
 dependencies = [
+ "grapt-artifact",
  "grapt-event",
  "grapt-store",
  "grapt-types",
@@ -2069,6 +2039,8 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
+ "tokio",
+ "trybuild",
 ]
 
 [[package]]
@@ -2105,19 +2077,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "trybuild",
-]
-
-[[package]]
-name = "grapt-subagent"
-version = "0.1.0"
-dependencies = [
- "grapt-artifact",
- "grapt-inbox",
- "grapt-store",
- "grapt-types",
- "rusqlite",
- "serde_json",
- "thiserror 2.0.20",
 ]
 
 [[package]]

@@ -77,7 +77,7 @@ pub(super) async fn run(
         let recipient = target.clone();
         gateway
             .exclusive_blocking(move |inbox| {
-                grapt_subagent::SubagentService::authorize_message_on(
+                grapt_session::subagent::service::authorize_message_on(
                     inbox.store(),
                     &source,
                     &recipient,
@@ -93,9 +93,9 @@ pub(super) async fn run(
         let created_ms = application.clock.now().as_millis();
         gateway
             .exclusive_blocking(move |inbox| {
-                let receipt = grapt_subagent::SubagentService::send_message_unless_cancelled_on(
+                let receipt = grapt_session::subagent::service::send_message_unless_cancelled_on(
                     inbox.store_mut(),
-                    &grapt_subagent::AgentMessageRequest {
+                    &grapt_session::subagent::AgentMessageRequest {
                         sender: &sender,
                         target: &target,
                         call: &call,

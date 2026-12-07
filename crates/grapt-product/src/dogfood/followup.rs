@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grapt_api::SealedPrincipal;
-use grapt_session::{SessionRecord, SessionStore};
-use grapt_subagent::{
-    AgentMessageRequest, FollowupCancelReason, FollowupDecision, FollowupReceipt, FollowupStart,
-    FollowupState, SubagentAdmission, SubagentMode, SubagentService,
+use grapt_session::subagent::{
+    service as subagent_service, AgentMessageRequest, FollowupCancelReason, FollowupDecision,
+    FollowupReceipt, FollowupStart, FollowupState, SubagentAdmission, SubagentMode,
 };
+use grapt_session::{SessionRecord, SessionStore};
 use grapt_types::{
     ClockAuthority, EffectiveGraphId, EventId, ExecutionId, IdAuthority, MessageId, OperationId,
     SessionId, SubagentOperationId, ToolCallId,
@@ -69,7 +69,7 @@ fn response(child: &SessionId, receipt: &FollowupReceipt) -> Result<Vec<u8>, Str
 /// run, so none waits on a pooled reader, and none holds an inbox lock.
 fn on_writer<R: Send + 'static>(
     app: &ServerApplication,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let gateway = app.inbox_gateway();
     super::read_projection::blocking(|| gateway.exclusive_blocking(work))
@@ -122,7 +122,7 @@ pub(super) fn queue(
         let (gateway, message) = (app.inbox_gateway(), Arc::clone(message));
         super::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
-                SubagentService::queue_followup_on(
+                subagent_service::queue_followup_on(
                     inbox.store_mut(),
                     &message.request(),
                     generation,
@@ -140,7 +140,7 @@ pub(super) fn queue(
     };
     let message = Arc::clone(message);
     match on_writer(app, move |inbox| {
-        SubagentService::existing_followup_on(inbox.store(), &message.request())
+        subagent_service::existing_followup_on(inbox.store(), &message.request())
             .map_err(|error| error.to_string())
     }) {
         Ok(Some(receipt)) => Ok(receipt),
@@ -168,7 +168,7 @@ pub(super) fn take_wake(
     };
     let message = receipt.message.clone();
     let current = on_writer(app, move |inbox| {
-        SubagentService::followup_on(inbox.store(), &message).map_err(|error| error.to_string())
+        subagent_service::followup_on(inbox.store(), &message).map_err(|error| error.to_string())
     })
     .map_err(|error| {
         SubmitFailure::Unconfirmed(format!(
@@ -270,12 +270,12 @@ pub(super) fn submit(
         let message = Arc::clone(&message);
         on_writer(app, move |inbox| {
             let store = inbox.store();
-            SubagentService::authorize_message_on(store, &message.sender, &message.target)
+            subagent_service::authorize_message_on(store, &message.sender, &message.target)
                 .map_err(|error| error.to_string())?;
-            SubagentService::child_context_on(store, &message.target)
+            subagent_service::child_context_on(store, &message.target)
                 .map_err(|error| error.to_string())?
                 .ok_or("followup cannot target the root agent")?;
-            SubagentService::existing_followup_on(store, &message.request())
+            subagent_service::existing_followup_on(store, &message.request())
                 .map_err(|error| error.to_string())
         })?
     };
@@ -422,7 +422,7 @@ fn cancel_queued(
         app.clock.now().as_millis(),
     );
     on_writer(app, move |inbox| {
-        SubagentService::cancel_followup_on(inbox.store_mut(), &message, generation, reason, now)
+        subagent_service::cancel_followup_on(inbox.store_mut(), &message, generation, reason, now)
             .map_err(|error| error.to_string())
     })?;
     app.agent_activity.send_replace(());
@@ -439,13 +439,13 @@ fn abandon(
     let owned = message.clone();
     let run = on_writer(app, move |inbox| {
         let store = inbox.store();
-        match SubagentService::followup_on(store, &owned)
+        match subagent_service::followup_on(store, &owned)
             .map_err(|error| error.to_string())?
             .ok_or("owned followup has no durable intent")?
             .state
         {
             FollowupState::Started(operation) => {
-                SubagentService::followup_run_on(store, &operation)
+                subagent_service::followup_run_on(store, &operation)
                     .map_err(|error| error.to_string())
             }
             _ => Ok(None),
@@ -456,15 +456,21 @@ fn abandon(
             return Err("followup lost its exact run binding".into());
         }
         let terminal = match reason {
-            FollowupCancelReason::Interrupted => grapt_subagent::SubagentTerminal::Cancelled(
-                grapt_subagent::SubagentCancelReason::Interrupted,
-            ),
-            FollowupCancelReason::ProcessLoss => grapt_subagent::SubagentTerminal::Cancelled(
-                grapt_subagent::SubagentCancelReason::ProcessLoss,
-            ),
-            FollowupCancelReason::Unavailable => grapt_subagent::SubagentTerminal::Failed {
-                error: "the owned followup execution was abandoned".into(),
-            },
+            FollowupCancelReason::Interrupted => {
+                grapt_session::subagent::SubagentTerminal::Cancelled(
+                    grapt_session::subagent::SubagentCancelReason::Interrupted,
+                )
+            }
+            FollowupCancelReason::ProcessLoss => {
+                grapt_session::subagent::SubagentTerminal::Cancelled(
+                    grapt_session::subagent::SubagentCancelReason::ProcessLoss,
+                )
+            }
+            FollowupCancelReason::Unavailable => {
+                grapt_session::subagent::SubagentTerminal::Failed {
+                    error: "the owned followup execution was abandoned".into(),
+                }
+            }
         };
         subagent::settle(app, &run.operation, &terminal)?;
         if reason == FollowupCancelReason::Unavailable {
@@ -537,7 +543,7 @@ fn claim_with_custody(
     let (generation, created_ms) = (app.runtime_generation, app.clock.now().as_millis());
     // The child check and the claim share one writer turn.
     let decision = on_writer(app, move |inbox| {
-        let context = SubagentService::child_context_on(inbox.store(), &child)
+        let context = subagent_service::child_context_on(inbox.store(), &child)
             .map_err(|error| error.to_string())?
             .ok_or("followup target is no longer a child")?;
         let admission = SubagentAdmission {
@@ -552,7 +558,7 @@ fn claim_with_custody(
             tool_call: None,
             effective_graph: graph,
         };
-        SubagentService::claim_followup_on(
+        subagent_service::claim_followup_on(
             inbox.store_mut(),
             &FollowupStart {
                 message: &message,
@@ -591,14 +597,14 @@ async fn drive(
         }
         let (owner, owned) = (child.clone(), message.clone());
         let next = on_writer(app, move |inbox| {
-            SubagentService::next_followup_on(inbox.store(), &owner)
+            subagent_service::next_followup_on(inbox.store(), &owner)
                 .map_err(|error| error.to_string())
         })?;
         if next.as_ref().is_some_and(|next| next.message == *message) {
             break;
         }
         let state = on_writer(app, move |inbox| {
-            SubagentService::followup_on(inbox.store(), &owned).map_err(|error| error.to_string())
+            subagent_service::followup_on(inbox.store(), &owned).map_err(|error| error.to_string())
         })?
         .ok_or("owned followup disappeared")?
         .state;

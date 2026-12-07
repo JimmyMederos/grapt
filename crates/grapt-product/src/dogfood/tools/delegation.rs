@@ -129,10 +129,13 @@ pub(super) async fn run_subagent(
     use crate::dogfood::subagent::ChildOutcome;
     let terminal = match &outcome {
         ChildOutcome::Answered(answer) => crate::dogfood::subagent::completed(&application, answer)
-            .unwrap_or_else(|error| grapt_subagent::SubagentTerminal::Failed { error }),
+            .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed { error }),
         unfinished => unfinished_terminal(unfinished),
     };
-    let completed = matches!(terminal, grapt_subagent::SubagentTerminal::Completed { .. });
+    let completed = matches!(
+        terminal,
+        grapt_session::subagent::SubagentTerminal::Completed { .. }
+    );
     crate::dogfood::subagent::settle(&application, &admitted.operation, &terminal)?;
     settlement.disarm();
 
@@ -159,25 +162,25 @@ pub(super) async fn run_subagent(
 /// "this does not work".
 fn unfinished_terminal(
     outcome: &crate::dogfood::subagent::ChildOutcome,
-) -> grapt_subagent::SubagentTerminal {
+) -> grapt_session::subagent::SubagentTerminal {
     use crate::dogfood::subagent::ChildOutcome;
     match outcome {
         // A budget expiry is a cancellation this process performed, not a
         // failure of the child's own: it was stopped, and `Interrupted` is the
         // reason the domain has for that.
         ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_) => {
-            grapt_subagent::SubagentTerminal::Cancelled(
-                grapt_subagent::SubagentCancelReason::Interrupted,
+            grapt_session::subagent::SubagentTerminal::Cancelled(
+                grapt_session::subagent::SubagentCancelReason::Interrupted,
             )
         }
-        ChildOutcome::Failed(error) => grapt_subagent::SubagentTerminal::Failed {
+        ChildOutcome::Failed(error) => grapt_session::subagent::SubagentTerminal::Failed {
             error: error.clone(),
         },
         // Unreachable in the caller, which handles the answer before asking
         // this. Recorded as a failure rather than silently as a cancellation,
         // because an answer that arrived here would mean the caller's own match
         // had drifted.
-        ChildOutcome::Answered(answer) => grapt_subagent::SubagentTerminal::Failed {
+        ChildOutcome::Answered(answer) => grapt_session::subagent::SubagentTerminal::Failed {
             error: format!("an answered child reached the unfinished terminal: {answer}"),
         },
     }
@@ -215,8 +218,8 @@ impl Drop for SettleOnDrop<'_> {
         // The refusal is deliberately not propagated — this runs on a drop path
         // where there is no caller left to tell. An operation that was already
         // settled refuses the CAS here, which is the outcome this wanted.
-        let terminal = grapt_subagent::SubagentTerminal::Cancelled(
-            grapt_subagent::SubagentCancelReason::Interrupted,
+        let terminal = grapt_session::subagent::SubagentTerminal::Cancelled(
+            grapt_session::subagent::SubagentCancelReason::Interrupted,
         );
         let _settled =
             crate::dogfood::subagent::settle(self.application, self.operation, &terminal);
@@ -244,8 +247,8 @@ mod tests {
             assert!(
                 matches!(
                     unfinished_terminal(&cancelled),
-                    grapt_subagent::SubagentTerminal::Cancelled(
-                        grapt_subagent::SubagentCancelReason::Interrupted
+                    grapt_session::subagent::SubagentTerminal::Cancelled(
+                        grapt_session::subagent::SubagentCancelReason::Interrupted
                     )
                 ),
                 "{cancelled:?} is a cancellation, whatever words it carries"
@@ -260,7 +263,7 @@ mod tests {
         // erase every real failure from the record.
         let failed = ChildOutcome::Failed("the child did not succeed: ProviderFailure".to_owned());
         match unfinished_terminal(&failed) {
-            grapt_subagent::SubagentTerminal::Failed { error } => assert_eq!(
+            grapt_session::subagent::SubagentTerminal::Failed { error } => assert_eq!(
                 error, "the child did not succeed: ProviderFailure",
                 "the child's own reason reaches the durable row"
             ),

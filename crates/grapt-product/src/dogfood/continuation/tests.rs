@@ -173,7 +173,7 @@ impl Fixture {
     /// Run `work` on the fixture's writer thread and wait for it.
     fn on_writer<R: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, String> {
         super::test_support::on_test_writer(self.inbox()?, work)
     }

@@ -12,7 +12,7 @@
 //! refuse it, which is the point.
 
 use grapt_event::AggregateId;
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_store::gateway::GatewayError;
 use grapt_store::{FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::SessionId;

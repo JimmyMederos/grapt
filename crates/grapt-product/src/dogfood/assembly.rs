@@ -6,9 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, ProviderTargetAuthority};
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::ClockAuthority;
 
@@ -96,7 +96,7 @@ fn initialize_production_inbox(
     }
     let _ = ephemeral;
     schemas::install_fresh(&mut store).map_err(ServerRefusal::Compose)?;
-    grapt_instruction::InstructionService::ensure_tables(&mut store)
+    grapt_session::instruction::InstructionService::ensure_tables(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     grapt_form::FormService::initialize(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;

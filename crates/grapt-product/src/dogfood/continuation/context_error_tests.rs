@@ -86,7 +86,7 @@ fn a_failure_never_compacts_even_when_it_spells_a_capacity_refusal() {
 
 #[test]
 fn captured_mail_keeps_its_unit_and_its_failures() {
-    use grapt_inbox::operation_mail::PresentedRowsError;
+    use grapt_session::inbox::operation_mail::PresentedRowsError;
     let rows = ContextError::from(PresentedRowsError::Rows { limit: 128 });
     assert_eq!(
         rows.capacity_bound(),

@@ -8,8 +8,8 @@
 
 use super::*;
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;

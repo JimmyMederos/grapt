@@ -32,7 +32,7 @@ async fn seed(
     assert!(count <= 45 && parts <= 45);
     let mut messages = Vec::new();
     let session: SessionId = session.parse()?;
-    let store_owner = grapt_inbox::InboxGatewayOwner::start(
+    let store_owner = grapt_session::inbox::InboxGatewayOwner::start(
         EventStore::open(&root.join("database.sqlite3"), "live-headless1")?,
         grapt_store::gateway::GatewayConfig::default(),
     )?;

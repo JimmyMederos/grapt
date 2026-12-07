@@ -51,12 +51,12 @@ pub(super) fn install_fresh(store: &mut EventStore) -> Result<(), String> {
     let tx = store
         .governed_transaction()
         .map_err(|error| format!("fresh schema transaction refused: {error}"))?;
-    grapt_instruction::InstructionService::ensure_tables_within(&tx)
+    grapt_session::instruction::InstructionService::ensure_tables_within(&tx)
         .map_err(|error| error.to_string())?;
     grapt_form::FormService::initialize_within(&tx).map_err(|error| error.to_string())?;
     grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_inbox::Inbox::ensure_tables(&tx).map_err(|error| error.to_string())?;
-    grapt_subagent::SubagentService::ensure_schema_within(&tx)
+    grapt_session::inbox::Inbox::ensure_tables(&tx).map_err(|error| error.to_string())?;
+    grapt_session::subagent::service::ensure_schema_within(&tx)
         .map_err(|error| error.to_string())?;
     super::startup_recovery::auto_resume::ensure_schema_within(&tx)?;
     tx.commit()

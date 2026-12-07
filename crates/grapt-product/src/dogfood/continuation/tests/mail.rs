@@ -60,7 +60,13 @@ fn capture_on(
     step: u32,
 ) -> Result<(u64, RemoteMailboxInput), Box<dyn std::error::Error>> {
     let key = InstructionKey::new("stateengine-identity").ok_or("key")?;
-    grapt_instruction::InstructionService::put_entry(store, session, &key, "bound-coder", 1)?;
+    grapt_session::instruction::InstructionService::put_entry(
+        store,
+        session,
+        &key,
+        "bound-coder",
+        1,
+    )?;
     let binding = MailBindingExpectation::new(key, "bound-coder".into())?;
     let ack = store.admit_remote_mailbox(&expected, &incoming)?.ack;
     store.settle_remote_mailbox_delivery(
@@ -231,7 +237,7 @@ const RETIRED_CONSUMER_KINDS: [&str; 4] = [
 /// The rest of what the retired consumer left behind: a recorded source page
 /// whose mail woke the Session, and that wake held by a stop.
 fn retired_wake_and_page(
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> TestResult {
     use grapt_store::mailbox::remote::progress::RecordMailPage;
@@ -284,23 +290,7 @@ fn retired_wake_and_page(
         .prepare_remote_mail_wake(session, &scope, binding, grapt_types::MailboxCursor::START)?
         .claim
         .ok_or("the paged mail offered no wake")?;
-    let metadata = claim.metadata();
-    let event: EventId = "evt_retired_wake".parse()?;
-    let input: MessageId = "msg_retired_wake".parse()?;
-    inbox.admit_native_mail_wake(
-        &claim,
-        grapt_inbox::SyntheticAdmitRequest {
-            event_id: &event,
-            session,
-            input: &input,
-            text: "paged-wake",
-            description: Some("Native inbox wake"),
-            metadata: Some(&metadata),
-            delivery: grapt_types::DeliveryMode::Queue,
-            resume: true,
-            created_ms: 5,
-        },
-    )?;
+    crate::retired_mail_fixture::record(inbox.store_mut(), &claim, session, "paged-wake", 5)?;
     inbox.hold_native_mail_wakes(session, 6)?;
     Ok(())
 }
@@ -335,7 +325,7 @@ async fn a_store_the_retired_mail_consumer_wrote_still_decodes_and_continues() -
         );
     }
     // The inbox folds the held wake on open, and seat mail still reads it.
-    let inbox = grapt_inbox::Inbox::new(store)?;
+    let inbox = grapt_session::inbox::Inbox::new(store)?;
     assert!(inbox.native_mail_hold(&fixture.session)?.is_some());
     drop(inbox);
     assert_eq!(

@@ -392,9 +392,9 @@
 ,
     "retained-correction-checks": {
       "steps": [
-        {"id": "inbox-concurrency-1", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-inbox", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
-        {"id": "inbox-concurrency-2", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-inbox", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
-        {"id": "inbox-concurrency-3", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-inbox", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
+        {"id": "inbox-concurrency-1", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-session", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
+        {"id": "inbox-concurrency-2", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-session", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
+        {"id": "inbox-concurrency-3", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-session", "--test", "inbox_admission", "--no-fail-fast", "--", "--nocapture"], "timeout_ms": 120000},
         {
           "id": "correction-clippy",
           "argv": [
@@ -407,8 +407,6 @@
             "grapt-runtime",
             "-p",
             "grapt-session",
-            "-p",
-            "grapt-inbox",
             "-p",
             "grapt-client",
             "-p",

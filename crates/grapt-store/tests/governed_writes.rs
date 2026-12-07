@@ -2,8 +2,8 @@
 //!
 //! These are integration tests on purpose. Everything here reaches
 //! `grapt-store` through its PUBLIC surface only, which is the same surface
-//! `grapt-inbox`, `grapt-form`, `grapt-subagent`,
-//! `grapt-permission` and `grapt-instruction` have. A unit test inside the
+//! `grapt-session` (including inbox, instructions and subagents),
+//! `grapt-form` and `grapt-permission` have. A unit test inside the
 //! crate can name `WriteGate` and lift the denial; a consumer cannot, and that
 //! difference is the whole claim.
 //!

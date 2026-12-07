@@ -113,8 +113,8 @@ pub(crate) fn off_worker<T: Send + 'static, E: Send + 'static>(
 /// Run bounded writer work off the runtime, including with the transitional
 /// shared inbox. Settlement must not queue behind WAL readers.
 pub(in crate::dogfood) async fn on_inbox_writer<T: Send + 'static>(
-    gateway: &grapt_inbox::InboxGateway,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
+    gateway: &grapt_session::inbox::InboxGateway,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let gateway = gateway.clone();
     tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))

@@ -83,7 +83,7 @@ pub(super) fn effect_withheld(
 }
 
 // Query only an exact prior execution boundary and its original promoted identity.
-pub(super) fn execution_input_before<S: grapt_inbox::ExposedStore>(
+pub(super) fn execution_input_before<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     opening: u64,

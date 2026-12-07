@@ -2,8 +2,8 @@
 //! Refresh snapshots.
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
 use super::catalog_config::{self, CatalogDocument, CatalogEnvironment, CatalogSources};
-use grapt_instruction::InstructionService;
 use grapt_session::config_binding::{self, ConfigBinding, Selection};
+use grapt_session::instruction::InstructionService;
 use grapt_types::SessionId;
 use serde_json::Value;
 use std::path::Path;
@@ -11,8 +11,8 @@ use std::path::Path;
 #[cfg(test)]
 pub(super) mod tests;
 
-pub(super) fn identity<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(super) fn identity<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<
     (
@@ -47,8 +47,8 @@ pub(super) fn identity<S: grapt_inbox::ExposedStore>(
     ))
 }
 
-fn current<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+fn current<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<Selection>, String> {
     let binding = config_binding::read(inbox.store().connection(), session)?;
@@ -63,8 +63,8 @@ fn current<S: grapt_inbox::ExposedStore>(
     Ok(binding)
 }
 
-pub(super) fn revision<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(super) fn revision<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<u64>, String> {
     current(inbox, session).map(|selection| selection.map(|selection| selection.sequence))
@@ -73,7 +73,7 @@ pub(super) fn revision<S: grapt_inbox::ExposedStore>(
 /// Compare and publish in one writer turn, which a rebind's commit also
 /// takes, so no rebind lands between the comparison and the publication.
 pub(super) async fn publish_current(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     expected: Option<u64>,
     publish: impl FnOnce() + Send + 'static,
@@ -173,7 +173,7 @@ pub(super) fn document(
 /// what the writer committed.
 #[cfg(test)]
 pub(super) fn sources(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     service: &Path,
     directory: &Path,
@@ -187,7 +187,7 @@ pub(super) fn sources(
 }
 
 pub(super) fn sources_via_gateway(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     service: &Path,
     directory: &Path,
@@ -207,7 +207,7 @@ pub(super) fn sources_via_gateway(
 }
 
 pub(super) fn current_via_writer(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
 ) -> Result<Option<Selection>, String> {
     let session = session.clone();
@@ -243,7 +243,7 @@ pub(super) fn sources_with(
 /// The key `session`'s MCP connections are held under, at the config
 /// revision the writer records now.
 pub(super) fn registry_key(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     directory: &str,
 ) -> Result<String, String> {
@@ -268,16 +268,16 @@ pub(super) fn key_for_revision(
 }
 
 /// Refuse a previously planned route before it receives replacement custody.
-pub(super) fn validate_registry_key<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(super) fn validate_registry_key<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     key: &str,
 ) -> Result<(), String> {
     validate_registry_key_on(inbox, session, key)
 }
 
-pub(super) fn validate_registry_key_on<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(super) fn validate_registry_key_on<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     key: &str,
 ) -> Result<(), String> {

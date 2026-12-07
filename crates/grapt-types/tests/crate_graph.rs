@@ -229,7 +229,6 @@ const ENGINE: &[&str] = &[
     "grapt-product",
     "grapt-runtime",
     "grapt-store",
-    "grapt-inbox",
     "grapt-session",
     "grapt-event",
     "grapt-mcp",

@@ -117,8 +117,8 @@ impl ServerApplication {
                 "admittedSeq":receipt.seq,
                 "timeCreated":receipt.created_ms,
                 "kind":match receipt.kind {
-                    grapt_inbox::PromotedInputKind::User => "user",
-                    grapt_inbox::PromotedInputKind::Synthetic => "synthetic",
+                    grapt_session::inbox::PromotedInputKind::User => "user",
+                    grapt_session::inbox::PromotedInputKind::Synthetic => "synthetic",
                 },
                 "text":receipt.text,
                 "delivery":match receipt.delivery {
@@ -281,14 +281,14 @@ pub(super) fn prepare_binding(
 /// Capability replacement establishes a new target; old notices keep their old fence.
 pub(super) fn select_binding(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> Result<(), String> {
     if !application.external_host {
         return Ok(());
     }
     super::session_config::identity(inbox, session)?;
-    let raw = grapt_instruction::InstructionService::entries(inbox.store(), session)
+    let raw = grapt_session::instruction::InstructionService::entries(inbox.store(), session)
         .map_err(|error| error.to_string())?
         .into_iter()
         .find(|entry| entry.key.as_str() == "stateengine-identity")

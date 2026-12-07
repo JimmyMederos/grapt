@@ -55,16 +55,15 @@ impl LiveLocation {
         let identity = session.clone();
         let bound = gateway
             .exclusive_blocking(move |inbox| {
-                grapt_instruction::InstructionService::entries(inbox.store(), &identity).map(
-                    |entries| {
+                grapt_session::instruction::InstructionService::entries(inbox.store(), &identity)
+                    .map(|entries| {
                         entries.iter().any(|entry| {
                             matches!(
                                 entry.key.as_str(),
                                 "stateengine-identity" | "stateengine-packet"
                             )
                         })
-                    },
-                )
+                    })
             })
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;

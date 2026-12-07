@@ -76,7 +76,7 @@ impl ServerApplication {
     /// committed it. A failure still names the committed Session.
     pub(crate) fn committed_session(
         &self,
-        inbox: &mut grapt_inbox::LentInbox<'_>,
+        inbox: &mut grapt_session::inbox::LentInbox<'_>,
         session: &SessionId,
     ) -> Result<CommittedSession, String> {
         let committed = |error: String| {

@@ -14,7 +14,10 @@ pub(super) struct DescriptorCommit {
 }
 
 impl DescriptorCommit {
-    pub(super) fn record(self, inbox: &mut grapt_inbox::LentInbox<'_>) -> Result<(), String> {
+    pub(super) fn record(
+        self,
+        inbox: &mut grapt_session::inbox::LentInbox<'_>,
+    ) -> Result<(), String> {
         let Self {
             session,
             event,
@@ -36,10 +39,10 @@ impl DescriptorCommit {
         if current.map(|(event, _, _)| event) != previous_generation {
             return Err("compaction source generation changed before commit".to_owned());
         }
-        let mut instructions = grapt_instruction::InstructionProjector;
+        let mut instructions = grapt_session::instruction::InstructionProjector;
         // A user-requested descriptor settles its pending request in the same
         // transaction; the inbox projector ignores every other trigger.
-        let mut inbox_projector = grapt_inbox::InboxProjector;
+        let mut inbox_projector = grapt_session::inbox::InboxProjector;
         let created = clock.now().as_millis();
         let outcome = grapt_store::compaction::record(
             &tx,

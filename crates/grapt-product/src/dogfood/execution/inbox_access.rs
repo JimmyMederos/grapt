@@ -6,7 +6,7 @@
 //! saturated reader pool never stalls or refuses a turn, its settlement or
 //! its publication, and a read never waits on a reader checkout.
 use crate::dogfood::read_projection;
-use grapt_inbox::{InboxGateway, LentInbox};
+use grapt_session::inbox::{InboxGateway, LentInbox};
 use grapt_session::{SessionRecord, SessionStore};
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId};
@@ -117,7 +117,7 @@ fn record_on(store: &EventStore, session: &SessionId) -> Result<SessionRecord, S
 }
 
 fn child_on(store: &EventStore, session: &SessionId) -> Result<bool, String> {
-    grapt_subagent::SubagentService::child_context_on(store, session)
+    grapt_session::subagent::service::child_context_on(store, session)
         .map(|context| context.is_some())
         .map_err(|error| error.to_string())
 }

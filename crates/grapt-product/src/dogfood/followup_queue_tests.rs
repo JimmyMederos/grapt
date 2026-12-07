@@ -89,11 +89,11 @@ async fn a_lost_queue_answer_reads_the_followup_back_and_keeps_its_wake() -> Tes
     assert!(wake.is_some(), "the committed followup lost its wake");
     let message = receipt.message.clone();
     let durable = on_writer(&fixture.app, move |held| {
-        Ok(SubagentService::followup_on(held.store(), &message)?)
+        Ok(subagent_service::followup_on(held.store(), &message)?)
     })?;
     assert_eq!(
         durable.map(|followup| followup.state),
-        Some(grapt_subagent::FollowupState::Queued)
+        Some(grapt_session::subagent::FollowupState::Queued)
     );
     Ok(())
 }
@@ -174,11 +174,11 @@ fn stale_receipt_wakes(tag: &str, settled: bool) -> Result<bool, Box<dyn std::er
     if settled {
         let (message, generation) = (receipt.message.clone(), fixture.app.runtime_generation);
         let cancelled = on_writer(&fixture.app, move |held| {
-            Ok(SubagentService::cancel_followup_on(
+            Ok(subagent_service::cancel_followup_on(
                 held.store_mut(),
                 &message,
                 generation,
-                grapt_subagent::FollowupCancelReason::Interrupted,
+                grapt_session::subagent::FollowupCancelReason::Interrupted,
                 4,
             )?)
         })?;
@@ -222,7 +222,7 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
         created_ms: 3,
     });
     // A concurrent queue or an exact retry finds the row it did not admit.
-    let stranded = grapt_subagent::FollowupReceipt {
+    let stranded = grapt_session::subagent::FollowupReceipt {
         admitted: false,
         ..queue(&fixture.app, &message).map_err(|_| "the queue was refused")?
     };
@@ -233,14 +233,14 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
     drop(woken);
     let (message, generation) = (stranded.message.clone(), fixture.app.runtime_generation);
     let settled = on_writer(&fixture.app, move |held| {
-        SubagentService::cancel_followup_on(
+        subagent_service::cancel_followup_on(
             held.store_mut(),
             &message,
             generation,
-            grapt_subagent::FollowupCancelReason::Interrupted,
+            grapt_session::subagent::FollowupCancelReason::Interrupted,
             4,
         )?;
-        Ok(SubagentService::followup_on(held.store(), &message)?)
+        Ok(subagent_service::followup_on(held.store(), &message)?)
     })?
     .ok_or("the followup vanished")?;
     assert!(

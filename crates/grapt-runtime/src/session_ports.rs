@@ -11,7 +11,7 @@
 //! It is a composition, not a new owner. Every call here delegates to the seam
 //! that already owns the capability — [`grapt_session::create_session`],
 //! [`grapt_session::SessionStore`], [`grapt_session::SessionListStore`],
-//! [`grapt_session::MessageHistory`], [`grapt_inbox::Inbox`] — and adds
+//! [`grapt_session::MessageHistory`], [`grapt_session::inbox::Inbox`] — and adds
 //! exactly one thing: a single place where an API handler can reach all of
 //! them without knowing which crate owns which.
 //!
@@ -39,7 +39,9 @@
 //! for one composition and never lock, so no port can hide a second route to
 //! the writer. Reads take `&self`; writes take `&mut self`.
 
-use grapt_inbox::{AdmitOutcome, AdmitRequest, ExposedStore, Inbox, InboxError, OwnedStore};
+use grapt_session::inbox::{
+    AdmitOutcome, AdmitRequest, ExposedStore, Inbox, InboxError, OwnedStore,
+};
 use grapt_session::{
     create_session, AssistantMessage, HistoryReadError, SessionCreateError, SessionCreated,
     SessionHistoryStore, SessionListCriteria, SessionListError, SessionListPage,
@@ -210,7 +212,7 @@ impl<'a, S: ExposedStore> SessionPorts<'a, S> {
             delivery,
             resume,
             images,
-            grapt_inbox::UserInputOrigin::Human,
+            grapt_session::inbox::UserInputOrigin::Human,
         )
     }
 
@@ -227,7 +229,7 @@ impl<'a, S: ExposedStore> SessionPorts<'a, S> {
         delivery: DeliveryMode,
         resume: bool,
         images: &[grapt_types::ArtifactRef],
-        origin: grapt_inbox::UserInputOrigin,
+        origin: grapt_session::inbox::UserInputOrigin,
     ) -> Result<PromptAdmission, SessionPortError> {
         self.prompt_with_options(
             session,
@@ -235,7 +237,7 @@ impl<'a, S: ExposedStore> SessionPorts<'a, S> {
             text,
             delivery,
             resume,
-            grapt_inbox::UserInputOptions {
+            grapt_session::inbox::UserInputOptions {
                 images,
                 origin,
                 max_steps: None,
@@ -250,7 +252,7 @@ impl<'a, S: ExposedStore> SessionPorts<'a, S> {
         text: &str,
         delivery: DeliveryMode,
         resume: bool,
-        options: grapt_inbox::UserInputOptions<'_>,
+        options: grapt_session::inbox::UserInputOptions<'_>,
     ) -> Result<PromptAdmission, SessionPortError> {
         let event: EventId = format!("evt_{}", self.authorities.mint().as_str())
             .parse()

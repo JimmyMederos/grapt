@@ -138,7 +138,7 @@ impl ServerApplication {
                     inbox.store_mut(),
                     &authorities,
                     &selection,
-                    &mut [&mut grapt_instruction::InstructionProjector],
+                    &mut [&mut grapt_session::instruction::InstructionProjector],
                 )
                 .map_err(refusal)?;
                 Ok::<_, Error>((committed, selection.prompt().to_owned()))

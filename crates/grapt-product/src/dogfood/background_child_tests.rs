@@ -1,6 +1,6 @@
 use super::*;
 use crate::dogfood::{backend_result::ExecutionFailure, background_child::BackgroundChild};
-use grapt_subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
+use grapt_session::subagent::{OperationStatus, SubagentCancelReason, SubagentTerminal};
 
 struct Fixture {
     app: Arc<ServerApplication>,
@@ -56,7 +56,7 @@ impl Fixture {
         let child = self.child.clone();
         self.app
             .on_writer(move |inbox| {
-                SubagentService::child_operation_on(inbox.store(), &child)
+                subagent_service::child_operation_on(inbox.store(), &child)
                     .map_err(|error| error.to_string())
             })??
             .map(|(_, status)| status)
@@ -155,7 +155,7 @@ async fn a_wait_times_out_or_cancels_without_retaining_a_subscription() -> TestR
 
 #[test]
 fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> TestResult {
-    use grapt_inbox::operation_mail::OperationMailBatch;
+    use grapt_session::inbox::operation_mail::OperationMailBatch;
     use std::{future::Future as _, time::Duration};
 
     for cancel_during_wait in [false, true] {
@@ -218,7 +218,7 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
 
 #[test]
 fn dropping_a_wait_during_sqlite_write_admission_leaves_no_durable_mail() -> TestResult {
-    use grapt_inbox::operation_mail::OperationMailBatch;
+    use grapt_session::inbox::operation_mail::OperationMailBatch;
     use grapt_types::timing::{TimingObserver, TimingSample};
 
     #[derive(Debug, Default)]
@@ -544,7 +544,7 @@ fn successful_background_work_can_complete_without_a_text_answer() -> TestResult
 
 #[tokio::test]
 async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
-    use grapt_inbox::operation_mail::OperationMailBatch;
+    use grapt_session::inbox::operation_mail::OperationMailBatch;
     use grapt_store::{AggregateId, AppendInput};
     use grapt_types::{EventId, EventVersion, StepNumber};
     let fixture = Fixture::new(SubagentMode::Background)?;
@@ -579,15 +579,16 @@ async fn queued_messages_do_not_hold_back_a_new_child_result() -> TestResult {
             )?
             .1
             .discard();
-        SubagentService::send_message_on(
+        subagent_service::send_message_unless_cancelled_on(
             held.store_mut(),
-            &grapt_subagent::AgentMessageRequest {
+            &grapt_session::subagent::AgentMessageRequest {
                 sender: &child,
                 target: &parent,
                 call: &call,
                 text: "queued progress message",
                 created_ms: 2,
             },
+            || false,
         )?;
         Ok(())
     })?;
