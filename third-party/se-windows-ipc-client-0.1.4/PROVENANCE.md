@@ -1,12 +1,15 @@
 # Windows local IPC client verification
 
-Pinned source: `StateEngine/StateEngine` at
-`10818544f540c6ac0997431b4bc8bf96f64d2d41`, directory
+Pinned source: [StateEngine/StateEngine](https://github.com/StateEngine/StateEngine) at
+`4e81bdfc6614ce51b6e36ecd25c1239b48d7c365`, directory
 `crates/se-windows-ipc-client`, package `se-windows-ipc-client` 0.1.4
 (MIT OR Apache-2.0). Both upstream licenses are retained.
 
-This copy owns the Windows native calls that verify a StateEngine private
-state directory and the server of a connected local pipe, so the Grapt
-workspace keeps `unsafe_code` forbidden. The local patch opens directory
-junctions with list access and read sharing while verifying their targets.
-The Windows fixture checks that an existing conflicting writer is refused.
+This copy opens local pipes with Identification QoS, verifies their servers,
+and reads StateEngine private state using handle-relative opens. The upstream
+junction fix withholds delete sharing on a handle with directory list access.
+Its native test checks that a concurrent DELETE open is refused.
+
+Grapt enables an optional Tokio adapter that uses the same pipe name and QoS
+checks, opens for overlapped I/O, and transfers the handle to Tokio's I/O
+driver. The Grapt workspace keeps `unsafe_code` forbidden.

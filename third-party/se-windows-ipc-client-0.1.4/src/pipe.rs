@@ -5,13 +5,18 @@ use crate::{
     security,
 };
 use std::{
-    fs::File,
+    ffi::OsStr,
+    fs::{File, OpenOptions},
     io,
-    os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+    },
     ptr,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE},
+    Storage::FileSystem::SECURITY_IDENTIFICATION,
     System::{
         Pipes::{GetNamedPipeInfo, GetNamedPipeServerProcessId, PIPE_SERVER_END},
         Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE},
@@ -26,6 +31,73 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct VerifiedPipeServer {
     facts: ProcessFacts,
     process: OwnedHandle,
+}
+
+/// Open the client end of the local named pipe `name` (`\\.\pipe\...`) for
+/// reading and writing, then hand it to [`verify_connected_pipe`].
+///
+/// The open sets `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`: the server
+/// can query who connected but never impersonate this process, which a plain
+/// `OpenOptions::open` would let any process serving the name do before
+/// verification runs. Only the local pipe namespace is accepted.
+pub fn connect_pipe(name: &OsStr) -> Result<File> {
+    open_pipe(name, 0)
+}
+
+/// Open with the same local-name and identification policy as [`connect_pipe`],
+/// then register the overlapped handle with the current Tokio I/O driver.
+///
+/// # Panics
+///
+/// Requires a Tokio runtime with I/O enabled.
+#[cfg(feature = "tokio")]
+pub fn connect_pipe_overlapped(
+    name: &OsStr,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use std::os::windows::io::IntoRawHandle;
+    use tokio::net::windows::named_pipe::NamedPipeClient;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+
+    let pipe = open_pipe(name, FILE_FLAG_OVERLAPPED)?;
+    // SAFETY: this fresh client handle was opened for overlapped I/O. Tokio
+    // takes sole ownership before reactor registration, including on error.
+    unsafe { NamedPipeClient::from_raw_handle(pipe.into_raw_handle()) }
+        .map_err(|cause| Error::with_source(ErrorKind::Unreadable, "register local pipe", cause))
+}
+
+fn open_pipe(name: &OsStr, flags: u32) -> Result<File> {
+    const OPERATION: &str = "connect to local pipe";
+    const LOCAL: &str = r"\\.\pipe\";
+    // Win32 maps `/` to `\`, collapses `.`/`..` and trims trailing dots and
+    // spaces (`.. ` is `..`), so such components could leave the namespace.
+    let local = name.to_str().is_some_and(|text| {
+        text.get(..LOCAL.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOCAL))
+            && !text.contains(['/', '\0'])
+            && text.get(LOCAL.len()..).is_some_and(|rest| {
+                rest.split('\\')
+                    .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+            })
+    });
+    if !local {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            r"a local pipe name of the form \\.\pipe\NAME is required",
+        ));
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(flags)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(name)
+        .map_err(|cause| {
+            let kind = match cause.kind() {
+                io::ErrorKind::NotFound => ErrorKind::Absent,
+                _ => ErrorKind::Unreadable,
+            };
+            Error::with_source(kind, OPERATION, cause)
+        })
 }
 
 /// Verify the connected client end `pipe` of a local named pipe:
