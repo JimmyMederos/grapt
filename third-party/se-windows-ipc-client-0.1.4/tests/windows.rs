@@ -19,7 +19,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 use windows_sys::Win32::{
-    Foundation::{INVALID_HANDLE_VALUE, LocalFree},
+    Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
@@ -28,7 +28,8 @@ use windows_sys::Win32::{
         SetFileSecurityW, SetKernelObjectSecurity, TOKEN_QUERY, TokenImpersonationLevel,
     },
     Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, PIPE_ACCESS_DUPLEX, READ_CONTROL,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, PIPE_ACCESS_DUPLEX, READ_CONTROL,
         ReadFile, WRITE_DAC,
     },
     System::{
@@ -252,9 +253,20 @@ fn an_ancestor_junction_owned_by_this_user_is_followed() -> Check {
     let link = parent.join(unique("se-ipc-client-junction"));
     junction(&link, parent)?;
     let leaf = home.0.file_name().ok_or("fixture has no name")?;
+    let writer = OpenOptions::new()
+        .access_mode(FILE_WRITE_DATA)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&link)?;
+    let conflicted = PrivateStateDir::open(&link.join(leaf)).err();
+    drop(writer);
     let opened = PrivateStateDir::open(&link.join(leaf));
     // Removes the junction itself, never what it points to.
     std::fs::remove_dir(&link)?;
+    assert_eq!(
+        conflicted.and_then(|error| error.raw_os_error()),
+        Some(ERROR_SHARING_VIOLATION as i32)
+    );
     assert_eq!(
         &opened?.read_leaf_bounded("token", 64)?[..],
         b"synthetic-secret"

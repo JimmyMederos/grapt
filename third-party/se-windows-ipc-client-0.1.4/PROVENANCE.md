@@ -8,7 +8,9 @@ Pinned source: [StateEngine/StateEngine](https://github.com/StateEngine/StateEng
 This copy opens local pipes with Identification QoS, verifies their servers,
 and reads StateEngine private state using handle-relative opens. The upstream
 junction fix withholds delete sharing on a handle with directory list access.
-Its native test checks that a concurrent DELETE open is refused.
+Grapt also withholds write sharing so a previously opened writer cannot
+retarget a junction while its link is verified and followed. Native tests
+check the DELETE and writer conflicts.
 
 Grapt enables an optional Tokio adapter that uses the same pipe name and QoS
 checks, opens for overlapped I/O, and transfers the handle to Tokio's I/O

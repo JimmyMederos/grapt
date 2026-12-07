@@ -251,10 +251,10 @@ fn open_root(root: &[u16]) -> Result<File, Error> {
 /// The ancestor directory `name` under `parent`. A link or junction is
 /// followed only when the current user, the local system account or the
 /// Administrators group owns both the link and what it resolves to, and no
-/// one else may modify the link. The link stays opened without delete sharing
-/// until it has been followed, and no one else can rewrite it in place, so
-/// its own target is the one approved. What it resolves to must be on a local
-/// volume, which is checked before its owner is trusted.
+/// one else may modify the link. The link stays opened without write or delete
+/// sharing until it has been followed, so its own target is the one approved.
+/// What it resolves to must be on a local volume, which is checked before
+/// its owner is trusted.
 ///
 /// Limitation: Windows resolves any further links inside that target in one
 /// open, and those intermediate hops are not checked one by one. They are
