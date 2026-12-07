@@ -3,15 +3,13 @@ use super::publisher::{Body, Command, Desired, Publisher, SeatHost, SeatSession,
 use super::turns::{Report, Tracker};
 use crate::dogfood::catalog_config::{documents_in, CatalogEnvironment};
 use grapt_api::DogfoodEventSubscription;
-#[cfg(target_os = "linux")]
-use grapt_stateengine_ipc::{read_frame, write_frame, MAX_FRAME_BYTES};
 use grapt_stateengine_ipc::{Activity, AgentId, AgentSelector, SessionId, Sha256Hex};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn frame(kind: &str, data: serde_json::Value) -> Vec<u8> {
     let event = json!({"type": kind, "id": "evt_fixture", "created": 1500.0, "data": data});
@@ -433,100 +431,63 @@ async fn stopping_the_seat_ends_the_mail_wait_at_once() -> TestResult {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResult {
-    use grapt_stateengine_ipc::{observe_self, wire::StartIdentity, ProjectId};
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
-    use tokio::{io::AsyncReadExt, net::UnixListener, time::timeout};
+    use grapt_stateengine_ipc::ProjectId;
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        process::Command as Process,
+        time::timeout,
+    };
 
     let root = tempfile::tempdir_in("/tmp")?;
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
-    let socket = root.path().join("ipc");
-    let listener = UnixListener::bind(&socket)?;
-    let binary = std::fs::read_link("/proc/self/exe")?;
-    let peer = observe_self(1 << 32)?;
-    let StartIdentity::Linux { start_ticks } = peer.started else {
-        return Err("the fixture process has no Linux start identity".into());
-    };
-    let address = |path: &std::path::Path| json!({"encoding":"unix_bytes","units":path.as_os_str().as_bytes()});
-    let epoch = json!({"generation":1,"owner":{
-        "pid":peer.pid,"started":{"os":"linux","start_ticks":start_ticks},
-        "machine":"fixture","boot":"fixture","executable":address(&binary),"argv_sha256":"ab".repeat(32)
-    }});
-    let version = json!({"major":1,"minor":0});
-    let image = peer.image_sha256.to_string();
-    let endpoint = json!({"schema":1,"epoch":epoch,"generation":1,"api":version,
-        "address":{"kind":"unix_socket","path":address(&socket)},"kind":"standalone",
-        "package_version":"0.1.0","listener_port":null,"image_sha256":image});
-    for (name, bytes) in [
-        ("credential", vec![3; 32]),
-        ("endpoint.json", serde_json::to_vec(&endpoint)?),
-    ] {
-        let path = root.path().join(name);
-        std::fs::write(&path, bytes)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    let (commands, received) = tokio::sync::mpsc::channel(2);
-    let (ending, ended) = std::sync::mpsc::channel();
-    let stop = Arc::new(super::Stop::default());
-    let desired = Arc::new(Desired::default());
-    desired.set(Activity::Busy);
-    let worker = super::spawn_publisher(
-        super::SeatConfig {
-            home: root.path().to_owned(),
-            binary,
-            project: ProjectId("prj_fixture".into()),
-            agent: AgentSelector::Id(AgentId("ag_fixture".into())),
-        },
-        Arc::default(),
-        desired,
-        received,
-        Arc::clone(&stop),
-        ending,
-    )?;
-    timeout(Duration::from_secs(15), async {
+    let mut peer = Process::new("python3")
+        .args([
+            "-I",
+            "-u",
+            "-c",
+            include_str!("../../../tests/support/stateengine_seat_peer.py"),
+        ])
+        .arg(root.path())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut witness = BufReader::new(peer.stdout.take().ok_or("peer stdout")?).lines();
+    timeout(Duration::from_secs(20), async {
+        assert_eq!(witness.next_line().await?.as_deref(), Some("ready"));
+        let pid = peer.id().ok_or("peer pid")?;
+        let (commands, received) = tokio::sync::mpsc::channel(2);
+        let (ending, ended) = std::sync::mpsc::channel();
+        let stop = Arc::new(super::Stop::default());
+        let desired = Arc::new(Desired::default());
+        desired.set(Activity::Busy);
+        let worker = super::spawn_publisher(
+            super::SeatConfig {
+                home: root.path().to_owned(),
+                binary: std::fs::read_link(format!("/proc/{pid}/exe"))?,
+                project: ProjectId("prj_fixture".into()),
+                agent: AgentSelector::Id(AgentId("ag_fixture".into())),
+            },
+            Arc::default(),
+            desired,
+            received,
+            Arc::clone(&stop),
+            ending,
+        )?;
         commands.try_send(turn("exe_in_flight"))?;
-        for (nonce, state) in [(1_u8, "busy"), (2, "idle")] {
-            let (mut stream, _) = listener.accept().await?;
-            send_wire(&mut stream, json!({"version":version,"epoch":epoch,"nonce":vec![nonce;32],"image_sha256":image})).await?;
-            let hello = read_wire(&mut stream).await?;
-            assert_eq!(hello["authority"]["kind"], "owner_proof");
-            send_wire(&mut stream, json!({"version":version,"epoch":epoch,"generation":1,"maximum_reply_bytes":4096,
-                "package_version":"0.1.0","store_id":"store_fixture","capabilities":hello["client_capabilities"]})).await?;
-            let request = read_wire(&mut stream).await?;
-            assert_eq!(request["request"]["input"]["state"], state);
-            send_wire(&mut stream, json!({"version":version,"request_id":request["request_id"],"generation":1,
-                "result":{"state":"output","value":{"schema":"se.session-activity/v1","window":null,"value":{
-                    "agent_id":"ag_fixture","project_id":"prj_fixture","session_id":"ses_fixture","state":state,"turn_ended":false
-                }}}})).await?;
-            if state == "busy" {
-                let turn_request = read_wire(&mut stream).await?;
-                assert_eq!(turn_request["request"]["input"]["arguments"]["vendor_turn_id"], "exe_in_flight");
-                commands.try_send(turn("exe_queued"))?;
-                stop.stop();
-            }
-            // Withhold the turn receipt and require the interrupted stream to close.
-            assert_eq!(stream.read(&mut [0]).await?, 0);
-        }
+        assert_eq!(witness.next_line().await?.as_deref(), Some("turn"));
+        commands.try_send(turn("exe_queued"))?;
+        stop.stop();
+        assert_eq!(witness.next_line().await?.as_deref(), Some("idle"));
+        assert!(peer.wait().await?.success());
         assert!(commands.is_closed());
         assert_eq!(commands.capacity(), 2);
+        assert_eq!(
+            ended.recv_timeout(Duration::from_secs(1)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        worker.join().map_err(|_| "publisher panicked")?;
         TestResult::Ok(())
-    }).await??;
-    assert_eq!(
-        ended.recv_timeout(Duration::from_secs(1)),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-    );
-    worker.join().map_err(|_| "publisher panicked")?;
+    })
+    .await??;
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-async fn send_wire(stream: &mut tokio::net::UnixStream, value: serde_json::Value) -> TestResult {
-    write_frame(stream, value.to_string().as_bytes(), MAX_FRAME_BYTES).await?;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-async fn read_wire(stream: &mut tokio::net::UnixStream) -> TestResult<serde_json::Value> {
-    Ok(serde_json::from_slice(
-        &read_frame(stream, MAX_FRAME_BYTES).await?,
-    )?)
 }
