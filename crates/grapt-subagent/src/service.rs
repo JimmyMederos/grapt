@@ -145,6 +145,11 @@ const START_OPERATION_SQL: &str = "UPDATE subagent_operation
     SET status='running',generation=?2,run_generation=?2,time_updated=?3
     WHERE operation_id=?1 AND status='admitted'";
 
+/// Rows a replaced runtime left without an owner: running under another
+/// generation, or admitted and never started (admission records none).
+const DEAD_GENERATION: &str = "(status = 'running' AND generation IS NOT NULL AND generation <> ?1)
+    OR status = 'admitted'";
+
 const CREATE_SUBAGENT_OPERATION: &str = "CREATE TABLE IF NOT EXISTS subagent_operation (
     operation_id TEXT PRIMARY KEY,
     family_operation_id TEXT NOT NULL UNIQUE,
@@ -446,6 +451,44 @@ impl SubagentService {
         terminal: &SubagentTerminal,
         updated_ms: i64,
     ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(store, operation, terminal, updated_ms, &["running"])
+    }
+
+    /// Terminalize an unclaimed admission without giving it a runtime owner.
+    /// A prompt that has already claimed the operation keeps custody.
+    pub fn settle_admitted_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(store, operation, terminal, updated_ms, &["admitted"])
+    }
+
+    /// Settle a failed submission that may have claimed its admission before
+    /// it could hand execution to the prompt driver.
+    pub fn settle_failed_submission_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+    ) -> Result<CasOutcome, SubagentError> {
+        Self::settle_from_on(
+            store,
+            operation,
+            terminal,
+            updated_ms,
+            &["admitted", "running"],
+        )
+    }
+
+    fn settle_from_on(
+        store: &mut EventStore,
+        operation: &SubagentOperationId,
+        terminal: &SubagentTerminal,
+        updated_ms: i64,
+        from_states: &[&str],
+    ) -> Result<CasOutcome, SubagentError> {
         let status = terminal.status_str();
         let terminal = TerminalColumns::from_terminal(terminal)?;
         Self::cas_status_on(
@@ -455,7 +498,7 @@ impl SubagentService {
              SET status = ?2, output = ?3, error = ?4, reason = ?5,
                  artifact_id = ?6, artifact_length = ?7, artifact_digest = ?8,
                  artifact_disposition = ?9, generation = NULL, time_updated = ?10
-             WHERE operation_id = ?1 AND status = 'running'",
+             WHERE operation_id = ?1 AND status IN ('admitted', 'running')",
             rusqlite::params![
                 operation.as_str(),
                 status,
@@ -468,7 +511,7 @@ impl SubagentService {
                 terminal.artifact_disposition,
                 updated_ms
             ],
-            &["running"],
+            from_states,
         )
     }
 
@@ -643,8 +686,7 @@ impl SubagentService {
     ) -> Result<Vec<SubagentOperationId>, SubagentError> {
         let current_gen = generation_to_i64(current)?;
         let pending: bool = store.connection().query_row(
-            "SELECT EXISTS(SELECT 1 FROM subagent_operation
-             WHERE status = 'running' AND generation IS NOT NULL AND generation <> ?1)",
+            &format!("SELECT EXISTS(SELECT 1 FROM subagent_operation WHERE {DEAD_GENERATION})"),
             [current_gen],
             |row| row.get(0),
         )?;
@@ -654,11 +696,10 @@ impl SubagentService {
         // Re-read and fully decode under the write transaction before changing rows.
         let tx = store.governed_transaction()?;
         let raw: Vec<String> = tx
-            .prepare(
+            .prepare(&format!(
                 "SELECT operation_id FROM subagent_operation
-                 WHERE status = 'running' AND generation IS NOT NULL AND generation <> ?1
-                 ORDER BY time_created",
-            )?
+                     WHERE {DEAD_GENERATION} ORDER BY time_created"
+            ))?
             .query_map([current_gen], |r| r.get::<_, String>(0))?
             .collect::<Result<_, _>>()?;
         let mut decoded = Vec::with_capacity(raw.len());
@@ -672,9 +713,12 @@ impl SubagentService {
             decoded.push(parsed);
         }
         tx.execute(
-            "UPDATE subagent_operation
-             SET status = 'cancelled', reason = 'process-loss', generation = NULL, time_updated = ?2
-             WHERE status = 'running' AND generation IS NOT NULL AND generation <> ?1",
+            &format!(
+                "UPDATE subagent_operation
+                 SET status = 'cancelled', reason = 'process-loss', generation = NULL,
+                     time_updated = ?2
+                 WHERE {DEAD_GENERATION}"
+            ),
             rusqlite::params![current_gen, updated_ms],
         )?;
         tx.commit()?.discard();
@@ -682,8 +726,11 @@ impl SubagentService {
     }
 
     /// Recover after a runtime replacement: every operation still `running`
-    /// under a generation OTHER than `current` settles `Cancelled(ProcessLoss)`
-    /// — never replayed. All selected ids are strictly decoded BEFORE any
+    /// under a generation OTHER than `current`, and every operation still
+    /// `admitted`, settles `Cancelled(ProcessLoss)` — never replayed. Called
+    /// before `current` admits anything, so an `admitted` row was left by a
+    /// runtime that died between admission and start and has no owner left to
+    /// start or settle it. All selected ids are strictly decoded BEFORE any
     /// mutation, so a corrupt id fails closed without a partial write.
     pub fn settle_dead_generation(
         &mut self,

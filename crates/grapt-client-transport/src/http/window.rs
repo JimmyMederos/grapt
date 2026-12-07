@@ -39,15 +39,27 @@ impl SocketWindow {
 
 impl Read for SocketWindow {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
-        self.stream.read(bytes).map_err(Self::timeout)
+        // A signal that interrupts the call before it moves a byte is not a
+        // failure; the allowance still bounds the retries.
+        loop {
+            self.stream.set_read_timeout(Some(self.remaining()?))?;
+            match self.stream.read(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                read => return read.map_err(Self::timeout),
+            }
+        }
     }
 }
 
 impl Write for SocketWindow {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.remaining()?))?;
-        self.stream.write(bytes).map_err(Self::timeout)
+        loop {
+            self.stream.set_write_timeout(Some(self.remaining()?))?;
+            match self.stream.write(bytes) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                written => return written.map_err(Self::timeout),
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {

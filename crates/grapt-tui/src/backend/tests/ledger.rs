@@ -46,6 +46,15 @@ fn settled(outcome: Outcome) -> Settled {
     }
 }
 
+/// A human submission the service accepted.
+fn accepted(text: &str) -> Outcome {
+    Outcome::Submission(
+        text.into(),
+        grapt_client::wire::session_id("ses_made").ok(),
+        true,
+    )
+}
+
 #[test]
 fn review_ledger_two_command_results_survive_a_pending_view_and_apply_in_order() -> Result {
     for commands in [["/status", "/models"], ["/models", "/status"]] {
@@ -89,7 +98,7 @@ fn review_ledger_two_submissions_and_two_model_results_keep_both_ids() -> Result
     let texts: Vec<_> = outcomes
         .iter()
         .filter_map(|s| match &s.outcome {
-            Outcome::Submission(text, false, true) => Some(text.as_str()),
+            Outcome::Submission(text, None, true) => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -245,7 +254,7 @@ fn review_ledger_later_command_completion_retains_its_submit_identity() -> Resul
     let outcomes = fixture.outcomes(2)?;
     assert!(outcomes
         .iter()
-        .any(|settled| matches!(settled.outcome, Outcome::Submission(_, false, false))));
+        .any(|settled| matches!(settled.outcome, Outcome::Submission(_, None, false))));
     let completion = outcomes
         .iter()
         .find(|settled| matches!(settled.outcome, Outcome::Command(_)))
@@ -275,7 +284,7 @@ fn review_ledger_two_followup_custodies_and_later_submission_keep_order_and_orig
     }
     let (submission, _) = handoff.envelope(Command::Submit("later".into()));
     results.collect();
-    results.submissions.outcome = Some((submission, ("later".into(), false, true)));
+    results.submissions.outcome = Some((submission, ("later".into(), None, true)));
     results.collect();
     let outcomes = results.ledger.take();
     assert_eq!(
@@ -286,7 +295,7 @@ fn review_ledger_two_followup_custodies_and_later_submission_keep_order_and_orig
     assert!(matches!(outcomes[1].outcome, Outcome::Followup(_)));
     assert!(matches!(
         outcomes[2].outcome,
-        Outcome::Submission(_, false, true)
+        Outcome::Submission(_, None, true)
     ));
     assert!(results.ledger.take().is_empty());
     Ok(())
@@ -299,7 +308,7 @@ fn review_ledger_submissions_and_completions_apply_in_both_settlement_orders() {
         ui.composer.insert_str("draft");
         let mut completion = done("draft", commands::View::Status);
         completion.replacement = Some("expanded".into());
-        let submission = settled(Outcome::Submission("draft".into(), true, true));
+        let submission = settled(accepted("draft"));
         let completion = settled(Outcome::Command(Box::new(completion)));
         let outcomes = if submission_first {
             vec![submission, completion]
@@ -429,7 +438,7 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
         )))),
         settled(Outcome::Model(true)),
         settled(Outcome::Command(Box::new(safety))),
-        settled(Outcome::Submission("old draft".into(), true, true)),
+        settled(accepted("old draft")),
     ];
     crate::deliver(&mut ui, outcomes, false);
     assert!(ui.models.is_some());
@@ -443,15 +452,7 @@ fn review_ledger_not_current_only_defers_safety_and_still_settles_submissions() 
     for current in [true, false] {
         let mut ui = Ui::new(false);
         ui.composer.insert_str("submitted draft");
-        crate::deliver(
-            &mut ui,
-            vec![settled(Outcome::Submission(
-                "submitted draft".into(),
-                true,
-                true,
-            ))],
-            current,
-        );
+        crate::deliver(&mut ui, vec![settled(accepted("submitted draft"))], current);
         assert_eq!(ui.composer.lines(), &[""]);
     }
     Ok(())
@@ -560,7 +561,7 @@ fn review_ledger_submission_and_completion_survive_the_pending_view_in_both_orde
         let submission = usize::from(!submission_first);
         let completion = usize::from(submission_first);
         assert!(
-            matches!(&outcomes[submission].outcome, Outcome::Submission(text, true, true) if text == "human task"),
+            matches!(&outcomes[submission].outcome, Outcome::Submission(text, Some(_), true) if text == "human task"),
             "{outcomes:?}"
         );
         assert!(

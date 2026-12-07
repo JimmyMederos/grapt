@@ -72,8 +72,10 @@ fn invalid_bound<T>(_: T) -> io::Error {
 pub(crate) fn profile(records: &Connections, profile: &Path) -> io::Result<Option<DefaultModel>> {
     let bounds = ConfigBounds::new(
         MaxDocumentBytes::try_new(64 * 1024).map_err(invalid_bound)?,
-        MaxAncestorDepth::try_new(8).map_err(invalid_bound)?,
-        MaxDocuments::try_new(9).map_err(invalid_bound)?,
+        // The profile directory only, matching platform configuration: an
+        // unapproved document above it may not choose the default model.
+        MaxAncestorDepth::try_new(1).map_err(invalid_bound)?,
+        MaxDocuments::try_new(2).map_err(invalid_bound)?,
         MaxValueDepth::try_new(16).map_err(invalid_bound)?,
         MaxDocumentNodes::try_new(4096).map_err(invalid_bound)?,
     );

@@ -630,14 +630,7 @@ fn assert_stale_worktree_notice_keeps_draft(
     source_session: grapt_client::wire::SessionWireId,
     next_session: grapt_client::wire::SessionWireId,
 ) -> TestResult {
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = std::sync::mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _) = crate::test_support::backend();
     let mut ui = crate::ui::Ui::new(false);
     ui.session_update(selected, false);
     // The result is already published when input requests a newer selection.

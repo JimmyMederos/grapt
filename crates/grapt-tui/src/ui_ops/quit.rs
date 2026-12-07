@@ -45,9 +45,12 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     }
     if ui.connect.visible() {
         ui.clipboard.reset();
+        let busy = !ui.connect.accepts_input();
         ui.connect
             .key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        return Some(false);
+        // A busy screen may never answer its cancellation, so Ctrl+C still
+        // arms a quit there, and the next one leaves.
+        return Some(busy && ui.quit.confirm_or_arm(now));
     }
     if ui.command_palette.take().is_some() || ui.settings.take().is_some() {
         ui.clipboard.reset();

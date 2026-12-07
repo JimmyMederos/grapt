@@ -711,14 +711,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
     assert!(crate::recovery::rows(&ui, 160)
         .join("\n")
         .contains("files unchanged"));
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = std::sync::mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _) = crate::test_support::backend();
     crate::keys::handle_key(
         crossterm::event::KeyEvent::new(
             crossterm::event::KeyCode::Char('!'),

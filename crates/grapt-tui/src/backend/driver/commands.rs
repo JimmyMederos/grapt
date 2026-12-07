@@ -185,7 +185,7 @@ impl Driver<'_> {
     fn submit_images(&mut self, id: CommandId, prompt: crate::images::Prompt) {
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
             self.submissions.image_result = Some((id, crate::images::Settlement::Rejected));
-            self.submissions.outcome = Some((id, (prompt.text, false, true)));
+            self.submissions.outcome = Some((id, (prompt.text, None, true)));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
@@ -197,7 +197,7 @@ impl Driver<'_> {
 
     fn submit_text(&mut self, id: CommandId, text: String, literal_startup: bool) {
         if !self.startup.can_submit() || self.stops.pending_for(self.client.selected()) {
-            self.submissions.outcome = Some((id, (text, false, !literal_startup)));
+            self.submissions.outcome = Some((id, (text, None, !literal_startup)));
             let error = self.submission_refusal();
             self.record_command_result(Err(error));
             return;
@@ -263,21 +263,23 @@ impl Driver<'_> {
     }
 
     fn retry_prompt(&mut self, id: CommandId, text: String) {
-        if !self.startup.can_submit() {
-            self.record_command_result(Err(ClientError::SelectionIncomplete));
-            return;
-        }
-        if self.stops.pending_for(self.client.selected()) {
+        // A refused retry still settles, or the composer waits on it forever.
+        let refusal = if !self.startup.can_submit() {
+            ClientError::SelectionIncomplete
+        } else if self.stops.pending_for(self.client.selected()) {
             self.submissions.retry_result(self.client.selected(), false);
-            self.record_command_result(Err(interrupt::submission_refused()));
+            interrupt::submission_refused()
+        } else {
+            self.lane.start(
+                (&mut self.client, &mut self.reads),
+                id,
+                Command::Retry(text),
+            );
+            self.settle_submissions();
             return;
-        }
-        self.lane.start(
-            (&mut self.client, &mut self.reads),
-            id,
-            Command::Retry(text),
-        );
-        self.settle_submissions();
+        };
+        self.submissions.outcome = Some((id, (text, None, true)));
+        self.record_command_result(Err(refusal));
     }
 
     /// Create a waiting draft's Session, then send a ready prompt, once the

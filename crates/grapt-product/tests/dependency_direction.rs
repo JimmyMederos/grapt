@@ -98,7 +98,7 @@ fn effective_name(
 }
 
 fn parse(source: &str) -> Value {
-    match source.parse::<Value>() {
+    match toml::from_str::<Value>(source) {
         Ok(value) => value,
         Err(error) => panic!("manifest parse: {error}"),
     }

@@ -252,7 +252,7 @@ struct WaitOutcome {
 
 /// Poll the process until it exits, the run is cancelled, its lifetime
 /// expires or observation fails.
-async fn wait_for_exit(entry: &Entry, control: &Mutex<process::Control>) -> WaitOutcome {
+async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) -> WaitOutcome {
     let lifetime = tokio::time::sleep(Duration::from_millis(entry.spec.timeout_ms));
     tokio::pin!(lifetime);
     let mut requested = None;
@@ -262,7 +262,7 @@ async fn wait_for_exit(entry: &Entry, control: &Mutex<process::Control>) -> Wait
             requested = Some(ShellTerminal::Cancelled);
             break None;
         }
-        match lock(control).poll() {
+        match poll_control(control).await {
             Ok(Some(exit)) => break Some(exit),
             Ok(None) => (),
             Err(error) => {
@@ -283,21 +283,48 @@ async fn wait_for_exit(entry: &Entry, control: &Mutex<process::Control>) -> Wait
     }
 }
 
+async fn poll_control(
+    control: &Arc<Mutex<process::Control>>,
+) -> Result<Option<(i32, Option<String>)>, String> {
+    let control = Arc::clone(control);
+    tokio::task::spawn_blocking(move || lock(&control).poll())
+        .await
+        .map_err(|error| format!("terminal observation task failed: {error}"))?
+}
+
 /// Stop the process and wait, within the settle bound, for its exit to be
 /// confirmed. A stop or confirmation failure replaces `failure`.
 async fn stop_and_reap(
-    control: &Mutex<process::Control>,
+    control: &Arc<Mutex<process::Control>>,
     failure: &mut Option<String>,
 ) -> Option<(i32, Option<String>)> {
-    if let Err(error) = lock(control).cancel() {
-        *failure = Some(error);
+    let owner = Arc::clone(control);
+    let stopped = tokio::task::spawn_blocking(move || lock(&owner).cancel()).await;
+    match stopped {
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => *failure = Some(error),
+        Err(error) => *failure = Some(format!("terminal cancellation task failed: {error}")),
     }
+    #[cfg(target_os = "linux")]
+    let mut escalation = Some(tokio::time::Instant::now() + Duration::from_secs(1));
     let reaped = tokio::time::timeout(STOP_SETTLE_BOUND, async {
         loop {
-            match lock(control).poll() {
+            match poll_control(control).await {
                 Ok(Some(exit)) => return Ok(exit),
                 Ok(None) => (),
                 Err(error) => return Err(error),
+            }
+            #[cfg(target_os = "linux")]
+            if escalation.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                escalation = None;
+                let owner = Arc::clone(control);
+                match tokio::task::spawn_blocking(move || lock(&owner).force_sandbox_stop()).await {
+                    Ok(Ok(())) => (),
+                    Ok(Err(error)) => *failure = Some(error),
+                    Err(error) => {
+                        *failure = Some(format!("terminal sandbox stop task failed: {error}"))
+                    }
+                }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -306,7 +333,9 @@ async fn stop_and_reap(
     match reaped {
         Ok(Ok(exit)) => Some(exit),
         Ok(Err(error)) => {
-            *failure = Some(error);
+            if failure.is_none() {
+                *failure = Some(error);
+            }
             None
         }
         Err(_) => {

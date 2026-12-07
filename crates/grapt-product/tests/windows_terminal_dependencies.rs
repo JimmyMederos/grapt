@@ -3,8 +3,7 @@
 use toml::Value;
 
 fn parse(text: &str) -> Value {
-    text.parse()
-        .unwrap_or_else(|error| panic!("invalid dependency manifest: {error}"))
+    toml::from_str(text).unwrap_or_else(|error| panic!("invalid dependency manifest: {error}"))
 }
 
 fn manifest() -> Value {

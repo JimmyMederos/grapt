@@ -222,8 +222,15 @@ impl ProfileConfiguration {
                 }
             }
         };
+        // Any spelling of the approved directory, including a link to it, is
+        // bound to the captured bytes; only a different directory is unbound.
         #[cfg(not(windows))]
-        let bound = parent == self.approval.canonical();
+        let bound = parent == self.approval.canonical()
+            || match std::fs::canonicalize(parent) {
+                Ok(resolved) => resolved == self.approval.canonical(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
         if !bound {
             return Ok(None);
         }

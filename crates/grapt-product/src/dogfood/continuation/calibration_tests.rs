@@ -634,3 +634,88 @@ fn a_structural_refusal_reuses_only_the_request_last_sent() -> Result<(), String
     assert_eq!(slot.coding_request(), Some(own));
     Ok(())
 }
+
+fn reasoning_replay(
+    target: &grapt_types::ResolvedModelTarget,
+    id: &str,
+) -> Result<CodexInputItem, String> {
+    let model = target.model_ref();
+    let artifact = serde_json::json!({
+        "kind": "openai-reasoning-v1",
+        "item": {"type": "reasoning", "id": id, "summary": [], "encrypted_content": "e".repeat(60_000)},
+        "binding": vec![0u8; 32],
+    });
+    grapt_provider::ProviderReplay::restore(
+        model.provider().clone(),
+        model.model().clone(),
+        model.variant().cloned(),
+        &artifact.to_string(),
+    )
+    .map(CodexInputItem::ProviderReplay)
+    .map_err(|error| error.to_string())
+}
+
+/// About a megabyte of reasoning replay beside 100K units of text, confirmed
+/// at a count only the text explains, still calibrates: at the text's ratio,
+/// which a later request without that replay is judged at.
+#[test]
+fn a_megabyte_of_reasoning_replay_does_not_skew_the_calibration() -> Result<(), String> {
+    let target = crate::dogfood::production::tests::projection_target()?;
+    let mut request = coding(&"x".repeat(100_000))?;
+    let text = estimate(&request).map_err(|error| format!("{error:?}"))?;
+    let ProviderRequest::ChatGptCodex(codex) = &mut request else {
+        return Err("fixture family".into());
+    };
+    for index in 0..17 {
+        codex
+            .input
+            .push(reasoning_replay(&target, &format!("rs_cal_{index}"))?);
+    }
+    let full = estimate(&request).map_err(|error| format!("{error:?}"))?;
+    assert!(full > 1024 * 1024, "the fixture carries {full} units");
+    let confirmed = text / 4;
+    let mut accounting = Accounting::default();
+    admit_coding(&mut accounting, &request, &target, "cal-reasoning")?;
+    accounting
+        .estimate(&request, &target, Some(confirmed))
+        .map_err(|error| format!("{error:?}"))?;
+    let calibration = accounting
+        .calibration_for(&target)
+        .ok_or("the reasoning replay made the confirmed count implausible")?;
+    assert_eq!(calibration.tokens(text), Ok(confirmed));
+
+    let later = coding(&"y".repeat(100_000))?;
+    let judged = accounting
+        .estimate(&later, &target, None)
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(judged.basis, EstimateBasis::Calibrated);
+    assert_eq!(judged.tokens, confirmed);
+    Ok(())
+}
+
+/// The read bound counts content bytes. A request the reader admitted just
+/// under it is estimated even though its per-item framing passes it; content
+/// past the bound is still refused.
+#[test]
+fn a_request_admitted_under_the_byte_bound_is_not_refused_for_its_framing() -> Result<(), String> {
+    use super::super::MAX_CONTEXT_BYTES as BOUND;
+    let target = crate::dogfood::production::tests::projection_target()?;
+    let mut admitted = coding(&"u".repeat(1000))?;
+    if let ProviderRequest::ChatGptCodex(codex) = &mut admitted {
+        let item = codex.input.first().cloned().ok_or("fixture input")?;
+        codex.input.resize(BOUND / 1000, item);
+    }
+    let units = estimate(&admitted).map_err(|error| format!("{error:?}"))?;
+    assert!(
+        units > BOUND as u64,
+        "the fixture's framing stays within the bound"
+    );
+    let mut accounting = Accounting::default();
+    assert!(accounting.estimate(&admitted, &target, None).is_ok());
+    let over = appended(&admitted, "u".repeat(1000))?;
+    assert!(matches!(
+        accounting.estimate(&over, &target, None),
+        Err(ContextFailure::CompactionFailed)
+    ));
+    Ok(())
+}

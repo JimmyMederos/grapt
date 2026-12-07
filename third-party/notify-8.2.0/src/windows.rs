@@ -8,20 +8,20 @@
 use crate::{bounded, unbounded, BoundSender, Config, Receiver, Sender};
 use crate::{event::*, WatcherKind};
 use crate::{Error, EventHandler, RecursiveMode, Result, Watcher};
-use std::alloc;
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::os::raw::c_void;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::slice;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_OPERATION_ABORTED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED,
@@ -29,11 +29,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
     FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
-    FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING,
+    FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateSemaphoreW, ReleaseSemaphore, WaitForSingleObjectEx, INFINITE,
+    CreateSemaphoreW, ReleaseSemaphore, SleepEx, WaitForSingleObjectEx, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIo, OVERLAPPED};
 
@@ -41,15 +40,24 @@ const BUF_SIZE: u32 = 16384;
 
 #[derive(Clone)]
 struct ReadData {
-    dir: PathBuf,          // directory that is being watched
-    file: Option<PathBuf>, // if a file is being watched, this is its full path
-    complete_sem: HANDLE,
+    path: PathBuf,
+    dir: PathBuf,
     is_recursive: bool,
+    read: Arc<ReadState>,
 }
+
+#[derive(Default)]
+struct ReadState {
+    stopping: AtomicBool,
+    pending: AtomicBool,
+}
+
+#[repr(C, align(4))]
+struct WatchBuffer([u8; BUF_SIZE as usize]);
 
 struct ReadDirectoryRequest {
     event_handler: Arc<Mutex<dyn EventHandler>>,
-    buffer: [u8; BUF_SIZE as usize],
+    buffer: WatchBuffer,
     handle: HANDLE,
     data: ReadData,
     action_tx: Sender<Action>,
@@ -57,13 +65,17 @@ struct ReadDirectoryRequest {
 
 impl ReadDirectoryRequest {
     fn unwatch(&self) {
-        let _ = self.action_tx.send(Action::Unwatch(self.data.dir.clone()));
+        let _ = self.action_tx.send(Action::ReadEnded(
+            self.data.path.clone(),
+            self.data.read.clone(),
+        ));
     }
 }
 
 enum Action {
     Watch(PathBuf, RecursiveMode),
     Unwatch(PathBuf),
+    ReadEnded(PathBuf, Arc<ReadState>),
     Stop,
     Configure(Config, BoundSender<Result<bool>>),
 }
@@ -75,8 +87,8 @@ pub enum MetaEvent {
 }
 
 struct WatchState {
-    dir_handle: HANDLE,
-    complete_sem: HANDLE,
+    dir_handle: OwnedHandle,
+    read: Arc<ReadState>,
 }
 
 struct ReadDirectoryChangesServer {
@@ -86,7 +98,7 @@ struct ReadDirectoryChangesServer {
     meta_tx: Sender<MetaEvent>,
     cmd_tx: Sender<Result<PathBuf>>,
     watches: HashMap<PathBuf, WatchState>,
-    wakeup_sem: HANDLE,
+    wakeup_sem: Arc<OwnedHandle>,
 }
 
 impl ReadDirectoryChangesServer {
@@ -94,17 +106,14 @@ impl ReadDirectoryChangesServer {
         event_handler: Arc<Mutex<dyn EventHandler>>,
         meta_tx: Sender<MetaEvent>,
         cmd_tx: Sender<Result<PathBuf>>,
-        wakeup_sem: HANDLE,
-    ) -> Sender<Action> {
+        wakeup_sem: Arc<OwnedHandle>,
+    ) -> Result<Sender<Action>> {
         let (action_tx, action_rx) = unbounded();
-        // it is, in fact, ok to send the semaphore across threads
-        let sem_temp = wakeup_sem as u64;
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("notify-rs windows loop".to_string())
             .spawn({
                 let tx = action_tx.clone();
                 move || {
-                    let wakeup_sem = sem_temp as HANDLE;
                     let server = ReadDirectoryChangesServer {
                         tx,
                         rx: action_rx,
@@ -116,8 +125,9 @@ impl ReadDirectoryChangesServer {
                     };
                     server.run();
                 }
-            });
-        action_tx
+            })
+            .map_err(Error::io)?;
+        Ok(action_tx)
     }
 
     fn run(mut self) {
@@ -132,9 +142,18 @@ impl ReadDirectoryChangesServer {
                         let _ = self.cmd_tx.send(res);
                     }
                     Action::Unwatch(path) => self.remove_watch(path),
+                    Action::ReadEnded(path, read) => {
+                        if self
+                            .watches
+                            .get(&path)
+                            .is_some_and(|ws| Arc::ptr_eq(&ws.read, &read))
+                        {
+                            self.remove_watch(path);
+                        }
+                    }
                     Action::Stop => {
                         stopped = true;
-                        for ws in self.watches.values() {
+                        for (_, ws) in self.watches.drain() {
                             stop_watch(ws, &self.meta_tx);
                         }
                         break;
@@ -151,16 +170,11 @@ impl ReadDirectoryChangesServer {
 
             unsafe {
                 // wait with alertable flag so that the completion routine fires
-                let waitres = WaitForSingleObjectEx(self.wakeup_sem, 100, 1);
+                let waitres = WaitForSingleObjectEx(self.wakeup_sem.as_raw_handle(), 100, 1);
                 if waitres == WAIT_OBJECT_0 {
                     let _ = self.meta_tx.send(MetaEvent::WatcherAwakened);
                 }
             }
-        }
-
-        // we have to clean this up, since the watcher may be long gone
-        unsafe {
-            CloseHandle(self.wakeup_sem);
         }
     }
 
@@ -178,7 +192,10 @@ impl ReadDirectoryChangesServer {
                 (false, path.clone())
             } else {
                 // emulate file watching by watching the parent directory
-                (true, path.parent().unwrap().to_path_buf())
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| Error::path_not_found().add_path(path.clone()))?;
+                (true, parent.to_path_buf())
             }
         };
 
@@ -212,37 +229,29 @@ impl ReadDirectoryChangesServer {
                 });
             }
         }
-        let wf = if watching_file {
-            Some(path.clone())
-        } else {
-            None
-        };
-        // every watcher gets its own semaphore to signal completion
-        let semaphore = unsafe { CreateSemaphoreW(ptr::null_mut(), 0, 1, ptr::null_mut()) };
-        if semaphore.is_null() || semaphore == INVALID_HANDLE_VALUE {
-            unsafe {
-                CloseHandle(handle);
-            }
-            return Err(Error::generic("Failed to create semaphore for watch.").add_path(path));
-        }
+        // SAFETY: CreateFileW returned a new, valid directory handle.
+        let dir_handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let read = Arc::new(ReadState::default());
         let rd = ReadData {
+            path: path.clone(),
             dir: dir_target,
-            file: wf,
-            complete_sem: semaphore,
+            read: Arc::clone(&read),
             is_recursive,
         };
-        let ws = WatchState {
-            dir_handle: handle,
-            complete_sem: semaphore,
-        };
-        self.watches.insert(path.clone(), ws);
-        start_read(&rd, self.event_handler.clone(), handle, self.tx.clone());
+        start_read(&rd, self.event_handler.clone(), handle, self.tx.clone())
+            .map_err(|error| Error::io(error).add_path(path.clone()))?;
+        if let Some(old) = self
+            .watches
+            .insert(path.clone(), WatchState { dir_handle, read })
+        {
+            stop_watch(old, &self.meta_tx);
+        }
         Ok(path)
     }
 
     fn remove_watch(&mut self, path: PathBuf) {
         if let Some(ws) = self.watches.remove(&path) {
-            stop_watch(&ws, &self.meta_tx);
+            stop_watch(ws, &self.meta_tx);
         }
     }
 
@@ -252,17 +261,18 @@ impl ReadDirectoryChangesServer {
     }
 }
 
-fn stop_watch(ws: &WatchState, meta_tx: &Sender<MetaEvent>) {
-    unsafe {
-        let cio = CancelIo(ws.dir_handle);
-        let ch = CloseHandle(ws.dir_handle);
-        // have to wait for it, otherwise we leak the memory allocated for there read request
-        if cio != 0 && ch != 0 {
-            while WaitForSingleObjectEx(ws.complete_sem, INFINITE, 1) != WAIT_OBJECT_0 {
-                // drain the apc queue, fix for https://github.com/notify-rs/notify/issues/287#issuecomment-801465550
-            }
-        }
-        CloseHandle(ws.complete_sem);
+fn stop_watch(ws: WatchState, meta_tx: &Sender<MetaEvent>) {
+    // A success APC may already be queued. Mark the registration stopped
+    // before cancelling or closing the handle, so it cannot start a new read.
+    ws.read.stopping.store(true, Ordering::Relaxed);
+    if ws.read.pending.load(Ordering::Relaxed) {
+        unsafe { CancelIo(ws.dir_handle.as_raw_handle()) };
+    }
+    drop(ws.dir_handle);
+    // The callback owns its buffer until Windows has returned the request.
+    // Alertable waits dispatch APCs without polling a closed semaphore.
+    while ws.read.pending.load(Ordering::Relaxed) {
+        unsafe { SleepEx(INFINITE, 1) };
     }
     let _ = meta_tx.send(MetaEvent::SingleWatchComplete);
 }
@@ -272,14 +282,14 @@ fn start_read(
     event_handler: Arc<Mutex<dyn EventHandler>>,
     handle: HANDLE,
     action_tx: Sender<Action>,
-) {
-    let request = Box::new(ReadDirectoryRequest {
+) -> std::io::Result<()> {
+    let request = Box::into_raw(Box::new(ReadDirectoryRequest {
         event_handler,
         handle,
-        buffer: [0u8; BUF_SIZE as usize],
+        buffer: WatchBuffer([0u8; BUF_SIZE as usize]),
         data: rd.clone(),
         action_tx,
-    });
+    }));
 
     let flags = FILE_NOTIFY_CHANGE_FILE_NAME
         | FILE_NOTIFY_CHANGE_DIR_NAME
@@ -289,177 +299,147 @@ fn start_read(
         | FILE_NOTIFY_CHANGE_CREATION
         | FILE_NOTIFY_CHANGE_SECURITY;
 
-    let monitor_subdir = if request.data.file.is_none() && request.data.is_recursive {
-        1
-    } else {
-        0
-    };
-
-    unsafe {
-        let overlapped = alloc::alloc_zeroed(alloc::Layout::new::<OVERLAPPED>()) as *mut OVERLAPPED;
-        // When using callback based async requests, we are allowed to use the hEvent member
-        // for our own purposes
-
-        let request = Box::leak(request);
-        (*overlapped).hEvent = request as *mut _ as _;
-
-        // This is using an asynchronous call with a completion routine for receiving notifications
-        // An I/O completion port would probably be more performant
-        let ret = ReadDirectoryChangesW(
+    let monitor_subdir = i32::from(rd.path == rd.dir && rd.is_recursive);
+    // In completion routine mode hEvent is reserved for the caller. Both
+    // allocations remain live until the issuing thread dispatches the APC.
+    let overlapped = Box::into_raw(Box::new(OVERLAPPED {
+        hEvent: request.cast(),
+        ..OVERLAPPED::default()
+    }));
+    let queued = unsafe {
+        ReadDirectoryChangesW(
             handle,
-            request.buffer.as_mut_ptr() as *mut c_void,
+            ptr::addr_of_mut!((*request).buffer.0).cast::<c_void>(),
             BUF_SIZE,
             monitor_subdir,
             flags,
-            &mut 0u32 as *mut u32, // not used for async reqs
+            ptr::null_mut(), // only used for synchronous reads
             overlapped,
             Some(handle_event),
-        );
-
-        if ret == 0 {
-            // error reading. retransmute request memory to allow drop.
-            // Because of the error, ownership of the `overlapped` alloc was not passed
-            // over to `ReadDirectoryChangesW`.
-            // So we can claim ownership back.
-            let _overlapped = Box::from_raw(overlapped);
-            let request = Box::from_raw(request);
-            ReleaseSemaphore(request.data.complete_sem, 1, ptr::null_mut());
+        )
+    };
+    if queued == 0 {
+        let error = std::io::Error::last_os_error();
+        // SAFETY: a failed submission will not invoke the completion routine.
+        unsafe {
+            drop(Box::from_raw(overlapped));
+            drop(Box::from_raw(request));
         }
+        return Err(error);
     }
+    rd.read.pending.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 unsafe extern "system" fn handle_event(
     error_code: u32,
-    _bytes_written: u32,
+    bytes_written: u32,
     overlapped: *mut OVERLAPPED,
 ) {
-    let overlapped: Box<OVERLAPPED> = Box::from_raw(overlapped);
-    let request: Box<ReadDirectoryRequest> = Box::from_raw(overlapped.hEvent as *mut _);
+    // Each accepted submission transfers ownership to exactly one callback.
+    let overlapped = Box::from_raw(overlapped);
+    let request = Box::from_raw(overlapped.hEvent.cast::<ReadDirectoryRequest>());
+    request.data.read.pending.store(false, Ordering::Relaxed);
+    if request.data.read.stopping.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        complete_read(&request, error_code, bytes_written);
+    })) {
+        // User callbacks may panic with a payload whose destructor also panics.
+        std::mem::forget(panic);
+    }
+}
 
+fn complete_read(request: &ReadDirectoryRequest, error_code: u32, bytes_written: u32) {
     match error_code {
-        ERROR_OPERATION_ABORTED => {
-            // received when dir is unwatched or watcher is shutdown; return and let overlapped/request get drop-cleaned
-            ReleaseSemaphore(request.data.complete_sem, 1, ptr::null_mut());
-            return;
-        }
-        ERROR_ACCESS_DENIED => {
-            // This could happen when the watched directory is deleted or trashed, first check if it's the case.
-            // If so, unwatch the directory and return, otherwise, continue to handle the event.
-            if !request.data.dir.exists() {
-                request.unwatch();
-                ReleaseSemaphore(request.data.complete_sem, 1, ptr::null_mut());
-                return;
-            }
-        }
-        ERROR_SUCCESS => {
-            // Success, continue to handle the event
-        }
-        _ => {
-            // Some unidentified error occurred, log and unwatch the directory, then return.
-            log::error!(
-                "unknown error in ReadDirectoryChangesW for directory {}: {}",
-                request.data.dir.display(),
-                error_code
-            );
+        ERROR_OPERATION_ABORTED => return,
+        ERROR_SUCCESS => (),
+        ERROR_ACCESS_DENIED if request.data.dir.exists() => (),
+        code => {
             request.unwatch();
-            ReleaseSemaphore(request.data.complete_sem, 1, ptr::null_mut());
+            emit_event(
+                request,
+                Err(Error::io(std::io::Error::from_raw_os_error(code as i32))),
+            );
             return;
         }
     }
-
-    // Get the next request queued up as soon as possible
-    start_read(
+    if let Err(error) = start_read(
         &request.data,
         request.event_handler.clone(),
         request.handle,
-        request.action_tx,
-    );
+        request.action_tx.clone(),
+    ) {
+        request.unwatch();
+        emit_event(request, Err(Error::io(error)));
+    }
 
-    // The FILE_NOTIFY_INFORMATION struct has a variable length due to the variable length
-    // string as its last member. Each struct contains an offset for getting the next entry in
-    // the buffer.
-    let mut cur_offset: *const u8 = request.buffer.as_ptr();
-    // In Wine, FILE_NOTIFY_INFORMATION structs are packed placed in the buffer;
-    // they are aligned to 16bit (WCHAR) boundary instead of 32bit required by FILE_NOTIFY_INFORMATION.
-    // Hence, we need to use `read_unaligned` here to avoid UB.
-    let mut cur_entry = ptr::read_unaligned(cur_offset as *const FILE_NOTIFY_INFORMATION);
-    loop {
-        // filename length is size in bytes, so / 2
-        let len = cur_entry.FileNameLength as usize / 2;
-        let encoded_path: &[u16] = slice::from_raw_parts(
-            cur_offset.offset(std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName) as isize)
-                as _,
-            len,
+    if bytes_written == 0 {
+        emit_event(
+            request,
+            Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
         );
-        // prepend root to get a full path
-        let path = request
-            .data
-            .dir
-            .join(PathBuf::from(OsString::from_wide(encoded_path)));
-
-        // if we are watching a single file, ignore the event unless the path is exactly
-        // the watched file
-        let skip = match request.data.file {
-            None => false,
-            Some(ref watch_path) => *watch_path != path,
-        };
-
-        if !skip {
-            log::trace!(
-                "Event: path = `{}`, action = {:?}",
-                path.display(),
-                cur_entry.Action
-            );
-
-            let newe = Event::new(EventKind::Any).add_path(path);
-
-            fn emit_event(event_handler: &Mutex<dyn EventHandler>, res: Result<Event>) {
-                if let Ok(mut guard) = event_handler.lock() {
-                    let f: &mut dyn EventHandler = &mut *guard;
-                    f.handle_event(res);
-                }
-            }
-
-            let event_handler = |res| emit_event(&request.event_handler, res);
-
-            if cur_entry.Action == FILE_ACTION_RENAMED_OLD_NAME {
-                let mode = RenameMode::From;
-                let kind = ModifyKind::Name(mode);
-                let kind = EventKind::Modify(kind);
-                let ev = newe.set_kind(kind);
-                event_handler(Ok(ev))
-            } else {
-                match cur_entry.Action {
-                    FILE_ACTION_RENAMED_NEW_NAME => {
-                        let kind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
-                        let ev = newe.set_kind(kind);
-                        event_handler(Ok(ev));
-                    }
-                    FILE_ACTION_ADDED => {
-                        let kind = EventKind::Create(CreateKind::Any);
-                        let ev = newe.set_kind(kind);
-                        event_handler(Ok(ev));
-                    }
-                    FILE_ACTION_REMOVED => {
-                        let kind = EventKind::Remove(RemoveKind::Any);
-                        let ev = newe.set_kind(kind);
-                        event_handler(Ok(ev));
-                    }
-                    FILE_ACTION_MODIFIED => {
-                        let kind = EventKind::Modify(ModifyKind::Any);
-                        let ev = newe.set_kind(kind);
-                        event_handler(Ok(ev));
-                    }
-                    _ => (),
-                };
+        return;
+    }
+    let Some(mut records) = request.buffer.0.get(..bytes_written as usize) else {
+        emit_event(
+            request,
+            Err(Error::generic("invalid directory change byte count")),
+        );
+        return;
+    };
+    while let Some((kind, name, next)) = read_record(records) {
+        if let Some(kind) = kind {
+            let path = request.data.dir.join(name);
+            if request.data.path == request.data.dir || request.data.path == path {
+                emit_event(request, Ok(Event::new(kind).add_path(path)));
             }
         }
-
-        if cur_entry.NextEntryOffset == 0 {
+        if next == 0 {
+            return;
+        }
+        let Some(rest) = records.get(next..) else {
             break;
-        }
-        cur_offset = cur_offset.offset(cur_entry.NextEntryOffset as isize);
-        cur_entry = ptr::read_unaligned(cur_offset as *const FILE_NOTIFY_INFORMATION);
+        };
+        records = rest;
+    }
+    emit_event(
+        request,
+        Err(Error::generic("invalid directory change record")),
+    );
+}
+
+fn read_record(record: &[u8]) -> Option<(Option<EventKind>, OsString, usize)> {
+    // FILE_NOTIFY_INFORMATION begins with three DWORDs followed by UTF-16.
+    // Wine can also supply entries aligned only to a UTF-16 code unit.
+    let mut fields = record.get(..12)?.chunks_exact(4);
+    let next = u32::from_le_bytes(fields.next()?.try_into().ok()?) as usize;
+    let action = u32::from_le_bytes(fields.next()?.try_into().ok()?);
+    let name_len = u32::from_le_bytes(fields.next()?.try_into().ok()?) as usize;
+    let end = 12usize.checked_add(name_len)?;
+    if name_len % 2 != 0 || (next != 0 && next < end) {
+        return None;
+    }
+    let name: Vec<_> = record
+        .get(12..end)?
+        .chunks_exact(2)
+        .filter_map(|unit| Some(u16::from_le_bytes(unit.try_into().ok()?)))
+        .collect();
+    let kind = match action {
+        FILE_ACTION_RENAMED_OLD_NAME => Some(EventKind::Modify(ModifyKind::Name(RenameMode::From))),
+        FILE_ACTION_RENAMED_NEW_NAME => Some(EventKind::Modify(ModifyKind::Name(RenameMode::To))),
+        FILE_ACTION_ADDED => Some(EventKind::Create(CreateKind::Any)),
+        FILE_ACTION_REMOVED => Some(EventKind::Remove(RemoveKind::Any)),
+        FILE_ACTION_MODIFIED => Some(EventKind::Modify(ModifyKind::Any)),
+        _ => None,
+    };
+    Some((kind, OsString::from_wide(&name), next))
+}
+
+fn emit_event(request: &ReadDirectoryRequest, event: Result<Event>) {
+    if let Ok(mut handler) = request.event_handler.lock() {
+        handler.handle_event(event);
     }
 }
 
@@ -467,8 +447,8 @@ unsafe extern "system" fn handle_event(
 #[derive(Debug)]
 pub struct ReadDirectoryChangesWatcher {
     tx: Sender<Action>,
-    cmd_rx: Receiver<Result<PathBuf>>,
-    wakeup_sem: HANDLE,
+    cmd_rx: Mutex<Receiver<Result<PathBuf>>>,
+    wakeup_sem: Arc<OwnedHandle>,
 }
 
 impl ReadDirectoryChangesWatcher {
@@ -483,12 +463,18 @@ impl ReadDirectoryChangesWatcher {
             return Err(Error::generic("Failed to create wakeup semaphore."));
         }
 
-        let action_tx =
-            ReadDirectoryChangesServer::start(event_handler, meta_tx, cmd_tx, wakeup_sem);
+        // Each endpoint owns a reference through its last wait or release.
+        let wakeup_sem = Arc::new(unsafe { OwnedHandle::from_raw_handle(wakeup_sem) });
+        let action_tx = ReadDirectoryChangesServer::start(
+            event_handler,
+            meta_tx,
+            cmd_tx,
+            Arc::clone(&wakeup_sem),
+        )?;
 
         Ok(ReadDirectoryChangesWatcher {
             tx: action_tx,
-            cmd_rx,
+            cmd_rx: Mutex::new(cmd_rx),
             wakeup_sem,
         })
     }
@@ -498,7 +484,7 @@ impl ReadDirectoryChangesWatcher {
         // so that if you add a watch you don't block for 100ms in watch() while the
         // server sleeps.
         unsafe {
-            ReleaseSemaphore(self.wakeup_sem, 1, ptr::null_mut());
+            ReleaseSemaphore(self.wakeup_sem.as_raw_handle(), 1, ptr::null_mut());
         }
     }
 
@@ -512,6 +498,8 @@ impl ReadDirectoryChangesWatcher {
 
         let ack_pb = self
             .cmd_rx
+            .get_mut()
+            .map_err(|_| Error::generic("watch command channel is poisoned"))?
             .recv()
             .map_err(|_| Error::generic("Error receiving from command channel"))?
             .map_err(|e| Error::generic(&format!("Error in watcher: {:?}", e)))?;
@@ -595,8 +583,40 @@ impl Drop for ReadDirectoryChangesWatcher {
     }
 }
 
-// `ReadDirectoryChangesWatcher` is not Send/Sync because of the semaphore Handle.
-// As said elsewhere it's perfectly safe to send it across threads.
-unsafe impl Send for ReadDirectoryChangesWatcher {}
-// Because all public methods are `&mut self` it's also perfectly safe to share references.
-unsafe impl Sync for ReadDirectoryChangesWatcher {}
+#[test]
+fn pending_reads_are_drained_when_a_watch_is_replaced_or_dropped() -> Result<()> {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().map_err(Error::io)?;
+    for round in 0..24 {
+        let (meta_tx, meta_rx) = unbounded();
+        let (event_tx, event_rx) = std::sync::mpsc::channel();
+        let handler: Arc<Mutex<dyn EventHandler>> = Arc::new(Mutex::new(event_tx));
+        let mut watcher = ReadDirectoryChangesWatcher::create(handler, meta_tx)?;
+        watcher.watch(dir.path(), RecursiveMode::NonRecursive)?;
+        let path = dir.path().join(format!("entry-{round}"));
+        std::fs::write(&path, "first").map_err(Error::io)?;
+        watcher.watch(dir.path(), RecursiveMode::Recursive)?;
+        std::fs::write(&path, "second").map_err(Error::io)?;
+        let event = event_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|error| Error::generic(&error.to_string()))??;
+        assert!(event.paths.contains(&path));
+        watcher.unwatch(dir.path())?;
+        drop(watcher);
+        // Two acknowledgements prove that each registration, including any
+        // queued successful APC, was retired.
+        for _ in 0..2 {
+            loop {
+                match meta_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|error| Error::generic(&error.to_string()))?
+                {
+                    MetaEvent::SingleWatchComplete => break,
+                    MetaEvent::WatcherAwakened => (),
+                }
+            }
+        }
+    }
+    Ok(())
+}

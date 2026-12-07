@@ -73,6 +73,16 @@ fn questions_answer_decline_disconnect_and_restart_without_replaying_a_wait(
         }
         if mode != "restart" {
             assert_question_outcome(address, &provider, &session, mode)?;
+            let bodies = locked(&provider.bodies);
+            let first: serde_json::Value =
+                serde_json::from_str(bodies.first().ok_or("provider request absent")?)?;
+            let tools = first["tools"].as_array().ok_or("provider tools absent")?;
+            for name in ["request_user_input", "request_sandbox_access"] {
+                assert!(
+                    tools.iter().any(|tool| tool["name"] == name),
+                    "{mode}: provider tools omitted {name}"
+                );
+            }
         }
         if let Some(log) = hooks {
             assert_hook_events(&log, mode, address, &session)?;

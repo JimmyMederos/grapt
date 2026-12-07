@@ -12,6 +12,7 @@ rustls-platform-verifier = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "sync"] }
 htmd = "=0.5.4"
+markup5ever_rcdom = "=0.38.0"
 url = { workspace = true }
 
 [dev-dependencies]

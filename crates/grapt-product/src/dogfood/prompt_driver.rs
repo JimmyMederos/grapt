@@ -29,6 +29,7 @@ pub(super) struct PromptMailbox {
     capacity: Arc<Semaphore>,
     controls: Arc<Semaphore>,
     admission: Admission,
+    pub(super) spawn_custody: Arc<super::subagent::SpawnCustody>,
 }
 
 pub(super) struct Reservation {
@@ -54,6 +55,7 @@ pub(crate) struct PromptDriver {
     admission: Admission,
     capacity: Arc<Semaphore>,
     tasks: JoinSet<Option<ExecutionId>>,
+    spawn_custody: Arc<super::subagent::SpawnCustody>,
     cancellations: Vec<TaskCustody>,
 }
 
@@ -81,6 +83,7 @@ impl PromptMailbox {
             crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
         ));
         let admission = Arc::new(Mutex::new(None));
+        let spawn_custody = Arc::new(super::subagent::SpawnCustody::new());
         (
             Self {
                 sender,
@@ -89,6 +92,7 @@ impl PromptMailbox {
                     crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
                 )),
                 admission: Arc::clone(&admission),
+                spawn_custody: Arc::clone(&spawn_custody),
             },
             PromptDriver {
                 shutdown_notice: None,
@@ -103,6 +107,7 @@ impl PromptMailbox {
                 admission,
                 capacity,
                 tasks: JoinSet::new(),
+                spawn_custody,
                 cancellations: Vec::new(),
             },
         )
@@ -307,6 +312,9 @@ impl PromptDriver {
             result = Err(reason);
         }
         self.cancellations.clear();
+        if let Err(reason) = self.spawn_custody.close().await {
+            result = Err(reason);
+        }
         self.close_owners(result).await
     }
 

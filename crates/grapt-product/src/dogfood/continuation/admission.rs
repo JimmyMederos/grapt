@@ -522,7 +522,7 @@ impl SessionCalibrations {
 
 /// What later admission needs of an admitted request, without retaining it:
 /// its target, its input length, a digest of its shape and input, and its
-/// local estimate.
+/// local estimate, whole and without its reasoning replay.
 #[derive(Clone)]
 struct Prior {
     attempt: Option<grapt_types::PhysicalAttemptId>,
@@ -530,20 +530,35 @@ struct Prior {
     items: usize,
     digest: [u8; 32],
     estimated: u64,
+    /// `estimated` less its reasoning replay: what a confirmed count
+    /// calibrates against.
+    calibrating: u64,
     context: Option<grapt_types::RequestContextIdentity>,
 }
 
 impl Prior {
     fn of(request: &ProviderRequest, target: TargetKey, estimated: u64) -> Option<Self> {
         let items = input(request).len();
+        let reasoning = reasoning_units(request).ok()?;
         Some(Self {
             attempt: None,
             target,
             items,
             digest: grapt_provider::prefix_digest(request, items)?,
             estimated,
+            calibrating: estimated.saturating_sub(reasoning),
             context: None,
         })
+    }
+
+    /// The calibration this request's `confirmed` input measures. Reasoning
+    /// replay is opaque, encrypted or signed bytes that providers do not
+    /// charge byte for byte (and drop from turns before the latest), so it is
+    /// left out of the ratio: a megabyte of it beside a small confirmed count
+    /// would read as an implausible report, or scale every later request's
+    /// text down by the reasoning it no longer carries.
+    fn calibration(&self, confirmed: u64) -> Option<Calibration> {
+        Calibration::new(self.target.clone(), confirmed, self.calibrating)
     }
 
     /// Whether `request` repeats this one exactly and only adds input. A
@@ -685,7 +700,7 @@ impl Accounting {
         // execution of this Session.
         let observed = match (&self.previous, confirmed) {
             (Some(prior), Some(confirmed)) if prior.target.matches(target) => Some((
-                prior.target.clone(),
+                prior.calibration(confirmed),
                 confirmed,
                 prior.estimated,
                 prior.prefix_of(request),
@@ -693,8 +708,8 @@ impl Accounting {
             _ => None,
         };
         let mut prefix = None;
-        if let Some((binding, confirmed, previous, exact)) = observed {
-            if let Some(calibration) = Calibration::new(binding, confirmed, previous) {
+        if let Some((calibration, confirmed, previous, exact)) = observed {
+            if let Some(calibration) = calibration {
                 self.calibrate(calibration);
             }
             if exact {
@@ -730,8 +745,12 @@ impl Accounting {
                 EstimateBasis::Estimated,
             ),
         };
-        // Bound the disposable copy even when provider usage discounts a prefix.
-        if full > super::MAX_CONTEXT_BYTES as u64 {
+        // Bound the disposable copy even when provider usage discounts a
+        // prefix, in the unit the history reader bounds: its content bytes.
+        // Framing, identities and tool schemas count toward the estimate but
+        // not the read bound, so judging them here refused, as a failed
+        // compaction, a request the reader had just admitted near the bound.
+        if context_bytes(request) > super::MAX_CONTEXT_BYTES {
             return Err(ContextFailure::CompactionFailed);
         }
         self.pending = Prior::of(request, TargetKey::new(target), full);
@@ -803,7 +822,9 @@ pub(in crate::dogfood) fn estimate(request: &ProviderRequest) -> Result<u64, Con
             .checked_add(item_charge(item)?)
             .ok_or(ContextFailure::CompactionFailed)?;
     }
-    if let ProviderRequest::AnthropicMessages(request) = request {
+    if let ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) =
+        request
+    {
         if let Some(suffix) = request
             .uncached_system_suffix
             .as_deref()
@@ -833,6 +854,32 @@ pub(in crate::dogfood) fn estimate(request: &ProviderRequest) -> Result<u64, Con
         count = add(count, bytes, 128)?;
     }
     Ok(count)
+}
+
+/// The local units of the reasoning replays `request` carries: Responses
+/// reasoning and Anthropic or Bedrock thinking.
+fn reasoning_units(request: &ProviderRequest) -> Result<u64, ContextFailure> {
+    input(request)
+        .iter()
+        .filter(|item| {
+            matches!(item, CodexInputItem::ProviderReplay(replay)
+                if replay.is_responses_reasoning()
+                    || replay.is_anthropic_thinking()
+                    || replay.is_bedrock_thinking())
+        })
+        .try_fold(0u64, |units, item| {
+            units
+                .checked_add(item_charge(item)?)
+                .ok_or(ContextFailure::CompactionFailed)
+        })
+}
+
+/// `request`'s input content bytes, as the history reader bounds them.
+fn context_bytes(request: &ProviderRequest) -> usize {
+    input(request)
+        .iter()
+        .map(super::context_item_bytes)
+        .fold(0, usize::saturating_add)
 }
 
 /// One history item's local admission units, including framing, identities
@@ -982,6 +1029,43 @@ mod tests {
         assert_eq!(
             densest(&request, units),
             (units - charged).div_ceil(MAX_ESTIMATED_PER_CONFIRMED) + charged
+        );
+        Ok(())
+    }
+
+    /// Vertex sends the session context beside its cached system prefix as
+    /// the Anthropic API does, so admission charges it there too.
+    #[test]
+    fn the_uncached_system_suffix_is_charged_on_vertex_anthropic() -> Result<(), String> {
+        let target = crate::dogfood::production::tests::projection_target()?;
+        let model = target.model_ref();
+        let suffix = "Session ID: ses_vertex_suffix ".repeat(64);
+        let bound = grapt_provider::MaxOutputTokens::new(8192).ok_or("bound")?;
+        let messages = |suffix: Option<String>| grapt_provider::AnthropicMessagesRequest {
+            web_search: None,
+            uncached_system_suffix: suffix,
+            effort: grapt_provider::EffortPolicy::default(),
+            instruction_mode: grapt_provider::AnthropicInstructionMode::CurrentPrefix,
+            model: model.clone(),
+            messages: vec![CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "continue".into(),
+            })],
+            max_tokens: bound,
+            thinking: None,
+            prompt_cache: grapt_provider::AnthropicPromptCache::StablePrefix,
+            tools: Vec::new(),
+            tool_choice: None,
+        };
+        let units = |wrap: fn(_) -> ProviderRequest, suffix: Option<&str>| {
+            estimate(&wrap(messages(suffix.map(str::to_owned)))).map_err(|e| format!("{e:?}"))
+        };
+        let vertex = units(ProviderRequest::VertexAnthropic, Some(&suffix))?;
+        let bare = units(ProviderRequest::VertexAnthropic, None)?;
+        assert_eq!(vertex, bare + suffix.len() as u64 + 64);
+        assert_eq!(
+            vertex,
+            units(ProviderRequest::AnthropicMessages, Some(&suffix))?
         );
         Ok(())
     }

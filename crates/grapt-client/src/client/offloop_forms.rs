@@ -70,6 +70,7 @@ impl<C: Connection> Client<C> {
             at: at.clone(),
             form: form.clone(),
             kind,
+            hints: self.reads.forms.session_hints,
         });
         self.prepare_call(step, route)
     }
@@ -96,7 +97,11 @@ impl<C: Connection> Client<C> {
             }
             (Kind::List, FormAt::Session(session)) => {
                 if self.selected.as_ref() == Some(&session) {
+                    // A form hinted after this list was asked for is newer
+                    // than the answer: it stays pending for the next read.
+                    let newer = self.reads.forms.session_hints != form.hints;
                     self.install_session_forms(&bytes)?;
+                    self.reads.forms.session_dirty |= newer;
                 }
                 Done::Applied
             }

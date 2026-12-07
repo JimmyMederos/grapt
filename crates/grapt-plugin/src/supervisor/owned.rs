@@ -397,7 +397,8 @@ impl PluginProcess {
         self.queues.get()
     }
 
-    /// Exchange one request; a deadline invalidates the whole generation.
+    /// Exchange one request; a deadline or broken transport ends this
+    /// process only.
     pub(super) fn exchange(
         &self,
         operation: &'static str,
@@ -410,14 +411,14 @@ impl PluginProcess {
         }
         match self.channel.exchange(operation, payload, timeout, stage) {
             Err(PluginError::Timeout(stage)) => {
-                self.health.invalidate(format!(
-                    "plugin bridge timed out during {stage}; its generation was invalidated and terminated"
+                self.fail(format!(
+                    "plugin bridge timed out during {stage}; this plugin process was terminated"
                 ));
                 Err(PluginError::Timeout(stage))
             }
             Err(PluginError::Protocol(reason)) => {
                 let reason = self.control.violation().unwrap_or(reason);
-                self.health.invalidate(reason.clone());
+                self.fail(reason.clone());
                 Err(PluginError::Protocol(reason))
             }
             other => other,
@@ -494,8 +495,8 @@ impl PluginProcess {
         if self.calls.wait_call_released(call, deadline) {
             return Ok(true);
         }
-        self.health.invalidate(format!(
-            "plugin call {call} did not settle within its {}ms cancellation bound; its generation was invalidated and terminated",
+        self.fail(format!(
+            "plugin call {call} did not settle within its {}ms cancellation bound; this plugin process was terminated",
             self.limits.cleanup_millis
         ));
         Err(PluginError::Timeout("plugin call cancellation"))
@@ -556,7 +557,22 @@ impl PluginProcess {
     }
 
     pub(super) fn corrupt(&self, reason: String) {
-        self.health.invalidate(reason);
+        self.fail(reason);
+    }
+
+    /// End this process alone: settle its exchanges with `reason` and
+    /// terminate it. Whatever one plugin does to its own bridge, its sibling
+    /// processes in the generation keep serving.
+    fn fail(&self, reason: String) {
+        self.access.live.store(false, Ordering::Release);
+        self.channel.close(&reason);
+        if self
+            .control
+            .terminate_for(ViolationKind::Other, reason)
+            .is_ok()
+        {
+            self.release_budget();
+        }
     }
 
     /// Settle every pending exchange when the bridge output stream ends.
@@ -648,6 +664,11 @@ impl OwnedGeneration {
     pub(super) fn is_running(&self) -> bool {
         self.health.violation().is_none()
             && self.processes.values().all(|process| process.is_running())
+    }
+
+    pub(super) fn is_serviceable(&self) -> bool {
+        self.health.violation().is_none()
+            && self.processes.values().any(|process| process.is_running())
     }
 
     pub(super) fn retire(&self) -> Result<(), PluginError> {

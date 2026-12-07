@@ -92,9 +92,16 @@ pub(super) struct Control {
     #[cfg(target_os = "linux")]
     sandbox: Option<super::super::sandbox::Plan>,
     #[cfg(target_os = "linux")]
-    settling: Option<(i32, Option<String>, tokio::time::Instant)>,
+    settling: Option<TargetCleanup>,
     #[cfg(target_os = "linux")]
     group_cleanup: Option<GroupCleanup>,
+}
+
+#[cfg(target_os = "linux")]
+struct TargetCleanup {
+    code: i32,
+    prior: Option<String>,
+    result: tokio::sync::oneshot::Receiver<Result<(), String>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -138,52 +145,52 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            #[cfg(target_os = "macos")]
-            {
-                macos::cancel(pid)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let signal = nix::sys::signal::Signal::SIGKILL;
-                #[cfg(target_os = "linux")]
-                let signal = if self.sandbox.is_some() {
-                    // The trusted helper owns a separate namespace session. Let it
-                    // stop that namespace and reap its monitor before it exits.
-                    nix::sys::signal::Signal::SIGTERM
-                } else {
-                    signal
-                };
-                match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-                    Err(error) => Err(format!("terminal group cleanup failed: {error}")),
-                }
+            let pid = self.owned_process_group()?;
+            let signal = nix::sys::signal::Signal::SIGKILL;
+            #[cfg(target_os = "linux")]
+            let signal = if self.sandbox.is_some() {
+                // Let the helper stop its namespace and reap the monitor.
+                nix::sys::signal::Signal::SIGTERM
+            } else {
+                signal
+            };
+            match nix::sys::signal::killpg(pid, signal) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+                Err(error) => Err(format!("terminal group cleanup failed: {error}")),
             }
         }
     }
 
     #[cfg(target_os = "linux")]
-    fn poll_targets(&mut self) -> Result<Option<(i32, Option<String>)>, String> {
-        let Some((code, prior, deadline)) = self.settling.take() else {
-            return Ok(None);
-        };
-        let result = self
-            .sandbox
-            .as_ref()
-            .map(super::super::sandbox::posix::cleanup)
-            .transpose();
-        match result {
-            Ok(_) => Ok(Some((code, prior))),
-            Err(reason) if tokio::time::Instant::now() >= deadline => Ok(Some((
-                code,
-                Some(prior.map_or(reason.clone(), |first| format!("{first}; {reason}"))),
-            ))),
-            Err(_) => {
-                self.settling = Some((code, prior, deadline));
-                Ok(None)
+    pub fn force_sandbox_stop(&mut self) -> Result<(), String> {
+        if self.signallable && self.sandbox.is_some() {
+            let pid = self.owned_process_group()?;
+            match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => (),
+                Err(error) => return Err(format!("terminal sandbox group kill failed: {error}")),
             }
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn poll_targets(&mut self) -> Option<(i32, Option<String>)> {
+        use tokio::sync::oneshot::error::TryRecvError;
+
+        let mut settling = self.settling.take()?;
+        let failure = match settling.result.try_recv() {
+            Ok(result) => result.err(),
+            Err(TryRecvError::Closed) => Some("sandbox target cleanup task stopped".into()),
+            Err(TryRecvError::Empty) => {
+                self.settling = Some(settling);
+                return None;
+            }
+        };
+        let prior = match (settling.prior, failure) {
+            (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+            (first, second) => first.or(second),
+        };
+        Some((settling.code, prior))
     }
 
     pub fn interrupt(&mut self) -> Result<(), String> {
@@ -192,14 +199,20 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGINT,
-            )
-            .map_err(|error| format!("terminal interrupt failed: {error}"))
+            let pid = self.owned_process_group()?;
+            nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGINT)
+                .map_err(|error| format!("terminal interrupt failed: {error}"))
         }
+    }
+
+    #[cfg(unix)]
+    fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, String> {
+        let pid = i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+        // A zombie still reserves the group. A missing child revokes the
+        // numeric identity before any cancellation or interrupt can use it.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _status = self.observe_exit(pid)?;
+        Ok(nix::unistd::Pid::from_raw(pid))
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -223,10 +236,10 @@ impl Control {
     pub fn poll(&mut self) -> Result<Option<(i32, Option<String>)>, String> {
         #[cfg(target_os = "linux")]
         if self.settling.is_some() {
-            return self.poll_targets();
+            return Ok(self.poll_targets());
         }
         if !self.signallable {
-            return Ok(None);
+            return Err("terminal process exit ownership has already ended".into());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -235,6 +248,9 @@ impl Control {
             let Some(code) = self.observe_exit(pid)? else {
                 return Ok(None);
             };
+            #[cfg(target_os = "macos")]
+            let cleanup = macos::cancel(pid).err();
+            #[cfg(target_os = "linux")]
             let cleanup = self.cancel().err();
             #[cfg(target_os = "linux")]
             let cleanup = if self.sandbox.is_none() {
@@ -251,13 +267,18 @@ impl Control {
                 .wait()
                 .map_err(|error| format!("terminal reap failed: {error}"))?;
             #[cfg(target_os = "linux")]
-            if self.sandbox.is_some() {
-                self.settling = Some((
+            if let Some(plan) = self.sandbox.take() {
+                let (finished, result) = tokio::sync::oneshot::channel();
+                let _task = tokio::spawn(async move {
+                    let _delivered =
+                        finished.send(super::super::sandbox::posix::settle(&plan).await);
+                });
+                self.settling = Some(TargetCleanup {
                     code,
-                    cleanup,
-                    tokio::time::Instant::now() + STOP_SETTLE_BOUND,
-                ));
-                return self.poll_targets();
+                    prior: cleanup,
+                    result,
+                });
+                return Ok(None);
             }
             Ok(Some((code, cleanup)))
         }

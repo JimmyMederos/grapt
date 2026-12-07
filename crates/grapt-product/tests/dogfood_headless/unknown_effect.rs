@@ -591,7 +591,26 @@ fn sc_rel_01b_restart_settles_a_nested_run_lost_with_its_process() {
     // G2.4 automatic resume picks up the interrupted turn after settling the lost run.
     settle(address, &session, &journey.provider, 2);
     let path = format!("/api/session/{session}/reconcile");
-    let reconciled = json(address, "POST", &path, "{}");
+    // Execution can leave the active projection before its wake releases
+    // custody. This exact refusal is issued before reconciliation can write.
+    let wait = PollDeadline::within(client_allowance::CLI_REQUEST_ALLOWANCE);
+    let reconciled = wait
+        .poll(permission_residuals::SETTLE_POLL, || {
+            let (status, body) = request(address, "POST", &path, "{}");
+            let response: serde_json::Value = serde_json::from_slice(&body)
+                .unwrap_or_else(|error| panic!("{path}: invalid JSON (HTTP {status}): {error}"));
+            if status == 409
+                && response["_tag"] == "ConflictError"
+                && response["resource"] == "execution"
+                && response["message"]
+                    == "the Session has an admitted wake; wait for it before rewinding"
+            {
+                return None;
+            }
+            assert_eq!(status, 200, "{path}: {response}");
+            Some(response)
+        })
+        .unwrap_or_else(|| panic!("{path}: resumed wake retained custody ({wait})"));
     assert_eq!(
         reconciled["data"]["reconciled"], 0,
         "the restart left the lost run for /reconcile: {reconciled}"

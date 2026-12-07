@@ -19,24 +19,36 @@ fn restart_retained_reader(root: &Path, provider: SocketAddr) -> process_fixture
     process_fixture::spawn_captured(root, &mut command)
 }
 
+/// A warm summary answer the compactor refuses: its root, block and stop.
+type Refused = (&'static str, serde_json::Value, &'static str);
+
 #[test]
 fn an_adaptive_warm_summary_preserves_the_prefix_and_retained_context(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    adaptive_warm_summary(false)
+    adaptive_warm_summary(None)
 }
 
 #[test]
 fn a_truncated_anthropic_warm_summary_falls_back_cold() -> Result<(), Box<dyn std::error::Error>> {
-    adaptive_warm_summary(true)
+    let partial = serde_json::json!({"type":"text", "text":"partial warm summary"});
+    adaptive_warm_summary(Some(("summary-plan-truncated", partial, "max_tokens")))
 }
 
-fn adaptive_warm_summary(truncate: bool) -> Result<(), Box<dyn std::error::Error>> {
+/// A complete, usable warm summary that is larger than the history cut.
+#[test]
+fn a_warm_summary_without_progress_falls_back_cold() -> Result<(), Box<dyn std::error::Error>> {
+    let text = serde_json::json!({"type":"text", "text":"a".repeat(60_000)});
+    adaptive_warm_summary(Some(("summary-plan-no-progress", text, "end_turn")))
+}
+
+fn adaptive_warm_summary(refused: Option<Refused>) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root(if truncate {
-        "summary-plan-truncated"
-    } else {
-        "summary-plan-restart"
-    });
+    let truncate = refused.is_some();
+    let root = root(
+        refused
+            .as_ref()
+            .map_or("summary-plan-restart", |refused| refused.0),
+    );
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
     context_quality::configure_anthropic(&root, 1_000_000);
@@ -62,12 +74,9 @@ fn adaptive_warm_summary(truncate: bool) -> Result<(), Box<dyn std::error::Error
         "seed.txt",
         usage(200_000),
     )];
-    if truncate {
-        script.push(Script::Raw(context_quality::anthropic_stream(
-            &[serde_json::json!({"type":"text", "text":"partial warm summary"})],
-            "max_tokens",
-            usage(200_000),
-        )));
+    if let Some((_, block, stop)) = refused {
+        let answer = context_quality::anthropic_stream(&[block], stop, usage(200_000));
+        script.push(Script::Raw(answer));
     }
     script.extend([
         context_quality::anthropic_text(

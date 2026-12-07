@@ -136,10 +136,20 @@ impl<C: Connection> Client<C> {
     pub(super) fn forget_session(&mut self, session: &SessionWireId) {
         self.sessions.retain(|row| &row.id != session);
         self.views.remove(session);
+        self.view_order.retain(|held| held != session);
+        self.cursor.forget(session);
         self.activity.remove(session);
         self.observations.remove(session);
         self.pending.remove(session);
         self.permissions.retain(|ask| &ask.session_id != session);
+        // An unconfirmed cut or restore in a Session that no longer exists
+        // can never be confirmed, and must not refuse work in every other.
+        if self.rewind_uncertain.as_ref() == Some(session) {
+            self.rewind_uncertain = None;
+        }
+        if self.undo.uncertain.as_ref() == Some(session) {
+            self.undo = UndoState::default();
+        }
         if self.selected.as_ref() == Some(session) {
             self.cancel_mcp_catalog();
             self.cancel_operator_request();

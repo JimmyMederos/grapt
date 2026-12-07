@@ -6,24 +6,13 @@ use crate::{
     ui_ops::followups::advance,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::mpsc;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn setup() -> (Ui, Backend, crate::Commands) {
     let mut ui = Ui::new(false);
     ui.prompt_ready = true;
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    (
-        ui,
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        received,
-    )
+    let (backend, received, _) = crate::test_support::backend();
+    (ui, backend, received)
 }
 
 fn observe(

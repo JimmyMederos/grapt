@@ -59,10 +59,10 @@ impl Delivery {
     }
 
     /// The draft text a refusal hands back, and whether a human wrote it.
-    pub(super) fn refused(self) -> (CommandId, (String, bool, bool)) {
+    pub(super) fn refused(self) -> (CommandId, super::Submitted) {
         let human = !self.startup;
         let text = self.command.map_or(self.prompt, |done| done.text);
-        (self.origin, (text, false, human))
+        (self.origin, (text, None, human))
     }
 }
 

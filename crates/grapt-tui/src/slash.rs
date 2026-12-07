@@ -297,17 +297,10 @@ mod tests {
 #[cfg(test)]
 mod routing_tests {
     use super::*;
-    use std::sync::mpsc;
+
     #[test]
     fn workspace_commands_wait_for_slash_input_and_pass_a_command_burst() -> Result<(), String> {
-        let (commands, receiver) = crate::command_channel();
-        let updates = crate::backend::Handoff::default();
-        let (wake, _) = mpsc::sync_channel(1);
-        let backend = crate::backend::Backend {
-            commands,
-            updates,
-            wake,
-        };
+        let (backend, receiver, _) = crate::test_support::backend();
         let mut popup = Completion::default();
         for text in ["", "ordinary draft", "//literal", "  //literal"] {
             crate::ui_ops::slash::request_catalog(&mut popup, text, &backend)?;
@@ -351,14 +344,7 @@ mod routing_tests {
     }
     #[test]
     fn popup_navigation_precedes_prompt_recall_and_inserts_one_suffix() -> Result<(), String> {
-        let (commands, receiver) = crate::command_channel();
-        let updates = crate::backend::Handoff::default();
-        let (wake, _) = mpsc::sync_channel(1);
-        let backend = crate::backend::Backend {
-            commands,
-            updates,
-            wake,
-        };
+        let (backend, receiver, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
         ui.composer.insert_str("/");
         for code in [KeyCode::Down, KeyCode::Up, KeyCode::Down, KeyCode::Tab] {
@@ -419,14 +405,7 @@ mod viewport_tests {
     }
     #[test]
     fn modified_enter_remains_a_draft_newline() -> Result<(), String> {
-        let (commands, _) = crate::command_channel();
-        let updates = crate::backend::Handoff::default();
-        let (wake, _) = std::sync::mpsc::sync_channel(1);
-        let backend = crate::backend::Backend {
-            commands,
-            updates,
-            wake,
-        };
+        let (backend, _, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
         ui.composer.insert_str("/he");
         crate::keys::handle_key(

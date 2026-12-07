@@ -58,7 +58,7 @@ workspace = true
 [dev-dependencies]
 # Integration tests do not inherit normal dependencies.
 grapt-types = { path = "../grapt-types" }
-toml = "0.8"
+toml = { workspace = true }
 trybuild = "1.0.120"
 # The loopback fixtures need a runtime, a listener and byte I/O. These features
 # are test-only: production code in this crate uses `tokio::time` and nothing

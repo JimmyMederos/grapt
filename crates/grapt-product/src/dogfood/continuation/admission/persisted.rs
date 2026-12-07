@@ -119,8 +119,7 @@ impl SessionCalibrations {
         let Some(attempt) = &prior.attempt else {
             return;
         };
-        let Some(calibration) = confirmed(attempt)
-            .and_then(|input| Calibration::new(prior.target.clone(), input, prior.estimated))
+        let Some(calibration) = confirmed(attempt).and_then(|input| prior.calibration(input))
         else {
             return;
         };
@@ -240,6 +239,7 @@ mod tests {
                 items: 1,
                 digest: [0; 32],
                 estimated: 4_000,
+                calibrating: 4_000,
                 context: None,
             });
         });

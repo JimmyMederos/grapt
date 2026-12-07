@@ -115,6 +115,8 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         paths: protected,
         git_pointers,
         scratch_anchor: protected_scratch_anchor,
+        #[cfg(unix)]
+        profile_scope,
     } = protected_roots(
         root,
         sources,
@@ -140,9 +142,22 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         git_pointers,
         denied,
         network,
+        #[cfg(unix)]
+        profile_scope,
         private_temp_parent,
         protected_scratch_anchor,
     }))
+}
+
+#[cfg(unix)]
+fn profile_scope(profile: &Path) -> [u8; 16] {
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        profile.as_os_str().as_encoded_bytes(),
+    );
+    let mut scope = [0; 16];
+    scope.copy_from_slice(&digest.as_ref()[..16]);
+    scope
 }
 
 /// The sandbox settings every document declares, after user documents set
@@ -243,7 +258,6 @@ fn protected_roots(
     let mut protected = sources.document_paths.clone();
     protected.extend([
         sources.environment.config.clone(),
-        sources.environment.service_root().to_path_buf(),
         binaries,
         root.join(".stateengine"),
     ]);
@@ -270,12 +284,20 @@ fn protected_roots(
         .map(|path| slot_and_target(path))
         .collect::<Result<Vec<_>, _>>()?
         .concat();
+    // The protection resolver also handles a profile that does not exist
+    // yet. Reuse its identity for IPC and scratch without another lookup.
+    let [profile_slot, profile_target] = slot_and_target(sources.environment.service_root())?;
+    #[cfg(unix)]
+    let profile_scope = profile_scope(&profile_target);
+    protected.extend([profile_slot, profile_target]);
     protected.sort();
     protected.dedup();
     Ok(Protected {
         paths: protected,
         git_pointers: pointers,
         scratch_anchor: protected_scratch_anchor,
+        #[cfg(unix)]
+        profile_scope,
     })
 }
 
@@ -285,6 +307,8 @@ struct Protected {
     paths: Vec<PathBuf>,
     git_pointers: Vec<PathBuf>,
     scratch_anchor: Option<PathBuf>,
+    #[cfg(unix)]
+    profile_scope: [u8; 16],
 }
 
 /// `path` as its literal slot below a resolved parent, and as the object that

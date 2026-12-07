@@ -1,15 +1,9 @@
 use super::*;
-use crate::{
-    backend::{Backend, Command},
-    ui::Ui,
-};
+use crate::{backend::Command, ui::Ui};
 use std::{
     fs,
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 struct Root(PathBuf);
@@ -36,19 +30,7 @@ fn event(code: KeyCode) -> KeyEvent {
 fn ctrl(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
 }
-fn backend() -> (Backend, crate::Commands) {
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    (
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        received,
-    )
-}
+use crate::test_support::backend;
 
 #[test]
 fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_the_draft(
@@ -58,7 +40,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
     ui.composer.insert_str("keep draft");
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     crate::keys::handle_at(ctrl('y'), &mut ui, &backend, Duration::ZERO)?;
     assert!(ui.command_palette.is_some());
     assert!(matches!(commands.try_recv(), Ok(Command::Commands)));
@@ -103,7 +85,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
 fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_following_text(
 ) -> Result<(), String> {
     let mut ui = Ui::new(false);
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     ui.composer.insert_str("draft");
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, Duration::ZERO)?;
     crate::keys::handle_at(
@@ -243,7 +225,7 @@ fn terminal_function_keys_reach_configured_actions_without_touching_the_draft() 
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
     ui.composer.insert_str("unchanged draft");
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     let mut parser = crate::input_bytes::Parser::new();
     for bytes in [b"\x1b[20~".as_slice(), b"\x1b[24;6~", b"\x1b[57387u"] {
         let decoded = parser
@@ -269,7 +251,7 @@ fn terminal_function_keys_reach_configured_actions_without_touching_the_draft() 
 
 #[test]
 fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> Result<(), String> {
-    let (backend, commands) = backend();
+    let (backend, commands, _) = backend();
     for modifiers in [
         KeyModifiers::CONTROL,
         KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -328,7 +310,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
 
 #[test]
 fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> Result<(), String> {
-    let (backend, _) = backend();
+    let (backend, _, _) = backend();
     let mut ui = Ui::new(false);
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;
     assert!(ui.command_pane.is_some());

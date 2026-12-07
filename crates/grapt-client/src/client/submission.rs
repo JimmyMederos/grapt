@@ -230,7 +230,7 @@ impl<C: Connection> Client<C> {
         origin: SubmissionOrigin,
     ) -> Result<Admission, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        if self.undo.uncertain {
+        if self.undo.uncertain.is_some() {
             return Err(ClientError::UndoUnconfirmed);
         }
         self.undo.review_open = false;

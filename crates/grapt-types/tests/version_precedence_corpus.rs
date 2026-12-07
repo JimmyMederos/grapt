@@ -38,7 +38,7 @@ const CHECKS: [(&str, Check); 4] = [
 
 #[test]
 fn the_version_precedence_corpus_holds() -> Result<(), Box<dyn Error>> {
-    let document: toml::Value = CORPUS.parse()?;
+    let document: toml::Value = toml::from_str(CORPUS)?;
     let mut executed = 0usize;
     for (name, check) in CHECKS {
         let rows = check(&document).map_err(|error| format!("section {name}: {error}"))?;

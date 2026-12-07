@@ -305,7 +305,7 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
     }
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
-        Some(("first task".into(), true, true))
+        Some(("first task".into(), client.selected().cloned(), true))
     );
     assert_eq!(client.peer_mut().prompts, ["first task"]);
     assert_eq!(client.peer_mut().creates, 1);
@@ -337,7 +337,7 @@ fn first_enter_waits_for_confirmed_policy_then_submits_exactly_once() -> TestRes
     );
     assert_eq!(
         submissions.outcome.take().map(|(_, outcome)| outcome),
-        Some(("/mcp verbose".into(), false, true))
+        Some(("/mcp verbose".into(), None, true))
     );
     assert!(submissions.operator.is_some());
     assert!(client.mcp_content_pending());
@@ -363,7 +363,7 @@ fn assert_pending_operator_keeps_image(
     );
     assert_eq!(
         submissions.outcome.take().map(|(_, outcome)| outcome),
-        Some(("/mcps".into(), false, true))
+        Some(("/mcps".into(), None, true))
     );
     assert_eq!(
         submissions.image_result.take(),
@@ -431,7 +431,7 @@ fn refused_creation_or_policy_retains_the_draft_without_a_prompt_retry() -> Test
         }
         assert_eq!(
             submissions.outcome.clone().map(|(_, outcome)| outcome),
-            Some(("retained task".into(), false, true))
+            Some(("retained task".into(), None, true))
         );
         assert!(!submissions.preparing());
         assert!(client.peer_mut().prompts.is_empty());
@@ -457,7 +457,7 @@ fn session_navigation_cancels_preparation_without_sending_the_old_prompt() -> Te
     advance_now(&mut submissions, &mut client);
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
-        Some(("old task".into(), false, true))
+        Some(("old task".into(), None, true))
     );
     assert!(!submissions.preparing());
     assert!(client.peer_mut().prompts.is_empty());
@@ -489,7 +489,7 @@ fn failed_or_malformed_policy_readback_keeps_the_first_draft_unsent() -> TestRes
         assert_eq!(client.peer_mut().creates, 1);
         assert_eq!(
             submissions.outcome.clone().map(|(_, outcome)| outcome),
-            Some(("readback task".into(), false, true))
+            Some(("readback task".into(), None, true))
         );
         assert!(!submissions.preparing());
         assert!(client.peer_mut().prompts.is_empty());
@@ -520,7 +520,11 @@ fn waiting_startup_keeps_its_origin_and_never_consumes_the_human_editor() -> Tes
     }
     assert_eq!(
         submissions.outcome.clone().map(|(_, outcome)| outcome),
-        Some(("automated startup".into(), true, false))
+        Some((
+            "automated startup".into(),
+            client.selected().cloned(),
+            false
+        ))
     );
     assert_eq!(client.peer_mut().prompts, ["automated startup"]);
     assert_eq!(client.peer_mut().startup_prompts, 1);
@@ -911,7 +915,7 @@ fn a_prompt_staged_for_one_session_is_never_sent_to_another() -> TestResult {
     assert!(client.peer_mut().prompts.is_empty());
     assert_eq!(
         submissions.outcome.map(|(_, outcome)| outcome),
-        Some(("for the first session".into(), false, true))
+        Some(("for the first session".into(), None, true))
     );
     Ok(())
 }
@@ -1218,7 +1222,7 @@ fn a_prompt_entered_behind_staged_mcp_content_is_returned() -> TestResult {
         dispatched.notice
     );
     let (_, (text, sent, human)) = submissions.outcome.take().ok_or("an outcome")?;
-    assert_eq!((text.as_str(), sent, human), ("plain text", false, true));
+    assert_eq!((text.as_str(), sent, human), ("plain text", None, true));
     Ok(())
 }
 

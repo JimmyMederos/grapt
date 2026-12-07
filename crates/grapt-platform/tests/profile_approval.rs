@@ -51,6 +51,18 @@ fn approved_sources_survive_replacement_but_changed_bootstrap_refuses(
         ProfileSourceReader.read_bounded(&source, bound)?,
         b"{\"permission\":\"ask\"}"
     );
+    // A link to the approved directory is the same directory: its spelling
+    // never reaches the live, changed bytes.
+    #[cfg(unix)]
+    {
+        let alias =
+            std::env::temp_dir().join(format!("grapt-approved-alias-{}", std::process::id()));
+        std::os::unix::fs::symlink(&fixture.0, &alias)?;
+        let aliased = ConfigSourcePath::new(&alias.join("grapt.jsonc"), path_bound);
+        let read = aliased.map(|aliased| ProfileSourceReader.read_bounded(&aliased, bound));
+        std::fs::remove_file(&alias)?;
+        assert_eq!(read??, b"{\"permission\":\"ask\"}");
+    }
     let absent = ConfigSourcePath::new(&fixture.0.join("grapt.json"), path_bound)?;
     assert!(matches!(
         ProfileSourceReader.probe(&absent),

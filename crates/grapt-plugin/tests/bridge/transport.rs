@@ -29,8 +29,7 @@ fn scoped(call: &str) -> CallAuthority {
 }
 
 #[test]
-fn a_call_deadline_invalidates_the_generation_and_a_successor_recovers(
-) -> Result<(), Box<dyn Error>> {
+fn a_call_deadline_ends_only_its_process_and_a_successor_recovers() -> Result<(), Box<dyn Error>> {
     let (root, plugin) = fixture(
         "deadline",
         r#"
@@ -53,9 +52,13 @@ export default {
             ..DEFAULT_BRIDGE_LIMITS
         },
     )?;
-    let declaration = declarations(&plugin)?;
+    let sibling = root.join("sibling").join("plugin.mjs");
+    std::fs::create_dir_all(sibling.parent().ok_or("sibling parent")?)?;
+    std::fs::write(&sibling, "export default {id:'fixture.sibling',async setup(ctx){await ctx.tool.transform((d)=>d.add({name:'echo',args:{type:'object'},async execute(){return {output:'alive'}}}))}}\n")?;
+    let declaration = [declarations(&plugin)?, declarations(&sibling)?].concat();
     let first = gated_activate(&supervisor, declaration.clone(), serde_json::json!({}))?;
     let callback = first_tool(&first, "fixture.deadline", "hang")?;
+    let echo = first_tool(&first, "fixture.sibling", "echo")?;
     let timed_out = supervisor.invoke(
         first.id(),
         "fixture.deadline",
@@ -69,8 +72,8 @@ export default {
         "a hung call did not reach its deadline: {timed_out:?}"
     );
     assert!(
-        !supervisor.current_is_running(first.id())?,
-        "a timed-out generation kept serving with untrustworthy correlation state"
+        supervisor.current_is_serviceable(first.id())?,
+        "one plugin's deadline retired its whole generation"
     );
     let reused = supervisor.invoke(
         first.id(),
@@ -82,10 +85,22 @@ export default {
     );
     assert!(
         matches!(&reused, Err(PluginError::Protocol(message)) if message.contains("timed out")),
-        "an invalidated generation accepted a later call: {reused:?}"
+        "a timed-out process accepted a later call: {reused:?}"
+    );
+    let alive = supervisor.invoke(
+        first.id(),
+        "fixture.sibling",
+        echo,
+        serde_json::json!({}),
+        serde_json::json!({}),
+        CallAuthority::Unscoped,
+    )?;
+    assert_eq!(
+        alive["output"], "alive",
+        "one plugin's deadline terminated its sibling"
     );
     let recovered = gated_activate(&supervisor, declaration, serde_json::json!({}))?;
-    assert!(supervisor.current_is_running(recovered.id())?);
+    assert!(supervisor.current_is_serviceable(recovered.id())?);
     supervisor.shutdown()?;
     assert_eq!(supervisor.live_processes(), 0);
     std::fs::remove_dir_all(root)?;
@@ -98,7 +113,7 @@ fn an_unterminated_oversized_frame_is_refused_before_it_can_grow() -> Result<(),
     let bridge = custom_bridge(
         &root,
         "unterminated",
-        "process.stdin.once('data',()=>{const chunk='x'.repeat(65536);setInterval(()=>process.stdout.write(chunk),1)})\n",
+        "process.stdin.once('data',()=>{const chunk='x'.repeat(65536);send(chunk);setInterval(()=>process.stdout.write(chunk),1)})\n",
     )?;
     let (runtime, _root_cleanup) = runtime_for(&bridge)?;
     let supervisor = PluginSupervisor::new(
@@ -375,7 +390,7 @@ fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
         "the cancelled call did not settle as aborted: {cancelled:?}"
     );
     assert!(
-        supervisor.current_is_running(id)?,
+        supervisor.current_is_serviceable(id)?,
         "an honored per-call cancellation invalidated the whole generation"
     );
     let steady_result = unaffected.join().map_err(|_| "steady call panicked")?;
@@ -395,7 +410,8 @@ fn explicit_cancellation_ends_only_its_call_and_an_ignored_cancel_is_bounded(
         "an ignored cancellation was not bounded: {bounded:?}"
     );
     let _ = ignoring.join();
-    assert!(!supervisor.current_is_running(id)?);
+    // The ignoring process is gone; the generation itself still serves.
+    assert!(supervisor.current_is_serviceable(id)?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -448,7 +464,7 @@ fn reload_at_the_admitted_maximum_succeeds_and_one_more_plugin_is_refused_at_adm
         "one plugin over the admitted maximum was not refused at admission: {over:?}"
     );
     assert!(
-        supervisor.current_is_running(current.id())?,
+        supervisor.current_is_serviceable(current.id())?,
         "an admission refusal disturbed the published generation"
     );
     assert_eq!(supervisor.live_processes(), 2);
@@ -492,7 +508,7 @@ export default {
         CallAuthority::Unscoped,
     )?;
     assert_eq!(output["output"], "published");
-    assert!(supervisor.current_is_running(published.id())?);
+    assert!(supervisor.current_is_serviceable(published.id())?);
     supervisor.shutdown()?;
     std::fs::remove_dir_all(root)?;
     Ok(())

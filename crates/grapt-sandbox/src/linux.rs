@@ -45,8 +45,8 @@ impl Bwrap {
     /// A host-owned directory mounted read-only in every contained command.
     /// The product places private policy sockets here so a command with temp
     /// write authority cannot replace the socket before its helper connects.
-    pub fn ipc_directory() -> Result<PathBuf, String> {
-        targets::registry()
+    pub fn ipc_directory(profile: &str) -> Result<PathBuf, String> {
+        targets::ipc_directory(profile)
     }
 
     /// After its helper has been reaped, the existing process owner also
@@ -194,11 +194,10 @@ impl ContainedShellSpawner for Bwrap {
                     std::io::copy(&mut pipe, &mut destination)?;
                     Ok(())
                 })
-                .map(|forwarder| (forwarder, namespace))
                 .map_err(|e| refused(format!("Linux sandbox stderr forwarding failed: {e}"), true))
         })();
         match started {
-            Ok((forwarder, namespace)) => Ok(ContainedShell::new(
+            Ok(forwarder) => Ok(ContainedShell::new(
                 Box::new(Child {
                     process,
                     namespace,
@@ -207,11 +206,7 @@ impl ContainedShellSpawner for Bwrap {
                 }),
                 targets.to_vec(),
             )),
-            Err(error) => {
-                let _kill = process.kill();
-                let _wait = process.wait();
-                Err(error)
-            }
+            Err(error) => Err(stop_failed_namespace(&mut process, &namespace, error)),
         }
     }
 }
@@ -398,10 +393,39 @@ impl crate::SandboxChild for Child {
         // Killing namespace PID 1 stops every contained descendant, including
         // commands that moved into another process group. Keep the monitor
         // alive to reap the namespace and release its native target leases.
-        match rustix::process::pidfd_send_signal(&self.namespace, rustix::process::Signal::KILL) {
-            Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        terminate_namespace(&self.namespace)
+    }
+}
+
+fn stop_failed_namespace(
+    process: &mut spawn::Process,
+    namespace: &std::os::fd::OwnedFd,
+    mut error: SpawnFailure,
+) -> SpawnFailure {
+    // Once PID 1 is authenticated, stop the namespace first and leave the
+    // monitor alive to reap it.
+    let cleanup = match terminate_namespace(namespace) {
+        Ok(()) => process.wait(),
+        Err(signal_error) => match process.kill().and_then(|()| process.wait()) {
+            Ok(_) => Err(signal_error),
+            Err(monitor_error) => Err(std::io::Error::other(format!(
+                "{signal_error}; monitor cleanup failed: {monitor_error}"
+            ))),
+        },
+    };
+    if let Err(cleanup) = cleanup {
+        error
+            .reason
+            .push_str(&format!("; namespace cleanup failed: {cleanup}"));
+        error.effects_possible = true;
+    }
+    error
+}
+
+fn terminate_namespace(namespace: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+    match rustix::process::pidfd_send_signal(namespace, rustix::process::Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 

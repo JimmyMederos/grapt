@@ -65,6 +65,9 @@ impl PrivateScratch {
         let Some(parent) = plan.private_temp_parent() else {
             return Ok(None);
         };
+        #[cfg(unix)]
+        let pinned = PinnedScratch::create(parent, &plan.profile_scope_name())?;
+        #[cfg(not(unix))]
         let pinned = PinnedScratch::create(parent)?;
         let canonical_private = match std::fs::canonicalize(pinned.path()) {
             Ok(path) => path,

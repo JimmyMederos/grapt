@@ -683,7 +683,9 @@ impl Lane {
             Job::Agent => {
                 match &done {
                     Ok(_) => self.settled.models = Some(client.models().to_vec()),
-                    Err(_) => self.settled.roster = setup::roster(client),
+                    // The picker that sent it waits on a roster to take
+                    // keys again, even when setup would offer none.
+                    Err(_) => self.settled.roster = Some(client.agents().to_vec()),
                 }
                 self.status(client, &done);
             }
