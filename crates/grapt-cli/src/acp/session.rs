@@ -184,13 +184,12 @@ impl AcpService {
         let gate = self.prompt_gates.get(&session).await;
         let _closing = gate.reserve_interrupt().await;
         let interrupt = gate
-            .interrupt_after_submit(self.client().interrupt(&session))
+            .interrupt_after_submit(self.send_interrupt(&session))
             .await;
         self.detach(&session).await;
         if let Err(error) = interrupt {
-            self.peer()?.diagnostic(format!(
-                "ACP close interrupt completed with a remote refusal: {error}"
-            ));
+            self.peer()?
+                .diagnostic(format!("ACP close interrupt refused: {}", error.message));
         }
         Ok(json!({}))
     }
@@ -266,7 +265,16 @@ impl AcpService {
         let session = session_id(&params)?;
         self.require_session(&session).await?;
         let gate = self.prompt_gates.get(&session).await;
-        Ok(gate.cancel(async move { self.client().interrupt(&session).await.map_err(remote) }))
+        Ok(gate.cancel(async move { self.send_interrupt(&session).await }))
+    }
+
+    async fn send_interrupt(&self, session: &SessionId) -> Result<(), RpcFault> {
+        let _slot = self
+            .interrupt_slots
+            .acquire()
+            .await
+            .map_err(|_| RpcFault::internal("ACP interrupt admission closed"))?;
+        self.client().interrupt(session).await.map_err(remote)
     }
 
     async fn register_mcp(

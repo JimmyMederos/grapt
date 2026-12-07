@@ -1,5 +1,7 @@
 use super::*;
+use grapt_cli::bounds::MAX_ACP_INFLIGHT;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Notify;
 
 #[path = "../../../../test-support/executable.rs"]
@@ -920,36 +922,35 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
 
 const QUEUED_PROMPT: &str = r#"{"data":{"id":"inp_2"},"queued":{"reason":"busy"}}"#;
 
-#[tokio::test]
-async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
-    use grapt_cli::bounds::MAX_ACP_INFLIGHT;
-    use std::time::Duration;
+#[derive(Default)]
+struct HeldCancels {
+    prompt_arrived: Arc<Notify>,
+    admit_prompt: Arc<Notify>,
+    interrupt_arrived: Arc<Notify>,
+    release_interrupts: Arc<Notify>,
+}
 
-    let root = Scratch::new("acp-interrupt-limit")?;
-    let cwd = root
-        .path()
-        .to_str()
-        .ok_or("fixture path is not Unicode")?
-        .replace('\\', "/");
-    let prompt_arrived = Arc::new(Notify::new());
-    let admit_prompt = Arc::new(Notify::new());
-    let interrupt_arrived = Arc::new(Notify::new());
-    let surplus_arrived = Arc::new(Notify::new());
-    let release_first = Arc::new(Notify::new());
-    let release_rest = Arc::new(Notify::new());
-    let sessions: Vec<_> = (1..=MAX_ACP_INFLIGHT + 1)
-        .map(|n| format!("ses_{n}"))
-        .collect();
-    let mut scripts = Vec::new();
-    for (index, session) in sessions.iter().enumerate() {
-        let interrupt = Script::status("POST", format!("/api/session/{session}/interrupt"), 204);
-        let interrupt = match index {
-            0 => interrupt.hold_response(interrupt_arrived.clone(), release_first.clone()),
-            MAX_ACP_INFLIGHT => interrupt.signal_response(surplus_arrived.clone()),
-            _ => interrupt.hold_response(interrupt_arrived.clone(), release_rest.clone()),
-        };
-        scripts.extend(new_session_scripts(&cwd, session));
-        scripts.extend([
+impl HeldCancels {
+    fn scripts(&self, cwd: &str, count: usize) -> Vec<Script> {
+        (1..=count)
+            .flat_map(|index| {
+                let session = format!("ses_{index}");
+                new_session_scripts(cwd, &session).into_iter().chain(
+                    self.prompt_scripts(
+                        &session,
+                        Script::status("POST", format!("/api/session/{session}/interrupt"), 204)
+                            .hold_response(
+                                self.interrupt_arrived.clone(),
+                                self.release_interrupts.clone(),
+                            ),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn prompt_scripts(&self, session: &str, interrupt: Script) -> [Script; 3] {
+        [
             Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
                 .require_header(&format!("x-grapt-approver: {session}")),
             Script::json(
@@ -958,9 +959,199 @@ async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
                 200,
                 QUEUED_PROMPT,
             )
-            .hold_response(prompt_arrived.clone(), admit_prompt.clone()),
+            .hold_response(self.prompt_arrived.clone(), self.admit_prompt.clone()),
             interrupt,
-        ]);
+        ]
+    }
+
+    async fn cancel(
+        &self,
+        stdin: &mut tokio::process::ChildStdin,
+        stdout: &mut BufReader<tokio::process::ChildStdout>,
+        session: &str,
+    ) -> TestResult {
+        write_rpc(stdin, prompt_frame(4, session, "cancel this")).await?;
+        self.prompt_arrived.notified().await;
+        write_rpc(
+            stdin,
+            serde_json::json!({
+                "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session}
+            }),
+        )
+        .await?;
+        // Ensure the reader dispatched the cancel before releasing prompt admission.
+        write_rpc(
+            stdin,
+            serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"unknown"}),
+        )
+        .await?;
+        assert_eq!(read_rpc_response(stdout, 5).await?["error"]["code"], -32601);
+        self.admit_prompt.notify_one();
+        assert_eq!(
+            read_rpc_response(stdout, 4).await?["result"]["stopReason"],
+            "end_turn"
+        );
+        Ok(())
+    }
+
+    async fn fill(
+        &self,
+        stdin: &mut tokio::process::ChildStdin,
+        stdout: &mut BufReader<tokio::process::ChildStdout>,
+        cwd: &str,
+        count: usize,
+    ) -> TestResult {
+        initialize_prompt_session(stdin, stdout, cwd).await?;
+        for index in 1..=count {
+            let session = format!("ses_{index}");
+            if index != 1 {
+                expect_new_session(stdin, stdout, cwd, &session).await?;
+            }
+            self.cancel(stdin, stdout, &session).await?;
+            if index <= MAX_ACP_INFLIGHT {
+                self.interrupt_arrived.notified().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn expect_new_session(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    cwd: &str,
+    session: &str,
+) -> TestResult {
+    write_rpc(
+        stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_rpc_response(stdout, 3).await?["result"]["sessionId"],
+        session
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_reads_session_new_and_eof_with_a_full_interrupt_queue() -> TestResult {
+    let root = Scratch::new("acp-interrupt-overflow")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let count = 2 * MAX_ACP_INFLIGHT + 2;
+    let next = format!("ses_{}", count + 1);
+    let mut scripts = held.scripts(&cwd, count);
+    scripts.extend(new_session_scripts(&cwd, &next));
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        held.fill(&mut stdin, &mut stdout, &cwd, count).await?;
+        expect_new_session(&mut stdin, &mut stdout, &cwd, &next).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(tokio::time::timeout(Duration::from_secs(1), child.wait())
+        .await??
+        .success());
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        held.interrupt_arrived.notified()
+    )
+    .await
+    .is_err());
+    // End the fixture after the client has exited without any interrupt reply.
+    server.abort();
+    assert!(server.await.is_err_and(|error| error.is_cancelled()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_close_waits_for_a_shared_interrupt_slot() -> TestResult {
+    let root = Scratch::new("acp-shared-interrupt-limit")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let closing = format!("ses_{}", MAX_ACP_INFLIGHT + 1);
+    let close_arrived = Arc::new(Notify::new());
+    let mut scripts = held.scripts(&cwd, MAX_ACP_INFLIGHT);
+    scripts.extend(new_session_scripts(&cwd, &closing));
+    scripts.push(
+        Script::status("POST", format!("/api/session/{closing}/interrupt"), 204)
+            .signal_response(close_arrived.clone()),
+    );
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        held.fill(&mut stdin, &mut stdout, &cwd, MAX_ACP_INFLIGHT)
+            .await?;
+        expect_new_session(&mut stdin, &mut stdout, &cwd, &closing).await?;
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({
+                "jsonrpc":"2.0", "id":6, "method":"session/close", "params":{"sessionId":closing}
+            }),
+        )
+        .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), close_arrived.notified())
+                .await
+                .is_err(),
+            "close reached HTTP while all interrupt replies were held"
+        );
+        held.release_interrupts.notify_waiters();
+        close_arrived.notified().await;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 6).await?["result"],
+            serde_json::json!({})
+        );
+        server.await??;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
+    let root = Scratch::new("acp-interrupt-limit")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let surplus_arrived = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let sessions: Vec<_> = (1..=MAX_ACP_INFLIGHT + 1)
+        .map(|n| format!("ses_{n}"))
+        .collect();
+    let mut scripts = Vec::new();
+    for (index, session) in sessions.iter().enumerate() {
+        let interrupt = Script::status("POST", format!("/api/session/{session}/interrupt"), 204);
+        let interrupt = match index {
+            0 => interrupt.hold_response(held.interrupt_arrived.clone(), release_first.clone()),
+            MAX_ACP_INFLIGHT => interrupt.signal_response(surplus_arrived.clone()),
+            _ => interrupt.hold_response(
+                held.interrupt_arrived.clone(),
+                held.release_interrupts.clone(),
+            ),
+        };
+        scripts.extend(new_session_scripts(&cwd, session));
+        scripts.extend(held.prompt_scripts(session, interrupt));
     }
     let (mut child, server) = binary_acp(&root, scripts).await?;
     let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
@@ -969,32 +1160,22 @@ async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
         initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
         for (index, session) in sessions.iter().enumerate() {
             if index != 0 {
-                write_rpc(&mut stdin, serde_json::json!({
-                    "jsonrpc":"2.0", "id":3, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
-                })).await?;
-                assert_eq!(read_rpc_response(&mut stdout, 3).await?["result"]["sessionId"], *session);
+                expect_new_session(&mut stdin, &mut stdout, &cwd, session).await?;
             }
-            write_rpc(&mut stdin, prompt_frame(4, session, "cancel this")).await?;
-            prompt_arrived.notified().await;
-            write_rpc(&mut stdin, serde_json::json!({
-                "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session}
-            })).await?;
-            // Prove the reader dispatched the cancel before releasing prompt admission.
-            write_rpc(&mut stdin, serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"unknown"})).await?;
-            assert_eq!(read_rpc_response(&mut stdout, 5).await?["error"]["code"], -32601);
-            admit_prompt.notify_one();
-            assert_eq!(read_rpc_response(&mut stdout, 4).await?["result"]["stopReason"], "end_turn");
+            held.cancel(&mut stdin, &mut stdout, session).await?;
             if index < MAX_ACP_INFLIGHT {
-                interrupt_arrived.notified().await;
+                held.interrupt_arrived.notified().await;
             }
         }
         assert!(
-            tokio::time::timeout(Duration::from_millis(250), surplus_arrived.notified()).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(250), surplus_arrived.notified())
+                .await
+                .is_err(),
             "the surplus interrupt reached HTTP with every slot occupied"
         );
         release_first.notify_one();
         surplus_arrived.notified().await;
-        release_rest.notify_waiters();
+        held.release_interrupts.notify_waiters();
         server.await??;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })

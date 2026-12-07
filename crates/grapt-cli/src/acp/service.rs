@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 use super::peer::{AcpConnectionError, Peer};
 use super::session::session_id;
@@ -29,6 +29,7 @@ pub(crate) struct AcpService {
     pub(super) windows: super::window::Windows,
     /// Serialized prompt turns and their cancels, per attached Session.
     pub(super) prompt_gates: super::turns::PromptGates,
+    pub(super) interrupt_slots: Semaphore,
     peer: OnceCell<Peer>,
 }
 
@@ -38,7 +39,7 @@ struct ClientCapabilities {
 }
 
 impl AcpService {
-    pub(crate) fn new(client: ApiClient) -> Arc<Self> {
+    pub(crate) fn new(client: ApiClient, interrupt_limit: usize) -> Arc<Self> {
         Arc::new(Self {
             client,
             timing: timing::AcpTiming::bounded(Arc::new(timing::DiagnosticClock::new())),
@@ -48,6 +49,7 @@ impl AcpService {
             registered_mcp: Mutex::new(BTreeMap::new()),
             windows: super::window::Windows::default(),
             prompt_gates: super::turns::PromptGates::default(),
+            interrupt_slots: Semaphore::new(interrupt_limit),
             peer: OnceCell::new(),
         })
     }

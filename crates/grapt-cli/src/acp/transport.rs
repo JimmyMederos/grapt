@@ -100,7 +100,7 @@ where
                     interrupts.spawn(interrupt);
                 }
             }
-            frame = reader.next(), if queued_interrupts.len() < maximum => {
+            frame = reader.next() => {
                 match frame {
                     Ok(FrameRead::Eof) => break Ok(()),
                     Ok(frame) => {
@@ -108,7 +108,12 @@ where
                             Ok(Some(interrupt)) if interrupts.len() < maximum => {
                                 interrupts.spawn(interrupt);
                             }
-                            Ok(Some(interrupt)) => queued_interrupts.push_back(interrupt),
+                            Ok(Some(interrupt)) if queued_interrupts.len() < maximum => {
+                                queued_interrupts.push_back(interrupt);
+                            }
+                            Ok(Some(_)) => dispatch.peer.diagnostic(
+                                "ACP cancel interrupt dropped because the interrupt queue is full",
+                            ),
                             Ok(None) => {}
                             Err(error) => break Err(error),
                         }
