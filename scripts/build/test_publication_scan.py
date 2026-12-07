@@ -1,11 +1,10 @@
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-
-import pytest
 
 import publication_scan
 
@@ -32,14 +31,12 @@ class HygieneTests(unittest.TestCase):
                      f"let name = \"{self.WORD}\";"):
             self.assertEqual(publication_scan._hygiene_violation(line, "fixture"), "seat-name", line)
 
-
     def test_only_the_exact_fixture_bound_lines_are_exempt(self):
         name = "Be" + "ta"
         exact = f'    svc.answer(&ev("evt_r")?, &id, &json!({{"name": "{name}"}}), 0)?,'
         self.assertIsNone(publication_scan._hygiene_violation(exact, "fixture"))
         for line in (exact + " // " + name, exact.replace("evt_r", "evt_s")):
             self.assertEqual(publication_scan._hygiene_violation(line, "fixture"), "seat-name", line)
-
 
     def test_model_release_stages_are_exempt_only_in_their_exact_form(self):
         alpha, beta = "Al" + "pha", "Be" + "ta"
@@ -68,7 +65,6 @@ class HygieneTests(unittest.TestCase):
             self.assertEqual(publication_scan._hygiene_violation(line, "fixture", path + ".copy"),
                              "seat-name", path)
             self.assertEqual(publication_scan._hygiene_violation(line, "fixture"), "seat-name", path)
-
 
     def test_held_finding_keys_exempt_only_the_complete_identifier(self):
         seat = "E" + "TA"
@@ -251,16 +247,6 @@ class PublicCopyGateTests(unittest.TestCase):
                 self.assertEqual(publication_scan._publication_violation(line, name), result)
 
 
-@pytest.fixture
-def repository(tmp_path, monkeypatch):
-    monkeypatch.delenv("SECODE_COMMIT_AUTHOR_NAME", raising=False)
-    monkeypatch.delenv("SECODE_COMMIT_AUTHOR_EMAIL", raising=False)
-    git(tmp_path, "init", "-q")
-    git(tmp_path, "config", "user.name", "Fixture")
-    git(tmp_path, "config", "user.email", "1+fixture@users.noreply.github.com")
-    return tmp_path
-
-
 def write(root, path, text):
     file = root / path
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -288,92 +274,115 @@ def assert_rejected(root, base, path, rule):
         assert path in result.stdout and rule in result.stdout, result.stdout
 
 
-@pytest.mark.parametrize("attribute,prefix", [("-diff", ""), ("binary", ""), ("binary", "\0")])
-def test_tracked_markdown_content_ignores_binary_attributes(repository, attribute, prefix):
-    path = "docs/quoted café.md"
-    write(repository, path, "seed\n")
-    base = commit(repository, "seed")
-    write(repository, ".gitattributes", f"*.md {attribute}\n")
-    write(repository, path, f"seed\n{prefix}SE " + "Code\n")
-    commit(repository, "edit and change attributes")
-    assert "Binary files" in git(repository, "diff", base, "HEAD", "--", path)
-    assert_rejected(repository, base, path, "legacy-product-copy")
+class PublicCopyGitTests(unittest.TestCase):
+    def setUp(self):
+        environ = {key: value for key, value in os.environ.items()
+                   if key not in {"SECODE_COMMIT_AUTHOR_NAME", "SECODE_COMMIT_AUTHOR_EMAIL"}}
+        overrides = patch.dict(os.environ, environ, clear=True)
+        overrides.start()
+        self.addCleanup(overrides.stop)
 
+    def repository(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        git(root, "init", "-q")
+        git(root, "config", "user.name", "Fixture")
+        git(root, "config", "user.email", "1+fixture@users.noreply.github.com")
+        return root
 
-def test_a_pure_move_rechecks_content_under_the_destination_rules(repository):
-    source = "third-party/windows-spawn-0.1.0/PROVENANCE.md"
-    destination = "public notes.md"
-    write(repository, source, "SE " + "Code adds scoped, bounded observations of failed native calls, preserving the\n")
-    base = commit(repository, "seed")
-    for result in scans(repository, base):
-        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
-    git(repository, "mv", "--", source, destination)
-    commit(repository, "move without edits")
-    assert git(repository, "diff", "-M", "--name-status", base, "HEAD").startswith("R100\t")
-    assert_rejected(repository, base, destination, "legacy-product-copy")
+    def test_tracked_markdown_content_ignores_binary_attributes(self):
+        for attribute, prefix in (("-diff", ""), ("binary", ""), ("binary", "\0")):
+            with self.subTest(attribute=attribute, prefix=prefix):
+                repository = self.repository()
+                path = "docs/quoted café.md"
+                write(repository, path, "seed\n")
+                base = commit(repository, "seed")
+                write(repository, ".gitattributes", f"*.md {attribute}\n")
+                write(repository, path, f"seed\n{prefix}SE " + "Code\n")
+                commit(repository, "edit and change attributes")
+                assert "Binary files" in git(repository, "diff", base, "HEAD", "--", path)
+                assert_rejected(repository, base, path, "legacy-product-copy")
 
+    def test_a_pure_move_rechecks_content_under_the_destination_rules(self):
+        repository = self.repository()
+        source = "third-party/windows-spawn-0.1.0/PROVENANCE.md"
+        destination = "public notes.md"
+        write(repository, source, "SE " + "Code adds scoped, bounded observations of failed native calls, preserving the\n")
+        base = commit(repository, "seed")
+        for result in scans(repository, base):
+            assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+        git(repository, "mv", "--", source, destination)
+        commit(repository, "move without edits")
+        assert git(repository, "diff", "-M", "--name-status", base, "HEAD").startswith("R100\t")
+        assert_rejected(repository, base, destination, "legacy-product-copy")
 
-@pytest.mark.parametrize("path,baseline,leak,rule", [
-    ("crates/grapt-cli/src/installation/acl/tests.rs",
-     r'let path = "C:' + r'\\WINDOWS\\System32";',
-     "Q:" + r"\private\new-profile", "windows-drive-path"),
-    ("fixtures/qualification-custody/qcu201-genuine-receipt.json", "{}",
-     "20990101010101-" + "aabbccddeeff1234", "fleet-run-id"),
-    ("third-party/windows-spawn-0.1.0/src/diagnostics.rs",
-     "//! SE " + "Code's diagnostic-only addition. Native calls and their error values",
-     "SE " + "Code debug output", "legacy-product-copy"),
-])
-def test_pinned_paths_reject_fresh_leaks(repository, path, baseline, leak, rule):
-    write(repository, path, baseline + "\n")
-    base = commit(repository, "seed")
-    for result in scans(repository, base):
-        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
-    write(repository, path, baseline + "\n" + leak + "\n")
-    commit(repository, "append a different value")
-    assert_rejected(repository, base, path, rule)
+    def test_pinned_paths_reject_fresh_leaks(self):
+        cases = (
+            ("crates/grapt-cli/src/installation/acl/tests.rs",
+             r'let path = "C:' + r'\\WINDOWS\\System32";',
+             "Q:" + r"\private\new-profile", "windows-drive-path"),
+            ("fixtures/qualification-custody/qcu201-genuine-receipt.json", "{}",
+             "20990101010101-" + "aabbccddeeff1234", "fleet-run-id"),
+            ("third-party/windows-spawn-0.1.0/src/diagnostics.rs",
+             "//! SE " + "Code's diagnostic-only addition. Native calls and their error values",
+             "SE " + "Code debug output", "legacy-product-copy"),
+        )
+        for path, baseline, leak, rule in cases:
+            with self.subTest(rule=rule):
+                repository = self.repository()
+                write(repository, path, baseline + "\n")
+                base = commit(repository, "seed")
+                for result in scans(repository, base):
+                    assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+                write(repository, path, baseline + "\n" + leak + "\n")
+                commit(repository, "append a different value")
+                assert_rejected(repository, base, path, rule)
 
+    def test_checkout_and_range_share_publication_rules(self):
+        cases = (
+            ("E:" + "/private/new-profile", "windows-drive-path"),
+            ("SE" + "'s own summary", "legacy-product-copy"),
+            ("SE" + "’s own summary", "legacy-product-copy"),
+            ('let title = "SE' + r'\x20' + 'Code";', "legacy-product-copy"),
+            ('let title = "SE' + r'\u{20}' + 'Code";', "legacy-product-copy"),
+            ("sig" + "ma-seat", "seat-folder"),
+            ("del" + "ta-seat", "seat-folder"),
+            ("ome" + "ga-r2", "seat-folder"),
+            ("Sig" + "ma confirmed", "seat-name"),
+        )
+        for value, rule in cases:
+            with self.subTest(rule=rule):
+                repository = self.repository()
+                base = commit(repository, "seed")
+                path = "sample.rs"
+                write(repository, path, value + "\n")
+                commit(repository, "add sample")
+                assert_rejected(repository, base, path, rule)
 
-@pytest.mark.parametrize("value,rule", [
-    ("E:" + "/private/new-profile", "windows-drive-path"),
-    ("SE" + "'s own summary", "legacy-product-copy"),
-    ("SE" + "’s own summary", "legacy-product-copy"),
-    ('let title = "SE' + r'\x20' + 'Code";', "legacy-product-copy"),
-    ('let title = "SE' + r'\u{20}' + 'Code";', "legacy-product-copy"),
-    ("sig" + "ma-seat", "seat-folder"),
-    ("del" + "ta-seat", "seat-folder"),
-    ("ome" + "ga-r2", "seat-folder"),
-    ("Sig" + "ma confirmed", "seat-name"),
-])
-def test_checkout_and_range_share_publication_rules(repository, value, rule):
-    base = commit(repository, "seed")
-    path = "sample.rs"
-    write(repository, path, value + "\n")
-    commit(repository, "add sample")
-    assert_rejected(repository, base, path, rule)
+    def test_filename_rules_cover_binary_paths(self):
+        repository = self.repository()
+        base = commit(repository, "seed")
+        path = "artifacts/capture_" + "20990101010101-" + "aabbccddeeff1234.bin"
+        write(repository, path, "\0binary")
+        commit(repository, "add binary")
+        assert_rejected(repository, base, path, "fleet-run-id")
 
-
-def test_filename_rules_cover_binary_paths(repository):
-    base = commit(repository, "seed")
-    path = "artifacts/capture_" + "20990101010101-" + "aabbccddeeff1234.bin"
-    write(repository, path, "\0binary")
-    commit(repository, "add binary")
-    assert_rejected(repository, base, path, "fleet-run-id")
-
-
-def test_ordinary_prose_and_unchanged_lines_pass_range_scans(repository):
-    path = "ordinary.md"
-    old = "SE " + "Code\n"
-    write(repository, path, old)
-    base = commit(repository, "seed")
-    prose = "Copy " + "this slice before sorting it\nReview " + "A proposal\n"
-    write(repository, path, old + prose)
-    commit(repository, "add ordinary prose")
-    for result in list(scans(repository, base))[1:]:
-        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
-    write(repository, path, prose)
-    commit(repository, "remove the old line")
-    for result in scans(repository, base):
-        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    def test_ordinary_prose_and_unchanged_lines_pass_range_scans(self):
+        repository = self.repository()
+        path = "ordinary.md"
+        old = "SE " + "Code\n"
+        write(repository, path, old)
+        base = commit(repository, "seed")
+        prose = "Copy " + "this slice before sorting it\nReview " + "A proposal\n"
+        write(repository, path, old + prose)
+        commit(repository, "add ordinary prose")
+        for result in list(scans(repository, base))[1:]:
+            assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+        write(repository, path, prose)
+        commit(repository, "remove the old line")
+        for result in scans(repository, base):
+            assert result.returncode == 0, (result.args, result.stdout, result.stderr)
 
 
 if __name__ == "__main__":
