@@ -193,12 +193,14 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
         "replay-derived permission HTTP state must not remain classified mutable-only"
     );
     // Fail after replay has cleared the destination and applied the earlier ask.
-    store.connection().execute_batch(
+    let tx = store.governed_transaction()?;
+    tx.execute_batch(
         "CREATE TEMP TRIGGER refuse_replay BEFORE INSERT ON permission_http_request
          WHEN NEW.id = 'per_agent_replay' BEGIN
            SELECT RAISE(ABORT, 'fixture replay constraint');
          END",
     )?;
+    tx.commit()?.discard();
     use grapt_permission::service::PermissionProjectionError;
     let Err(error @ PermissionHttpError::Projection(PermissionProjectionError::Sqlite(_))) =
         PermissionHttpState::rebuild_from_event_log(&mut store, &log)
@@ -220,7 +222,8 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
     );
     let rows = rebuilt.list(&store, &owner, Some(&session))?;
     assert_eq!(
-        rows.requests[0].id, id,
+        rows.requests.first().map(|request| &request.id),
+        Some(&id),
         "failed replay must restore the existing row"
     );
     drop(store);
