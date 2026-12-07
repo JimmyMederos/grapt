@@ -311,7 +311,7 @@ struct OwnerStatus {
     session: String,
     #[serde(rename = "executionID")]
     execution: String,
-    state: grapt_service_state::State,
+    state: grapt_session::service_state::State,
 }
 
 #[derive(Deserialize)]

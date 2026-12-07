@@ -126,7 +126,7 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
             "replay refusal must roll tool input back"
         );
         assert!(owner.sink.notices.is_empty());
-        assert_eq!(owner.next_ordinal, ContentOrdinal::FIRST);
+        assert_eq!(owner.state.next_ordinal(), ContentOrdinal::FIRST);
         assert_eq!(
             commits.0.load(Ordering::SeqCst),
             1,
@@ -137,7 +137,7 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
         assert_eq!(contents.len(), 2);
         assert_eq!(commits.0.load(Ordering::SeqCst), 1);
         assert_eq!(owner.sink.notices.len(), 2);
-        assert_eq!(owner.next_ordinal, ContentOrdinal::new(2));
+        assert_eq!(owner.state.next_ordinal(), ContentOrdinal::new(2));
         for (row, expected, sensitivity) in [
             (contents[0], input, Sensitivity::Ordinary),
             (contents[1], replay, Sensitivity::SecretBearing),
@@ -207,7 +207,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
             owner.sink.notices.is_empty(),
             "a failed segment cannot publish content"
         );
-        assert_eq!(owner.next_ordinal, ContentOrdinal::FIRST);
+        assert_eq!(owner.state.next_ordinal(), ContentOrdinal::FIRST);
         drop(fault);
         let commits = Arc::new(Commits::default());
         let executor = commits.clone();
@@ -359,7 +359,7 @@ async fn assert_reasoning_segment(
             "replay refusal must roll prose back too"
         );
         assert_eq!(owner.sink.notices.len(), notices_before);
-        assert_eq!(owner.next_ordinal, ordinal_before);
+        assert_eq!(owner.state.next_ordinal(), ordinal_before);
         assert_eq!(
             commits.0.load(Ordering::SeqCst),
             1,
@@ -387,7 +387,7 @@ async fn prepare_reasoning_block(
         visible_prefix(owner).await?;
     }
     let contents_before = content_events(store).await.len();
-    let ordinal_before = owner.next_ordinal;
+    let ordinal_before = owner.state.next_ordinal();
     let block = u32::from(visible);
     owner.commit(reasoning_opened(block)).await?;
     owner
@@ -440,7 +440,7 @@ async fn a_blocked_checkpoint_cannot_lose_committed_tool_input_owner_state(
             }),
         })
         .await?;
-    assert_ne!(owner.next_ordinal, ContentOrdinal::FIRST);
+    assert_ne!(owner.state.next_ordinal(), ContentOrdinal::FIRST);
     assert_eq!(owner.sink.notices.len(), 1);
     let old: i64 = reader.query_row(
         "SELECT COUNT(*) FROM event WHERE type='session.content.appended.1'",

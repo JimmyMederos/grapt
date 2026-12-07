@@ -6,9 +6,9 @@
 use super::supervise_shell;
 use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
 use crate::dogfood::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
+use crate::tools_local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_inbox::InboxGateway;
 use grapt_runtime::BoundedToolInput;
-use grapt_shell::{CleanupState, PipeState, ShellTerminal};
 use grapt_store::{OsRandomIds, SystemClock};
 #[cfg(windows)]
 use grapt_types::ClockAuthority;

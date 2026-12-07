@@ -1,9 +1,9 @@
 //! Bounded reads and fenced, deduplicated session-state observations.
-use crate::reader::{read, Data};
-use crate::{Kind, Reason, Snapshot, State};
+use super::reader::{read, Data};
+use super::{Kind, Reason, Snapshot, State};
+use crate::execution as observations;
+use crate::{CommittedPosition, SessionStore};
 use grapt_event::EventKind;
-use grapt_session::execution as observations;
-use grapt_session::{CommittedPosition, SessionStore};
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
 };

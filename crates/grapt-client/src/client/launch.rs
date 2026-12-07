@@ -36,7 +36,7 @@ impl<C: Connection> Client<C> {
         // to go is what stops its turn. The typed identity is handed on as it
         // is: this seam names a Session, it does not render one.
         self.connection
-            .watch_session(Some(crate::wire::Typed::typed(session)));
+            .watch_session(Some(crate::wire::session_identity(session)));
         self.subagent_model = None;
         self.forms.clear();
         // The forms and asks just cleared are what a snapshot installed; until

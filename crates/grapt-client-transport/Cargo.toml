@@ -10,10 +10,19 @@ description = "The client's transport, contract and wire layer: HTTP, the SSE re
 name = "integration"
 path = "tests/integration/main.rs"
 
+[features]
+# The CLI drives cancellable sockets on its existing runtime.
+async-http = ["tokio/io-util", "tokio/net"]
+# HTTPS is enabled by clients that connect to a remote server.
+remote-tls = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
+
 [dependencies]
 grapt-api = { path = "../grapt-api" }
 grapt-types = { path = "../grapt-types" }
 grapt-schema = { path = "../grapt-schema" }
+reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
+rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 serde_json = "1"
 thiserror = "2"
 # Scheduling clock only: no runtime, reactor, tasks or I/O features.

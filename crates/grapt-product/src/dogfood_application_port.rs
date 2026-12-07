@@ -600,15 +600,6 @@ impl ApplicationPort for ServerApplication {
 
     fn session_messages(
         &self,
-        principal: SealedPrincipal,
-        session_id: WireId<SessionId>,
-        query: MessageListQueryDto,
-    ) -> ApplicationFuture<SessionMessagesResponseDto, SessionMessagesApplicationError> {
-        self.session_messages_view(principal, session_id, query, MessageListView::Durable)
-    }
-
-    fn session_messages_view(
-        &self,
         _principal: SealedPrincipal,
         session_id: WireId<SessionId>,
         query: MessageListQueryDto,

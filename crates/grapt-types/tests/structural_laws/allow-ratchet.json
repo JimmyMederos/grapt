@@ -4,9 +4,6 @@
     "crates/grapt-api/src/principal.rs": {
       "dead_code": 1
     },
-    "crates/grapt-api/src/u3a/dto.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-cli/src/acp/timing.rs": {
       "clippy::disallowed_methods": 1
     },
@@ -137,11 +134,8 @@
     "crates/grapt-product/src/dogfood/subagent.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-product/src/dogfood/tools.rs": {
-      "missing_debug_implementations": 2
-    },
     "crates/grapt-product/src/dogfood/tools/runner.rs": {
-      "clippy::too_many_arguments": 3
+      "clippy::too_many_arguments": 2
     },
     "crates/grapt-product/src/dogfood/tools/sandbox/scratch/windows.rs": {
       "clippy::permissions_set_readonly_false": 1

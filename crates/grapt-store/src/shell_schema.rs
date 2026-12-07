@@ -5,9 +5,9 @@
 //! empty list. The tables are still created on a store that lacks them,
 //! because a store written by an earlier build may carry shell rows, and this
 //! build must open it and leave that data untouched rather than fail on a
-//! missing table. This crate owns the shell payloads, so it owns this schema.
+//! missing table.
 
-use grapt_store::EventStore;
+use crate::{EventStore, GovernedTransaction};
 
 /// Why the shell schema could not be installed or inspected.
 #[derive(Debug, thiserror::Error)]
@@ -82,7 +82,7 @@ pub fn initialize(store: &mut EventStore) -> Result<(), SchemaError> {
 }
 
 /// [`initialize`] inside a transaction the caller holds.
-pub fn initialize_within(tx: &grapt_store::GovernedTransaction<'_>) -> Result<(), SchemaError> {
+pub fn initialize_within(tx: &GovernedTransaction<'_>) -> Result<(), SchemaError> {
     if current(tx)? {
         return Ok(());
     }

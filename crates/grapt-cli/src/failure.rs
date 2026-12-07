@@ -1,5 +1,4 @@
 //! Typed command and API failures with stable process status codes.
-use grapt_client_transport::transport::TransportError;
 use http::StatusCode;
 use serde::Serialize;
 use thiserror::Error;
@@ -157,49 +156,7 @@ impl ApiClientError {
     }
 }
 
-/// How far a request got before its transport failed, as the bounded
-/// re-read streak needs to know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TransportStage {
-    /// No connection was made, so nothing was sent.
-    Connect,
-    /// The request's allowance elapsed first.
-    TimedOut,
-    Other,
-}
-
-/// A request that failed before a complete response, naming the request.
-#[derive(Debug, Error)]
-#[error("{request}: {error}")]
-pub struct TransportFailure {
-    request: String,
-    stage: TransportStage,
-    error: TransportError,
-}
-
-impl TransportFailure {
-    pub(crate) fn new(request: String, stage: TransportStage, error: TransportError) -> Self {
-        Self {
-            request,
-            stage,
-            error,
-        }
-    }
-
-    /// Whether the request's allowance elapsed before its answer.
-    pub fn is_timeout(&self) -> bool {
-        self.stage == TransportStage::TimedOut
-    }
-
-    /// Whether no connection was made.
-    pub fn is_connect(&self) -> bool {
-        self.stage == TransportStage::Connect
-    }
-
-    pub fn error(&self) -> &TransportError {
-        &self.error
-    }
-}
+pub use grapt_client_transport::http::TransportFailure;
 
 /// Why a host could not provide the service it took on.
 #[derive(Debug, Clone, PartialEq, Eq)]

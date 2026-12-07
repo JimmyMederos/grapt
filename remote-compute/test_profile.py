@@ -2,6 +2,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -16,14 +17,17 @@ FIXTURE_CALLERS = (
     "crates/grapt-instruction/tests/f4a_corpus_rows.rs",
     "crates/grapt-permission/tests/permission_service.rs",
     "crates/grapt-provider/tests/d2_transcripts.rs",
-    "crates/grapt-shell/tests/shell_operation.rs",
     "crates/grapt-subagent/tests/subagent_operation.rs",
 )
 FIXTURE_CALLER_FRAGMENTS = {
     "crates/grapt-subagent/tests/subagent_operation.rs": (
+        "crates/grapt-subagent/tests/subagent_operation/child_listing.rs",
         "crates/grapt-subagent/tests/subagent_operation/lifecycle_claim.rs",
         "crates/grapt-subagent/tests/subagent_operation/delivery_persistence.rs",
         "crates/grapt-subagent/tests/subagent_operation/recovery_concurrency.rs",
+        "crates/grapt-subagent/tests/subagent_operation/child_context.rs",
+        "crates/grapt-subagent/tests/subagent_operation/durable_delivery_r3.rs",
+        "crates/grapt-subagent/tests/subagent_operation/mail_presentation.rs",
     ),
 }
 FORMER_LINUX_FAILURES = (
@@ -40,7 +44,6 @@ FORMER_LINUX_FAILURES = (
     "straggler_asymmetry_is_ignored_evidence_not_a_second_settlement",
     "every_d2_scenario_declares_its_waivers",
     "a_real_session_still_reads_correctly_beside_a_same_identity_campaign_aggregate",
-    "reproduces_the_frozen_shell_observed_state_from_preserved_values",
     "frozen_synthetic_delivery_is_inert_audit_input",
 )
 
@@ -775,7 +778,7 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
                 },
             ],
         )
-        compose = (REPO_ROOT / "crates/grapt-product/src/compose.rs").read_text(encoding="utf-8")
+        compose = (REPO_ROOT / "crates/grapt-product/src/compose/tests.rs").read_text(encoding="utf-8")
         self.assertIn("SECODE_FIXTURES", compose)
         self.assertIn("REMOTE_COMPUTE_ARTIFACT_ROOT", compose)
         self.assertNotIn(r"C:\workspace\repo", compose)
@@ -842,20 +845,15 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
             body = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
             declared_fragments = FIXTURE_CALLER_FRAGMENTS.get(relative_path, ())
             if relative_path in FIXTURE_CALLER_FRAGMENTS:
-                facade_parent = (REPO_ROOT / relative_path).parent
-                direct_fragments = tuple(
-                    (facade_parent / line.removeprefix('include!("').removesuffix('");'))
-                    .resolve(strict=True)
+                facade = REPO_ROOT / relative_path
+                declared_modules = tuple(
+                    (facade.parent / path).resolve(strict=True)
                     .relative_to(REPO_ROOT.resolve(strict=True))
                     .as_posix()
-                    for line in body.splitlines()
-                    if line.startswith('include!("') and line.endswith('");')
+                    for path in re.findall(r'^#\[path = "([^"]+)"\]$', body, re.MULTILINE)
+                    if path.startswith(f"{facade.stem}/")
                 )
-                self.assertEqual(
-                    declared_fragments,
-                    direct_fragments,
-                    f"{relative_path}: declared fragments must equal direct include inventory in exact order",
-                )
+                self.assertEqual(declared_fragments, declared_modules, relative_path)
             for fragment_path in declared_fragments:
                 body += (REPO_ROOT / fragment_path).read_text(encoding="utf-8")
             joined += body
