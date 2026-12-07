@@ -6,13 +6,14 @@
 //! across an await.
 
 use super::{
-    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector, Status,
+    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector,
+    ProjectionSource, Status,
 };
 use crate::event::{
     reply_as_str, PermissionReplySource, MAX_RULE_ACTION_BYTES, MAX_RULE_PROJECT_BYTES,
     MAX_RULE_RESOURCE_BYTES,
 };
-use grapt_store::{AggregateId, AppendInput, EventLog, EventStore, Projector};
+use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
     AgentId, AuthenticatedClientId, CapabilityId, CasOutcome, DecisionNonce, EventId, EventVersion,
     PermissionId, PermissionReply, PermissionSuspensionReason, ProjectId, RequestId, SessionId,
@@ -303,12 +304,13 @@ impl PermissionHttpState {
         tx.execute("DELETE FROM permission_http_rule_revocation", [])?;
         tx.execute("DELETE FROM permission_http_rule_origin", [])?;
         tx.execute("DELETE FROM permission_request", [])?;
-        let mut projector = PermissionProjector;
         let mut projection_failure = None;
         let events = source
             .for_each_in_replay_order(|event| {
                 if projection_failure.is_none() {
-                    if let Err(error) = projector.project(&tx, event) {
+                    if let Err(error) =
+                        PermissionProjector::project_event(&tx, event, ProjectionSource::Historical)
+                    {
                         projection_failure = Some(error);
                     }
                 }

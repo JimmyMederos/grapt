@@ -4,6 +4,7 @@ use super::{
     PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId, SessionId, TestResult,
 };
 use grapt_store::EventStore;
+use serde_json::json;
 
 #[test]
 fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> TestResult {
@@ -588,6 +589,78 @@ fn open_list_reports_truncation_and_get_does_not_inherit_its_page_limit() -> Tes
     assert!(
         !after.has_more,
         "terminal rows are excluded from the open list"
+    );
+    Ok(())
+}
+
+#[test]
+fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
+    use super::{AggregateId, AppendInput, EventVersion};
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("legacy.db");
+    let session: SessionId = "ses_legacy_action".parse()?;
+    let aggregate = AggregateId::Session(session.clone());
+    let action = "é".repeat(513);
+    let events = [
+        (
+            "evt_legacy_asked",
+            "permission.asked",
+            2,
+            json!({
+                "id": "per_legacy_action", "sessionID": session.as_str(), "action": action,
+                "agentID": agent()?.as_str(), "projectID": project()?.as_str(),
+                "resources": ["sample"], "save": ["sample"], "metadata": null, "source": null,
+                "ownerSubject": "human-test", "ownerClient": "client-test"
+            }),
+        ),
+        (
+            "evt_legacy_reply",
+            "permission.replied",
+            2,
+            json!({
+                "requestID": "per_legacy_action", "sessionID": session.as_str(), "reply": "always",
+                "principal": "human-test", "clientID": "client-test", "replyRequestID": "req-legacy",
+                "nonce": "nonce-legacy", "source": "direct-reply"
+            }),
+        ),
+    ];
+    {
+        // Seed the committed canonical facts using the store's governed append path.
+        let store = store_at(Some(&source), &session)?;
+        let held = store.held_writers();
+        let tx = store.governed_transaction()?;
+        for (id, kind_name, version, data) in &events {
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &event(id)?,
+                    aggregate: aggregate.clone(),
+                    writer: held.token(&aggregate)?,
+                    kind_name,
+                    version: EventVersion::new(*version).ok_or("version")?,
+                    created_ms: i64::from(*version),
+                    data,
+                },
+                &mut [],
+            )?;
+        }
+        tx.commit()?.discard();
+    }
+    let log = EventLog::open_read_only(&source)?;
+    let mut target = store_at(None, &session)?;
+    assert_eq!(
+        PermissionHttpState::rebuild_from_event_log(&mut target, &log)?,
+        2
+    );
+    let restored: (String, String, String) = target.connection().query_row(
+        "SELECT project_id, action, resource FROM permission_http_rule",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(
+        restored,
+        (project()?.as_str().to_owned(), action, "sample".to_owned())
     );
     Ok(())
 }

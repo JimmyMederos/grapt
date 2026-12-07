@@ -221,6 +221,7 @@ fn project_always_rule(
     tx: &Transaction<'_>,
     request: &PermissionId,
     created_ms: i64,
+    source: ProjectionSource,
 ) -> Result<(), String> {
     let row = tx
         .query_row(
@@ -248,9 +249,12 @@ fn project_always_rule(
             "permission {request}: saved resources exceed the replay bound"
         ));
     }
-    if !patterns.is_empty() {
-        validate_rule_save(&project, &action, &patterns)
-            .map_err(|reason| format!("permission {request}: {reason}"))?;
+    match source {
+        ProjectionSource::Live if !patterns.is_empty() => {
+            validate_rule_save(&project, &action, &patterns)
+                .map_err(|reason| format!("permission {request}: {reason}"))?;
+        }
+        ProjectionSource::Live | ProjectionSource::Historical => {}
     }
     for pattern in patterns {
         tx.execute(
@@ -275,6 +279,13 @@ fn project_always_rule(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionSource {
+    Live,
+    // Previously committed coordinates predate the current live-write limits.
+    Historical,
+}
+
 /// Projects permission decisions and saved-rule withdrawals. The service
 /// decides legality BEFORE the append; the projector applies the already-legal
 /// transition and enforces session-scoped, exactly-one-row writes.
@@ -289,6 +300,16 @@ impl Projector for PermissionProjector {
         &mut self,
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
+    ) -> Result<(), grapt_store::ProjectorError> {
+        Self::project_event(tx, event, ProjectionSource::Live)
+    }
+}
+
+impl PermissionProjector {
+    fn project_event(
+        tx: &Transaction<'_>,
+        event: &grapt_store::DecodedEvent,
+        source: ProjectionSource,
     ) -> Result<(), grapt_store::ProjectorError> {
         let decoded = crate::PermissionEvent::decode(
             event.kind.name(),
@@ -338,7 +359,7 @@ impl Projector for PermissionProjector {
                     &request,
                 )?;
                 if reply == PermissionReply::Always {
-                    project_always_rule(tx, &request, event.created_ms)?;
+                    project_always_rule(tx, &request, event.created_ms, source)?;
                 }
             }
             Some(crate::PermissionEvent::Suspended {
