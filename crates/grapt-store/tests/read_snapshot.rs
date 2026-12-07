@@ -21,7 +21,7 @@ fn lua_read_snapshot_denies_writes_and_protection_changes() -> TestResult {
     }
     let before = std::fs::read(&path)?;
     let log = EventLog::open_read_only(&path)?;
-    log.with_read_snapshot(|snapshot| {
+    log.with_read_snapshot::<_, String>(|snapshot| {
         for sql in [
             "UPDATE sample SET value=2",
             "DELETE FROM sample",
@@ -75,7 +75,7 @@ fn lua_read_snapshot_is_stable_and_failure_releases_it() -> TestResult {
             .map_err(|e| e.to_string())?;
         assert_eq!(count()?, 1, "concurrent commit crossed read snapshot");
         assert!(
-            log.with_read_snapshot(|_| Ok(())).is_err(),
+            log.with_read_snapshot::<_, String>(|_| Ok(())).is_err(),
             "nested snapshot admitted"
         );
         Err("injected reader failure".into())
@@ -84,7 +84,7 @@ fn lua_read_snapshot_is_stable_and_failure_releases_it() -> TestResult {
         failure.err().map(|error| error.to_string()).as_deref(),
         Some("injected reader failure")
     );
-    log.with_read_snapshot(|snapshot| {
+    log.with_read_snapshot::<_, String>(|snapshot| {
         let count: i64 = snapshot
             .prepare("SELECT count(*) FROM sample")
             .map_err(|e| e.to_string())?
@@ -109,7 +109,7 @@ fn lua_read_snapshot_missing_corrupt_and_work_limits_fail_honestly() -> TestResu
     assert!(!path.exists(), "read owner created absent database");
     std::fs::write(&path, b"corrupt sqlite")?;
     let corrupt = EventLog::open_read_only(&path).and_then(|log| {
-        log.with_read_snapshot(|snapshot| {
+        log.with_read_snapshot::<_, String>(|snapshot| {
             snapshot
                 .prepare("SELECT name FROM sqlite_master")
                 .map_err(|e| e.to_string())?;
@@ -125,7 +125,7 @@ fn lua_read_snapshot_missing_corrupt_and_work_limits_fail_honestly() -> TestResu
         writer.execute_batch("CREATE TABLE sample(value INTEGER);")?;
     }
     let log = EventLog::open_read_only(&path)?;
-    log.with_read_snapshot(|snapshot| {
+    log.with_read_snapshot::<_, String>(|snapshot| {
         let oversized = format!("SELECT 1{}", " ".repeat(4096));
         let refusal = snapshot
             .prepare(&oversized)
@@ -172,7 +172,7 @@ fn lua_read_snapshot_unwind_releases_hooks_and_transaction() -> TestResult {
     writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES(1);")?;
     let log = EventLog::open_read_only(&path)?;
     let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        log.with_read_snapshot::<()>(|snapshot| {
+        log.with_read_snapshot::<(), String>(|snapshot| {
             let count: i64 = snapshot
                 .prepare("SELECT count(*) FROM sample")
                 .map_err(|e| e.to_string())?
@@ -193,7 +193,7 @@ fn lua_read_snapshot_unwind_releases_hooks_and_transaction() -> TestResult {
         ),
         Ok(result) => return Err(format!("snapshot did not unwind: {result:?}").into()),
     }
-    log.with_read_snapshot(|snapshot| {
+    log.with_read_snapshot::<_, String>(|snapshot| {
         assert!(snapshot.prepare("UPDATE sample SET value=3").is_err());
         let count: i64 = snapshot
             .prepare("SELECT count(*) FROM sample")

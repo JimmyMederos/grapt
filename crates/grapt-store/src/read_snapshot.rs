@@ -26,6 +26,12 @@ pub enum ReadSnapshotError {
     Release(#[source] rusqlite::Error),
 }
 
+impl From<ReadSnapshotError> for String {
+    fn from(error: ReadSnapshotError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Only prepared reads escape to the history reader, never the connection or
 /// transaction handle. The owner ends the snapshot when its callback returns.
 #[derive(Debug)]
@@ -108,15 +114,6 @@ impl Drop for ReadSnapshot<'_> {
 }
 
 impl EventLog {
-    /// Compatibility for callers whose callback returns a string diagnostic.
-    pub fn with_read_snapshot<T>(
-        &self,
-        read: impl FnOnce(&ReadSnapshot<'_>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        self.read_snapshot(read)
-            .map_err(|error| error.to_string())?
-    }
-
     /// Zero busy wait; at most 128 statements, 4096 SQL bytes per statement and
     /// ten million SQLite VM operations in one synchronous callback. The caller
     /// separately bounds returned rows/data; no cursor or transaction escapes.
@@ -125,14 +122,28 @@ impl EventLog {
         &self,
         read: impl FnOnce(&ReadSnapshot<'_>) -> T,
     ) -> Result<T, ReadSnapshotError> {
+        self.with_read_snapshot(|snapshot| Ok(read(snapshot)))
+    }
+
+    /// Run a fallible callback under the same snapshot bounds. The callback's
+    /// error type also receives any failure to establish or release the snapshot.
+    pub fn with_read_snapshot<T, E>(
+        &self,
+        read: impl FnOnce(&ReadSnapshot<'_>) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<ReadSnapshotError>,
+    {
         let mut connection = self
             .conn
             .try_borrow_mut()
             .map_err(|_| ReadSnapshotError::AlreadyActive)?;
         if !connection.is_autocommit() {
-            return Err(ReadSnapshotError::AlreadyActive);
+            return Err(ReadSnapshotError::AlreadyActive.into());
         }
-        connection.busy_timeout(Duration::ZERO)?;
+        connection
+            .busy_timeout(Duration::ZERO)
+            .map_err(ReadSnapshotError::Configure)?;
         connection
             .execute_batch("BEGIN DEFERRED")
             .map_err(ReadSnapshotError::Begin)?;
@@ -144,7 +155,7 @@ impl EventLog {
         drop(snapshot);
         cleanup.map_err(ReadSnapshotError::Cleanup)?;
         rollback.map_err(ReadSnapshotError::Release)?;
-        Ok(result)
+        result
     }
 }
 
