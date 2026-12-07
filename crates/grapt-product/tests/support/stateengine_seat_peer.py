@@ -26,7 +26,7 @@ def send(stream, frame):
     stream.sendall(struct.pack("!I", len(payload)) + payload)
 
 
-def activity(listener, epoch, image, nonce, state):
+def activity(listener, epoch, image, nonce, state, reported):
     stream, _ = listener.accept()
     with stream, stream.makefile("rb") as wire:
         stream.settimeout(12)
@@ -40,7 +40,7 @@ def activity(listener, epoch, image, nonce, state):
         request = receive(wire)
         assert request["request"]["input"]["state"] == state
         receipt = {"project_id": "prj_fixture", "agent_id": "ag_fixture",
-                   "session_id": "ses_fixture", "state": state, "turn_ended": False}
+                   "session_id": "ses_fixture", "state": reported, "turn_ended": False}
         reply = {"schema": "se.session-activity/v1", "window": None, "value": receipt}
         send(stream, {"version": VERSION, "request_id": request["request_id"],
                       "generation": GENERATION, "result": {"state": "output", "value": reply}})
@@ -53,7 +53,7 @@ def activity(listener, epoch, image, nonce, state):
         assert wire.read(1) == b""
 
 
-def main(root):
+def main(root, final_receipt):
     root.chmod(0o700)
     executable = os.readlink("/proc/self/exe")
     with open(executable, "rb") as binary:
@@ -78,10 +78,10 @@ def main(root):
         listener.listen()
         listener.settimeout(12)
         print("ready")
-        activity(listener, epoch, image, 1, "busy")
-        activity(listener, epoch, image, 2, "idle")
+        activity(listener, epoch, image, 1, "busy", "busy")
+        activity(listener, epoch, image, 2, "idle", final_receipt)
         print("idle")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), sys.argv[2])

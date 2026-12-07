@@ -439,6 +439,44 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
         time::timeout,
     };
 
+    // Re-execute in isolation to observe the publisher's process-wide diagnostics.
+    const RECEIPT: &str = "GRAPT_TEST_FINAL_ACTIVITY_RECEIPT";
+    let Ok(receipt) = std::env::var(RECEIPT) else {
+        for receipt in ["idle", "busy"] {
+            let output = timeout(
+                Duration::from_secs(25),
+                Process::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        concat!(
+                            module_path!(),
+                            "::stopping_with_a_turn_in_flight_reconnects_to_report_idle"
+                        ),
+                        "--nocapture",
+                    ])
+                    .env(RECEIPT, receipt)
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await??;
+            let log = String::from_utf8(output.stderr)?;
+            assert!(output.status.success(), "{receipt} receipt: {log}");
+            assert!(
+                log.contains("1 active turn(s) unconfirmed, 1 queued turn(s) not sent"),
+                "{log}"
+            );
+            assert_eq!(
+                log.contains("reason=final-idle-unconfirmed"),
+                receipt == "busy",
+                "{receipt} receipt: {log}"
+            );
+            if receipt == "busy" {
+                assert!(log.contains("reported Busy for activity Idle"), "{log}");
+            }
+        }
+        return Ok(());
+    };
+
     let root = tempfile::tempdir_in("/tmp")?;
     let mut peer = Process::new("python3")
         .args([
@@ -448,6 +486,7 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
             include_str!("../../../tests/support/stateengine_seat_peer.py"),
         ])
         .arg(root.path())
+        .arg(receipt)
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;

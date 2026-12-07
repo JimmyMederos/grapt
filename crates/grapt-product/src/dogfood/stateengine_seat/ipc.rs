@@ -226,14 +226,20 @@ mod native {
             let (agent, project) = (self.config.agent.clone(), self.config.project.clone());
             let seat = self
                 .with(async move |connection| {
-                    connection
+                    let receipt = connection
                         .report_activity(&agent, &project, state)
                         .await
-                        .map(|receipt| SeatSession {
-                            agent: receipt.agent_id,
-                            session: receipt.session_id,
-                        })
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string())?;
+                    if receipt.state != state {
+                        return Err(format!(
+                            "StateEngine reported {:?} for activity {state:?}",
+                            receipt.state
+                        ));
+                    }
+                    Ok(SeatSession {
+                        agent: receipt.agent_id,
+                        session: receipt.session_id,
+                    })
                 })
                 .await?;
             // A seat's agent never changes, so the first receipt names it.
