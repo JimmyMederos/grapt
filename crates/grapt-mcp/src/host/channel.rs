@@ -518,34 +518,7 @@ where
                 let Some(answer) = answer else {
                     return Ok(None);
                 };
-                match answer {
-                    Ok(result) => incoming.result(self.bounds, result),
-                    Err(
-                        RequestError::Url(_)
-                        | RequestError::UrlNotNegotiated
-                        | RequestError::FormNotNegotiated
-                        | RequestError::FormSchema(_)
-                        | RequestError::MessageBound
-                        | RequestError::RecipientRegistry
-                        | RequestError::NoRecipient
-                        | RequestError::FormId(_)
-                        | RequestError::ElicitationId
-                        | RequestError::EventId(_)
-                        | RequestError::ConfirmDecision
-                        | RequestError::Election(_)
-                        | RequestError::Form(_)
-                        | RequestError::Gateway(_)
-                        | RequestError::WriterTask(_)
-                        | RequestError::FormMissing
-                        | RequestError::BindingChanged
-                        | RequestError::OwnerLost
-                        | RequestError::Settlement { .. },
-                    ) => incoming.error(
-                        self.bounds,
-                        -32602,
-                        "The elicitation request could not be accepted",
-                    ),
-                }
+                self.elicitation_response(incoming, answer)
             } else {
                 incoming.error(
                     self.bounds,
@@ -558,6 +531,41 @@ where
         }
         .map_err(ChannelError::Protocol)?;
         Ok(Some(response))
+    }
+
+    fn elicitation_response(
+        &self,
+        incoming: &crate::incoming::ServerRequest,
+        answer: Result<Value, RequestError>,
+    ) -> Result<Vec<u8>, McpProtocolError> {
+        match answer {
+            Ok(result) => incoming.result(self.bounds, result),
+            Err(
+                RequestError::Url(_)
+                | RequestError::UrlNotNegotiated
+                | RequestError::FormNotNegotiated
+                | RequestError::FormSchema(_)
+                | RequestError::MessageBound
+                | RequestError::RecipientRegistry
+                | RequestError::NoRecipient
+                | RequestError::FormId(_)
+                | RequestError::ElicitationId
+                | RequestError::EventId(_)
+                | RequestError::ConfirmDecision
+                | RequestError::Election(_)
+                | RequestError::Form(_)
+                | RequestError::Gateway(_)
+                | RequestError::WriterTask(_)
+                | RequestError::FormMissing
+                | RequestError::BindingChanged
+                | RequestError::OwnerLost
+                | RequestError::Settlement { .. },
+            ) => incoming.error(
+                self.bounds,
+                -32602,
+                "The elicitation request could not be accepted",
+            ),
+        }
     }
 
     fn forget_abandoned(&mut self, replied: u64) -> bool {

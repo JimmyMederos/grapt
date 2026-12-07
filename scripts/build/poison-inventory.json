@@ -794,7 +794,7 @@
   },
   {
    "file": "crates/grapt-image/src/lib.rs",
-   "line": 50,
+   "line": 52,
    "function": "prepare_rgba",
    "guard": null,
    "kind": "unresolved",
