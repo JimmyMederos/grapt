@@ -226,6 +226,21 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
         Some(&id),
         "failed replay must restore the existing row"
     );
+    assert_replay_log_read_failure_rolls_back(&mut store, &owner, &session, &dir)?;
+    drop(store);
+    drop(log);
+    std::fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+fn assert_replay_log_read_failure_rolls_back(
+    store: &mut EventStore,
+    owner: &PermissionOwner<'_>,
+    session: &SessionId,
+    dir: &std::path::Path,
+) -> TestResult {
+    let rebuilt = PermissionHttpState::default();
+    let rows = rebuilt.list(store, owner, Some(session))?;
     let unreadable_path = dir.join("uninitialized.db");
     drop(rusqlite::Connection::open(&unreadable_path)?);
     let unreadable_log = EventLog::open_read_only(&unreadable_path)?;
@@ -234,7 +249,7 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
         .err()
         .ok_or("uninitialized event log was readable")?
         .to_string();
-    let error = PermissionHttpState::rebuild_from_event_log(&mut store, &unreadable_log)
+    let error = PermissionHttpState::rebuild_from_event_log(store, &unreadable_log)
         .err()
         .ok_or("replay read an uninitialized event log")?;
     let log_error = error
@@ -250,14 +265,10 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
         format!("permission event replay refused: {legacy}")
     );
     assert_eq!(
-        rebuilt.list(&store, &owner, Some(&session))?,
+        rebuilt.list(store, owner, Some(session))?,
         rows,
         "an event-log read failure must restore the existing rows"
     );
-    drop(unreadable_log);
-    drop(store);
-    drop(log);
-    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
 
