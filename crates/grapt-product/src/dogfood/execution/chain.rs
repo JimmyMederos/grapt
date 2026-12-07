@@ -479,41 +479,24 @@ impl LiveLocation {
         let (session, admitted) = (opening.session, &opening.admitted);
         let principal = &admitted.principal;
         self.configure_tools(
-            PermissionToolRunner::new(
-                admitted.tool_root.clone(),
-                session.clone(),
-                opening.promotion.input.message().clone(),
-                principal.agent.clone(),
-                principal.principal.clone(),
-                admitted.record.project.clone(),
-                Arc::clone(&self.permissions),
-                Arc::clone(&self.tool_permissions),
-                self.access.gateway(),
-                Arc::clone(&self.ids),
-                Arc::clone(&self.clock),
-                Arc::clone(&self.tool_artifacts),
-                Arc::clone(&self.hub),
-                // The catalog this Session planned against, so a call resolves
-                // to the SAME route the model was shown, and the registry that
-                // holds the connection it names.
-                self.published.get(session),
-                Arc::clone(&self.mcp),
-                Arc::clone(&self.plugins),
-                Arc::clone(&self.session_capabilities),
-                tool_location,
-                admitted.record.placement.clone(),
-                Arc::clone(&self.child_seam),
-                Arc::clone(&self.codemode_workers),
-                Arc::clone(&self.terminals),
-                admitted.policy.clone(),
-                admitted
+            self.permission_runner(ToolRunnerContext {
+                root: admitted.tool_root.clone(),
+                session: session.clone(),
+                message: opening.promotion.input.message().clone(),
+                agent: principal.agent.clone(),
+                principal: principal.principal.clone(),
+                project: admitted.record.project.clone(),
+                location: tool_location,
+                approval_location: admitted.record.placement.clone(),
+                policy: admitted.policy.clone(),
+                credential_environment: admitted
                     .providers
                     .targets
                     .0
                     .credential_environment_names()
                     .map(str::to_owned)
                     .collect(),
-            ),
+            }),
             retry_feedback,
             Arc::clone(&opening.hooks),
         )

@@ -8,7 +8,7 @@ use super::{
     synthetic_input_progress, upsert_row_with_input, SyntheticProgress, AUTO_RESUME_PAGE_SIZE,
     MAX_AUTO_RESUME_ATTEMPTS,
 };
-use grapt_service_state::{Action, Change, Kind, Reason, State};
+use grapt_session::service_state::{self, Action, Change, Kind, Reason, State};
 use grapt_store::EventStore;
 use grapt_store::{AggregateId, AppendInput, Appended, OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, SessionId};
@@ -124,7 +124,7 @@ fn seed_active_turn(
         json!({"sessionID": session.as_str(), "executionID": exec_name}),
     )?;
     let execution = ExecutionId::new(exec_name).ok_or("exec id")?;
-    grapt_service_state::record(
+    service_state::record(
         store,
         &authorities,
         session,
@@ -165,7 +165,7 @@ fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<()
         capped.reason.as_deref(),
         Some("max_auto_resume_attempts_exceeded")
     );
-    let status = grapt_service_state::read(store.connection(), &session)?;
+    let status = service_state::read(store.connection(), &session)?;
     assert_eq!(status.state.kind, Kind::Disconnected);
     assert!(status
         .state
@@ -203,7 +203,7 @@ fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<()
     )?;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let exec_3 = ExecutionId::new("exec_3").ok_or("exec_3")?;
-    grapt_service_state::record(
+    service_state::record(
         &mut store,
         &authorities,
         &session,
@@ -347,7 +347,7 @@ fn queued_prompt_and_seat_startup_do_not_shift_or_satisfy_turn_origin() -> Resul
         }),
     )?;
     let exec_seat = ExecutionId::new("exec_seat").ok_or("exec_seat")?;
-    grapt_service_state::record(
+    service_state::record(
         &mut store,
         &authorities,
         &s_seat,
@@ -411,7 +411,7 @@ fn running_claim_without_execution_start_is_reclaimed_on_restart() -> Result<(),
     let origin_seq = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_r1")?;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let exec_r1 = ExecutionId::new("exec_r1").ok_or("exec_r1")?;
-    grapt_service_state::record(
+    service_state::record(
         &mut store,
         &authorities,
         &session,
@@ -938,7 +938,7 @@ fn queued_prompt_promoted_after_prior_process_loss_does_not_inherit_ambiguity() 
         &mut store, &ids, &clock, &session, "exec_a", "msg_b", "exec_b",
     )?;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    grapt_service_state::record(
+    service_state::record(
         &mut store,
         &authorities,
         &session,
@@ -1395,8 +1395,8 @@ fn custody_tied_terminal_settlement_ignores_unrelated_input_and_commits_atomical
     // Matching resume input settles atomically with the execution terminal commit.
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let exec_2 = ExecutionId::new("exec_cs2").ok_or("exec_cs2")?;
-    grapt_service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)?;
-    grapt_service_state::lifecycle::record_with(
+    service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)?;
+    service_state::lifecycle::record_with(
         &mut store,
         &authorities,
         &session,

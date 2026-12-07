@@ -18,17 +18,6 @@ pub enum ShellTerminal {
     Failed(String),
 }
 
-impl ShellTerminal {
-    pub fn status_str(&self) -> &'static str {
-        match self {
-            ShellTerminal::Exited(_) => "exited",
-            ShellTerminal::TimedOut => "timed-out",
-            ShellTerminal::Cancelled => "cancelled",
-            ShellTerminal::Failed(_) => "failed",
-        }
-    }
-}
-
 /// The descendant-pipe drain fact — INDEPENDENT of process exit. A parent may
 /// exit while a descendant still holds the pipe; the bounded drain window then
 /// either catches the remaining output (`Drained`) or gives up (`TimedOut`).
@@ -48,15 +37,6 @@ impl PipeState {
         }
     }
 
-    pub fn from_label(raw: &str) -> Option<Self> {
-        match raw {
-            "open" => Some(PipeState::Open),
-            "drained" => Some(PipeState::Drained),
-            "timed-out" => Some(PipeState::TimedOut),
-            _ => None,
-        }
-    }
-
     pub fn is_settled(self) -> bool {
         !matches!(self, PipeState::Open)
     }
@@ -68,21 +48,4 @@ impl PipeState {
 pub enum CleanupState {
     Pending,
     Complete,
-}
-
-impl CleanupState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CleanupState::Pending => "pending",
-            CleanupState::Complete => "complete",
-        }
-    }
-
-    pub fn from_label(raw: &str) -> Option<Self> {
-        match raw {
-            "pending" => Some(CleanupState::Pending),
-            "complete" => Some(CleanupState::Complete),
-            _ => None,
-        }
-    }
 }

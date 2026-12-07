@@ -1,8 +1,8 @@
 //! Journaled observations of the execution owner's session state.
 //!
 //! These records describe an owner; replay never resumes one.
-use grapt_session::execution;
-use grapt_session::CommittedPosition;
+use crate::execution;
+use crate::CommittedPosition;
 use grapt_types::ExecutionId;
 use serde::{Deserialize, Serialize};
 

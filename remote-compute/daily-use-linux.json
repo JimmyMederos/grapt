@@ -490,7 +490,7 @@
             "+1.97.1",
             "fmt",
             "-p",
-            "grapt-shell",
+            "grapt-store",
             "--check"
           ],
           "timeout_ms": 600000
@@ -502,7 +502,7 @@
             "+1.97.1",
             "clippy",
             "-p",
-            "grapt-shell",
+            "grapt-store",
             "--all-targets",
             "--",
             "-D",
@@ -517,12 +517,9 @@
             "+1.97.1",
             "test",
             "-p",
-            "grapt-shell",
-            "--lib",
+            "grapt-store",
             "--test",
-            "shell_operation",
-            "--test",
-            "dependency_direction",
+            "shell_schema",
             "--no-fail-fast"
           ],
           "timeout_ms": 1200000

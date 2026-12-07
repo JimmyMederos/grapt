@@ -1943,9 +1943,7 @@ dependencies = [
  "grapt-sandbox",
  "grapt-schema",
  "grapt-service",
- "grapt-service-state",
  "grapt-session",
- "grapt-shell",
  "grapt-stateengine-ipc",
  "grapt-store",
  "grapt-subagent",
@@ -2082,20 +2080,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grapt-service-state"
-version = "0.1.0"
-dependencies = [
- "grapt-event",
- "grapt-session",
- "grapt-store",
- "grapt-types",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "grapt-session"
 version = "0.1.0"
 dependencies = [
@@ -2107,15 +2091,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "grapt-shell"
-version = "0.1.0"
-dependencies = [
- "grapt-store",
- "rusqlite",
+ "tempfile",
  "thiserror 2.0.20",
 ]
 

@@ -962,10 +962,6 @@
       "fn deserialize_from_str": 1,
       "impl OptionalNullable < T , E >::fn ledger_row": 1
     },
-    "crates/grapt-service-state/src/lifecycle.rs": {
-      "fn settle_failed": 1,
-      "fn settle_interrupted": 1
-    },
     "crates/grapt-service/src/attribution.rs": {
       "enum ComparisonScope": 1,
       "enum MappingBasis": 1,
@@ -1334,10 +1330,6 @@
     "crates/grapt-session/src/selection.rs": {
       "fn select_agent": 1,
       "fn select_model": 1
-    },
-    "crates/grapt-shell/src/operation.rs": {
-      "impl CleanupState::fn from_label": 1,
-      "impl PipeState::fn from_label": 1
     },
     "crates/grapt-stateengine-ipc/src/connection.rs": {
       "impl Connection < S >::fn mutate": 1
