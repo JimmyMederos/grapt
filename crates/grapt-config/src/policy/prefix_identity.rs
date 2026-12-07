@@ -414,6 +414,16 @@ mod tests {
         ContributionId::new(value).ok_or_else(|| "contribution".into())
     }
 
+    fn prepared_part<'a>(
+        contribution: &'a ContributionId,
+        bytes: &'a [u8],
+    ) -> PreparedPrefixPart<'a> {
+        PreparedPrefixPart {
+            contribution,
+            bytes,
+        }
+    }
+
     #[test]
     fn exact_append_only_prefix_is_reusable_but_provider_metadata_is_not_an_input() -> TestResult {
         let owner = authority(b"key", "v1")?;
@@ -422,18 +432,9 @@ mod tests {
         let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let system = contribution("system")?;
         let user = contribution("user")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &system,
-            bytes: b"system",
-        }];
+        let parts = [prepared_part(&system, b"system")];
         let receipt = owner.mint(coordinates, bounds, &parts)?;
-        let appended = [
-            parts[0],
-            PreparedPrefixPart {
-                contribution: &user,
-                bytes: b"user",
-            },
-        ];
+        let appended = [parts[0], prepared_part(&user, b"user")];
         assert!(
             owner
                 .compare_committed_prefix(&receipt, coordinates, &appended)?
@@ -452,16 +453,7 @@ mod tests {
         let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let a = contribution("a")?;
         let b = contribution("b")?;
-        let original = [
-            PreparedPrefixPart {
-                contribution: &a,
-                bytes: b"a",
-            },
-            PreparedPrefixPart {
-                contribution: &b,
-                bytes: b"b",
-            },
-        ];
+        let original = [prepared_part(&a, b"a"), prepared_part(&b, b"b")];
         let receipt = owner.mint(coordinates, bounds, &original)?;
         let reversed = [original[1], original[0]];
         assert!(
@@ -473,13 +465,7 @@ mod tests {
             ),
             "a contribution reorder was mislabeled as content change"
         );
-        let changed = [
-            PreparedPrefixPart {
-                contribution: &a,
-                bytes: b"changed",
-            },
-            original[1],
-        ];
+        let changed = [prepared_part(&a, b"changed"), original[1]];
         assert!(matches!(
             owner
                 .compare_committed_prefix(&receipt, coordinates, &changed)?
@@ -540,10 +526,7 @@ mod tests {
         let coordinates = inputs.prefix();
         let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let contribution = contribution("same")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"same",
-        }];
+        let parts = [prepared_part(&contribution, b"same")];
         let receipt = original.mint(coordinates, bounds, &parts)?;
         assert!(
             replacement
@@ -562,14 +545,8 @@ mod tests {
         let coordinates = inputs.prefix();
         let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let contribution = contribution("system")?;
-        let original = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"original",
-        }];
-        let altered = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"altered",
-        }];
+        let original = [prepared_part(&contribution, b"original")];
+        let altered = [prepared_part(&contribution, b"altered")];
         let genuine = owner.mint(coordinates, bounds, &original)?;
         let altered_receipt = owner.mint(coordinates, bounds, &altered)?;
         let corrupt = ContextPrefixReceipt::from_validated_parts(ContextPrefixReceiptParts {
@@ -601,10 +578,7 @@ mod tests {
         let inputs = TestCoordinates::new()?;
         let coordinates = inputs.prefix();
         let contribution = contribution("large")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"12345",
-        }];
+        let parts = [prepared_part(&contribution, b"12345")];
         assert!(matches!(
             owner.mint(coordinates, PrefixIdentityBounds::new(1, 4, 4)?, &parts),
             Err(PrefixIdentityError::ComponentTooLarge { .. })
