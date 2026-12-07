@@ -22,7 +22,7 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
             CASE WHEN suspended_reason IS NULL THEN NULL WHEN length(suspended_reason) <= 16 THEN suspended_reason ELSE '!oversized!' END,
             CASE WHEN octet_length(global_binding) <= 8192 THEN global_binding END,
             CASE WHEN octet_length(answer) <= 262144 THEN answer END,
-            octet_length(answer)
+            octet_length(answer), octet_length(global_binding) > 8192
          FROM form_request WHERE id=?1 AND session_id IS NULL")?;
     let mut rows = stmt.query([id.as_str()])?;
     let Some(row) = rows.next()? else {
@@ -40,6 +40,9 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
     };
     let status: String = row.get(0)?;
     let reason: Option<String> = row.get(1)?;
+    if row.get::<_, Option<bool>>(5)? == Some(true) {
+        return Err(FormError::GlobalBindingBound);
+    }
     let binding: String = row.get(2)?;
     let binding = GlobalFormBinding::decode(
         &serde_json::from_str::<Value>(&binding).map_err(FormError::GlobalJson)?,

@@ -59,7 +59,7 @@ impl EventStore {
     pub(in crate::persistence) fn guarded(
         mut conn: Connection,
         ids: &dyn IdAuthority,
-    ) -> Result<Self, WriteError> {
+    ) -> rusqlite::Result<Self> {
         let gate = WriteGate::new();
         gate.install(&mut conn)?;
         Ok(Self {

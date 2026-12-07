@@ -58,6 +58,23 @@ pub struct McpCredentialSnapshot {
     pub value: Option<Secret<String>>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum McpCredentialReadError {
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("stored MCP credential revision or value is corrupt")]
+    Corrupt,
+}
+
+impl From<McpCredentialReadError> for WriteError {
+    fn from(error: McpCredentialReadError) -> Self {
+        match error {
+            McpCredentialReadError::Sqlite(error) => Self::Sqlite(error),
+            McpCredentialReadError::Corrupt => Self::McpCredentialCorrupt,
+        }
+    }
+}
+
 pub(in crate::persistence) fn ensure_schema(
     tx: &rusqlite::Transaction<'_>,
 ) -> rusqlite::Result<()> {
@@ -73,7 +90,7 @@ pub(in crate::persistence) fn ensure_schema(
 pub(in crate::persistence) fn read(
     conn: &rusqlite::Connection,
     key: &McpCredentialKey,
-) -> Result<McpCredentialSnapshot, WriteError> {
+) -> Result<McpCredentialSnapshot, McpCredentialReadError> {
     let row = conn
         .query_row(
             "SELECT revision, value IS NULL, substr(CAST(value AS BLOB), 1, 65537) FROM mcp_oauth_credential WHERE key = ?1",
@@ -90,22 +107,22 @@ pub(in crate::persistence) fn read(
             // SQLite substr maps an empty blob to NULL. Only an original
             // SQL NULL is a tombstone; damaged empty values stay errors.
             if is_null != value.is_none() {
-                return Err(WriteError::McpCredentialCorrupt);
+                return Err(McpCredentialReadError::Corrupt);
             }
             let revision = u64::try_from(revision)
                 .ok()
                 .filter(|revision| *revision > 0)
-                .ok_or(WriteError::McpCredentialCorrupt)?;
+                .ok_or(McpCredentialReadError::Corrupt)?;
             if value
                 .as_ref()
                 .is_some_and(|value| value.is_empty() || value.len() > MAX_MCP_CREDENTIAL_BYTES)
             {
-                return Err(WriteError::McpCredentialCorrupt);
+                return Err(McpCredentialReadError::Corrupt);
             }
             let value = value
                 .map(String::from_utf8)
                 .transpose()
-                .map_err(|_| WriteError::McpCredentialCorrupt)?;
+                .map_err(|_| McpCredentialReadError::Corrupt)?;
             Ok(McpCredentialSnapshot {
                 revision: McpCredentialRevision::Stored(revision),
                 value: value.map(Secret::new),

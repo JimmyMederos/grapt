@@ -231,13 +231,13 @@ where
     };
     let tx = match begun {
         Ok(tx) => tx,
-        Err(error) => return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error)))),
+        Err(error) => return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error)))),
     };
     if abandoned() {
         return None;
     }
     if let Err(error) = tx.execute_batch(&format!("SAVEPOINT {witness}")) {
-        return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error))));
+        return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error))));
     }
     let ran = catch_unwind(AssertUnwindSafe(|| work(&tx)));
     if tx.is_autocommit() {
@@ -253,7 +253,7 @@ where
             }
             return match catch_unwind(AssertUnwindSafe(|| tx.commit())) {
                 Ok(Ok(notices)) => Some(Ok(Committed { value, notices })),
-                Ok(Err(error)) => Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error)))),
+                Ok(Err(error)) => Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error)))),
                 Err(_) => unknown(),
             };
         }

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use grapt_service::{ElectedControllerAuthority, LockAttemptPolicy};
 use grapt_store::commit_projection::ProjectionConnection;
+use grapt_store::read_snapshot::ReadSnapshotError;
 use grapt_store::{
     preflight_metadata_read_only, EventLog, EventStore, OwnedOpenAuthority, StoreReadiness,
 };
@@ -77,6 +78,8 @@ pub enum CleanupError {
     Refused(String),
     #[error("cleanup evidence is unavailable or incomplete: {0}")]
     Evidence(String),
+    #[error("cleanup evidence is unavailable or incomplete: {0}")]
+    Snapshot(#[from] ReadSnapshotError),
     /// Each tombstone is its own durable commit; a later error cannot undo it.
     #[error("cleanup stopped at {session}: {reason}; earlier tombstones remain committed")]
     Apply {
@@ -231,9 +234,9 @@ impl CleanupCommand {
         }
         let mut report = {
             let log = EventLog::open_read_only(&database).map_err(refused)?;
-            log.with_read_snapshot(|snapshot| {
+            log.read_snapshot(|snapshot| {
                 evidence::scan(&evidence::Source::snapshot(snapshot), self)
-            })
+            })?
             .map_err(CleanupError::Evidence)?
         };
         if !self.apply

@@ -31,6 +31,8 @@ pub enum FormError {
     GlobalBinding(#[source] crate::form::global::GlobalFormBindingError),
     #[error("global form: {0}")]
     GlobalJson(#[source] serde_json::Error),
+    #[error("sqlite: Invalid column type Null at index: 2, name: CASE WHEN octet_length(global_binding) <= 8192 THEN global_binding END")]
+    GlobalBindingBound,
     #[error(transparent)]
     Store(#[from] WriteError),
     #[error("sqlite: {0}")]
@@ -54,6 +56,7 @@ impl FormError {
             Self::Global(_)
             | Self::GlobalBinding(_)
             | Self::GlobalJson(_)
+            | Self::GlobalBindingBound
             | Self::Corruption { .. }
             | Self::InvalidFields { .. }
             | Self::InvalidPresentation { .. }

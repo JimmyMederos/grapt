@@ -128,15 +128,33 @@ fn writer_detail(error: grapt_store::gateway::GatewayError) -> String {
     use grapt_store::gateway::GatewayError;
     match error {
         GatewayError::Busy | GatewayError::StorageStalled => ReadRefusal::Busy.detail().to_owned(),
-        other => other.to_string(),
+        GatewayError::Closed
+        | GatewayError::WriterReentry
+        | GatewayError::Panicked
+        | GatewayError::ExclusivePanicked
+        | GatewayError::LeftOpen
+        | GatewayError::OutcomeUnknown
+        | GatewayError::Storage(_)
+        | GatewayError::SqliteStorage(_)
+        | GatewayError::WriterStopped(_)
+        | GatewayError::Close(_)
+        | GatewayError::Read(_)
+        | GatewayError::Start(_) => error.to_string(),
     }
 }
 
 impl From<grapt_store::read_pool::ReadPoolError> for ReadRefusal {
     fn from(error: grapt_store::read_pool::ReadPoolError) -> Self {
+        use grapt_store::read_pool::ReadPoolError;
         match error {
-            grapt_store::read_pool::ReadPoolError::Busy => ReadRefusal::Busy,
-            _ => ReadRefusal::Failed,
+            ReadPoolError::Busy => ReadRefusal::Busy,
+            ReadPoolError::Closed
+            | ReadPoolError::Poisoned
+            | ReadPoolError::Identity(_)
+            | ReadPoolError::Replaced
+            | ReadPoolError::JournalMode(_)
+            | ReadPoolError::Store(_)
+            | ReadPoolError::Sqlite(_) => ReadRefusal::Failed,
         }
     }
 }

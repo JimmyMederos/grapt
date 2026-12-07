@@ -124,10 +124,8 @@ fn truncate(connection: &Connection) -> Result<bool, Refusal> {
     })?;
     match row {
         Ok(busy) => Ok(busy == 0),
-        Err(error) => match GatewayError::sqlite(&error) {
-            GatewayError::Busy => Ok(false),
-            _ => Err(storage(&error)),
-        },
+        Err(error) if super::sqlite_is_busy(&error) => Ok(false),
+        Err(error) => Err(storage(&error)),
     }
 }
 

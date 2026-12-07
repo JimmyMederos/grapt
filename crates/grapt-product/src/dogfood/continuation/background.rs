@@ -37,7 +37,21 @@ pub(in crate::dogfood) async fn notice_snapshot(
                 .await
                 .map_err(|error| error.to_string())?
         }
-        result => result.map_err(|error| error.to_string())?,
+        Ok(result) => result,
+        Err(
+            error @ (GatewayError::Closed
+            | GatewayError::WriterReentry
+            | GatewayError::Panicked
+            | GatewayError::ExclusivePanicked
+            | GatewayError::LeftOpen
+            | GatewayError::OutcomeUnknown
+            | GatewayError::Storage(_)
+            | GatewayError::SqliteStorage(_)
+            | GatewayError::WriterStopped(_)
+            | GatewayError::Close(_)
+            | GatewayError::Read(_)
+            | GatewayError::Start(_)),
+        ) => Err(error.to_string()),
     }
 }
 

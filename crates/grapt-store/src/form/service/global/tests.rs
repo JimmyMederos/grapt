@@ -4,6 +4,27 @@ use grapt_types::{FormId, LocationRef, McpElicitationId};
 use serde_json::json;
 
 #[test]
+fn global_binding_byte_bound_is_a_validation_refusal() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("events.db");
+    let mut store = EventStore::open(&path, "test")?;
+    FormService::initialize(&mut store)?;
+    let raw = rusqlite::Connection::open(&path)?;
+    let id: FormId = "frm_bound".parse()?;
+    raw.execute(
+        "INSERT INTO form_request (id, title, status, global_binding) VALUES (?1, 'Test', 'pending', ?2)",
+        (id.as_str(), format!("{}x", "é".repeat(4096))),
+    )?;
+    let error = global_form(&store, &id)
+        .err()
+        .ok_or("oversized binding was accepted")?;
+    assert!(matches!(error, crate::form::FormError::GlobalBindingBound));
+    assert!(!error.is_storage_failure());
+    assert_eq!(error.to_string(), "sqlite: Invalid column type Null at index: 2, name: CASE WHEN octet_length(global_binding) <= 8192 THEN global_binding END");
+    Ok(())
+}
+
+#[test]
 fn replay_rebuilds_global_state_from_the_same_canonical_form_facts(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;

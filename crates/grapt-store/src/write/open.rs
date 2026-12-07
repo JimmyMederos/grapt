@@ -222,7 +222,7 @@ impl EventStore {
         // Admission and legacy rollback-journal recovery finish before the
         // journal mode changes; refused databases remain untouched.
         journal::configure(&conn)?;
-        Self::guarded(conn, ids)
+        Ok(Self::guarded(conn, ids)?)
     }
 
     /// Refuses a database whose migration run entered quarantine and never

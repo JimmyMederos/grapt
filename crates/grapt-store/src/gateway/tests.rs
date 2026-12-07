@@ -11,6 +11,48 @@ pub(super) static ROLLBACK_FAILS: AtomicBool = AtomicBool::new(false);
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
+#[tokio::test]
+async fn deferred_foreign_key_commit_refusal_keeps_the_sqlite_cause() -> TestResult {
+    use std::error::Error;
+
+    let store = EventStore::open_in_memory()?;
+    store.connection().execute_batch(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+    )?;
+    let owner = StoreGateway::start(store, GatewayConfig::default())?;
+    let error = owner
+        .handle()
+        .write_full(|tx| {
+            tx.execute("INSERT INTO parent VALUES (1)", [])?;
+            tx.execute("INSERT INTO child VALUES (2)", [])
+        })
+        .await
+        .err()
+        .ok_or("deferred foreign key committed")?;
+    assert!(matches!(&error, WriteFailure::Gateway(error) if error.nothing_committed()));
+    assert_eq!(
+        error.to_string(),
+        "storage failed; nothing was committed: FOREIGN KEY constraint failed"
+    );
+    let cause = error
+        .source()
+        .and_then(|source| source.downcast_ref::<rusqlite::Error>())
+        .ok_or("SQLite commit cause was lost")?;
+    assert!(
+        matches!(cause, rusqlite::Error::SqliteFailure(code, _) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+    );
+    let store = owner.close().await?;
+    let rows: i64 = store.connection().query_row(
+        "SELECT (SELECT count(*) FROM parent) + (SELECT count(*) FROM child)",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(rows, 0);
+    assert!(store.connection().is_autocommit());
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_rollback_stops_the_writer_and_keeps_earlier_commits() -> TestResult {
     let ids = OsRandomIds::seed()?;
