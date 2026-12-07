@@ -186,7 +186,7 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 
     let result = replied.map_err(|error| match error {
         ChannelError::TimedOut => McpCallRefusal::TimedOut,
-        ChannelError::Disconnected(detail) => McpCallRefusal::Disconnected(detail),
+        ChannelError::Disconnected(error) => McpCallRefusal::Disconnected(error.to_string()),
         ChannelError::CancelAtDeadline(error) => McpCallRefusal::Disconnected(error.to_string()),
         error @ (ChannelError::Protocol(_)
         | ChannelError::CancelNotification(_)

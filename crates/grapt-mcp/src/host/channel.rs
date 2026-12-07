@@ -64,6 +64,26 @@ pub trait ServerRequestHandler: Send {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DisconnectError {
+    #[error("{0}")]
+    Io(#[source] std::io::Error),
+    #[error("{0}")]
+    HumanWait(#[source] HttpError),
+    #[error("MCP startup was retired")]
+    StartupRetired,
+    #[error("the previous frame write did not finish; reconnect before retrying")]
+    PreviousWriteIncomplete,
+    #[error("interrupted frame write")]
+    InterruptedWrite,
+    #[error("idle reply write ended")]
+    IdleWriteEnded,
+    #[error("the server closed the channel")]
+    Closed,
+    #[error("the server ended the channel mid-frame")]
+    ClosedMidFrame,
+}
+
 /// What went wrong on the wire. Each variant maps to exactly one
 /// [`Unusable`] state, so the transport cannot report a timeout as a failure
 /// or a hangup as a timeout.
@@ -74,7 +94,7 @@ pub enum ChannelError {
     TimedOut,
     /// The stream ended or errored. The channel is provably gone.
     #[error("{0}")]
-    Disconnected(String),
+    Disconnected(#[from] DisconnectError),
     #[error("{0}")]
     CancelAtDeadline(#[source] RequestError),
     #[error("an MCP frame was not valid JSON: {0}")]
@@ -209,7 +229,7 @@ where
             .as_ref()
             .is_some_and(|lease| lease.is_retired())
         {
-            return Err(ChannelError::Disconnected("MCP startup was retired".into()));
+            return Err(DisconnectError::StartupRetired.into());
         }
         Ok(())
     }
@@ -464,7 +484,7 @@ where
                     .as_ref()
                     .map(|wait| wait.enter())
                     .transpose()
-                    .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+                    .map_err(DisconnectError::HumanWait)?;
                 let startup_wait = self
                     .startup_lease
                     .as_ref()
@@ -473,13 +493,13 @@ where
                     .as_ref()
                     .map(|wait| wait.enter())
                     .transpose()
-                    .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+                    .map_err(DisconnectError::HumanWait)?;
                 let server_pause = self
                     .startup_lease
                     .as_ref()
                     .map(|lease| lease.server_human_wait().enter())
                     .transpose()
-                    .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+                    .map_err(DisconnectError::HumanWait)?;
                 let paused = tokio::time::Instant::now();
                 let remaining = self.startup_human_remaining.map(|remaining| {
                     startup_wait.as_ref().map_or(remaining, |wait| {
@@ -641,23 +661,18 @@ where
     async fn write_frame(&mut self, frame: &[u8]) -> Result<(), ChannelError> {
         std::future::poll_fn(|cx| self.poll_idle_reply(cx)).await?;
         if self.write_in_progress {
-            return Err(ChannelError::Disconnected(
-                "the previous frame write did not finish; reconnect before retrying".into(),
-            ));
+            return Err(DisconnectError::PreviousWriteIncomplete.into());
         }
         self.write_in_progress = true;
         self.writer
             .write_all(frame)
             .await
-            .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+            .map_err(DisconnectError::Io)?;
         self.writer
             .write_all(b"\n")
             .await
-            .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
-        self.writer
-            .flush()
-            .await
-            .map_err(|error| ChannelError::Disconnected(error.to_string()))?;
+            .map_err(DisconnectError::Io)?;
+        self.writer.flush().await.map_err(DisconnectError::Io)?;
         self.write_in_progress = false;
         if let Some(trace) = &mut self.startup_trace {
             trace.wrote_initialize();
@@ -695,17 +710,16 @@ where
                         self.settle_credential_refusal(refusal.0)?;
                         continue;
                     }
-                    return Err(ChannelError::Disconnected(error.to_string()));
+                    return Err(DisconnectError::Io(error).into());
                 }
             };
             if available.is_empty() {
-                return Err(ChannelError::Disconnected(
-                    if self.partial_frame.is_empty() {
-                        "the server closed the channel".into()
-                    } else {
-                        "the server ended the channel mid-frame".into()
-                    },
-                ));
+                return Err(if self.partial_frame.is_empty() {
+                    DisconnectError::Closed
+                } else {
+                    DisconnectError::ClosedMidFrame
+                }
+                .into());
             }
             if let Some(trace) = &mut self.startup_trace {
                 trace.read_stdout();

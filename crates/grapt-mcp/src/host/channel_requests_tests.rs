@@ -498,3 +498,34 @@ async fn idle_partial_frames_and_late_canceled_replies_do_not_steal_the_next_res
     assert_eq!(result.map_err(|e| format!("{e:?}"))?, json!({"tools":[]}));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_loopback_write_failure_retains_the_socket_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+    use tokio::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let ((_, _peer), mut socket) = tokio::try_join!(
+        listener.accept(),
+        TcpStream::connect(listener.local_addr()?)
+    )?;
+    socket.shutdown().await?;
+    let (read, write) = socket.into_split();
+    let bounds = McpBounds::conservative()?;
+    let mut channel = McpChannel::new(read, write, bounds);
+    let request = crate::tools_list_request(channel.sequence(), bounds)?;
+    let Err(error @ ChannelError::Disconnected(DisconnectError::Io(_))) =
+        channel.exchange(request, Duration::from_secs(1)).await
+    else {
+        return Err("expected a typed socket write failure".into());
+    };
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<DisconnectError>())
+        .and_then(Error::source)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .ok_or("socket write failure lost its IO cause")?;
+    assert_eq!(error.to_string(), source.to_string());
+    Ok(())
+}
