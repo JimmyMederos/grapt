@@ -1,5 +1,6 @@
 use grapt_config::policy::{
     PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+    VerifiedPrefixComparison,
 };
 use grapt_types::{
     AdapterVersion, ContextEpoch, ContextPrefixReceipt, ContextPrefixReceiptParts, ContributionId,
@@ -57,11 +58,7 @@ impl PublicHarness {
             .mint(self.coordinates(), bounds, &self.parts())?)
     }
 
-    fn compare(
-        &self,
-        receipt: &ContextPrefixReceipt,
-    ) -> TestResult<Result<grapt_config::policy::VerifiedPrefixComparison, PrefixInvalidation>>
-    {
+    fn compare(&self, receipt: &ContextPrefixReceipt) -> TestResult<VerifiedPrefixComparison> {
         Ok(self
             .authority
             .compare_committed_prefix(receipt, self.coordinates(), &self.parts())?)
@@ -145,7 +142,7 @@ fn authenticated_bounds_public_reconstruction_refuses_strict_to_loose_replacemen
     for loose in loose_bounds()? {
         let reconstructed = reconstruct_with_bounds(&strict, loose)?;
         assert!(
-            harness.compare(&reconstructed)?.is_err(),
+            harness.compare(&reconstructed)?.invalidation().is_some(),
             "authority-selected prefix bounds were loosened by public receipt reconstruction"
         );
     }
@@ -159,8 +156,8 @@ fn authenticated_bounds_reconstruction_has_the_receipt_identity_mismatch_reason(
     for loose in loose_bounds()? {
         let reconstructed = reconstruct_with_bounds(&strict, loose)?;
         assert_eq!(
-            harness.compare(&reconstructed)?,
-            Err(PrefixInvalidation::ReceiptIdentityMismatch),
+            harness.compare(&reconstructed)?.invalidation(),
+            Some(&PrefixInvalidation::ReceiptIdentityMismatch),
             "altered bounds did not refuse as a receipt identity mismatch"
         );
     }

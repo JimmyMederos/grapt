@@ -1149,8 +1149,8 @@
       "test_target": "compile_fail",
       "test": "prefix_comparison_authority_cannot_be_forged",
       "file": "crates/grapt-config/src/policy/prefix_identity.rs",
-      "old": "pub struct VerifiedPrefixComparison {\n    committed: CommittedPrefixId,\n}",
-      "new": "pub struct VerifiedPrefixComparison {\n    pub committed: CommittedPrefixId,\n}",
+      "old": "pub struct VerifiedPrefixComparison(Result<CommittedPrefixId, PrefixInvalidation>);",
+      "new": "pub struct VerifiedPrefixComparison(pub Result<CommittedPrefixId, PrefixInvalidation>);",
       "red": "Expected test case to fail to compile"
     },
     {

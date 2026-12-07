@@ -1,5 +1,11 @@
-error[E0451]: field `committed` of struct `VerifiedPrefixComparison` is private
- --> tests/policy_probes/forge_verified_prefix_comparison.rs:5:32
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/policy_probes/forge_verified_prefix_comparison.rs:5:5
   |
-5 |     VerifiedPrefixComparison { committed }
-  |                                ^^^^^^^^^ private field
+5 |     VerifiedPrefixComparison(Ok(committed))
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+note: constructor is not visible here due to private fields
+ --> src/policy/prefix_identity.rs
+  |
+  | pub struct VerifiedPrefixComparison(Result<CommittedPrefixId, PrefixInvalidation>);
+  |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ private field
