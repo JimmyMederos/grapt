@@ -13,7 +13,10 @@ use std::num::NonZeroU32;
 mod agent_messages;
 
 fn mail_store() -> Result<EventStore, Box<dyn std::error::Error>> {
-    let mut store = EventStore::open_in_memory()?;
+    mail_store_on(EventStore::open_in_memory()?)
+}
+
+fn mail_store_on(mut store: EventStore) -> Result<EventStore, Box<dyn std::error::Error>> {
     crate::inbox::Inbox::ensure_tables(store.connection())?;
     service::ensure_schema_on(&store)?;
     for parent in ["ses_mail_parent", "ses_mail_foreign"] {

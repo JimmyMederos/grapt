@@ -92,16 +92,17 @@ fn count(store: &EventStore) -> Result<i64, Box<dyn std::error::Error>> {
 fn malformed_target_mail_has_the_original_parser_cause() -> TestResult {
     use std::error::Error;
 
-    let mut store = mail_family()?;
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("mail.sqlite");
+    let mut store = mail_store_on(EventStore::open(&database, "0.0.1")?)?;
+    family(&mut store)?;
     manifest(&mut store, "call_before_damage", "ses_sender")?;
     send(&mut store, "call_before_damage", "ses_mail_parent", "first")?;
     manifest(&mut store, "call_after_damage", "ses_sender")?;
-    let tx = store.governed_transaction()?;
-    tx.execute(
+    rusqlite::Connection::open(database)?.execute(
         "UPDATE event SET data='{broken' WHERE type='session.input.admitted.1'",
         [],
     )?;
-    tx.commit()?.discard();
 
     let Err(error @ crate::subagent::SubagentError::TargetMailJson(_)) =
         send(&mut store, "call_after_damage", "ses_mail_parent", "second")
@@ -114,39 +115,6 @@ fn malformed_target_mail_has_the_original_parser_cause() -> TestResult {
         .ok_or("missing JSON parser error")?;
     assert_eq!((source.line(), source.column()), (1, 2));
     assert_eq!(error.to_string(), "sqlite: malformed JSON");
-    Ok(())
-}
-
-#[test]
-fn invalid_request_and_full_mailbox_are_distinct_refusals() -> TestResult {
-    use crate::subagent::SubagentError;
-
-    let mut store = mail_family()?;
-    let Err(error @ SubagentError::InvalidAgentMessage) =
-        send(&mut store, "call_invalid", "ses_mail_parent", " ")
-    else {
-        return Err("invalid mail did not return a validation error".into());
-    };
-    assert_eq!(
-        error.to_string(),
-        "agent message: agent message exceeds its text, identity or time bounds"
-    );
-    for index in 0..64 {
-        let call = format!("call_mail_{index}");
-        manifest(&mut store, &call, "ses_sender")?;
-        send(&mut store, &call, "ses_mail_parent", "first")?;
-    }
-    manifest(&mut store, "call_full", "ses_sender")?;
-    let Err(error @ SubagentError::AgentMailboxFull) =
-        send(&mut store, "call_full", "ses_mail_parent", "overflow")
-    else {
-        return Err("full mailbox did not return a capacity refusal".into());
-    };
-    assert_eq!(
-        error.to_string(),
-        "agent message: the recipient's agent mailbox is full"
-    );
-    assert_eq!(count(&store)?, 64);
     Ok(())
 }
 
@@ -241,7 +209,18 @@ fn a_manifest_cannot_claim_a_different_sender() -> TestResult {
 
 #[test]
 fn a_full_mailbox_refuses_before_write_and_capture_releases_capacity() -> TestResult {
+    use crate::subagent::SubagentError;
+
     let mut store = mail_family()?;
+    let Err(error @ SubagentError::InvalidAgentMessage) =
+        send(&mut store, "call_invalid", "ses_mail_parent", " ")
+    else {
+        return Err("invalid mail did not return a validation error".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "agent message: agent message exceeds its text, identity or time bounds"
+    );
     for index in 0..65 {
         let call = format!("call_capacity_{index}");
         manifest(&mut store, &call, "ses_sender")?;
@@ -249,9 +228,12 @@ fn a_full_mailbox_refuses_before_write_and_capture_releases_capacity() -> TestRe
         if index < 64 {
             sent?;
         } else {
-            assert!(
-                sent.is_err(),
-                "agent mailbox accepted its 65th pending message"
+            let Err(error @ SubagentError::AgentMailboxFull) = sent else {
+                return Err("the 65th pending message did not return a capacity refusal".into());
+            };
+            assert_eq!(
+                error.to_string(),
+                "agent message: the recipient's agent mailbox is full"
             );
         }
     }
