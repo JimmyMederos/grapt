@@ -1,7 +1,6 @@
 //! Foundational identity types and closed vocabularies.
 //!
-//! Law source: `SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md`
-//! (type-ownership table). Identity, validation, formatting, and wire codecs
+//! Identity, validation, formatting, and wire codecs
 //! live here; downstream crates cannot construct identities from raw parts.
 //! Parse happens only at a codec/store edge, via [`std::str::FromStr`].
 

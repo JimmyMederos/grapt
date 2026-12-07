@@ -1,4 +1,4 @@
-"""Bounded discovery of SE Code Cargo outputs, including retired layouts."""
+"""Bounded discovery of Grapt Cargo outputs, including retired layouts."""
 from operator_paths import worktrees
 import os
 from pathlib import Path
@@ -108,7 +108,7 @@ def discover(cache, home, deadline, qualification=None):
                 try:
                     owners[path] = owner_marker(path)
                 except FileNotFoundError:
-                    # This is the dedicated SE Code cache's former shared target.
+                    # This is the dedicated Grapt cache's former shared target.
                     # The target itself is its process-attribution root, not a checkout.
                     owners[path] = path
                 except (OSError, RuntimeError, UnicodeError) as error:

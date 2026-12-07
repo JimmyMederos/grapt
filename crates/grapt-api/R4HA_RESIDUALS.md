@@ -1,16 +1,6 @@
 # R4H-A residuals
 
-Lane: R4H-A (`grapt-api`, transport trust boundary).
-Author: the author (`agt-demo`).
-Scope: bounded API routes and closed authentication.
-Base: canonical `364c23d0a37406205d04b18d0e98304110a477fa`, tree
-`ca09ad4791428bcc0e45b769aa43e05474296422`.
-Preflight: `C:\fixtures\R4HA_SEALED_PRINCIPAL_ROUTER_TAKEOVER_PREFLIGHT_2026-08-13.md`
-(sha256 `f8a1f5c9da8f935ecab328ced3ecde0be3e19f6b44ad998440340e495e418d2e`).
-
-Everything below is a residual, a disclosed deviation, or a correction to the
-preflight this lane was specified from. Nothing here is a request to relax a
-ruling.
+This document records remaining transport trust-boundary work.
 
 ---
 

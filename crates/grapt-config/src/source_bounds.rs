@@ -13,13 +13,7 @@
 //!
 //! # Why this is a separate module from `bounds`
 //!
-//! `bounds` is U1a's file and this slice does not edit it. The `bound!` macro
-//! that generates U1a's five types is private to that module, so `MaxPathBytes`
-//! is written out by hand below. One hand-written bound is a smaller cost than
-//! either reaching into another slice's file or exporting a macro across the
-//! seam for a single caller. [`BoundRefusal`] IS shared, because a second
-//! refusal enum saying the same two things would make "zero" and "above the
-//! ceiling" mean two different types to a matching caller.
+//! `MaxPathBytes` uses the shared [`BoundRefusal`] error type.
 //!
 //! # The cross-bound check
 //!

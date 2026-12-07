@@ -16,8 +16,8 @@ the links themselves without traversing their targets.
 ## Run the native N2 regression
 
 The regression uses the shared Windows ConPTY carrier and a local fixture model.
-It runs R and the service natively with isolated profiles below a fresh
-`E:/temp/theta-*` directory. It makes no paid provider calls and does not use
+It runs the TUI and service natively with isolated profiles below a fresh
+`n2-` scratch directory inside the Windows temporary directory. It makes no paid provider calls and does not use
 StateEngine binding, mail, port 4877, system TLS or producer profiles. A synthetic
 pass does not establish a real seat-day, cache share or release performance.
 
@@ -47,20 +47,24 @@ directory. Copy `scripts/` and `fixtures/stateengine-native/` from the tested
 checkout, preserving their relative paths; the shared carrier imports helpers
 from `scripts/native-tui/`.
 On Windows, first run the startup/exit smoke, then the complete journey with a
-different fresh root. Replace `<source-commit>` with the full commit from
-`source.txt`; keep the scratch name at least as long as this example so the
+different fresh root. The command reads the full commit from `source.txt`. Keep the scratch name
+at least as long as this example so the
 worktree fixture exercises file paths longer than 260 characters.
 
 ```powershell
-python scripts/stateengine-native/r_windows_n2.py `
-  --binaries E:/temp/n2-binaries --source <source-commit> `
-  --node-modules E:/temp/n2-observer/node_modules `
-  --scratch E:/temp/n2-native-smoke --smoke
+$binaries = Join-Path $env:TEMP 'n2-binaries'
+$modules = Join-Path $env:TEMP 'n2-observer/node_modules'
+$source = (Get-Content -LiteralPath (Join-Path $binaries 'source.txt') -Raw).Trim()
 
 python scripts/stateengine-native/r_windows_n2.py `
-  --binaries E:/temp/n2-binaries --source <source-commit> `
-  --node-modules E:/temp/n2-observer/node_modules `
-  --scratch E:/temp/n2-native-journey
+  --binaries $binaries --source $source `
+  --node-modules $modules `
+  --scratch (Join-Path $env:TEMP 'n2-native-smoke') --smoke
+
+python scripts/stateengine-native/r_windows_n2.py `
+  --binaries $binaries --source $source `
+  --node-modules $modules `
+  --scratch (Join-Path $env:TEMP 'n2-native-journey')
 ```
 
 `result.json` distinguishes smoke from a complete pass. `steps.md` and

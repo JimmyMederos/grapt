@@ -426,7 +426,7 @@ mod tests {
         Ok(())
     }
 
-    /// Review T-H2/T-H3: kind sets are keyed exactly, so a
+    /// kind sets are keyed exactly, so a
     /// delimiter in a name cannot make two sets alike, and a name with a
     /// newline or control character still yields one printable line.
     #[test]

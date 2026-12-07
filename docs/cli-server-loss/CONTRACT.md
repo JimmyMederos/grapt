@@ -1,8 +1,8 @@
 # `grapt run`: server-loss and cancellation contract
 
-WINDOWS-CLI-SERVER-LOSS-01 J02. This covers `grapt run` (the executor's `run_with_cancellation`)
-on Windows and Linux. Every bound below is derived from a named constant in `crates/grapt-cli`.
-None of them is a tuned number. The evidence is in [RESULTS.md](RESULTS.md).
+This covers `grapt run` on Windows and Linux. Each bound below comes from a
+named constant in `grapt-cli`. The [server-loss tests](../../crates/grapt-cli/tests/public_seams/server_loss.rs)
+exercise the executor's behavior.
 
 ## Constants the contract is built from
 

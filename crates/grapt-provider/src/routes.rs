@@ -1,11 +1,10 @@
 //! One module per protocol family: what its bytes mean, and what its request
 //! body looks like.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Provider request boundary" — "The selected adapter alone may serialize its
+//! Only the selected adapter serializes its
 //! request into HTTP bytes. It also owns request validation, auth/header
 //! placement, stream decoding, raw finish mapping, usage accounting, and
-//! provider-specific retry classification."
+//! provider-specific retry classification.
 //!
 //! Each child owns exactly one route family's vendor vocabulary. Nothing here
 //! opens a socket, allocates an ordinal, frames an event or classifies a status

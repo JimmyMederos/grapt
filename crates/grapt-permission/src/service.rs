@@ -132,7 +132,7 @@ fn authority_layer(source: &AuthoritySource) -> String {
     }
 }
 
-/// Run a transition UPDATE and require it to affect EXACTLY one row (review G):
+/// Run a transition UPDATE and require it to affect EXACTLY one row:
 /// zero rows means a cross-session or unknown target (a silent no-op); more
 /// than one is impossible on a PK but is rejected defensively.
 fn affect_one(
@@ -442,7 +442,7 @@ mod projector_guard {
     use grapt_store::{AppendInput, EventStore};
     use serde_json::json;
 
-    // Review G negative witness: a promoted event whose session does not match
+    // A promoted event whose session does not match
     // the stored row is rejected by the projector's exactly-one-row guard.
     #[test]
     fn cross_session_reply_event_is_refused() -> Result<(), Box<dyn std::error::Error>> {

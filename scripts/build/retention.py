@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Retain SE Code scratch for seven days and archive nominated idle worktrees."""
+"""Retain Grapt scratch for seven days and archive nominated idle worktrees."""
 from operator_paths import data_root, worktrees
 import argparse
 from datetime import datetime, timezone
@@ -291,7 +291,7 @@ def worktree_paths(config):
         path = Path(item)
         if (not path.is_absolute() or path.is_symlink()
                 or path.parent not in (worktrees(), Path.home())):
-            raise ValueError('Nominate exact SE Code worktrees under home or the NVMe worktrees directory')
+            raise ValueError('Nominate exact Grapt worktrees under home or the NVMe worktrees directory')
         paths.append(path)
     if len(set(paths)) != len(paths):
         raise ValueError('Duplicate worktree retention nomination')
@@ -304,7 +304,7 @@ def archive_worktree(path, archives, now, deadline, apply=False, *, proc):
     if not path.exists():
         return
     if not target_discovery.secode_checkout(path) or path.is_symlink():
-        raise ValueError(f'Not a real SE Code Rust checkout: {path}')
+        raise ValueError(f'Not a real Grapt Rust checkout: {path}')
     if dirty(path):
         print(f'Preserved dirty worktree {path}', flush=True)
         return
@@ -328,7 +328,7 @@ def archive_worktree(path, archives, now, deadline, apply=False, *, proc):
     if path not in census.unused([path]):
         return
     if not apply:
-        print(f'Would bundle all refs and remove idle SE Code worktree {path}', flush=True)
+        print(f'Would bundle all refs and remove idle Grapt worktree {path}', flush=True)
         return
     archives.mkdir(parents=True, exist_ok=True)
     # Persist newly created archive parents before depending on their entries.
@@ -478,7 +478,7 @@ def filesystem_free_bytes(paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='default is read-only planning')
-    parser.add_argument('--worktrees', type=Path, help='explicit SE Code-only nomination JSON; no discovery')
+    parser.add_argument('--worktrees', type=Path, help='explicit Grapt-only nomination JSON; no discovery')
     parser.add_argument('--archives', type=Path, default=data_root()/'archives/worktrees')
     args = parser.parse_args()
     paths = worktree_paths(args.worktrees)

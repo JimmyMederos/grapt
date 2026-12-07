@@ -478,7 +478,7 @@ fn interrupt_midstream_settles_every_started_call() {
     // reader directly and settle truthfully regardless of whether a tool is
     // running; the oracle's asymmetry is a defect fact, not behavior to copy."
     //
-    // The supervisor is not in this slice. What this crate must supply is the
+    // The supervisor is not in this adapter. What this crate must supply is the
     // truthful sweep list the supervisor settles from, so that is what is
     // asserted here.
     let dir = scenario("provider-interrupt-midstream");

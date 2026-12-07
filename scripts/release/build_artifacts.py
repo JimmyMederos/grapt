@@ -6,7 +6,7 @@ At the accepted base there was NO artifact-producing build for Linux at all.
 Every `remote-compute/*.json` profile is a GATE profile carrying
 `"evidence": {"artifacts": []}`: they run fmt, clippy, rustdoc and test
 batteries and return no binary. Linux is a REQUIRED execution target for
-R6-RELEASE-PACKAGING-01, so the absence is work rather than a dependency.
+release packaging, so the absence is work rather than a dependency.
 
 ## What it produces, and why that list
 

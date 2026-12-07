@@ -1,19 +1,15 @@
 //! The transport trust boundary: sealed principal, server-owned mapping,
 //! per-action authorization, bounded takeover, deterministic route composition.
 //!
-//! Law source: `specs/secode-rust-reconstruction-master-r1-2026-08-08.md` line-zero row
-//! L245-247 (`grapt-api` owns "versioned HTTP/SSE compatibility DTOs, auth, cursors and
-//! server"), C2 (L2942 — "the answering transport supplies an authenticated client
-//! identity; callers cannot self-assert it"), C3 (L2943 — the principal vocabulary is
-//! typed and closed) and F4 (L2991 — send/wake/interrupt requires a capability naming
-//! allowed recipients and actions). The API policy closes these boundaries.
+//! The answering transport supplies the authenticated identity. The API uses
+//! typed principals and checks recipient and action capabilities before dispatch.
 //!
 //! # The trust flow
 //!
 //! ```text
 //! untrusted request bytes
 //!   -> bounded DTO decode                  (no identity read)
-//!   -> credential adapter                  (crate-private; NO backend in this lane)
+//!   -> credential adapter                  (crate-private)
 //!   -> VerifiedSubject                     (sealed proof; no public mint)
 //!   -> SeatPrincipalDirectory::resolve
 //!        -> (SeatRecipientId, AuthenticatedClientId, DirectoryGeneration)

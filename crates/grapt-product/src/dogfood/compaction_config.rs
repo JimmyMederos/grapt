@@ -6,17 +6,17 @@
 //! - `auto: false` disables the proactive trigger: the 90% ceiling on the
 //!   reported total (else the local estimate). A provider overflow, a
 //!   structural bound and `/compact` still compact.
-//! - `buffer` is accepted and IGNORED: SE compacts at 90% of the window, so a
+//! - `buffer` is accepted and IGNORED: Grapt compacts at 90% of the window, so a
 //!   buffer has no threshold to move. A Session whose configuration sets it is
 //!   told so once ([`IgnoredKey`]).
-//! - `server_side` (SE's own key) lets an OpenAI Responses or ChatGPT/Codex
+//! - `server_side` (a Grapt compatibility key) lets an OpenAI Responses or ChatGPT/Codex
 //!   route compact on the provider: the same decision sends a
 //!   `compaction_trigger` and commits the provider's opaque compaction item,
-//!   falling back to SE's own summary when that fails.
-//!   Other providers always use SE's own summary. The old key still parses,
+//!   falling back to a Grapt summary when that fails.
+//!   Other providers always use a Grapt summary. The old key still parses,
 //!   but cannot override the provider-first decision of 2026-10-30.
 //! - `keep` is accepted and IGNORED (named divergence,
-//!   docs/coding-quality/COMPACTION-CONFIG.md): in SE it would only size the
+//!   docs/coding-quality/COMPACTION-CONFIG.md): in Grapt it would only size the
 //!   published `recent` text, which history replay recomputes, so honouring
 //!   it needs a durable per-compaction record first. A Session whose
 //!   configuration sets `keep.tokens` is told so once ([`IgnoredKey`]).
@@ -26,8 +26,7 @@ use grapt_config::ConfigValue;
 
 use super::catalog_config::{CatalogEnvironment, CatalogSources};
 
-/// A config key SE accepts, so an oracle configuration loads, but does not
-/// apply, and what SE does instead.
+/// A compatibility key Grapt accepts without applying, with an explanation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IgnoredKey {
     pub key: &'static str,
@@ -36,17 +35,17 @@ pub(super) struct IgnoredKey {
 
 pub(super) const SERVER_SIDE: IgnoredKey = IgnoredKey {
     key: "compaction.server_side",
-    reason: "OpenAI uses provider compaction; other providers use SE summary",
+    reason: "OpenAI uses provider compaction; other providers use Grapt summaries",
 };
 
 pub(super) const BUFFER: IgnoredKey = IgnoredKey {
     key: "compaction.buffer",
-    reason: "SE compacts at 90% of the context window",
+    reason: "Grapt compacts at 90% of the context window",
 };
 
 pub(super) const KEEP_TOKENS: IgnoredKey = IgnoredKey {
     key: "compaction.keep.tokens",
-    reason: "SE uses its own recent-context retention",
+    reason: "Grapt uses its own recent-context retention",
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +73,7 @@ impl Default for CompactionSettings {
 }
 
 impl CompactionSettings {
-    /// Provider-first for OpenAI, SE summary for every other protocol. The
+    /// Provider-first for OpenAI, Grapt summaries for every other protocol. The
     /// legacy server_side key still parses but cannot override this policy.
     pub(super) fn server_side_on(&self, family: grapt_provider::ProtocolFamily) -> bool {
         matches!(

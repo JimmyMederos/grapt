@@ -685,7 +685,7 @@ def load_module(name: str, path: Path, source: str | None = None):
 
 
 class MigrationPackage(unittest.TestCase):
-    """R6-CUTOVER-SOAK-01 r13/r14: the migration binary through the whole chain.
+    """Exercise the migration binary through the full rehearsal.
 
     The governed crossbuild (`remote-compute/daily-use-windows-build.py`) builds
     it, `build_candidate.py` hashes it into the candidate-build receipt, and

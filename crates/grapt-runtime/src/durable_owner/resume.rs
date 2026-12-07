@@ -6,9 +6,7 @@
 //! workspace's own god-file gate enforces. The types are re-exported from
 //! `durable_owner`, so no caller learns that this file exists.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Attempt lifecycle, tools, and durable order" ("a retry is not a new
-//! Step"), and the no-provider-resurrection rule: an attempt that has already
+//! A retry stays within the same step. An attempt that has already
 //! delivered visible output is never silently continued.
 
 use grapt_types::{ContentOrdinal, MessageId, PhysicalAttemptId};

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 from headless_acceptance import require, write
 
@@ -74,8 +75,9 @@ def main():
     args = parser.parse_args()
     require(os.name == 'nt', 'N2 must run natively on Windows')
     args.scratch = args.scratch.resolve()
-    require(args.scratch.parent == Path('E:/temp') and args.scratch.name.startswith('theta-'),
-            'N2 requires a fresh private E:/temp/theta-* root')
+    require(args.scratch.parent == Path(tempfile.gettempdir()).resolve()
+            and args.scratch.name.startswith('n2-'),
+            'N2 requires a fresh n2-* directory under the system temporary directory')
     require(re.fullmatch('[0-9a-f]{40}', args.source), 'N2 requires a full source commit')
     args.binaries = args.binaries.resolve(strict=True)
     args.node_modules = args.node_modules.resolve(strict=True)
