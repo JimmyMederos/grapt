@@ -218,3 +218,29 @@ fn a_stream_end_exited_outranks_the_stream_error() {
         StreamEnd::Exited(reason) if reason == "plugin bridge exited without replying"
     ));
 }
+
+/// A failed containment query keeps its typed cause on the error walk:
+/// the variant-level chain the publish seam reports, beneath the exact
+/// fail-closed diagnostic.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_containment_query_keeps_its_typed_cause_on_the_error_walk() {
+    use std::error::Error as _;
+    let error = PluginError::ProtocolCause(Box::new(ContainmentEvidenceError::QueryFailed(
+        std::io::Error::from_raw_os_error(2),
+    )));
+    // Byte-identical to the Protocol text the string seam produced.
+    let diagnostic = "plugin bridge protocol refused: plugin containment OOM evidence was unavailable; the owned bridge was terminated fail-closed";
+    assert_eq!(error.to_string(), diagnostic);
+    let cause = error
+        .source()
+        .and_then(|source| source.downcast_ref::<ContainmentEvidenceError>());
+    assert!(
+        cause.is_some(),
+        "the containment query error rides the source walk"
+    );
+    let io = cause
+        .and_then(|cause| cause.source())
+        .and_then(|source| source.downcast_ref::<std::io::Error>());
+    assert!(io.is_some(), "the query's own io error rides beneath it");
+}

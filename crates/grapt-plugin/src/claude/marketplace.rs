@@ -35,15 +35,73 @@ impl Marketplace {
         for (index, entry) in entries.iter().enumerate() {
             // An entry is admitted only with a bounded name and a source;
             // every other entry is refused with the exact original
-            // diagnostic. The name check can only refuse with
-            // `ClaudeError::Name` — `Name::new`'s one refusal — so it
-            // narrows to an `Option` here: no `ClaudeError` variant can
-            // reach a wildcard, and the admission match below is
-            // exhaustive over both axes.
-            let name = entry
-                .get("name")
-                .and_then(Value::as_str)
-                .and_then(|value| Name::new(value).ok());
+            // diagnostic. The name check's refusal is matched exhaustively
+            // over `ClaudeError`: `Name::new` refuses only
+            // `ClaudeError::Name`, and every other variant is listed so a
+            // future addition fails here with E0004 until its admission
+            // policy is decided — never swallowed by an `.ok()`.
+            let name = match entry.get("name").and_then(Value::as_str) {
+                Some(value) =>
+                {
+                    #[expect(
+                        clippy::manual_ok_err,
+                        reason = "the exhaustive refusal enumeration is the admission contract; collapsing it to .ok() would swallow future variants"
+                    )]
+                    match Name::new(value) {
+                        Ok(name) => Some(name),
+                        Err(
+                            ClaudeError::JsonMalformed(_)
+                            | ClaudeError::Name
+                            | ClaudeError::PluginIdShape
+                            | ClaudeError::MissingName
+                            | ClaudeError::MarketplaceMissingName
+                            | ClaudeError::MarketplaceMissingOwner
+                            | ClaudeError::EntryMissingName
+                            | ClaudeError::JsonTooLarge
+                            | ClaudeError::JsonNotObject
+                            | ClaudeError::EntryNotObject
+                            | ClaudeError::UnsupportedField(_)
+                            | ClaudeError::StrictNotBoolean
+                            | ClaudeError::ManifestConflict
+                            | ClaudeError::DisabledByDefaultUnsupported
+                            | ClaudeError::MarketplaceMissingPlugins
+                            | ClaudeError::TooManyMarketplaceEntries
+                            | ClaudeError::DuplicatePluginIdentity
+                            | ClaudeError::PathMissingPrefix
+                            | ClaudeError::PathUnbounded
+                            | ClaudeError::PathEscapesTree
+                            | ClaudeError::TooManyCommands
+                            | ClaudeError::TooManyCommandSources
+                            | ClaudeError::InlineCommandNotObject
+                            | ClaudeError::InlineCommandSourceConflict
+                            | ClaudeError::ComponentPathsShape
+                            | ClaudeError::ComponentPathNotText
+                            | ClaudeError::CommandFieldNotText { .. }
+                            | ClaudeError::TooManyHookSources
+                            | ClaudeError::TooManyDeclaredHookSources
+                            | ClaudeError::HookNotJsonFile
+                            | ClaudeError::HookNotPathOrObject
+                            | ClaudeError::AgentNotMarkdown
+                            | ClaudeError::PluginNotListed
+                            | ClaudeError::GitSourceUnsupported
+                            | ClaudeError::SourceNotPathOrObject
+                            | ClaudeError::SourceMissingKind
+                            | ClaudeError::SourceTypeUnsupported
+                            | ClaudeError::SourceRequiresKey { .. }
+                            | ClaudeError::MultipleRefFragments
+                            | ClaudeError::MarketplaceProtocolUnsupported
+                            | ClaudeError::GitProtocolUnsupported
+                            | ClaudeError::GitRefNotText
+                            | ClaudeError::GitShaNotText
+                            | ClaudeError::GitShaIncomplete
+                            | ClaudeError::GitSubdirNotRelative
+                            | ClaudeError::OperandNotBounded { .. }
+                            | ClaudeError::GitHubRepositoryShape,
+                        ) => None,
+                    }
+                }
+                None => None,
+            };
             match (name, entry.get("source")) {
                 (Some(name), Some(_)) => {
                     if marketplace.entries.insert(name, entry.clone()).is_some() {

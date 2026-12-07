@@ -20,19 +20,27 @@ const HEADERS_MAX: usize = 16 * 1024;
 static DNS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+#[cfg(test)]
+static RUNTIME_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TLS_CONSTRUCTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Serializes the fallible cold-start builds: concurrent cold starts
 /// construct at most one runtime and one TLS configuration, the slots keep
 /// the first success, and a failed build is retried by the next caller.
 static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The broker's runtime, built once and shared by every fetch. A failed
-/// build never touches the slot: the next fetch retries the bounded build,
-/// so a transient resource failure recovers instead of killing the broker
-/// for the process lifetime, and each refusal keeps the builder's own
-/// error as its cause.
-fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
-    if let Some(runtime) = RUNTIME.get() {
-        return Ok(runtime);
+/// The one serialized cold-start path. The fast path answers a built slot
+/// without the guard; a failed build never touches the slot, so the next
+/// caller retries the bounded build and a transient resource failure
+/// recovers instead of killing the broker for the process lifetime, and
+/// each refusal keeps the builder's own error as its cause.
+fn build_shared<T, E>(
+    slot: &std::sync::OnceLock<T>,
+    construct: impl FnOnce() -> Result<T, E>,
+) -> Result<&T, E> {
+    if let Some(value) = slot.get() {
+        return Ok(value);
     }
     // A builder that panicked poisoned the build mutex; the guard protects
     // the build section, not shared state, so the next caller recovers the
@@ -40,41 +48,44 @@ fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
     let _guard = BUILD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(runtime) = RUNTIME.get() {
-        return Ok(runtime);
+    if let Some(value) = slot.get() {
+        return Ok(value);
     }
-    let built = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(4)
-        .enable_all()
-        .build()
-        .map_err(NetworkError::RuntimeUnavailable)?;
+    let value = construct()?;
     // Under the build guard the slot is still empty, so this build wins;
     // `get_or_init` keeps the first success without a failure path.
-    Ok(RUNTIME.get_or_init(|| built))
+    Ok(slot.get_or_init(|| value))
+}
+
+/// The broker's runtime, built once and shared by every fetch.
+fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
+    build_shared(&RUNTIME, || {
+        #[cfg(test)]
+        RUNTIME_CONSTRUCTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .enable_all()
+            .build()
+            .map_err(NetworkError::RuntimeUnavailable)
+    })
 }
 
 /// The broker's TLS configuration, built once and shared. As with the
 /// runtime, a failed initialization is retried with its real cause kept.
 fn broker_tls() -> Result<&'static Arc<rustls::ClientConfig>, NetworkError> {
-    if let Some(config) = TLS.get() {
-        return Ok(config);
-    }
-    let _guard = BUILD
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(config) = TLS.get() {
-        return Ok(config);
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(NetworkError::TlsProtocol)?;
-    let config = builder
-        .with_platform_verifier()
-        .map_err(NetworkError::TlsTrust)?;
-    let built = Arc::new(config.with_no_client_auth());
-    Ok(TLS.get_or_init(|| built))
+    build_shared(&TLS, || {
+        #[cfg(test)]
+        TLS_CONSTRUCTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(NetworkError::TlsProtocol)?;
+        let config = builder
+            .with_platform_verifier()
+            .map_err(NetworkError::TlsTrust)?;
+        Ok(Arc::new(config.with_no_client_auth()))
+    })
 }
 
 #[derive(Deserialize)]
@@ -140,12 +151,8 @@ pub(super) fn fetch(
     if body.len() > limit {
         return Err(NetworkError::RequestBodyBound);
     }
-    let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
-        // `http::method::InvalidMethod` cannot be named without adding the
-        // http dependency, which would change Cargo.lock; the parser's own
-        // error rides as the io error's cause instead.
-        NetworkError::InvalidMethod(std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
-    })?;
+    let method = Method::from_bytes(request.method.as_bytes())
+        .map_err(|error| NetworkError::InvalidMethod(Box::new(error)))?;
     if ![
         Method::GET,
         Method::HEAD,
@@ -477,6 +484,45 @@ mod tests {
                 .all(|(runtime, tls)| std::ptr::eq(*runtime, results[0].0)
                     && std::ptr::eq(*tls, results[0].1)),
             "concurrent cold starts must share the one runtime and TLS config"
+        );
+        // No losing caller constructs its own runtime or TLS config.
+        assert!(
+            RUNTIME_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
+            "concurrent cold starts must not construct the broker runtime more than once"
+        );
+        assert!(
+            TLS_CONSTRUCTS.load(std::sync::atomic::Ordering::SeqCst) <= 1,
+            "concurrent cold starts must not construct the broker TLS configuration more than once"
+        );
+        Ok(())
+    }
+
+    /// A failed cold-start build leaves the slot empty, so the next caller
+    /// retries the bounded build instead of failing the broker for the
+    /// process lifetime.
+    #[test]
+    fn a_failed_cold_start_build_is_retried_by_the_next_caller(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let slot: std::sync::OnceLock<Arc<u8>> = std::sync::OnceLock::new();
+        let attempts = std::sync::atomic::AtomicUsize::new(0);
+        let first = build_shared(&slot, || {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err::<Arc<u8>, NetworkError>(NetworkError::CallClosed)
+        });
+        assert!(first.is_err());
+        assert!(
+            slot.get().is_none(),
+            "a failed build must not fill the slot"
+        );
+        build_shared(&slot, || -> Result<Arc<u8>, NetworkError> {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Arc::new(1))
+        })?;
+        assert!(slot.get().is_some(), "the retry must fill the slot");
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the failed build and the retry must each invoke the builder once"
         );
         Ok(())
     }

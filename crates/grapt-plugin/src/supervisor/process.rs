@@ -494,6 +494,25 @@ impl ProcessControl {
         })
     }
 
+    /// The violation as an error. The recorded and containment-reason
+    /// paths render byte-identically to [`PluginError::Protocol`] from the
+    /// same raw text; a failed live containment query instead keeps the
+    /// query's own typed error on the `source()` walk — the systemctl
+    /// error, the decoder error, the parser error — beneath the exact
+    /// fail-closed diagnostic, so a caller can inspect the real cause. The
+    /// raw-text [`ProcessControl::violation`] seam stays for the recorded-
+    /// reason and stream-end classification consumers, which need the text
+    /// verbatim.
+    pub(super) fn violation_error(&self) -> Option<PluginError> {
+        if let Some(violation) = self.recorded_violation() {
+            return Some(PluginError::Protocol(violation.reason));
+        }
+        match self.containment_violation() {
+            Ok(reason) => reason.map(PluginError::Protocol),
+            Err(error) => Some(PluginError::ProtocolCause(Box::new(error))),
+        }
+    }
+
     /// The recorded violation only. The live containment query never runs
     /// here, so a stream-end read cannot be renamed by a bookkeeping race
     /// that outlives the transient unit.

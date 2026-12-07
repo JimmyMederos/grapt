@@ -540,23 +540,25 @@ impl PluginSupervisor {
             // violation (recorded, else containment) before the generic
             // exit literal - the C13 pre-publication exit was misnamed
             // by that fallback.
-            let reason = owned
+            let violation = owned
                 .health
                 .violation()
+                .map(PluginError::Protocol)
                 .or_else(|| {
                     owned
                         .processes
                         .values()
                         .find_map(|process| {
-                            (!process.is_running()).then(|| process.control.violation())
+                            (!process.is_running()).then(|| process.control.violation_error())
                         })
                         .flatten()
-                })
-                .unwrap_or_else(|| {
-                    "a candidate plugin process exited before publication".to_owned()
                 });
             let _ = candidate.discard();
-            return Err(PluginError::Protocol(reason));
+            return Err(violation.unwrap_or_else(|| {
+                PluginError::Protocol(
+                    "a candidate plugin process exited before publication".to_owned(),
+                )
+            }));
         }
         let previous = {
             let mut current = self.current.write().map_err(|_| PluginError::Poisoned)?;

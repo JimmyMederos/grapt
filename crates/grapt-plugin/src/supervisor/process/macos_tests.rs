@@ -752,3 +752,83 @@ fn a_failed_release_keeps_both_the_sentinel_and_its_record() -> Result<(), Box<d
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// A teardown refusal walks to the typed refusal and, for a failed kill,
+/// on to the kernel's own errno — the chain the string seam dropped.
+#[test]
+fn a_teardown_refusal_walks_to_the_typed_refusal_and_kernel_errno(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Alive exactly as recorded, adopted by launchd.
+    struct Recorded;
+    impl signal::Probe for Recorded {
+        fn observe(&self, _pid: u32) -> Seen {
+            Seen::Alive {
+                started: 100,
+                parent: Some(1),
+            }
+        }
+        fn group_of(&self, _pid: u32) -> Option<u32> {
+            None
+        }
+    }
+    struct Refusing;
+    impl signal::Signals for Refusing {
+        fn kill(&mut self, _pid: i32) -> Result<(), signal::KillFailure> {
+            Err(signal::KillFailure::new(Errno::EPERM))
+        }
+        fn kill_group(&mut self, _group: i32) -> Result<(), signal::KillFailure> {
+            Err(signal::KillFailure::new(Errno::EPERM))
+        }
+    }
+    // A PID no live process holds, distinct from the supervisor's own.
+    let bridge_pid = 424_242;
+    let target = Target::Process {
+        identity: signal::Identity {
+            pid: bridge_pid,
+            started: 100,
+            parent: None,
+            parent_started: None,
+        },
+        floor: 50,
+    };
+    let error = kill_all_with(
+        vec![target],
+        Duration::from_millis(50),
+        &Recorded,
+        &mut Refusing,
+    )
+    .err()
+    .ok_or("the sweep must refuse the unverified target")?;
+    let refusal = Refusal::Failed(bridge_pid, signal::KillFailure::new(Errno::EPERM));
+    // Byte-identical to the Protocol text the string seam produced.
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "plugin bridge protocol refused: plugin teardown refused unverified targets: {refusal}"
+        )
+    );
+    // The walk reaches the typed refusals...
+    let targets = error
+        .source()
+        .and_then(|source| source.downcast_ref::<UnverifiedTargets>());
+    assert!(targets.is_some(), "the typed refusals ride the source walk");
+    let walked = targets
+        .and_then(|targets| targets.source())
+        .and_then(|source| source.downcast_ref::<Refusal>());
+    assert_eq!(
+        walked,
+        Some(&refusal),
+        "the first typed refusal is the walk's cause"
+    );
+    // The failed kill's walk reaches the kernel's own errno.
+    let errno = walked
+        .and_then(|refusal| refusal.source())
+        .and_then(|source| source.source())
+        .and_then(|source| source.downcast_ref::<Errno>());
+    assert_eq!(
+        errno,
+        Some(&Errno::EPERM),
+        "the kernel's errno is the walk's leaf"
+    );
+    Ok(())
+}

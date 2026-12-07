@@ -20,6 +20,14 @@ pub enum PluginError {
     /// still reaches the real leaf error beneath it.
     #[error("plugin bridge protocol refused: {0}")]
     ProtocolViolation(#[source] std::sync::Arc<BridgeError>),
+    /// A refusal or failure that keeps its typed cause: the diagnostic is
+    /// byte-identical to [`PluginError::Protocol`] rendered from the same
+    /// text, and walking `source()` reaches the real cause — the teardown
+    /// sweep's typed refusals, or the containment query's own error — that
+    /// the string seam dropped. The cause is a trait object so this enum
+    /// stays independent of the supervisor's private types.
+    #[error("plugin bridge protocol refused: {0}")]
+    ProtocolCause(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("plugin bridge timed out during {0}")]
     Timeout(&'static str),
     #[error("plugin bridge survived kill: {0}")]
@@ -214,12 +222,12 @@ pub enum NetworkError {
     MissingHost,
     #[error("plugin_network_invalid: missing port")]
     MissingPort,
-    /// The method bytes failed the parser. `http::method::InvalidMethod`
-    /// cannot be named without adding the http dependency, which would
-    /// change Cargo.lock; the parser's own error rides as this io error's
-    /// cause instead, one `source()` hop below.
+    /// The method bytes failed the parser; the parser's own error is the
+    /// cause, directly on the `source()` walk. It rides as a trait object
+    /// because `http::method::InvalidMethod` cannot be named without
+    /// adding the http dependency, which would change Cargo.lock.
     #[error("plugin_network_method: invalid HTTP method")]
-    InvalidMethod(#[source] std::io::Error),
+    InvalidMethod(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("plugin_network_headers: invalid header name")]
     InvalidHeaderName(#[source] reqwest::header::InvalidHeaderName),
     #[error("plugin_network_headers: invalid header value")]
@@ -407,10 +415,9 @@ mod tests {
     }
 
     /// The real parser error from deterministically invalid method bytes,
-    /// carried as the io error the variant preserves.
-    fn invalid_method_parser_error() -> std::io::Error {
-        let parser = cause(reqwest::Method::from_bytes(b""));
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, parser)
+    /// boxed exactly as the variant preserves it.
+    fn invalid_method_parser_error() -> Box<dyn std::error::Error + Send + Sync> {
+        Box::new(cause(reqwest::Method::from_bytes(b"")))
     }
 
     /// A real `Elapsed` from a deterministically expired bound.
@@ -631,18 +638,29 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_method_keeps_the_parser_error_directly_on_the_source_walk() -> Result<(), String>
+    {
+        let error = NetworkError::InvalidMethod(invalid_method_parser_error());
+        let source = error.source().ok_or("the parser error is the cause")?;
+        // The io wrapper is gone: the leaf is the parser's own error.
+        assert!(source.downcast_ref::<std::io::Error>().is_none());
+        let parser = cause(reqwest::Method::from_bytes(b"bad method"));
+        assert_eq!(source.to_string(), parser.to_string());
+        Ok(())
+    }
+
+    #[test]
     fn every_bridge_variant_renders_its_exact_original_diagnostic() {
         let greeting = json_error();
         let greeting_expected = format!("plugin bridge greeting is malformed: {greeting}");
         let frame = json_error();
         let frame_expected = format!("bridge frame is malformed: {frame}");
         // Raw OS error 5 is EIO on Unix and ERROR_ACCESS_DENIED on
-        // Windows; the diagnostic is the platform's own text for that code,
-        // so the pin is stated per platform instead of assuming Linux.
-        #[cfg(unix)]
-        let io_pin = "Input/output error (os error 5)";
-        #[cfg(windows)]
-        let io_pin = "Access is denied. (os error 5)";
+        // Windows; Windows renders the code's text through the
+        // locale-dependent FormatMessageW, so the pin compares against the
+        // platform's own rendering of the same code and holds on every
+        // locale.
+        let io_pin = std::io::Error::from_raw_os_error(5).to_string();
         assert_eq!(BridgeError::Io(io_error(5)).to_string(), io_pin);
         pin_diagnostics![
             BridgeError::FrameBound => "bridge frame exceeds the frame bound",
