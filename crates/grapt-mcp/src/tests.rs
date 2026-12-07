@@ -465,16 +465,89 @@ fn a_hostile_or_confused_server_is_refused_at_every_declared_bound() -> TestResu
     Ok(())
 }
 
+#[test]
+fn malformed_json_retains_the_codec_error_in_requests_notifications_and_replies(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+
+    let frame = b"not json";
+    let id = RequestSequence::new().mint()?;
+    for error in [
+        incoming::server_request(bounds(), frame).err(),
+        incoming::notification(bounds(), frame).err(),
+        decode_reply(bounds(), id, frame).err(),
+    ] {
+        let error = error.ok_or("malformed JSON was accepted")?;
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<serde_json::Error>())
+            .ok_or("malformed JSON lost its codec error")?;
+        assert!(source.is_syntax());
+        assert_eq!((source.line(), source.column()), (1, 2));
+        assert_eq!(
+            error.to_string(),
+            "an MCP frame was not valid JSON: expected ident at line 1 column 2"
+        );
+        assert_eq!(error, error.clone());
+    }
+    Ok(())
+}
+
+#[test]
+fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::elicitation::{form_fields, FormSchemaError};
+
+    for (params, expected) in [
+        (json!({"mode":"other"}), FormSchemaError::UnsupportedMode),
+        (json!({}), FormSchemaError::MissingSchema),
+        (
+            json!({"requestedSchema":{"type":"array"}}),
+            FormSchemaError::SchemaType,
+        ),
+        (
+            json!({"requestedSchema":{"type":"object","minProperties":1}}),
+            FormSchemaError::UnsupportedSchemaKeyword {
+                name: "minProperties".into(),
+            },
+        ),
+        (
+            json!({"requestedSchema":{"type":"object","properties":{},"required":["absent"]}}),
+            FormSchemaError::UnknownRequiredField,
+        ),
+        (
+            json!({"requestedSchema":{"type":"object","properties":{"choice":{
+                "type":"string","pattern":"no"
+            }}}}),
+            FormSchemaError::UnsupportedFieldKeyword {
+                name: "pattern".into(),
+            },
+        ),
+        (
+            json!({"requestedSchema":{"type":"object","properties":{"choice":{
+                "type":"string","oneOf":[{"const":"a"}]
+            }}}}),
+            FormSchemaError::SelectionLabel,
+        ),
+    ] {
+        let legacy = grapt_store::form::elicitation::fields(&params)
+            .err()
+            .ok_or("legacy projection accepted an invalid form")?;
+        let typed = form_fields(&params)
+            .err()
+            .ok_or("typed projection accepted an invalid form")?;
+        assert_eq!(typed, expected);
+        assert_eq!(crate::host::RequestError::from(typed).to_string(), legacy);
+    }
+    Ok(())
+}
+
 fn assert_refused_envelopes(id: RequestId) {
     // Framing and envelope.
     let oversized = vec![b'x'; bounds().max_frame_bytes() + 1];
     assert!(matches!(
         decode_reply(bounds(), id, &oversized),
         Err(McpProtocolError::FrameTooLarge { .. })
-    ));
-    assert!(matches!(
-        decode_reply(bounds(), id, b"not json"),
-        Err(McpProtocolError::Malformed(_))
     ));
     assert!(matches!(
         decode_reply(bounds(), id, b"[]"),

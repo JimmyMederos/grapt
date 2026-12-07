@@ -5,7 +5,7 @@
 mod progress;
 use grapt_api::DogfoodEventHub;
 use grapt_mcp::host::{RequestError, RequestFuture};
-use grapt_session::inbox::InboxGateway;
+use grapt_session::inbox::{InboxGateway, LentInbox};
 use grapt_store::form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
 };
@@ -78,6 +78,14 @@ pub(super) struct FormProducer {
     pub(super) clock: Arc<SystemClock>,
     pub(super) hub: Arc<DogfoodEventHub>,
     pub(super) hooks: Option<(grapt_types::SessionId, Arc<super::hooks::HookRuntime>)>,
+}
+
+fn with_form_writer<R, F>(gateway: &InboxGateway, work: F) -> Result<R, RequestError>
+where
+    F: FnOnce(&mut LentInbox<'_>) -> Result<R, RequestError> + Send + 'static,
+    R: Send + 'static,
+{
+    super::read_projection::blocking(|| gateway.exclusive_blocking(work))?
 }
 
 impl FormProducer {
@@ -184,8 +192,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             };
             let mut fields = match &url {
                 Some(url) => url.fields(),
-                None => grapt_store::form::elicitation::fields(request.params())
-                    .map_err(RequestError::FormSchema)?,
+                None => grapt_mcp::elicitation::form_fields(request.params())?,
             };
             let message = request.params()["message"]
                 .as_str()
@@ -287,33 +294,30 @@ impl LiveForms {
         info: Value,
     ) -> Result<(), RequestError> {
         let event = self.producer.event()?;
-        let gateway = self.producer.gateway.clone();
         let form = id.clone();
         let owner = binding.clone();
         let hub = Arc::clone(&self.producer.hub);
         let created_ms = self.producer.clock.now().as_millis();
         // Keep creation and installation of the drop guard in the same
         // poll so cancelling the future cannot orphan a committed form.
-        super::read_projection::blocking(|| {
-            gateway.exclusive_blocking(move |inbox| {
-                FormService::check_global_capacity(inbox.store())?;
-                let aggregate = AggregateId::Form(form.clone());
-                inbox.store_mut().elect_writer(&aggregate)?;
-                if let Err(error) = FormService::create_global_on(
-                    inbox.store_mut(),
-                    &event,
-                    &form,
-                    &owner,
-                    &info,
-                    created_ms,
-                ) {
-                    inbox.store_mut().release_held_writer(&aggregate);
-                    return Err(RequestError::Form(error));
-                }
-                super::global_form_events::publish(inbox, &hub, &form, &event);
-                Ok(())
-            })
-        })??;
+        with_form_writer(&self.producer.gateway, move |inbox| {
+            FormService::check_global_capacity(inbox.store())?;
+            let aggregate = AggregateId::Form(form.clone());
+            inbox.store_mut().elect_writer(&aggregate)?;
+            if let Err(error) = FormService::create_global_on(
+                inbox.store_mut(),
+                &event,
+                &form,
+                &owner,
+                &info,
+                created_ms,
+            ) {
+                inbox.store_mut().release_held_writer(&aggregate);
+                return Err(RequestError::Form(error));
+            }
+            super::global_form_events::publish(inbox, &hub, &form, &event);
+            Ok(())
+        })?;
         self.pending = Some(id.clone());
         Ok(())
     }
@@ -350,10 +354,12 @@ impl LiveForms {
             let form = id.clone();
             let gateway = self.producer.gateway.clone();
             let record = tokio::task::spawn_blocking(move || {
-                gateway.exclusive_blocking(move |inbox| global_form(inbox.store(), &form))
+                with_form_writer(&gateway, move |inbox| {
+                    Ok(global_form(inbox.store(), &form)?)
+                })
             })
             .await
-            .map_err(RequestError::WriterTask)???
+            .map_err(RequestError::WriterTask)??
             .ok_or(RequestError::FormMissing)?;
             if &record.binding != binding {
                 return Err(RequestError::BindingChanged);
@@ -384,21 +390,19 @@ impl LiveForms {
         let event = self.producer.event()?;
         let hub = Arc::clone(&self.producer.hub);
         let created_ms = self.producer.clock.now().as_millis();
-        super::read_projection::blocking(|| {
-            self.producer.gateway.exclusive_blocking(move |inbox| {
-                let applied = FormService::suspend_on(
-                    inbox.store_mut(),
-                    &event,
-                    &id,
-                    FormSuspensionReason::Shutdown,
-                    created_ms,
-                )?;
-                if applied == grapt_types::CasOutcome::Applied {
-                    super::global_form_events::publish(inbox, &hub, &id, &event);
-                }
-                Ok::<_, RequestError>(())
-            })
-        })??;
+        with_form_writer(&self.producer.gateway, move |inbox| {
+            let applied = FormService::suspend_on(
+                inbox.store_mut(),
+                &event,
+                &id,
+                FormSuspensionReason::Shutdown,
+                created_ms,
+            )?;
+            if applied == grapt_types::CasOutcome::Applied {
+                super::global_form_events::publish(inbox, &hub, &id, &event);
+            }
+            Ok(())
+        })?;
         self.pending = None;
         Ok(())
     }

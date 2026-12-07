@@ -668,13 +668,33 @@ fn map_permission_error(
         }) => PermissionApplicationError::InvalidRequest(invalid(format!(
             "invalid permission action {action:?}"
         ))),
-        other => match grapt_api::u3a::ApplicationUnavailable::try_new("permission") {
-            Ok(unavailable) => PermissionApplicationError::Unavailable(unavailable),
-            Err(_) => match request {
-                Some(id) => permission_not_found(id),
-                None => PermissionApplicationError::InvalidRequest(invalid(other.to_string())),
-            },
-        },
+        other @ (PermissionHttpError::Domain(
+            grapt_permission::PermissionError::Store(_)
+            | grapt_permission::PermissionError::Sqlite(_)
+            | grapt_permission::PermissionError::Corruption { .. }
+            | grapt_permission::PermissionError::NotLiveWaiter { .. }
+            | grapt_permission::PermissionError::Version,
+        )
+        | PermissionHttpError::Sqlite(_)
+        | PermissionHttpError::Store(_)
+        | PermissionHttpError::ApprovalBound { .. }
+        | PermissionHttpError::ResourceBound { .. }
+        | PermissionHttpError::Identity(_)
+        | PermissionHttpError::ProjectRequired
+        | PermissionHttpError::Corruption { .. }
+        | PermissionHttpError::Replay(_)
+        | PermissionHttpError::ReplayLog(_)
+        | PermissionHttpError::Projection(_)
+        | PermissionHttpError::ToolAuthority(_)
+        | PermissionHttpError::Denied { .. }) => {
+            match grapt_api::u3a::ApplicationUnavailable::try_new("permission") {
+                Ok(unavailable) => PermissionApplicationError::Unavailable(unavailable),
+                Err(_) => match request {
+                    Some(id) => permission_not_found(id),
+                    None => PermissionApplicationError::InvalidRequest(invalid(other.to_string())),
+                },
+            }
+        }
     }
 }
 

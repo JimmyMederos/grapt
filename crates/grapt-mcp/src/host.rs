@@ -12,7 +12,7 @@ pub mod startup_trace;
 pub mod timeouts;
 pub mod user_content;
 
-use crate::elicitation::ElicitationError;
+use crate::elicitation::{ElicitationError, FormSchemaError};
 use grapt_store::{form::FormError, gateway::GatewayError, WriteError};
 use serde_json::Value;
 
@@ -25,7 +25,7 @@ pub enum RequestError {
     #[error("form elicitation was not negotiated")]
     FormNotNegotiated,
     #[error("{0}")]
-    FormSchema(String),
+    FormSchema(#[from] FormSchemaError),
     #[error("elicitation message absent or too long")]
     MessageBound,
     #[error("SSE subscriber registry is unavailable")]

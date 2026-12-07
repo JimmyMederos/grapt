@@ -226,6 +226,35 @@ fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> 
         Some(&id),
         "failed replay must restore the existing row"
     );
+    let unreadable_path = dir.join("uninitialized.db");
+    drop(rusqlite::Connection::open(&unreadable_path)?);
+    let unreadable_log = EventLog::open_read_only(&unreadable_path)?;
+    let legacy = unreadable_log
+        .for_each_in_replay_order(|_| {})
+        .err()
+        .ok_or("uninitialized event log was readable")?
+        .to_string();
+    let error = PermissionHttpState::rebuild_from_event_log(&mut store, &unreadable_log)
+        .err()
+        .ok_or("replay read an uninitialized event log")?;
+    let log_error = error
+        .source()
+        .and_then(|source| source.downcast_ref::<grapt_store::log::LogError>())
+        .ok_or("replay lost its event-log error")?;
+    assert!(log_error
+        .source()
+        .and_then(|source| source.downcast_ref::<rusqlite::Error>())
+        .is_some());
+    assert_eq!(
+        error.to_string(),
+        format!("permission event replay refused: {legacy}")
+    );
+    assert_eq!(
+        rebuilt.list(&store, &owner, Some(&session))?,
+        rows,
+        "an event-log read failure must restore the existing rows"
+    );
+    drop(unreadable_log);
     drop(store);
     drop(log);
     std::fs::remove_dir_all(&dir)?;
@@ -267,6 +296,64 @@ fn create_grant_request(
         None,
         req.created_ms,
     )?)
+}
+
+#[test]
+fn live_sqlite_projection_failure_retains_its_source_and_rolls_back() -> TestResult {
+    let session = "ses_live_projection".parse()?;
+    let id = "per_live_projection".parse()?;
+    let client = AuthenticatedClientId::new("client-live-projection").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "human-live-projection",
+        client: &client,
+    };
+    let mut store = store_at(None, &session)?;
+    let mut state = PermissionHttpState::default();
+    let tx = store.governed_transaction()?;
+    tx.execute_batch(
+        "CREATE TEMP TRIGGER refuse_live BEFORE INSERT ON permission_http_request
+         BEGIN SELECT RAISE(ABORT, 'fixture live constraint'); END",
+    )?;
+    tx.commit()?.discard();
+
+    let error = create_grant_request(
+        &mut state,
+        &mut store,
+        &owner,
+        &session,
+        &project()?,
+        GrantRequest {
+            event: "evt_live_projection",
+            id: &id,
+            action: "write",
+            resource: "/work/live",
+            save: false,
+            created_ms: 0,
+        },
+    )
+    .err()
+    .ok_or("projection committed despite the SQLite refusal")?;
+    let sqlite = error
+        .source()
+        .and_then(|source| source.downcast_ref::<rusqlite::Error>())
+        .ok_or("live projection lost its SQLite error")?;
+    assert_eq!(
+        sqlite.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert_eq!(
+        error.to_string(),
+        "projector permission failed: fixture live constraint"
+    );
+
+    let (request, event): (bool, bool) = store.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM permission_request WHERE id = ?1),
+                EXISTS(SELECT 1 FROM event WHERE id = 'evt_live_projection')",
+        [id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!((request, event), (false, false));
+    Ok(())
 }
 
 fn reply_grant(

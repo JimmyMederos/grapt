@@ -346,10 +346,19 @@ impl Projector for PermissionProjector {
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
-        // The store's live refusal carries a message. Keep the typed projection
-        // failure available to replay and retain the live refusal classification.
-        Self::project_event(tx, event, ProjectionSource::Live)
-            .map_err(|error| grapt_store::ProjectorError::Refused(error.to_string()))
+        Self::project_event(tx, event, ProjectionSource::Live).map_err(|error| match error {
+            PermissionProjectionError::Sqlite(source) => {
+                grapt_store::ProjectorError::Storage(source)
+            }
+            refusal @ (PermissionProjectionError::Json(_)
+            | PermissionProjectionError::Event(_)
+            | PermissionProjectionError::WithdrawalSession
+            | PermissionProjectionError::TransitionRows { .. }
+            | PermissionProjectionError::SavedResourceCount { .. }
+            | PermissionProjectionError::SavedRule { .. }) => {
+                grapt_store::ProjectorError::Refused(refusal.to_string())
+            }
+        })
     }
 }
 

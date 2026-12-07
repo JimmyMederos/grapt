@@ -33,8 +33,7 @@ pub fn decode_reply(
             offered: frame.len(),
         });
     }
-    let value: Value = serde_json::from_slice(frame)
-        .map_err(|error| McpProtocolError::Malformed(error.to_string()))?;
+    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
     let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
     match object.get("jsonrpc").and_then(Value::as_str) {
         Some("2.0") => {}

@@ -52,8 +52,7 @@ pub fn server_request(
             offered: frame.len(),
         });
     }
-    let value: Value = serde_json::from_slice(frame)
-        .map_err(|error| McpProtocolError::Malformed(error.to_string()))?;
+    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
     let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
     let Some(method) = object.get("method") else {
         return Ok(None);
@@ -102,8 +101,7 @@ pub fn notification(bounds: McpBounds, frame: &[u8]) -> Result<Option<Value>, Mc
             offered: frame.len(),
         });
     }
-    let value: Value = serde_json::from_slice(frame)
-        .map_err(|error| McpProtocolError::Malformed(error.to_string()))?;
+    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
     let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
     if object.contains_key("id") || !object.contains_key("method") {
         return Ok(None);
@@ -142,8 +140,7 @@ fn encode(bounds: McpBounds, value: Value) -> Result<Vec<u8>, McpProtocolError> 
         bytes: Vec::new(),
         limit: bounds.max_frame_bytes(),
     };
-    serde_json::to_writer(&mut frame, &value)
-        .map_err(|error| McpProtocolError::Malformed(error.to_string()))?;
+    serde_json::to_writer(&mut frame, &value).map_err(McpProtocolError::json_error)?;
     Ok(frame.bytes)
 }
 

@@ -12,7 +12,7 @@ use super::{
 use crate::event::{
     reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
 };
-use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
+use grapt_store::{log::LogError, AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
     AgentId, AuthenticatedClientId, CapabilityId, CasOutcome, DecisionNonce, EventId, EventVersion,
     PermissionId, PermissionReply, PermissionSuspensionReason, ProjectId, RequestId, SessionId,
@@ -177,6 +177,8 @@ pub enum PermissionHttpError {
     #[error("permission event replay refused: {0}")]
     Replay(String),
     #[error("permission event replay refused: {0}")]
+    ReplayLog(#[source] LogError),
+    #[error("permission event replay refused: {0}")]
     Projection(#[source] PermissionProjectionError),
     #[error(transparent)]
     ToolAuthority(#[from] crate::tool_authority::ToolAuthorizationError),
@@ -316,7 +318,7 @@ impl PermissionHttpState {
                     }
                 }
             })
-            .map_err(|error| PermissionHttpError::Replay(error.to_string()))?;
+            .map_err(PermissionHttpError::ReplayLog)?;
         if let Some(error) = projection_failure {
             return Err(PermissionHttpError::Projection(error));
         }
