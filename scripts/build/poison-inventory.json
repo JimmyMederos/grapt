@@ -4598,7 +4598,7 @@
   },
   {
    "file": "crates/grapt-store/src/governed.rs",
-   "line": 580,
+   "line": 579,
    "function": "commit_inline",
    "guard": null,
    "kind": "unresolved",

@@ -3,9 +3,9 @@ use super::{
     AttemptReceiptRecord, AttemptRecordCeiling, QuarantineReason, RecoveryRow, RecoveryStep,
     StoredRow,
 };
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
-use crate::write_model::{FencedWriter, Projector};
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
+use crate::persistence::write_model::{FencedWriter, Projector};
 use grapt_types::{
     ExternalEffectState, LostEffect, PhysicalAttemptId, ReceiptDisposition, SessionId,
     SettledMarker,
@@ -80,7 +80,7 @@ pub enum AttemptSettlement {
 /// The effect recorded is A0's own classification of the surviving markers —
 /// this function does not re-derive it, and in particular a permit with no
 /// settlement is `Ambiguous` and never `NoneInitiated`.
-pub(crate) fn settle_process_loss_within(
+pub(in crate::persistence) fn settle_process_loss_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
     current: FencedWriter,
@@ -255,7 +255,7 @@ fn write_settled_marker(
 /// An UNSETTLED row is [`WriteError::ReceiptUnsettledDelete`] — never removed,
 /// because an unsettled receipt is the only evidence that an external call may
 /// be outstanding.
-pub(crate) fn reclaim_within(
+pub(in crate::persistence) fn reclaim_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
     writer: FencedWriter,
@@ -314,7 +314,7 @@ pub(crate) fn reclaim_within(
 /// the existing settled-guard delete. A crash or rollback therefore leaves the
 /// terminal alone and the receipt unsettled; a committed call leaves the
 /// terminal exactly once and the receipt gone.
-pub(crate) fn settle_ordinary_terminal_within(
+pub(in crate::persistence) fn settle_ordinary_terminal_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
     writer: FencedWriter,
@@ -472,7 +472,7 @@ fn prove_terminal_within(
 // ---------------------------------------------------------------------------
 
 /// Reads one receipt by exact attempt id.
-pub(crate) fn read_one(
+pub(in crate::persistence) fn read_one(
     conn: &rusqlite::Connection,
     attempt: &PhysicalAttemptId,
     ceiling: AttemptRecordCeiling,
@@ -510,7 +510,7 @@ pub(crate) fn read_one(
 /// It never quarantines, settles, reclaims or advances anything durable. It
 /// reads. The cursor it hands back is advisory until the caller commits the
 /// action that row demands.
-pub(crate) fn next_recovery_row(
+pub(in crate::persistence) fn next_recovery_row(
     conn: &rusqlite::Connection,
     session: &SessionId,
     after: Option<&PhysicalAttemptId>,

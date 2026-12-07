@@ -4,8 +4,8 @@
 //! survive reconnect; current attention/disposition never rewrites identity.
 use super::record::{decode_record, encode_record, push_field, Reader};
 use super::{decode_row, decode_row_checked, next_seq, StoredRow};
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
 use crate::{MailboxAdmitted, MAX_MAILBOX_PAGE_MESSAGES};
 use grapt_types::remote_mail::ack::{DeliveryAdmissionAck, DeliveryAdmissionAckParts};
 use grapt_types::remote_mail::*;
@@ -217,11 +217,11 @@ fn refusal(reason: impl Into<String>) -> WriteError {
     }
 }
 mod codec;
-pub(crate) mod presentation;
+pub(in crate::persistence) mod presentation;
 pub mod progress;
 mod read_budget;
-pub(crate) mod recent;
-pub(crate) mod wake;
+pub(in crate::persistence) mod recent;
+pub(in crate::persistence) mod wake;
 pub(super) use codec::Check;
 use codec::{
     decode_checked, digest, encode, immutable_bytes, local_id, sender_address, validate_edges,
@@ -417,7 +417,7 @@ fn build_remote_admission_record(
     Ok((message, metadata))
 }
 
-pub(crate) fn admit_remote_mailbox_within(
+pub(in crate::persistence) fn admit_remote_mailbox_within(
     tx: &GovernedTransaction<'_>,
     expected: &RemoteMailboxScope,
     input: &RemoteMailboxInput,
@@ -500,7 +500,7 @@ pub(crate) fn admit_remote_mailbox_within(
     })
 }
 
-pub(crate) fn settle_remote_mailbox_delivery_within(
+pub(in crate::persistence) fn settle_remote_mailbox_delivery_within(
     tx: &GovernedTransaction<'_>,
     expected: &RemoteMailboxScope,
     ack: &DeliveryAdmissionAck,
@@ -528,7 +528,7 @@ pub(crate) fn settle_remote_mailbox_delivery_within(
     Ok(())
 }
 
-pub(crate) fn consume_remote_mailbox_within(
+pub(in crate::persistence) fn consume_remote_mailbox_within(
     tx: &GovernedTransaction<'_>,
     expected: &RemoteMailboxScope,
     id: &MailboxMessageId,
@@ -551,7 +551,7 @@ pub(crate) fn consume_remote_mailbox_within(
     Ok(crate::MailboxConsumed::Consumed)
 }
 
-pub(crate) fn read_remote_mailbox(
+pub(in crate::persistence) fn read_remote_mailbox(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     after: MailboxCursor,
@@ -568,7 +568,7 @@ pub(crate) fn read_remote_mailbox(
     )
 }
 
-pub(crate) fn read_remote_mailbox_for_binding(
+pub(in crate::persistence) fn read_remote_mailbox_for_binding(
     conn: &rusqlite::Connection,
     binding: &RemoteMailboxScope,
     after: MailboxCursor,
@@ -578,7 +578,7 @@ pub(crate) fn read_remote_mailbox_for_binding(
     read_remote_mailbox_for_binding_rows(conn, binding, after, limit, max_bytes, HistoryRows::All)
 }
 
-pub(crate) fn read_remote_mailbox_for_binding_rows(
+pub(in crate::persistence) fn read_remote_mailbox_for_binding_rows(
     conn: &rusqlite::Connection,
     binding: &RemoteMailboxScope,
     after: MailboxCursor,
@@ -653,7 +653,7 @@ fn read_remote_mailbox_selected(
     })
 }
 
-pub(crate) fn remote_mailbox_checkpoint_page(
+pub(in crate::persistence) fn remote_mailbox_checkpoint_page(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,
@@ -670,7 +670,7 @@ pub(crate) fn remote_mailbox_checkpoint_page(
     )
 }
 
-pub(crate) fn remote_mailbox_checkpoint_page_for_binding(
+pub(in crate::persistence) fn remote_mailbox_checkpoint_page_for_binding(
     conn: &rusqlite::Connection,
     binding: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,

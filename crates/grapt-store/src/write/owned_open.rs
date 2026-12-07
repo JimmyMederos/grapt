@@ -1,10 +1,12 @@
 use super::{EventStore, ExistingOpenError, WriteError};
-use crate::migration_engine::authority::{
+use crate::persistence::migration_engine::authority::{
     apply_authorized_with_clock, preflight_bounded_observed, preflight_metadata_observed,
     preflight_metadata_unheld, preflight_observed, DatabaseFileHandle,
 };
-use crate::migration_engine::preflight::{preflight_read_only, MigrationPlan, StoreReadiness};
-use crate::owned_open::{OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt};
+use crate::persistence::migration_engine::preflight::{
+    preflight_read_only, MigrationPlan, StoreReadiness,
+};
+use crate::persistence::owned_open::{OwnedOpenAuthority, OwnedOpenError, OwnedOpenReceipt};
 use crate::{MigrationError, MigrationOutcome, OsRandomIds, ProductionMigrations, SystemClock};
 use grapt_types::{ClockAuthority, IdAuthority};
 use std::path::Path;
@@ -53,14 +55,15 @@ struct StorePath<'a> {
 
 impl<'a> StorePath<'a> {
     fn resolve(supplied: &'a Path) -> Result<Self, OwnedOpenError> {
-        let real = crate::migration_engine::authority::real_database_path(supplied)
+        let real = crate::persistence::migration_engine::authority::real_database_path(supplied)
             .map_err(OwnedOpenError::FileIdentity)?;
         Ok(Self { supplied, real })
     }
 
     fn still_names(&self, handle: &DatabaseFileHandle) -> Result<(), OwnedOpenError> {
-        let real = crate::migration_engine::authority::real_database_path(self.supplied)
-            .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
+        let real =
+            crate::persistence::migration_engine::authority::real_database_path(self.supplied)
+                .map_err(|_| OwnedOpenError::PathIdentityChanged)?;
         let named = handle
             .identity()
             .named_by(self.supplied)
@@ -163,8 +166,9 @@ impl EventStore {
         operations: i64,
     ) -> Result<OwnedEventStore, OwnedOpenError> {
         let store_path = StorePath::resolve(path)?;
-        let handle = crate::migration_engine::authority::database_file_handle(&store_path.real)
-            .map_err(OwnedOpenError::FileIdentity)?;
+        let handle =
+            crate::persistence::migration_engine::authority::database_file_handle(&store_path.real)
+                .map_err(OwnedOpenError::FileIdentity)?;
         recover_hot_journal_and_open(&store_path, handle, engine_version, ids, Some(operations))
     }
 }
@@ -347,7 +351,9 @@ fn recover_hot_journal_and_open(
     // bounded: a multi-minute walk must not hold the launcher's readiness.
     let observation = match walk_operations {
         Some(operations) => {
-            crate::migration_engine::authority::preflight_bounded_observation(path, operations)
+            crate::persistence::migration_engine::authority::preflight_bounded_observation(
+                path, operations,
+            )
         }
         None => preflight_bounded_observed(path),
     };

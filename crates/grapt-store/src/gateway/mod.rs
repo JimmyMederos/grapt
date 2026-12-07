@@ -44,7 +44,7 @@ mod tests;
 
 pub use checkpoint::CheckpointStats;
 pub use job::project_read_only;
-pub(crate) use job::savepoint_name;
+pub(in crate::persistence) use job::savepoint_name;
 use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::AdmittedReaders;
 use read::Readers;
@@ -163,7 +163,7 @@ impl GatewayError {
         )
     }
 
-    pub(crate) fn sqlite(error: &rusqlite::Error) -> Self {
+    pub(in crate::persistence) fn sqlite(error: &rusqlite::Error) -> Self {
         match error.sqlite_error_code() {
             Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
                 Self::Busy

@@ -2,7 +2,7 @@
 use crate::attempt_receipt::{
     decode_record, encode_record, AttemptReceiptRecord, AttemptRecordCeiling,
 };
-use crate::governed::GovernedTable;
+use crate::persistence::governed::GovernedTable;
 use crate::read_snapshot::ReadSnapshot;
 use crate::{GovernedTransaction, WriteError};
 use grapt_types::SessionId;
@@ -10,7 +10,9 @@ use grapt_types::SessionId;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn ensure_schema(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
     let installed: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempt_coverage')",
         [], |row| row.get(0),
@@ -36,11 +38,11 @@ pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
     Ok(())
 }
 
-pub(crate) fn ensure_index(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn ensure_index(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch("CREATE INDEX IF NOT EXISTS provider_attempt_accounting_session_idx ON provider_attempt_accounting(session_id, attempt_id);")
 }
 
-pub(crate) fn retain(
+pub(in crate::persistence) fn retain(
     tx: &GovernedTransaction<'_>,
     record: &AttemptReceiptRecord,
 ) -> Result<(), WriteError> {

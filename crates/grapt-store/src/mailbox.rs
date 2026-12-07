@@ -73,8 +73,8 @@
 mod record;
 pub mod remote;
 
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
 use grapt_types::{
     MailboxAdmissionSeq, MailboxCursor, MailboxMessageId, SeatMailboxMessage, SeatRecipientId,
 };
@@ -179,7 +179,9 @@ pub struct MailboxPage {
     pub body_bytes: usize,
 }
 
-pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     // No FOREIGN KEY, by ruling — see the module doc. `message_id` is the
     // primary key because exact-retry identity is message identity. TABLE ONLY
     // here: the indexes are created by [`ensure_indexes`] AFTER the open path
@@ -202,7 +204,9 @@ pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusq
 
 /// The page read's indexes. Runs after column verification — see
 /// [`ensure_schema`] for why the split is load-bearing.
-pub(crate) fn ensure_indexes(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_indexes(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     // UNIQUE: two rows at one local position for one recipient would make the
     // exclusive cursor ambiguous and could hide a message behind its twin.
     conn.execute_batch(
@@ -213,7 +217,9 @@ pub(crate) fn ensure_indexes(conn: &rusqlite::Transaction<'_>) -> Result<(), rus
     )
 }
 
-pub(crate) fn build_scan_indexes_within(tx: &GovernedTransaction<'_>) -> Result<(), WriteError> {
+pub(in crate::persistence) fn build_scan_indexes_within(
+    tx: &GovernedTransaction<'_>,
+) -> Result<(), WriteError> {
     for sql in [
         "CREATE INDEX IF NOT EXISTS mailbox_message_open_idx
             ON mailbox_message (recipient, consumed, admission_seq)",
@@ -497,7 +503,7 @@ fn next_seq(
 /// `expected` is supplied SEPARATELY from the record on purpose: a caller that
 /// read the recipient out of the record would authorise whatever the record
 /// claimed. A record addressed elsewhere refuses typed and writes nothing.
-pub(crate) fn admit_within(
+pub(in crate::persistence) fn admit_within(
     tx: &GovernedTransaction<'_>,
     expected: &SeatRecipientId,
     message: &SeatMailboxMessage,
@@ -581,7 +587,7 @@ pub(crate) fn admit_within(
 /// Requires the durable admission: acknowledging a message we did not admit
 /// would tell a transport to stop resending work we do not have. Idempotent, so
 /// a retried acknowledgement after a lost reply is not an error.
-pub(crate) fn record_source_acknowledged_within(
+pub(in crate::persistence) fn record_source_acknowledged_within(
     tx: &GovernedTransaction<'_>,
     expected: &SeatRecipientId,
     id: &MailboxMessageId,
@@ -615,7 +621,7 @@ pub(crate) fn record_source_acknowledged_within(
 /// handover and is what excludes a row from later actionable pages. Idempotent
 /// through the exact message id, so a consumer that crashed after taking the
 /// message and before recording it reconciles rather than double-counting.
-pub(crate) fn mark_consumed_within(
+pub(in crate::persistence) fn mark_consumed_within(
     tx: &GovernedTransaction<'_>,
     expected: &SeatRecipientId,
     id: &MailboxMessageId,
@@ -689,7 +695,7 @@ fn require_admitted_undecoded(
 /// The row stays durable byte for byte; this only records that the runtime
 /// has taken its named absence, so the mailbox moves on and one bad row can
 /// never hold the reader at its cursor again.
-pub(crate) fn mark_consumed_unreadable_within(
+pub(in crate::persistence) fn mark_consumed_unreadable_within(
     tx: &GovernedTransaction<'_>,
     expected: &SeatRecipientId,
     message_id: &str,
@@ -758,7 +764,7 @@ fn is_superseded_verified(
 /// and its indexed columns verified; a row that cannot be decoded (bytes or
 /// column class) stands in the page as [`MailboxPageEntry::Unreadable`],
 /// named where it is, rather than refusing the page or vanishing from it.
-pub(crate) fn read_actionable(
+pub(in crate::persistence) fn read_actionable(
     conn: &rusqlite::Connection,
     recipient: &SeatRecipientId,
     after: MailboxCursor,

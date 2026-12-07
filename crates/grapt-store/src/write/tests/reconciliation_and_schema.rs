@@ -13,8 +13,8 @@ fn stored_cursor(
         .query_row(
             "SELECT seq FROM event_sequence WHERE aggregate_family = ?1 AND aggregate_id = ?2",
             rusqlite::params![
-                crate::election::family_of(aggregate),
-                crate::election::identity_of(aggregate)
+                crate::persistence::election::family_of(aggregate),
+                crate::persistence::election::identity_of(aggregate)
             ],
             |r| r.get(0),
         )

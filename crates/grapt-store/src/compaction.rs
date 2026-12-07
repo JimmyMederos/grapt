@@ -78,10 +78,10 @@
 //! which is `#[cfg(test)]` and therefore also named as plain text rather than
 //! linked: it does not exist in a documentation build.
 
-use crate::election::{family_of, identity_of};
 use crate::event::session_compaction::{self, PayloadError};
 use crate::event::AggregateId;
-use crate::governed::GovernedTransaction;
+use crate::persistence::election::{family_of, identity_of};
+use crate::persistence::governed::GovernedTransaction;
 use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
 use grapt_types::{
     CompactionDescriptor, CompactionId, ContextEpoch, ContextFailure, ContextWindowId, EventId,
@@ -351,7 +351,9 @@ pub struct CacheRebuild {
     pub watermark: Option<u64>,
 }
 
-pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     // Consumer-owned tables, created through the same schema-preparation path
     // every other store table uses. They are deliberately absent from
     // `GovernedTable`: the ruling is that rebuildable caches are consumer-owned
@@ -938,7 +940,7 @@ mod tests {
 /// feature would not: features are additive, so any dependent in the graph could
 /// switch this on for everyone.
 #[cfg(test)]
-pub(crate) mod hostile_cache {
+pub(in crate::persistence) mod hostile_cache {
     use super::*;
 
     /// Writes a cache watermark verbatim, with no fold behind it.
@@ -946,7 +948,7 @@ pub(crate) mod hostile_cache {
     /// These tables are consumer-owned, so this needs no lift — and that is the
     /// finding, not a convenience. It is exactly the reach an ordinary consumer
     /// has, which is why the read side has to police it.
-    pub(crate) fn install_watermark(
+    pub(in crate::persistence) fn install_watermark(
         conn: &rusqlite::Connection,
         aggregate: &AggregateId,
         seq: i64,
@@ -960,7 +962,7 @@ pub(crate) mod hostile_cache {
     }
 
     /// Writes a cache window row verbatim, bypassing the fold.
-    pub(crate) fn install_window(
+    pub(in crate::persistence) fn install_window(
         conn: &rusqlite::Connection,
         aggregate: &AggregateId,
         compaction_id: &str,

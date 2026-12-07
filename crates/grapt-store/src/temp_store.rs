@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 
 /// `PRAGMA temp_store` reads back 2 once this has run.
-pub(crate) fn keep_in_memory(connection: &Connection) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn keep_in_memory(connection: &Connection) -> rusqlite::Result<()> {
     connection.pragma_update(None, "temp_store", "MEMORY")
 }
 

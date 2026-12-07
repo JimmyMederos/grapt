@@ -240,7 +240,7 @@ fn verify_coordinates(
 /// The page refuses a zero limit, a coordinate the store no longer holds,
 /// and any row it cannot decode; a missing projection table under a location
 /// interest is absent, and answers with an empty page.
-pub(crate) fn read_capture_page(
+pub(in crate::persistence) fn read_capture_page(
     conn: &Connection,
     interest: &CaptureInterest,
     after: &CaptureCursor,
@@ -416,7 +416,7 @@ fn capture_coordinate(stored: &StoredRow) -> Result<CaptureCoordinate, CaptureRe
 /// runs upstream of the stream: an interest wider than the cursor's
 /// coordinate cap refuses up front instead of wedging mid-replay. A
 /// missing projection table is absent, and answers zero.
-pub(crate) fn count_capture_aggregates(
+pub(in crate::persistence) fn count_capture_aggregates(
     conn: &Connection,
     interest: &CaptureInterest,
 ) -> Result<u64, CaptureReadError> {

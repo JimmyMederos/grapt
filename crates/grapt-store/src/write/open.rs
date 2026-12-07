@@ -1,15 +1,15 @@
 use super::{EventStore, WriteError};
-use crate::election::WriterOwnerId;
+use crate::persistence::election::WriterOwnerId;
 use grapt_types::IdAuthority;
 use rusqlite::Connection;
 use std::path::Path;
 
 mod fresh;
 mod journal;
-pub(crate) use fresh::{FreshBoundary, FreshOpenError};
+pub(in crate::persistence) use fresh::{FreshBoundary, FreshOpenError};
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ExistingOpenError {
+pub(in crate::persistence) enum ExistingOpenError {
     #[error("database file identity could not be read: {0}")]
     Identity(std::io::Error),
     #[error("database path no longer names the classified file")]
@@ -61,8 +61,9 @@ impl EventStore {
             let resolved = store.connection().path().unwrap_or_default().to_owned();
             if !resolved.is_empty() {
                 let resolved = Path::new(&resolved);
-                let file = crate::migration_engine::authority::database_file_handle(resolved)
-                    .map_err(|error| cannot_open(resolved, &error))?;
+                let file =
+                    crate::persistence::migration_engine::authority::database_file_handle(resolved)
+                        .map_err(|error| cannot_open(resolved, &error))?;
                 store.file = super::FileBinding::Bound(file);
             }
             return Ok(store);
@@ -88,9 +89,9 @@ impl EventStore {
     /// Open the existing file `expected` holds. The store keeps that very
     /// handle: closing any other descriptor for the file once SQLite has it
     /// open would drop the POSIX locks SQLite holds on it in this process.
-    pub(crate) fn open_existing_with_ids(
+    pub(in crate::persistence) fn open_existing_with_ids(
         path: &Path,
-        expected: crate::migration_engine::authority::DatabaseFileHandle,
+        expected: crate::persistence::migration_engine::authority::DatabaseFileHandle,
         engine_version: &str,
         ids: &dyn IdAuthority,
     ) -> Result<Self, ExistingOpenError> {
@@ -109,7 +110,7 @@ impl EventStore {
 
     fn require_file_identity(
         path: &Path,
-        expected: &crate::migration_engine::authority::DatabaseFileIdentity,
+        expected: &crate::persistence::migration_engine::authority::DatabaseFileIdentity,
     ) -> Result<(), ExistingOpenError> {
         if !expected
             .named_by(path)
@@ -238,8 +239,8 @@ fn names_a_file(path: &Path) -> bool {
 /// treats an empty file as a new database.
 fn retained_file(
     path: &Path,
-) -> Result<crate::migration_engine::authority::DatabaseFileHandle, WriteError> {
-    use crate::migration_engine::authority::database_file_handle;
+) -> Result<crate::persistence::migration_engine::authority::DatabaseFileHandle, WriteError> {
+    use crate::persistence::migration_engine::authority::database_file_handle;
     match database_file_handle(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut options = std::fs::OpenOptions::new();
@@ -254,8 +255,10 @@ fn retained_file(
             // could drop a lock another connection took in between.
             match options.open(path) {
                 Ok(created) => {
-                    crate::migration_engine::authority::DatabaseFileHandle::from_file(created)
-                        .map_err(|error| cannot_open(path, &error))
+                    crate::persistence::migration_engine::authority::DatabaseFileHandle::from_file(
+                        created,
+                    )
+                    .map_err(|error| cannot_open(path, &error))
                 }
                 // Another opener created it first; hold theirs.
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -271,7 +274,7 @@ fn retained_file(
 /// The path still names the held file.
 fn require_same_file(
     path: &Path,
-    file: &crate::migration_engine::authority::DatabaseFileHandle,
+    file: &crate::persistence::migration_engine::authority::DatabaseFileHandle,
 ) -> Result<(), WriteError> {
     let named = file
         .identity()

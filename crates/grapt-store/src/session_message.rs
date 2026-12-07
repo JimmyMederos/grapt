@@ -36,7 +36,7 @@ use crate::event::session_message::{
     UsageObservedFact,
 };
 use crate::event::AggregateId;
-use crate::governed::GovernedTransaction;
+use crate::persistence::governed::GovernedTransaction;
 use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
 use grapt_types::{EventId, EventVersion, SessionId};
 

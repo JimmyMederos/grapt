@@ -328,6 +328,41 @@ fn only_the_store_may_open_a_transaction() {
 }
 
 #[test]
+fn the_write_gate_stays_inside_persistence() {
+    let src = workspace_crates().join("grapt-store/src");
+    let root = read(&src.join("lib.rs"));
+    let Some((root, persistence)) = root.split_once("\nmod persistence {\n") else {
+        panic!("the persistence core must be a private module");
+    };
+    for domain in ["artifact", "event", "form"] {
+        let declaration = format!("pub mod {domain};");
+        assert!(root.lines().any(|line| line == declaration));
+    }
+    assert!(persistence.contains("\n    mod governed;\n"));
+    assert!(persistence.contains("\n    pub use governed::GovernedTransaction;\n"));
+
+    // An inherent method on the re-exported transaction can escape the private
+    // module even when the gate type itself remains private.
+    let governed = read(&src.join("governed.rs"));
+    let visible: Vec<_> = governed
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("pub ") || line.starts_with("pub("))
+        .filter(|line| !line.starts_with("pub(in crate::persistence) "))
+        .collect();
+    assert_eq!(
+        visible,
+        [
+            "pub struct GovernedTransaction<'conn> {",
+            "pub fn commit(self) -> rusqlite::Result<CommittedNotices> {",
+            "pub fn commit_unless_cancelled(",
+            "pub fn require_durable_commit(&self) -> rusqlite::Result<()> {",
+        ],
+        "only the public transaction API may be visible outside persistence",
+    );
+}
+
+#[test]
 fn each_durable_domain_uses_the_chokepoint() {
     let crates = workspace_crates();
     let session = crates.join("grapt-session/src");

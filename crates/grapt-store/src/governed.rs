@@ -113,7 +113,7 @@ const READ_ONLY: u8 = u8::MAX;
 /// The list is exhaustive by construction: [`GovernedTable::ALL`] is what the
 /// authorizer consults, so a variant missing from it is a table nobody governs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GovernedTable {
+pub(in crate::persistence) enum GovernedTable {
     Event,
     EventSequence,
     AggregateWriter,
@@ -149,7 +149,7 @@ pub(crate) enum GovernedTable {
 }
 
 impl GovernedTable {
-    pub(crate) const ALL: [GovernedTable; 13] = [
+    pub(in crate::persistence) const ALL: [GovernedTable; 13] = [
         GovernedTable::Event,
         GovernedTable::EventSequence,
         GovernedTable::AggregateWriter,
@@ -165,7 +165,7 @@ impl GovernedTable {
         GovernedTable::CampaignPlanArtifact,
     ];
 
-    pub(crate) const fn name(self) -> &'static str {
+    pub(in crate::persistence) const fn name(self) -> &'static str {
         match self {
             GovernedTable::Event => "event",
             GovernedTable::EventSequence => "event_sequence",
@@ -230,12 +230,12 @@ impl GovernedTable {
 /// The installed denial plus the store-owned lift.
 ///
 /// Cloning shares one gate; the authorizer closure holds a clone of the same
-/// [`Arc`]. Crate-private: a consumer can neither name it nor obtain one.
+/// [`Arc`]. The gate is private to the persistence core.
 #[derive(Debug, Clone)]
-pub(crate) struct WriteGate(Arc<AtomicU8>);
+pub(in crate::persistence) struct WriteGate(Arc<AtomicU8>);
 
 impl WriteGate {
-    pub(crate) fn new() -> Self {
+    pub(in crate::persistence) fn new() -> Self {
         WriteGate(Arc::new(AtomicU8::new(DENIED)))
     }
 
@@ -244,7 +244,7 @@ impl WriteGate {
     /// Called once, after schema preparation and epoch stamping have finished:
     /// those are the store's own first-contact statements and they run before
     /// any consumer can reach the connection.
-    pub(crate) fn install(&self, conn: &mut Connection) -> rusqlite::Result<()> {
+    pub(in crate::persistence) fn install(&self, conn: &mut Connection) -> rusqlite::Result<()> {
         // Other governed indexes cannot be created or removed after installation.
         // SQLite's REINDEX callback supplies only the index name.
         let mut indexes = BTreeMap::new();
@@ -279,7 +279,7 @@ impl WriteGate {
     /// The guard is dropped by the end of this function on every path —
     /// success, `?`, or unwind — so no lift outlives the statement it exists
     /// for.
-    pub(crate) fn execute<P: rusqlite::Params>(
+    pub(in crate::persistence) fn execute<P: rusqlite::Params>(
         &self,
         conn: &Connection,
         table: GovernedTable,
@@ -300,16 +300,14 @@ impl WriteGate {
 
     /// Raises the gate for one table until the guard drops.
     ///
-    /// `pub(crate)` rather than private only so the mutation manifest can stage
-    /// the regression this design exists to prevent — a lift held across the
-    /// projector loop. It is still unnameable outside this crate, and
-    /// [`Self::execute`] remains the only caller in the store.
-    pub(crate) fn lift(&self, table: GovernedTable) -> GateScope<'_> {
+    /// Exposed inside persistence so the mutation manifest can stage a lift
+    /// held across the projector loop. [`Self::execute`] is the only caller.
+    pub(in crate::persistence) fn lift(&self, table: GovernedTable) -> GateScope<'_> {
         self.0.store(table.code(), Ordering::SeqCst);
         GateScope { gate: &self.0 }
     }
 
-    pub(crate) fn read_only(&self) -> Option<GateScope<'_>> {
+    pub(in crate::persistence) fn read_only(&self) -> Option<GateScope<'_>> {
         if self.0.swap(READ_ONLY, Ordering::SeqCst) == READ_ONLY {
             return None;
         }
@@ -320,7 +318,7 @@ impl WriteGate {
 /// Restores the default denial when a governed statement or the outermost
 /// read-only projection ends.
 #[derive(Debug)]
-pub(crate) struct GateScope<'a> {
+pub(in crate::persistence) struct GateScope<'a> {
     gate: &'a AtomicU8,
 }
 
@@ -451,14 +449,15 @@ pub struct GovernedTransaction<'conn> {
     read_projection: Option<Arc<dyn crate::commit_projection::CommittedReadProjection>>,
     projection_dirty: Cell<bool>,
     durable_commit: bool,
-    pub(crate) timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
-    pub(crate) timing_begin: Option<(grapt_types::Timestamp, grapt_types::Timestamp)>,
-    pub(crate) timing_scope: RefCell<grapt_types::timing::TimingScope>,
+    pub(in crate::persistence) timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
+    pub(in crate::persistence) timing_begin:
+        Option<(grapt_types::Timestamp, grapt_types::Timestamp)>,
+    pub(in crate::persistence) timing_scope: RefCell<grapt_types::timing::TimingScope>,
     commit_executor: Option<Arc<dyn crate::commit_executor::CommitExecutor>>,
 }
 
 impl<'conn> GovernedTransaction<'conn> {
-    pub(crate) fn begin_with_projection(
+    pub(in crate::persistence) fn begin_with_projection(
         conn: &'conn mut Connection,
         gate: WriteGate,
         read_projection: Option<Arc<dyn crate::commit_projection::CommittedReadProjection>>,
@@ -467,7 +466,7 @@ impl<'conn> GovernedTransaction<'conn> {
         Self::begin_with_policy(conn, gate, read_projection, commit_executor, true)
     }
 
-    pub(crate) fn begin_with_policy(
+    pub(in crate::persistence) fn begin_with_policy(
         conn: &'conn mut Connection,
         gate: WriteGate,
         read_projection: Option<Arc<dyn crate::commit_projection::CommittedReadProjection>>,
@@ -598,7 +597,7 @@ impl<'conn> GovernedTransaction<'conn> {
         durability::require(self.durable_commit)
     }
 
-    pub(crate) fn require_event_policy(&self, kind: &str) -> rusqlite::Result<()> {
+    pub(in crate::persistence) fn require_event_policy(&self, kind: &str) -> rusqlite::Result<()> {
         if matches!(
             kind,
             "session.content.appended"
@@ -612,17 +611,16 @@ impl<'conn> GovernedTransaction<'conn> {
         }
     }
 
-    /// The store's lift. Crate-private, so the chokepoint has no public escape.
-    pub(crate) fn gate(&self) -> &WriteGate {
+    /// Only persistence can lift the gate on a transaction.
+    pub(in crate::persistence) fn gate(&self) -> &WriteGate {
         &self.gate
     }
 
     /// Records one advisory notice for a fact this transaction has written.
     ///
-    /// Crate-private, and its one caller is the append path after the event row
-    /// insert succeeds. Nothing publishes here: this only makes the notice
-    /// eligible for release by a successful commit.
-    pub(crate) fn push_notice(&self, notice: DurableNotice) {
+    /// The append path calls this after the event row insert succeeds.
+    /// A successful commit releases the notice.
+    pub(in crate::persistence) fn push_notice(&self, notice: DurableNotice) {
         // This bit is lossless even when the bounded advisory queue overflows.
         if self
             .read_projection
@@ -676,7 +674,7 @@ mod tests {
              CREATE TABLE ordinary (id TEXT PRIMARY KEY);",
         )?;
         let tx = conn.transaction()?;
-        crate::retired_campaign::ensure_plan_artifact_table(&tx)?;
+        crate::persistence::retired_campaign::ensure_plan_artifact_table(&tx)?;
         tx.commit()?;
         let gate = WriteGate::new();
         gate.install(&mut conn)?;

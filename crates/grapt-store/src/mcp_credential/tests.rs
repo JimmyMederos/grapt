@@ -273,7 +273,7 @@ fn abrupt_process_exit_after_logout_keeps_the_tombstone_and_refuses_stale_login(
         .args([
             "--ignored",
             "--exact",
-            "mcp_credential::tests::logout_crash_child",
+            "persistence::mcp_credential::tests::logout_crash_child",
         ])
         .env("GRAPT_MCP_LOGOUT_CRASH_DB", database.0.join("store.db"))
         .stdin(Stdio::null())

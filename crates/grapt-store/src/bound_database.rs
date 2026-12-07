@@ -1,14 +1,14 @@
 //! A database path bound to one physical file handle across migration and store
 //! open boundaries.
 
-use crate::migration_contract::MigrationError;
-use crate::migration_engine::authority::{
+use crate::migrations::ProductionMigrations;
+use crate::persistence::migration_contract::MigrationError;
+use crate::persistence::migration_engine::authority::{
     database_file_handle, validate_bound_path, DatabaseFileHandle,
 };
-use crate::migration_engine::{apply_bound_with_clock, MigrationOutcome};
-use crate::migrations::ProductionMigrations;
+use crate::persistence::migration_engine::{apply_bound_with_clock, MigrationOutcome};
+use crate::persistence::write_error::WriteError;
 use crate::write::{EventStore, ExistingOpenError};
-use crate::write_error::WriteError;
 use grapt_types::ClockAuthority;
 use std::fs::File;
 use std::path::{Path, PathBuf};

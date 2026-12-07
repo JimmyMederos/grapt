@@ -8,8 +8,8 @@
 //! stays outside this synchronous transaction; a revision comparison prevents
 //! late refresh, login, or rejection from overwriting a newer login/sign-out.
 
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
 use grapt_types::Secret;
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -58,7 +58,9 @@ pub struct McpCredentialSnapshot {
     pub value: Option<Secret<String>>,
 }
 
-pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn ensure_schema(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS mcp_oauth_credential (
             key TEXT PRIMARY KEY CHECK(length(key) = 64),
@@ -68,7 +70,7 @@ pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<
     )
 }
 
-pub(crate) fn read(
+pub(in crate::persistence) fn read(
     conn: &rusqlite::Connection,
     key: &McpCredentialKey,
 ) -> Result<McpCredentialSnapshot, WriteError> {
@@ -123,7 +125,7 @@ pub fn sign_out_within(
     replace_within(tx, key, next, prior, None).map(drop)
 }
 
-pub(crate) fn validate_replace_input(
+pub(in crate::persistence) fn validate_replace_input(
     expected: McpCredentialRevision,
     value: Option<&Secret<String>>,
 ) -> Result<(i64, Option<i64>), WriteError> {
@@ -149,7 +151,7 @@ pub(crate) fn validate_replace_input(
     }
 }
 
-pub(crate) fn replace_within(
+pub(in crate::persistence) fn replace_within(
     tx: &GovernedTransaction<'_>,
     key: &McpCredentialKey,
     next: i64,

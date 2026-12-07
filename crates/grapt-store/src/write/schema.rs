@@ -130,7 +130,7 @@ impl EventStore {
     /// Built after readiness by `build_mailbox_scan_indexes`, so an open may
     /// find them absent; a present one must still have this shape. The wake
     /// scan's open-work read and delivery debt by SQL.
-    pub(crate) const DEFERRED_INDEXES: &'static [(
+    pub(in crate::persistence) const DEFERRED_INDEXES: &'static [(
         &'static str,
         &'static str,
         &'static [&'static str],
@@ -228,8 +228,10 @@ impl EventStore {
         path: &Path,
         backup_dir: &Path,
         engine_version: &str,
-    ) -> Result<crate::migration_engine::MigrationOutcome, crate::migration_engine::MigrationError>
-    {
+    ) -> Result<
+        crate::persistence::migration_engine::MigrationOutcome,
+        crate::persistence::migration_engine::MigrationError,
+    > {
         Self::migrate_with_clock(path, backup_dir, engine_version, &crate::clock::SystemClock)
     }
 
@@ -239,10 +241,12 @@ impl EventStore {
         backup_dir: &Path,
         engine_version: &str,
         clock: &dyn grapt_types::ClockAuthority,
-    ) -> Result<crate::migration_engine::MigrationOutcome, crate::migration_engine::MigrationError>
-    {
+    ) -> Result<
+        crate::persistence::migration_engine::MigrationOutcome,
+        crate::persistence::migration_engine::MigrationError,
+    > {
         let set = crate::migrations::ProductionMigrations::load()?;
-        crate::migration_engine::apply_with_clock(
+        crate::persistence::migration_engine::apply_with_clock(
             path,
             backup_dir,
             engine_version,
@@ -320,7 +324,7 @@ impl EventStore {
         )?;
         // Only now may the page-read index name those columns; on an alien
         // namesake the check above got first refusal.
-        crate::retired_campaign::ensure_indexes(conn)?;
+        crate::persistence::retired_campaign::ensure_indexes(conn)?;
         crate::mailbox::ensure_indexes(conn)?;
         crate::attempt_receipt::ensure_index(conn)?;
         crate::provider_attempt_accounting::ensure_index(conn)?;
@@ -393,7 +397,7 @@ impl EventStore {
         // The writer-election table is a GOVERNED table and is prepared in the
         // same transaction as the event tables, so a database can never be
         // Rust-owned while missing the authority that fences its writers.
-        crate::election::ensure_schema(conn)?;
+        crate::persistence::election::ensure_schema(conn)?;
         // Likewise the projection watermark: a database that carried facts but
         // no place to record authoritative projection progress would force the
         // first projector either to lead its input or to invent a second
@@ -402,8 +406,8 @@ impl EventStore {
         // Tables kept for rows the retired campaign draft feature wrote. They
         // are still prepared here so every database keeps one shape; see
         // `crate::retired_campaign`.
-        crate::retired_campaign::ensure_phase_table(conn)?;
-        crate::retired_campaign::ensure_plan_artifact_table(conn)?;
+        crate::persistence::retired_campaign::ensure_phase_table(conn)?;
+        crate::persistence::retired_campaign::ensure_plan_artifact_table(conn)?;
         // The compaction caches are CONSUMER-OWNED and deliberately absent from
         // the governed set, but they are still prepared here: a database that
         // carried compaction facts and no place to derive a window from them
@@ -415,7 +419,7 @@ impl EventStore {
         // can rewrite rows an older release recorded. It carries no FOREIGN KEY
         // into event/event_sequence, which keeps it outside any event-table
         // rebuild.
-        crate::retired_campaign::ensure_plan_read_table(conn)?;
+        crate::persistence::retired_campaign::ensure_plan_read_table(conn)?;
         // The seat mailbox IS governed for the same reason — durable
         // operational truth, not a projection — and is prepared in the same
         // transaction so a database can never be Rust-owned while missing the
@@ -605,7 +609,7 @@ impl EventStore {
                  ON event (type, id);",
         )?;
         crate::migrations::ensure_permission_http_schema(conn)?;
-        crate::permission_revocation::ensure_schema(conn)?;
+        crate::persistence::permission_revocation::ensure_schema(conn)?;
         crate::plugin_compatibility::ensure_schema(conn)?;
         crate::mcp_credential::ensure_schema(conn)?;
         Ok(())

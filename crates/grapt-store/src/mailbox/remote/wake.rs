@@ -111,7 +111,7 @@ impl RemoteMailWakeClaim {
     }
 }
 
-pub(crate) fn prepare_remote_mail_wake(
+pub(in crate::persistence) fn prepare_remote_mail_wake(
     conn: &rusqlite::Connection,
     session: &SessionId,
     scope: &RemoteMailboxScope,
@@ -152,7 +152,7 @@ pub(crate) fn prepare_remote_mail_wake(
     })
 }
 
-pub(crate) fn prepare_recent_remote_mail_wake(
+pub(in crate::persistence) fn prepare_recent_remote_mail_wake(
     conn: &rusqlite::Connection,
     session: &SessionId,
     scope: &RemoteMailboxScope,

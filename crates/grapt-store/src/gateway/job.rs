@@ -182,7 +182,7 @@ fn witness() -> Result<String, GatewayError> {
 }
 
 /// A savepoint name no work can predict, for a transaction-ended witness.
-pub(crate) fn savepoint_name() -> Result<String, getrandom::Error> {
+pub(in crate::persistence) fn savepoint_name() -> Result<String, getrandom::Error> {
     let drawn = crate::ids::OsEntropy::draw_256()?;
     let hex: String = drawn.expose()[..16]
         .iter()

@@ -36,7 +36,7 @@
 //! the family predicate from either read leaves the other's witness green.
 
 use crate::event::AggregateId;
-use crate::governed::{GovernedTable, WriteGate};
+use crate::persistence::governed::{GovernedTable, WriteGate};
 use grapt_types::{IdAuthority, WriterEpoch};
 use rusqlite::Transaction;
 
@@ -83,7 +83,7 @@ impl WriterOwnerId {
     /// This reads no clock, and the uniqueness claim does not rest on one. A
     /// clock reading is not a uniqueness argument: two processes can observe the
     /// same millisecond.
-    pub(crate) fn mint(ids: &dyn IdAuthority) -> Self {
+    pub(in crate::persistence) fn mint(ids: &dyn IdAuthority) -> Self {
         WriterOwnerId(format!(
             "store-{}-{}",
             std::process::id(),
@@ -244,7 +244,7 @@ pub enum LostWriterState {
 /// directions are separately attributed — R03 turns the agreement arm into a
 /// reconciliation demand, R04 turns the disagreement arm into a settlement —
 /// because a red on one says little without a green on the other.
-pub(crate) fn classify_lost_writer(
+pub(in crate::persistence) fn classify_lost_writer(
     elected: Option<(WriterOwnerId, WriterEpoch)>,
     cursor: Option<u64>,
     head: Option<u64>,
@@ -272,7 +272,7 @@ pub(crate) fn classify_lost_writer(
 
 /// Creates the election table. Called from the store's schema preparation
 /// inside the same transaction that prepares every other governed table.
-pub(crate) fn ensure_schema(tx: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(tx: &Transaction<'_>) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS aggregate_writer (
             aggregate_family TEXT NOT NULL,
@@ -291,7 +291,7 @@ pub(crate) fn ensure_schema(tx: &Transaction<'_>) -> Result<(), rusqlite::Error>
 /// could read or drive it directly would be reaching past the chokepoint
 /// [`crate::GovernedTransaction`] exists to be. The public surface is
 /// [`crate::EventStore::elect_writer`], which holds the resulting epoch.
-pub(crate) fn current(
+pub(in crate::persistence) fn current(
     tx: &Transaction<'_>,
     aggregate: &AggregateId,
 ) -> Result<Option<(WriterOwnerId, WriterEpoch)>, ElectionError> {
@@ -331,7 +331,7 @@ pub(crate) fn current(
 /// `aggregate_writer` is a governed table, so the row is written through
 /// [`WriteGate::execute`]: the denial is lifted for that one table, for that one
 /// statement, and lowered again before this function returns.
-pub(crate) fn elect(
+pub(in crate::persistence) fn elect(
     tx: &Transaction<'_>,
     gate: &WriteGate,
     aggregate: &AggregateId,
@@ -382,7 +382,7 @@ pub(crate) fn elect(
 ///
 /// Crate-private for the same reason as [`current`]: the fence is consulted by
 /// the store's append path, not by a consumer.
-pub(crate) fn fence(
+pub(in crate::persistence) fn fence(
     tx: &Transaction<'_>,
     aggregate: &AggregateId,
     submitted: WriterEpoch,
@@ -422,7 +422,7 @@ fn decode_epoch(aggregate: &AggregateId, stored: i64) -> Result<WriterEpoch, Ele
 /// store key that silently tracked a byte-format change would repoint every
 /// existing row. These two strings must agree, which
 /// `the_store_key_family_matches_the_envelope_family` pins.
-pub(crate) fn family_of(aggregate: &AggregateId) -> &'static str {
+pub(in crate::persistence) fn family_of(aggregate: &AggregateId) -> &'static str {
     match aggregate {
         AggregateId::Session(_) => "session",
         AggregateId::Form(_) => "form",
@@ -430,7 +430,7 @@ pub(crate) fn family_of(aggregate: &AggregateId) -> &'static str {
     }
 }
 
-pub(crate) fn identity_of(aggregate: &AggregateId) -> &str {
+pub(in crate::persistence) fn identity_of(aggregate: &AggregateId) -> &str {
     match aggregate {
         AggregateId::Session(id) => id.as_str(),
         AggregateId::Form(id) => id.as_str(),
@@ -470,7 +470,7 @@ mod tests {
     /// installed authorizer, so this gate lifts nothing and denies nothing: it
     /// satisfies the signature without changing a single outcome here. The
     /// governed-write behaviour is witnessed where it lives — in
-    /// [`crate::governed`] and against a real [`crate::EventStore`] — not by
+    /// [`crate::persistence::governed`] and against a real [`crate::EventStore`] — not by
     /// these election-law tests.
     fn gate() -> WriteGate {
         WriteGate::new()

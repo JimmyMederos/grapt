@@ -1,5 +1,5 @@
 use crate::decode::DecodeError;
-use crate::election::ElectionError;
+use crate::persistence::election::ElectionError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {

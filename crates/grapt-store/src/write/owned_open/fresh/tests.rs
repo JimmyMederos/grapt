@@ -313,7 +313,7 @@ fn fi_crash_before_and_after_commit_has_only_empty_or_complete_state() -> TestRe
             Command::new(std::env::current_exe()?)
                 .args([
                     "--exact",
-                    "write::owned_open::fresh::tests::fi_crash_child",
+                    "persistence::write::owned_open::fresh::tests::fi_crash_child",
                     "--ignored",
                     "--nocapture",
                 ])

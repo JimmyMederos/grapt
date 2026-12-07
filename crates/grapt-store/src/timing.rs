@@ -11,7 +11,7 @@ impl EventStore {
     }
 }
 impl GovernedTransaction<'_> {
-    pub(crate) fn attribute_timing(&self, aggregate: &AggregateId, name: &str) {
+    pub(in crate::persistence) fn attribute_timing(&self, aggregate: &AggregateId, name: &str) {
         let class = match name {
             "session.content.appended" => TimingClass::Content,
             "session.usage.observed" => TimingClass::Usage,

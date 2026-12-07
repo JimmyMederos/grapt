@@ -1,10 +1,10 @@
 //! Replayable permission withdrawals, keyed by the approvals they retire.
-use crate::migration_contract::Migration;
+use crate::persistence::migration_contract::Migration;
 use grapt_types::MigrationId;
 use rusqlite::{Connection, Transaction};
 
 #[derive(Debug)]
-pub(crate) struct CreatePermissionRuleRevocations {
+pub(in crate::persistence) struct CreatePermissionRuleRevocations {
     pub id: MigrationId,
 }
 
@@ -55,7 +55,7 @@ impl Migration for CreatePermissionRuleRevocations {
     }
 }
 
-pub(crate) fn ensure_schema(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn ensure_schema(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     // There is deliberately no request FK: a withdrawal may replay before
     // the independently ordered aggregate that contains its original ask.
     transaction.execute_batch(

@@ -51,10 +51,10 @@
 //! silent no-op, so a retry that re-ran a projector could not quietly double a
 //! projected row's effect.
 
-use crate::election::{family_of, identity_of};
 use crate::event::AggregateId;
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
+use crate::persistence::election::{family_of, identity_of};
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
 
 /// The durable identity of one authoritative projection.
 ///
@@ -116,7 +116,9 @@ impl ProjectionStatus {
     }
 }
 
-pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS projection_watermark (
             projection TEXT NOT NULL,
@@ -132,7 +134,7 @@ pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusq
 ///
 /// A negative stored value is corruption, not a position: it refuses rather
 /// than coercing, exactly as the sequence cursor does.
-pub(crate) fn read(
+pub(in crate::persistence) fn read(
     conn: &rusqlite::Connection,
     projection: ProjectionId,
     aggregate: &AggregateId,
@@ -174,7 +176,7 @@ pub(crate) fn read(
 /// Both callers pass the sequence of an event row written in that same
 /// transaction, so the watermark commits with the rows it describes or not at
 /// all. There is no path that advances a watermark on its own.
-pub(crate) fn advance(
+pub(in crate::persistence) fn advance(
     tx: &GovernedTransaction<'_>,
     projection: ProjectionId,
     aggregate: &AggregateId,
@@ -217,7 +219,7 @@ pub(crate) fn advance(
 }
 
 /// The aggregate's durable head: the highest sequence present in `event`.
-pub(crate) fn head(
+pub(in crate::persistence) fn head(
     conn: &rusqlite::Connection,
     aggregate: &AggregateId,
 ) -> Result<Option<u64>, WriteError> {
@@ -246,7 +248,7 @@ pub(crate) fn head(
 /// (`F3B1B_RESIDUALS.md` item 2), and a projection claiming progress its
 /// canonical input does not have is precisely the corruption the law forbids —
 /// a caller must not be handed it as an ordinary lag.
-pub(crate) fn status(
+pub(in crate::persistence) fn status(
     conn: &rusqlite::Connection,
     projection: ProjectionId,
     aggregate: &AggregateId,

@@ -1,9 +1,7 @@
 use super::*;
 use crate::event::{AggregateId, EventKind};
-use crate::{
-    governed::{GovernedTransaction, WriteGate},
-    notify::DurableNotice,
-};
+use crate::notify::DurableNotice;
+use crate::persistence::governed::{GovernedTransaction, WriteGate};
 use grapt_types::{SessionId, WriterEpoch};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};

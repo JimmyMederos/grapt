@@ -139,7 +139,7 @@ fn edge(reader: &mut Reader<'_>) -> Result<Option<RemoteMailboxMessageId>, Strin
 }
 /// How much of a stored record a read re-derives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::mailbox) enum Check {
+pub(in crate::persistence::mailbox) enum Check {
     /// Every structural check plus the hashed identities and immutable digest.
     Full,
     /// Every structural check without re-hashing. Only a scan that selects

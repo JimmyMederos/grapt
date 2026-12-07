@@ -58,7 +58,7 @@
 //! Sequences are monotonic-with-GAPS in the real corpus — a measured `1053 ->
 //! 1075` jump — and gaps are carried, never compacted.
 
-use crate::migration_contract::{Migration, MigrationError};
+use crate::persistence::migration_contract::{Migration, MigrationError};
 use grapt_types::MigrationId;
 
 /// The aggregate family every oracle-era aggregate belongs to.
@@ -69,7 +69,7 @@ use grapt_types::MigrationId;
 /// together. Spelling it twice would make a wrong value fail as a foreign-key
 /// mismatch between the two rebuilt tables — a loud refusal for the wrong
 /// reason, instead of the silent misfiling this law is actually about.
-pub(crate) const LEGACY_FAMILY: &str = "session";
+pub(in crate::persistence) const LEGACY_FAMILY: &str = "session";
 
 const REBUILD_ID: &str = "20260811_rebuild_event_tables_family_tagged";
 const RUST_ERA_ID: &str = "20260811_create_rust_era_tables";
@@ -136,7 +136,8 @@ pub struct ProductionMigrations {
     permission_http: CreatePermissionHttpState,
     plugin_compatibility: CreatePluginCompatibilityState,
     event_type_index: CreateEventTypeIndex,
-    permission_revocations: crate::permission_revocation::CreatePermissionRuleRevocations,
+    permission_revocations:
+        crate::persistence::permission_revocation::CreatePermissionRuleRevocations,
 }
 
 impl ProductionMigrations {
@@ -160,9 +161,10 @@ impl ProductionMigrations {
             event_type_index: CreateEventTypeIndex {
                 id: identity(EVENT_TYPE_INDEX_ID)?,
             },
-            permission_revocations: crate::permission_revocation::CreatePermissionRuleRevocations {
-                id: identity("20261101_create_permission_rule_revocations")?,
-            },
+            permission_revocations:
+                crate::persistence::permission_revocation::CreatePermissionRuleRevocations {
+                    id: identity("20261101_create_permission_rule_revocations")?,
+                },
         })
     }
 
@@ -327,9 +329,9 @@ impl Migration for CreateRustEraTables {
         // The store's OWN schema functions, called rather than restated: a
         // second copy of this DDL here would be a redundant carrier, and no
         // single edit could then attribute either one.
-        crate::election::ensure_schema(tx).map_err(|e| e.to_string())?;
+        crate::persistence::election::ensure_schema(tx).map_err(|e| e.to_string())?;
         crate::projection::ensure_schema(tx).map_err(|e| e.to_string())?;
-        crate::retired_campaign::ensure_phase_table(tx).map_err(|e| e.to_string())?;
+        crate::persistence::retired_campaign::ensure_phase_table(tx).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -400,7 +402,7 @@ impl Migration for CreateEventTypeIndex {
 /// The new-database and existing-database paths share one target DDL. The
 /// migration journal remains the authority for an existing database; the
 /// store schema path only gives a brand-new database the current target shape.
-pub(crate) fn ensure_permission_http_schema(
+pub(in crate::persistence) fn ensure_permission_http_schema(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(), rusqlite::Error> {
     tx.execute_batch(PERMISSION_HTTP_PRIMARY_SCHEMA)?;
@@ -712,12 +714,12 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn arm_interrupt_between_rebuild_steps() {
+pub(in crate::persistence) fn arm_interrupt_between_rebuild_steps() {
     INTERRUPT_BETWEEN_STEPS.with(|armed| armed.set(true));
 }
 
 #[cfg(test)]
-pub(crate) fn disarm_interrupt_between_rebuild_steps() {
+pub(in crate::persistence) fn disarm_interrupt_between_rebuild_steps() {
     INTERRUPT_BETWEEN_STEPS.with(|armed| armed.set(false));
 }
 

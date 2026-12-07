@@ -167,7 +167,7 @@ TESTS = {
     'grapt-store': {
         'carry_structural::the_pooled_structural_check_reports_the_first_failure_in_reference_order':
             'crates/grapt-store/tests/artifact/carry_structural.rs',
-        'session_event_queries::batch_tests::br_h_batch_vm_work_improves_selected_calls_without_a_new_index':
+        'persistence::session_event_queries::batch_tests::br_h_batch_vm_work_improves_selected_calls_without_a_new_index':
             'crates/grapt-store/src/session_event_queries/batch_tests.rs',
     },
     'grapt-client': {
