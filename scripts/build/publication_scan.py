@@ -133,7 +133,7 @@ SEAT_FOLDER = re.compile(
 BARE_SEAT_NAMES = (
     "Alpha|Beta|Gamma|Delta|Epsilon|Zeta|Eta|Theta|Iota|Kappa|Lambda|Mu|Nu|Xi|Omicron|Rho|Sigma|Tau"
 )
-SEAT_HINT = re.compile(SEAT_NAMES, re.IGNORECASE)
+SEAT_HINT = re.compile(SEAT_NAMES + r"|lane|review", re.IGNORECASE)
 SEAT_NAME = re.compile(rf"(?<![A-Za-z])(?:{BARE_SEAT_NAMES})(?![A-Za-z])")
 SEAT_LANE = re.compile(
     rf"\b(?i:lane|review)[ \t-]+(?:(?i:{SEAT_NAMES})\b|[A-Z]-H[0-9]+\b|"
