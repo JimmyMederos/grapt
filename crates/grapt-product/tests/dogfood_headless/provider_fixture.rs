@@ -9,7 +9,7 @@
 
 use super::*;
 
-const SUCCESS: &str = concat!(
+pub(super) const SUCCESS: &str = concat!(
     "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Because.\"}\n\n",
     "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from the live provider.\"}\n\n",
