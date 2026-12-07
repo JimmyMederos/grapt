@@ -1,7 +1,9 @@
 //! Bounded pixel preparation for explicit user images and governed image tools.
+mod error;
 mod input;
 mod prepare;
 mod validation;
+pub use error::ImageError;
 pub use input::read_path;
 pub use prepare::{prepare, validate_capture, PreparedImage};
 
@@ -29,24 +31,24 @@ impl ImageMedia {
     }
 }
 /// Clipboard RGBA is bounded before encoding and uses the same image pipeline.
-pub fn prepare_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<PreparedImage, String> {
+pub fn prepare_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<PreparedImage, ImageError> {
     let expected = u64::from(width)
         .checked_mul(u64::from(height))
         .and_then(|n| n.checked_mul(4))
-        .ok_or("clipboard dimensions overflow")?;
+        .ok_or(ImageError::ClipboardDimensionsOverflow)?;
     if width == 0 || height == 0 || expected > 128_000_000 || expected != pixels.len() as u64 {
-        return Err("clipboard image exceeds 32 megapixels or has invalid pixels".into());
+        return Err(ImageError::ClipboardPixels);
     }
     let transparent = pixels.chunks_exact(4).any(|pixel| pixel[3] != u8::MAX);
-    let image = image::RgbaImage::from_raw(width, height, pixels)
-        .ok_or("clipboard pixel dimensions disagree")?;
+    let image =
+        image::RgbaImage::from_raw(width, height, pixels).ok_or(ImageError::ClipboardDimensions)?;
     let image = image::DynamicImage::ImageRgba8(image);
     let dimension = 2048.min(width.max(height));
     let image = image.resize(dimension, dimension, image::imageops::FilterType::Triangle);
     let mut encoded = std::io::Cursor::new(Vec::new());
     image
         .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|e| format!("clipboard image encode: {e}"))?;
+        .map_err(ImageError::ClipboardEncode)?;
     prepare::prepare_with_transparency(encoded.into_inner(), Detail::High, transparent)
 }
 
@@ -60,7 +62,7 @@ mod tests {
         assert!(prepare_rgba(2, 2, vec![0; 15]).is_err());
     }
     #[test]
-    fn clipboard_png_preserves_small_geometry_and_alpha() -> Result<(), String> {
+    fn clipboard_png_preserves_small_geometry_and_alpha() -> Result<(), ImageError> {
         let prepared = prepare_rgba(2, 2, vec![128; 16])?;
         assert_eq!((prepared.width, prepared.height), (2, 2));
         assert_eq!(prepared.media, ImageMedia::Png);
@@ -81,9 +83,9 @@ mod tests {
 
     /// The PNG size of the same buffer, taken through the same reduction the
     /// preparation applies before it chooses a format.
-    fn png_bytes_of(width: u32, height: u32, alpha: u8) -> Result<usize, String> {
+    fn png_bytes_of(width: u32, height: u32, alpha: u8) -> Result<usize, ImageError> {
         let image = ::image::RgbaImage::from_raw(width, height, noise(width, height, alpha))
-            .ok_or("pixel dimensions disagree")?;
+            .ok_or(ImageError::ClipboardDimensions)?;
         let image = ::image::DynamicImage::ImageRgba8(image);
         let dimension = 2048.min(width.max(height));
         let reduced = image.resize(
@@ -94,12 +96,13 @@ mod tests {
         let mut encoded = std::io::Cursor::new(Vec::new());
         reduced
             .write_to(&mut encoded, ::image::ImageFormat::Png)
-            .map_err(|error| format!("fixture PNG encode: {error}"))?;
+            .map_err(ImageError::ClipboardEncode)?;
         Ok(encoded.get_ref().len())
     }
 
     #[test]
-    fn opaque_rgba_uses_jpeg_before_shrinking_but_transparency_stays_png() -> Result<(), String> {
+    fn opaque_rgba_uses_jpeg_before_shrinking_but_transparency_stays_png() -> Result<(), ImageError>
+    {
         for (width, height, alpha, media) in [
             (1024, 1024, 255, ImageMedia::Jpeg),
             (1024, 512, 254, ImageMedia::Png),

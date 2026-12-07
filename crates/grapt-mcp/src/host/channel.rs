@@ -17,6 +17,7 @@ use std::time::Duration;
 mod idle;
 
 use crate::client::{CredentialStorageRefusal, HttpError};
+use crate::host::{RequestError, RootsError};
 use crate::session::Unusable;
 use crate::{
     decode_reply, McpBounds, McpProtocolError, OutboundNotification, OutboundRequest,
@@ -58,7 +59,7 @@ pub trait ServerRequestHandler: Send {
     fn progress(&self) -> Option<std::sync::Arc<dyn ProgressObserver>> {
         None
     }
-    fn cancelled(&mut self) -> Result<(), String> {
+    fn cancelled(&mut self) -> Result<(), RequestError> {
         Ok(())
     }
 }
@@ -66,32 +67,37 @@ pub trait ServerRequestHandler: Send {
 /// What went wrong on the wire. Each variant maps to exactly one
 /// [`Unusable`] state, so the transport cannot report a timeout as a failure
 /// or a hangup as a timeout.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ChannelError {
     /// The deadline passed. Nothing is known about whether the server acted.
+    #[error("MCP exchange exceeded its deadline")]
     TimedOut,
     /// The stream ended or errored. The channel is provably gone.
+    #[error("{0}")]
     Disconnected(String),
+    #[error("{0}")]
+    CancelAtDeadline(#[source] RequestError),
+    #[error("an MCP frame was not valid JSON: {0}")]
+    CancelNotification(#[source] RequestError),
+    #[error("an MCP frame was not valid JSON: {0}")]
+    RootsNotification(#[source] RootsError),
     /// Credential storage refused the correlated request before dispatch.
+    #[error("{}", HttpError::CredentialStorageUnavailable)]
     CredentialStorageUnavailable,
     /// Bytes arrived and could not be used.
-    Protocol(McpProtocolError),
+    #[error("{0}")]
+    Protocol(#[source] McpProtocolError),
 }
 
 impl ChannelError {
     pub fn into_unusable(self) -> Unusable {
         match self {
             Self::TimedOut => Unusable::TimedOut,
-            Self::Disconnected(detail) => {
-                // Kept distinct from a timeout: a closed channel is a fact,
-                // while a deadline is an absence of one.
-                let _ = &detail;
-                Unusable::Disconnected
-            }
-            Self::CredentialStorageUnavailable => {
-                Unusable::Failed(HttpError::CredentialStorageUnavailable.to_string())
-            }
-            Self::Protocol(error) => Unusable::Failed(error.to_string()),
+            Self::Disconnected(_) | Self::CancelAtDeadline(_) => Unusable::Disconnected,
+            error @ (Self::CredentialStorageUnavailable
+            | Self::Protocol(_)
+            | Self::CancelNotification(_)
+            | Self::RootsNotification(_)) => Unusable::Failed(error.to_string()),
         }
     }
 }
@@ -291,7 +297,9 @@ where
                 )
             }),
             None => request.result(self.bounds, serde_json::json!({"roots":[]})),
-            Some(Err(_)) => request.error(self.bounds, -32603, "Workspace roots are unavailable"),
+            Some(Err(
+                RootsError::CustodyUnavailable | RootsError::InvalidUri | RootsError::UriBound,
+            )) => request.error(self.bounds, -32603, "Workspace roots are unavailable"),
         }
     }
 
@@ -488,7 +496,9 @@ where
                 {
                     Ok(answer) => answer,
                     Err(_) => {
-                        handler.cancelled().map_err(ChannelError::Disconnected)?;
+                        handler
+                            .cancelled()
+                            .map_err(ChannelError::CancelAtDeadline)?;
                         Ok(Some(Ok(serde_json::json!({"action":"cancel"}))))
                     }
                 };
@@ -510,7 +520,27 @@ where
                 };
                 match answer {
                     Ok(result) => incoming.result(self.bounds, result),
-                    Err(_) => incoming.error(
+                    Err(
+                        RequestError::Url(_)
+                        | RequestError::UrlNotNegotiated
+                        | RequestError::FormNotNegotiated
+                        | RequestError::FormSchema(_)
+                        | RequestError::MessageBound
+                        | RequestError::RecipientRegistry
+                        | RequestError::NoRecipient
+                        | RequestError::FormId(_)
+                        | RequestError::ElicitationId
+                        | RequestError::EventId(_)
+                        | RequestError::ConfirmDecision
+                        | RequestError::Election(_)
+                        | RequestError::Form(_)
+                        | RequestError::Gateway(_)
+                        | RequestError::WriterTask(_)
+                        | RequestError::FormMissing
+                        | RequestError::BindingChanged
+                        | RequestError::OwnerLost
+                        | RequestError::Settlement { .. },
+                    ) => incoming.error(
                         self.bounds,
                         -32602,
                         "The elicitation request could not be accepted",
@@ -541,7 +571,7 @@ where
         request: &crate::incoming::ServerRequest,
         dispatch: Option<&grapt_store::form::global::CallDispatch>,
         progress: Option<&dyn ProgressObserver>,
-    ) -> Result<Option<Result<Value, String>>, ChannelError> {
+    ) -> Result<Option<Result<Value, RequestError>>, ChannelError> {
         let mut waiting = handler.answer(request, dispatch);
         let mut notifications = 0;
         while notifications < 32 {
@@ -591,7 +621,7 @@ where
                 drop(waiting);
                 handler
                     .cancelled()
-                    .map_err(|error| ChannelError::Protocol(McpProtocolError::Malformed(error)))?;
+                    .map_err(ChannelError::CancelNotification)?;
                 return Ok(None);
             }
         }

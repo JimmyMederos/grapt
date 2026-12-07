@@ -4,6 +4,7 @@
 //! A live MCP wait owns a durable global form; reopening never owns the wait.
 mod progress;
 use grapt_api::DogfoodEventHub;
+use grapt_mcp::host::{RequestError, RequestFuture};
 use grapt_session::inbox::InboxGateway;
 use grapt_store::form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
@@ -80,10 +81,10 @@ pub(super) struct FormProducer {
 }
 
 impl FormProducer {
-    fn event(&self) -> Result<EventId, String> {
+    fn event(&self) -> Result<EventId, RequestError> {
         format!("evt_{}", self.ids.mint().as_str())
             .parse()
-            .map_err(|_| "elicitation event identity".into())
+            .map_err(RequestError::EventId)
     }
 
     pub(super) fn connect(&self, location: &str, server: &str) -> Result<LiveForms, String> {
@@ -159,43 +160,44 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             .map(|progress| progress as Arc<dyn super::mcp::channel::ProgressObserver>)
     }
 
-    fn cancelled(&mut self) -> Result<(), String> {
+    fn cancelled(&mut self) -> Result<(), RequestError> {
         self.suspend()
     }
     fn answer<'a>(
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
         dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
-    ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+    ) -> RequestFuture<'a> {
         Box::pin(async move {
             let url = if request.params()["mode"] == "url" {
                 if !self.url_mode {
-                    return Err("URL elicitation was not negotiated".into());
+                    return Err(RequestError::UrlNotNegotiated);
                 }
                 Some(grapt_mcp::elicitation::UrlElicitation::parse(
                     request.params(),
                 )?)
             } else {
                 if !self.form_mode {
-                    return Err("form elicitation was not negotiated".into());
+                    return Err(RequestError::FormNotNegotiated);
                 }
                 None
             };
             let mut fields = match &url {
                 Some(url) => url.fields(),
-                None => grapt_store::form::elicitation::fields(request.params())?,
+                None => grapt_store::form::elicitation::fields(request.params())
+                    .map_err(RequestError::FormSchema)?,
             };
             let message = request.params()["message"]
                 .as_str()
                 .filter(|text| text.len() <= 4096)
-                .ok_or("elicitation message absent or too long")?;
+                .ok_or(RequestError::MessageBound)?;
             // An empty form still requires an explicit decision.
             let confirm_only = url.is_none() && fields.as_array().is_some_and(Vec::is_empty);
             if !self.has_recipient()? {
                 return if confirm_only {
                     Ok(json!({"action":"decline"}))
                 } else {
-                    Err("elicitation has no live location-wide UI recipient".into())
+                    Err(RequestError::NoRecipient)
                 };
             }
             if confirm_only {
@@ -203,10 +205,10 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             }
             let id: FormId = format!("frm_{}", self.producer.ids.mint().as_str())
                 .parse()
-                .map_err(|_| "elicitation form identity")?;
+                .map_err(RequestError::FormId)?;
             let binding = GlobalFormBinding {
                 elicitation: McpElicitationId::new(self.producer.ids.mint().as_str())
-                    .ok_or("elicitation identity")?,
+                    .ok_or(RequestError::ElicitationId)?,
                 connection: self.connection.clone(),
                 location: self.location.clone(),
                 // Observational, and ABSENT rather than invented when no call
@@ -241,7 +243,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             }
             let answer = self.settle_answer(&id, &binding).await?;
             match (answer, &url) {
-                (Some(answer), Some(url)) => url.response(&answer),
+                (Some(answer), Some(url)) => url.response(&answer).map_err(RequestError::Url),
                 (Some(answer), None) if confirm_only => confirmation_response(&answer),
                 (Some(answer), None) => Ok(json!({"action":"accept","content":answer})),
                 (None, _) => Ok(json!({"action":"cancel"})),
@@ -259,11 +261,11 @@ fn confirmation_fields() -> Value {
             {"value":"decline","label":"Decline"}]}])
 }
 
-fn confirmation_response(answer: &Value) -> Result<Value, String> {
+fn confirmation_response(answer: &Value) -> Result<Value, RequestError> {
     match answer["decision"].as_str() {
         Some("accept") => Ok(json!({"action":"accept","content":{}})),
         Some("decline") => Ok(json!({"action":"decline"})),
-        _ => Err("elicitation answer is not an explicit accept or decline".into()),
+        _ => Err(RequestError::ConfirmDecision),
     }
 }
 
@@ -283,7 +285,7 @@ impl LiveForms {
         id: &FormId,
         binding: &GlobalFormBinding,
         info: Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), RequestError> {
         let event = self.producer.event()?;
         let gateway = self.producer.gateway.clone();
         let form = id.clone();
@@ -294,13 +296,9 @@ impl LiveForms {
         // poll so cancelling the future cannot orphan a committed form.
         super::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
-                FormService::check_global_capacity(inbox.store())
-                    .map_err(|error| error.to_string())?;
+                FormService::check_global_capacity(inbox.store())?;
                 let aggregate = AggregateId::Form(form.clone());
-                inbox
-                    .store_mut()
-                    .elect_writer(&aggregate)
-                    .map_err(|error| error.to_string())?;
+                inbox.store_mut().elect_writer(&aggregate)?;
                 if let Err(error) = FormService::create_global_on(
                     inbox.store_mut(),
                     &event,
@@ -310,13 +308,12 @@ impl LiveForms {
                     created_ms,
                 ) {
                     inbox.store_mut().release_held_writer(&aggregate);
-                    return Err(error.to_string());
+                    return Err(RequestError::Form(error));
                 }
                 super::global_form_events::publish(inbox, &hub, &form, &event);
                 Ok(())
             })
-        })
-        .map_err(|error| error.to_string())??;
+        })??;
         self.pending = Some(id.clone());
         Ok(())
     }
@@ -325,16 +322,21 @@ impl LiveForms {
         &mut self,
         id: &FormId,
         binding: &GlobalFormBinding,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, RequestError> {
         match self.wait_for_settlement(id, binding).await {
             Ok(answer) => {
                 self.pending = None;
                 Ok(answer)
             }
             Err(error) => {
-                self.suspend()
-                    .map_err(|settlement| format!("{error}; {settlement}"))?;
-                Err(error)
+                let suspension = self.suspend();
+                match suspension {
+                    Ok(()) => Err(error),
+                    Err(suspension) => Err(RequestError::Settlement {
+                        answer: Box::new(error),
+                        suspension: Box::new(suspension),
+                    }),
+                }
             }
         }
     }
@@ -343,23 +345,23 @@ impl LiveForms {
         &self,
         id: &FormId,
         binding: &GlobalFormBinding,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, RequestError> {
         loop {
             let form = id.clone();
-            let record =
-                super::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
-                    global_form(inbox.store(), &form)
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| "live elicitation disappeared".to_owned())
-                })
-                .await?;
+            let gateway = self.producer.gateway.clone();
+            let record = tokio::task::spawn_blocking(move || {
+                gateway.exclusive_blocking(move |inbox| global_form(inbox.store(), &form))
+            })
+            .await
+            .map_err(RequestError::WriterTask)???
+            .ok_or(RequestError::FormMissing)?;
             if &record.binding != binding {
-                return Err("live elicitation binding changed".into());
+                return Err(RequestError::BindingChanged);
             }
             match record.state {
                 FormState::Answered(answer) => return Ok(Some(answer)),
                 FormState::Cancelled => return Ok(None),
-                FormState::Suspended(_) => return Err("elicitation lost its live owner".into()),
+                FormState::Suspended(_) => return Err(RequestError::OwnerLost),
                 FormState::Pending => {}
             }
             // The admitted form is durable. Its channel owns the wait bound
@@ -368,14 +370,14 @@ impl LiveForms {
         }
     }
 
-    fn has_recipient(&self) -> Result<bool, String> {
+    fn has_recipient(&self) -> Result<bool, RequestError> {
         self.producer
             .hub
             .has_global_form_recipient(&self.location)
-            .map_err(|error| error.to_string())
+            .map_err(|_| RequestError::RecipientRegistry)
     }
 
-    pub(super) fn suspend(&mut self) -> Result<(), String> {
+    pub(super) fn suspend(&mut self) -> Result<(), RequestError> {
         let Some(id) = self.pending.clone() else {
             return Ok(());
         };
@@ -390,15 +392,13 @@ impl LiveForms {
                     &id,
                     FormSuspensionReason::Shutdown,
                     created_ms,
-                )
-                .map_err(|error| error.to_string())?;
+                )?;
                 if applied == grapt_types::CasOutcome::Applied {
                     super::global_form_events::publish(inbox, &hub, &id, &event);
                 }
-                Ok::<_, String>(())
+                Ok::<_, RequestError>(())
             })
-        })
-        .map_err(|error| error.to_string())??;
+        })??;
         self.pending = None;
         Ok(())
     }

@@ -96,11 +96,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                 .transpose()
             {
                 Ok(changed) => changed.unwrap_or(false),
-                Err(error) => {
-                    return Poll::Ready(Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                        error,
-                    ))))
-                }
+                Err(error) => return Poll::Ready(Err(ChannelError::RootsNotification(error))),
             };
             if changed {
                 let frame = serde_json::json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"}).to_string();

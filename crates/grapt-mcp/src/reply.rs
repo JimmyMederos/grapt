@@ -1,5 +1,8 @@
 //! Reply correlation precedes payload handling; private error data survives decoding.
-use crate::{elicitation::UrlRequirements, McpBounds, McpProtocolError, RequestId};
+use crate::{
+    elicitation::{ElicitationError, UrlRequirements},
+    McpBounds, McpProtocolError, RequestId,
+};
 use serde_json::Value;
 
 /// Bounded by the incoming frame; never formatted into diagnostics or model results.
@@ -60,8 +63,9 @@ pub fn decode_reply(
                 // Never expose this error's message or URL material through Display.
                 let requirements = error
                     .get("data")
-                    .and_then(|data| UrlRequirements::parse(data).ok())
-                    .ok_or(McpProtocolError::InvalidUrlElicitationRequired)?;
+                    .ok_or(ElicitationError::MissingRequirements)
+                    .and_then(UrlRequirements::parse)
+                    .map_err(McpProtocolError::InvalidUrlElicitationRequired)?;
                 return Err(McpProtocolError::UrlElicitationRequired(requirements));
             }
             let message = error

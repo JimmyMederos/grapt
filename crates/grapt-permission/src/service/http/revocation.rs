@@ -249,7 +249,7 @@ pub(super) fn active_origins(
 pub(in crate::service) fn project(
     transaction: &rusqlite::Transaction<'_>,
     revocation: &PermissionRuleRevocation,
-) -> Result<(), String> {
+) -> rusqlite::Result<()> {
     for origin in &revocation.origins {
         let coordinates = rusqlite::params![
             origin.as_str(),
@@ -259,29 +259,26 @@ pub(in crate::service) fn project(
         ];
         transaction.execute(
             "INSERT INTO permission_http_rule_revocation(permission_id,project_id,action,resource)
-             VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING", coordinates,
-        ).map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "DELETE FROM permission_http_rule_origin
+             VALUES(?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+            coordinates,
+        )?;
+        transaction.execute(
+            "DELETE FROM permission_http_rule_origin
              WHERE permission_id=?1 AND project_id=?2 AND action=?3 AND resource=?4",
-                coordinates,
-            )
-            .map_err(|error| error.to_string())?;
+            coordinates,
+        )?;
     }
     // Another aggregate's later approval may have replayed already. Only the
     // retired IDs are withdrawn; an unrevoked origin keeps the resource live.
-    transaction
-        .execute(
-            "DELETE FROM permission_http_rule WHERE project_id=?1 AND action=?2 AND resource=?3
+    transaction.execute(
+        "DELETE FROM permission_http_rule WHERE project_id=?1 AND action=?2 AND resource=?3
          AND NOT EXISTS(SELECT 1 FROM permission_http_rule_origin
              WHERE project_id=?1 AND action=?2 AND resource=?3)",
-            rusqlite::params![
-                revocation.project.as_str(),
-                revocation.action,
-                revocation.resource
-            ],
-        )
-        .map_err(|error| error.to_string())?;
+        rusqlite::params![
+            revocation.project.as_str(),
+            revocation.action,
+            revocation.resource
+        ],
+    )?;
     Ok(())
 }

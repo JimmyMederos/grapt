@@ -537,7 +537,12 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
     let mut client = client()?;
     let mut submissions = Submissions::default();
     let mut images = Images::default();
-    let image = |name: &str| prepared(name.into(), grapt_image::prepare_rgba(2, 2, vec![255; 16])?);
+    let image = |name: &str| {
+        prepared(
+            name.into(),
+            grapt_image::prepare_rgba(2, 2, vec![255; 16]).map_err(|error| error.to_string())?,
+        )
+    };
     images.add(image("original.png")?)?;
     client.peer_mut().lose_prompt_reply = true;
     submit_image_now(

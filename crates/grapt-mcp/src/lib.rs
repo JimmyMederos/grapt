@@ -253,7 +253,7 @@ pub enum McpProtocolError {
     #[error("the server requires an external interaction (code -32042); manual retry required")]
     UrlElicitationRequired(elicitation::UrlRequirements),
     #[error("the server requires an external interaction (code -32042) but supplied unusable instructions")]
-    InvalidUrlElicitationRequired,
+    InvalidUrlElicitationRequired(#[source] elicitation::ElicitationError),
     #[error("the server answered protocol version {offered:?}; this client speaks {supported:?}")]
     ProtocolVersionUnsupported {
         offered: String,

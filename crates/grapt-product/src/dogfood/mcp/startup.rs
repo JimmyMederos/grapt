@@ -75,7 +75,7 @@ impl super::McpRegistry {
         .await;
         if let Some(forms) = &mut forms {
             forms.suspend().map_err(|detail| StartFailure {
-                reason: Unusable::Failed(detail),
+                reason: Unusable::Failed(detail.to_string()),
                 phase: result
                     .as_ref()
                     .err()
@@ -116,7 +116,7 @@ impl ServerRequestHandler for RefuseStartupElicitation {
         &'a mut self,
         _: &'a grapt_mcp::incoming::ServerRequest,
         _: Option<&'a grapt_store::form::global::CallDispatch>,
-    ) -> grapt_runtime::BoxFuture<'a, Result<serde_json::Value, String>> {
-        Box::pin(async { Err("fixture has no startup answer".into()) })
+    ) -> grapt_mcp::host::RequestFuture<'a> {
+        Box::pin(async { Err(grapt_mcp::host::RequestError::NoRecipient) })
     }
 }

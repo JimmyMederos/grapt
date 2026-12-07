@@ -6,8 +6,8 @@
 //! across an await.
 
 use super::{
-    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector,
-    ProjectionSource, Status,
+    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjectionError,
+    PermissionProjector, ProjectionSource, Status,
 };
 use crate::event::{
     reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
@@ -176,6 +176,8 @@ pub enum PermissionHttpError {
     Corruption { id: PermissionId, reason: String },
     #[error("permission event replay refused: {0}")]
     Replay(String),
+    #[error("permission event replay refused: {0}")]
+    Projection(#[source] PermissionProjectionError),
     #[error(transparent)]
     ToolAuthority(#[from] crate::tool_authority::ToolAuthorizationError),
     #[error("{action} is denied by the {layer} permission policy")]
@@ -316,7 +318,7 @@ impl PermissionHttpState {
             })
             .map_err(|error| PermissionHttpError::Replay(error.to_string()))?;
         if let Some(error) = projection_failure {
-            return Err(PermissionHttpError::Replay(error.to_string()));
+            return Err(PermissionHttpError::Projection(error));
         }
         tx.commit()?.discard();
         Ok(events)
@@ -860,7 +862,7 @@ fn validate_http_rule_save(
     patterns: &[String],
 ) -> Result<(), PermissionHttpError> {
     validate_rule_save(project.as_str(), action, patterns, ProjectionSource::Live)
-        .map_err(invalid_rule_save)?;
+        .map_err(|error| invalid_rule_save(&error.to_string()))?;
     if patterns
         .iter()
         .any(|entry| entry.is_empty() || entry.contains('\0'))

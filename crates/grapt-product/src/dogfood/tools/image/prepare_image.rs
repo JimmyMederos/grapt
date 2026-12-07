@@ -1,12 +1,13 @@
 //! Image-tool adapter to the common bounded pixel preparation owner.
 use super::*;
+use grapt_image::ImageError;
 pub(super) struct PreparedImage {
     pub bytes: Vec<u8>,
     pub media: ImageMedia,
     pub width: u32,
     pub height: u32,
 }
-pub(super) fn prepare(bytes: Vec<u8>, detail: Detail) -> Result<PreparedImage, String> {
+pub(super) fn prepare(bytes: Vec<u8>, detail: Detail) -> Result<PreparedImage, ImageError> {
     let detail = match detail {
         Detail::High => grapt_image::Detail::High,
         Detail::Original => grapt_image::Detail::Original,
@@ -31,7 +32,7 @@ pub(super) fn validate_capture(
     bytes: &[u8],
     media: ImageMedia,
     size: (u32, u32),
-) -> Result<(), String> {
+) -> Result<(), ImageError> {
     let media = match media {
         ImageMedia::Png => grapt_image::ImageMedia::Png,
         ImageMedia::Jpeg => grapt_image::ImageMedia::Jpeg,

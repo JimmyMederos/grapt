@@ -75,7 +75,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 async fn pending_wait<'a>(
     live: &'a mut LiveForms,
     request: &'a grapt_mcp::incoming::ServerRequest,
-) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+) -> RequestFuture<'a> {
     let mut wait = live.answer(request, None);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(1), &mut wait)

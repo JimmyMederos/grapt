@@ -25,6 +25,28 @@ use serde_json::Value;
 /// configuration can produce a wait that never ends.
 const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
 
+#[derive(Debug, thiserror::Error)]
+pub enum TimeoutError {
+    #[error("{location} timeout must be an object")]
+    NotAnObject { location: String },
+    #[error("{location} timeout has no {phase} phase; it carries startup, catalog and execution")]
+    UnknownPhase { location: String, phase: String },
+    #[error("{location} timeout {phase} must be a whole number of milliseconds, not {value}")]
+    NotWholeMillis {
+        location: String,
+        phase: String,
+        value: Value,
+    },
+    #[error("{location} timeout {phase} must be positive; zero would refuse every attempt before it began")]
+    Zero { location: String, phase: String },
+    #[error("{location} timeout {phase} is {millis}ms, over the {MAX_TIMEOUT_MS}ms bound")]
+    TooLong {
+        location: String,
+        phase: String,
+        millis: u64,
+    },
+}
+
 /// What each phase costs when nothing is configured.
 ///
 /// 10s / 10s / 120s: this product's accepted defaults, retained deliberately.
@@ -59,23 +81,25 @@ impl McpTimeouts {
     ///
     /// A malformed value is REFUSED, never dropped: silently returning `base`
     /// is the defect this module exists to fix.
-    pub fn layer(base: Self, fields: &Value, where_: &str) -> Result<Self, String> {
+    pub fn layer(base: Self, fields: &Value, location: &str) -> Result<Self, TimeoutError> {
         let Some(object) = fields.as_object() else {
-            return Err(format!("{where_} timeout must be an object"));
+            return Err(TimeoutError::NotAnObject {
+                location: location.into(),
+            });
         };
         let mut layered = base;
         for (key, value) in object {
-            let millis = phase_millis(value, where_, key)?;
+            let millis = phase_millis(value, location, key)?;
             let phase = Duration::from_millis(millis);
             match key.as_str() {
                 "startup" => layered.startup = phase,
                 "catalog" => layered.catalog = phase,
                 "execution" => layered.execution = phase,
                 other => {
-                    return Err(format!(
-                        "{where_} timeout has no {other} phase; \
-                         it carries startup, catalog and execution"
-                    ))
+                    return Err(TimeoutError::UnknownPhase {
+                        location: location.into(),
+                        phase: other.into(),
+                    })
                 }
             }
         }
@@ -84,24 +108,28 @@ impl McpTimeouts {
 }
 
 /// A phase value in milliseconds, bounded and positive.
-fn phase_millis(value: &Value, where_: &str, phase: &str) -> Result<u64, String> {
+fn phase_millis(value: &Value, location: &str, phase: &str) -> Result<u64, TimeoutError> {
     let Some(number) = value.as_u64() else {
         // Named precisely. `-1`, `1.5` and `"30000"` are three different
         // mistakes and an operator fixing one should not have to guess which.
-        return Err(format!(
-            "{where_} timeout {phase} must be a whole number of milliseconds, not {value}"
-        ));
+        return Err(TimeoutError::NotWholeMillis {
+            location: location.into(),
+            phase: phase.into(),
+            value: value.clone(),
+        });
     };
     if number == 0 {
-        return Err(format!(
-            "{where_} timeout {phase} must be positive; zero would refuse every attempt \
-             before it began"
-        ));
+        return Err(TimeoutError::Zero {
+            location: location.into(),
+            phase: phase.into(),
+        });
     }
     if number > MAX_TIMEOUT_MS {
-        return Err(format!(
-            "{where_} timeout {phase} is {number}ms, over the {MAX_TIMEOUT_MS}ms bound"
-        ));
+        return Err(TimeoutError::TooLong {
+            location: location.into(),
+            phase: phase.into(),
+            millis: number,
+        });
     }
     Ok(number)
 }
