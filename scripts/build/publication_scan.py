@@ -13,6 +13,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 def project_identity(field, root=None):
@@ -860,13 +861,14 @@ def _checkout_bytes(root, path):
     if not file.parent.resolve().is_relative_to(root):
         raise ValueError(f"Tracked path leaves the checkout: {path!r}")
     try:
-        if file.is_symlink():
+        mode = file.lstat().st_mode
+        if stat.S_ISLNK(mode):
             return os.fsencode(os.readlink(file))
-        if file.is_file():
+        if stat.S_ISREG(mode):
             return file.read_bytes()
     except FileNotFoundError:
-        pass  # A tracked file can be absent from a sparse or dirty checkout.
-    return b""
+        return None  # A tracked file can be absent from a sparse or dirty checkout.
+    return None  # Directory or other non-file entry.
 
 
 def check_checkout():
@@ -881,7 +883,10 @@ def check_checkout():
         rule = _hygiene_violation(path, checkout=True)
         if rule:
             violations.append(f"publication-scan: {path}: {rule}: file path")
-        for number, line in enumerate(_text_lines(path, _checkout_bytes(root, path)), 1):
+        data = _checkout_bytes(root, path)
+        if data is None:
+            continue
+        for number, line in enumerate(_text_lines(path, data), 1):
             rule = _hygiene_violation(line, path=path, checkout=True)
             if rule:
                 violations.append(f"publication-scan: {path}:{number}: {rule}")
