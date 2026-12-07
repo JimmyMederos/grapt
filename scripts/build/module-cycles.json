@@ -1,10 +1,7 @@
 {
  "comment": "Module dependency cycles per crate target; may only shrink. See scripts/build/module_cycles.py.",
  "deep": [
-  "grapt_product::dogfood",
-  "grapt_tools::codemode",
-  "grapt_tools::diagnostics",
-  "grapt_tools::web"
+  "grapt_product::dogfood"
  ],
  "cycles": {},
  "edges": {},
