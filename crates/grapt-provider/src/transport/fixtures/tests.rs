@@ -28,6 +28,31 @@ mod cohere;
 #[path = "usage_exhaustion.rs"]
 mod usage_exhaustion;
 
+fn anthropic_input(fixture: &Fixture, attempt: &str) -> AttemptInput {
+    input(
+        attempt,
+        &fixture.base,
+        ProtocolFamily::AnthropicMessages,
+        anthropic_request(),
+    )
+}
+
+fn compatible_input(fixture: &Fixture, attempt: &str) -> AttemptInput {
+    input(
+        attempt,
+        &fixture.base,
+        ProtocolFamily::OpenAiCompatible,
+        compat_request(),
+    )
+}
+
+async fn open_fixture(adapter: &ProviderAdapter, attempt: AttemptInput) -> ProviderOpen {
+    adapter
+        .open(attempt)
+        .await
+        .unwrap_or_else(|error| panic!("open: {error}"))
+}
+
 fn failure_of(fragments: &[AttemptFragment]) -> Option<ProviderFailureClass> {
     fragments.iter().find_map(|fragment| match fragment {
         AttemptFragment::ProviderFailure { class, .. } => Some(class.clone()),
@@ -56,18 +81,7 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
     .await;
 
     let adapter = adapter(4);
-    let open = match adapter
-        .open(input(
-            "att_anthropic",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_anthropic")).await;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "Hi");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
@@ -265,18 +279,7 @@ async fn a_character_split_across_transport_chunks_survives() {
 
     let fixture = serve(200, &[], vec![first.to_vec(), second.to_vec()]).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_split",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_split")).await;
     let fragments = drain(open).await;
     assert_eq!(
         text_of(&fragments),
@@ -295,18 +298,7 @@ async fn crlf_framed_events_are_decoded_over_the_wire() {
 
     let fixture = serve(200, &[], vec![payload.into_bytes()]).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_crlf",
-            &fixture.base,
-            ProtocolFamily::OpenAiCompatible,
-            compat_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, compatible_input(&fixture, "att_crlf")).await;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "crlf");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
@@ -320,18 +312,7 @@ async fn crlf_framed_events_are_decoded_over_the_wire() {
 async fn a_429_carries_its_retry_after_and_stays_retryable() {
     let fixture = serve(429, &[("retry-after", "17")], Vec::new()).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_429",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_429")).await;
     let fragments = drain(open).await;
     match failure_of(&fragments) {
         Some(ProviderFailureClass::RateLimit { retry_after }) => {
@@ -352,18 +333,7 @@ async fn a_429_carries_its_retry_after_and_stays_retryable() {
 async fn a_401_is_terminal_and_no_stream_is_opened() {
     let fixture = serve(401, &[], Vec::new()).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_401",
-            &fixture.base,
-            ProtocolFamily::OpenAiCompatible,
-            compat_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, compatible_input(&fixture, "att_401")).await;
     let fragments = drain(open).await;
     let class = match failure_of(&fragments) {
         Some(class) => class,
@@ -388,18 +358,7 @@ async fn an_error_body_reaches_the_failure_only_after_masking() {
     )
     .await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_body",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_body")).await;
     let fragments = drain(open).await;
     let message = fragments.iter().find_map(|fragment| match fragment {
         AttemptFragment::ProviderFailure { message, .. } => Some(message.clone()),
@@ -439,18 +398,7 @@ async fn a_refusal_keeps_only_the_vendors_machine_words() {
     .await;
     let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(Clock));
     let adapter = adapter(2).with_dispatch(observer);
-    let open = match adapter
-        .open(input(
-            "att_refused",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_refused")).await;
     let fragments = drain(open).await;
     let refusal = match samples.try_next_refusal() {
         Ok(refusal) => refusal,
@@ -492,18 +440,7 @@ async fn dropping_a_live_stream_releases_its_slot() {
     .await;
 
     let adapter = adapter(1);
-    let open = match adapter
-        .open(input(
-            "att_cancel",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_cancel")).await;
     let mut stream = match open {
         ProviderOpen::Streaming(stream) => stream,
         ProviderOpen::Failed(fragment) | ProviderOpen::FailedWithDetail { fragment, .. } => {
@@ -523,12 +460,7 @@ async fn dropping_a_live_stream_releases_its_slot() {
 
     // And the capacity is genuinely reusable afterwards.
     let reopened = adapter
-        .open(input(
-            "att_cancel_2",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
+        .open(anthropic_input(&fixture, "att_cancel_2"))
         .await;
     assert!(reopened.is_ok(), "the freed slot must be reusable");
 }
@@ -539,26 +471,12 @@ async fn one_attempt_id_cannot_open_two_concurrent_streams() {
     // exactly one provider stream call.
     let fixture = serve(200, &[], vec![sse(&[r#"{"type":"ping"}"#])]).await;
     let adapter = adapter(4);
-    let first = adapter
-        .open(input(
-            "att_dup",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await;
+    let first = adapter.open(anthropic_input(&fixture, "att_dup")).await;
     let _held = match first {
         Ok(ProviderOpen::Streaming(stream)) => stream,
         other => panic!("expected a live stream: {other:?}"),
     };
-    let second = adapter
-        .open(input(
-            "att_dup",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await;
+    let second = adapter.open(anthropic_input(&fixture, "att_dup")).await;
     assert!(
         second.is_err(),
         "a second concurrent stream under one attempt id must be refused"
@@ -600,12 +518,7 @@ async fn scc_http_overflow_code_reaches_the_live_adapter_and_large_errors_refuse
         let fixture = serve(400, &[], vec![body.into_bytes()]).await;
         let adapter = adapter(2);
         let open = adapter
-            .open(input(
-                "att_scc_http",
-                &fixture.base,
-                ProtocolFamily::OpenAiCompatible,
-                compat_request(),
-            ))
+            .open(compatible_input(&fixture, "att_scc_http"))
             .await
             .unwrap_or_else(|error| panic!("fixture open failed: {error}"));
         let fragments = drain(open).await;
@@ -665,12 +578,7 @@ async fn default_failure_text_masks_every_basic_scheme_case() {
         let fixture = serve(403, &[], vec![body.into_bytes()]).await;
         let adapter = adapter(2);
         let opened = adapter
-            .open(input(
-                "att_basic_case",
-                &fixture.base,
-                ProtocolFamily::AnthropicMessages,
-                anthropic_request(),
-            ))
+            .open(anthropic_input(&fixture, "att_basic_case"))
             .await
             .unwrap_or_else(|error| panic!("open: {error}"));
         let fragments = drain(opened).await;
@@ -702,12 +610,7 @@ async fn compatible_wire_classifies_numeric_failures_for_retry(
         let fixture = serve(200, &[], vec![sse(&[&error])]).await;
         let fragments = drain(
             adapter(1)
-                .open(input(
-                    "compat-numeric",
-                    &fixture.base,
-                    ProtocolFamily::OpenAiCompatible,
-                    compat_request(),
-                ))
+                .open(compatible_input(&fixture, "compat-numeric"))
                 .await?,
         )
         .await;
@@ -745,12 +648,7 @@ async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
         let fixture = serve(200, &[], Vec::from(chunks)).await;
         let fragments = drain(
             adapter(1)
-                .open(input(
-                    "compat-indexless",
-                    &fixture.base,
-                    ProtocolFamily::OpenAiCompatible,
-                    compat_request(),
-                ))
+                .open(compatible_input(&fixture, "compat-indexless"))
                 .await?,
         )
         .await;
