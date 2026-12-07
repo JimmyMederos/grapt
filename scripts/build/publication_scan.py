@@ -147,6 +147,11 @@ SEAT_LANE = re.compile(
 )
 LEGACY_COPY = re.compile(r"\b(?:SE[ \t]+(?:Code|compacts|summary)|this[ \t]+slice)\b", re.IGNORECASE)
 LEGACY_SHELL_MARKER = re.compile(r"# (?:End )?SE Code build environment\b")
+LEGACY_BUILD_MARKER = re.compile(r"# Local SE Code (?:shared )?build defaults\.")
+LEGACY_BUILD_MARKER_FILES = frozenset({
+    "scripts/build/configure-worktree.sh",
+    "scripts/build/test_cache.py",
+})
 LEGACY_PROVENANCE = frozenset({
     "third-party/conpty-oxide-0.1.2/PROVENANCE.md",
     "third-party/windows-spawn-0.1.0/PROVENANCE.md",
@@ -347,6 +352,8 @@ def _publication_violation(line, path):
         line = line.replace("SE Code", "")
     if path == "scripts/build/install_schedules.py":
         line = LEGACY_SHELL_MARKER.sub("", line)
+    if path in LEGACY_BUILD_MARKER_FILES:
+        line = LEGACY_BUILD_MARKER.sub("", line)
     if LEGACY_COPY.search(line):
         return "legacy-product-copy"
     return None

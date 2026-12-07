@@ -474,7 +474,7 @@ class CacheTests(unittest.TestCase):
         current = config.read_text()
         job_setting = f'jobs = {tomllib.loads(current)["build"]["jobs"]}\n'
         target, full = self.defaults(root)
-        original = current.replace('# Local Grapt build defaults.', '# Local Grapt shared build defaults.', 1)
+        original = current.replace('# Local SE Code build defaults.', '# Local SE Code shared build defaults.', 1)
         original = original.replace(target, full, 1)
         original = original.replace(job_setting, 'jobs = 4\n', 1)
         original = original.replace('"100G"', '"20G"')
