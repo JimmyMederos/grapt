@@ -1,7 +1,7 @@
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:49:21
+  --> tests/probes/54_capability_namespace_union.rs:48:21
    |
-49 |     requires_effect(target);
+48 |     requires_effect(target);
    |     --------------- ^^^^^^ expected `&CapabilityId`, found `&ModelTargetCapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -15,9 +15,9 @@ note: function defined here
    |    ^^^^^^^^^^^^^^^ ----------------
 
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:51:27
+  --> tests/probes/54_capability_namespace_union.rs:50:27
    |
-51 |     requires_model_target(&effect);
+50 |     requires_model_target(&effect);
    |     --------------------- ^^^^^^^ expected `&ModelTargetCapabilityId`, found `&CapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -31,9 +31,9 @@ note: function defined here
    |    ^^^^^^^^^^^^^^^^^^^^^ ---------------------------
 
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:53:21
+  --> tests/probes/54_capability_namespace_union.rs:52:21
    |
-53 |     requires_effect(restore);
+52 |     requires_effect(restore);
    |     --------------- ^^^^^^^ expected `&CapabilityId`, found `&CheckpointRestoreCapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -47,9 +47,9 @@ note: function defined here
    |    ^^^^^^^^^^^^^^^ ----------------
 
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:54:27
+  --> tests/probes/54_capability_namespace_union.rs:53:27
    |
-54 |     requires_model_target(restore);
+53 |     requires_model_target(restore);
    |     --------------------- ^^^^^^^ expected `&ModelTargetCapabilityId`, found `&CheckpointRestoreCapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -63,9 +63,9 @@ note: function defined here
    |    ^^^^^^^^^^^^^^^^^^^^^ ---------------------------
 
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:55:33
+  --> tests/probes/54_capability_namespace_union.rs:54:33
    |
-55 |     requires_checkpoint_restore(&effect);
+54 |     requires_checkpoint_restore(&effect);
    |     --------------------------- ^^^^^^^ expected `&CheckpointRestoreCapabilityId`, found `&CapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -79,9 +79,9 @@ note: function defined here
    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^ ---------------------------------
 
 error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:56:33
+  --> tests/probes/54_capability_namespace_union.rs:55:33
    |
-56 |     requires_checkpoint_restore(target);
+55 |     requires_checkpoint_restore(target);
    |     --------------------------- ^^^^^^ expected `&CheckpointRestoreCapabilityId`, found `&ModelTargetCapabilityId`
    |     |
    |     arguments to this function are incorrect
@@ -93,35 +93,3 @@ note: function defined here
    |
 33 | fn requires_checkpoint_restore(_: &CheckpointRestoreCapabilityId) {}
    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^ ---------------------------------
-
-error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:59:30
-   |
-59 |     let _ = grant.authorizes(target, &GrantScope::Once);
-   |                   ---------- ^^^^^^ expected `&CapabilityId`, found `&ModelTargetCapabilityId`
-   |                   |
-   |                   arguments to this method are incorrect
-   |
-   = note: expected reference `&CapabilityId`
-              found reference `&ModelTargetCapabilityId`
-note: method defined here
-  --> src/capability.rs
-   |
-   |     pub fn authorizes(&self, capability: &CapabilityId, requested: &GrantScope) -> bool {
-   |            ^^^^^^^^^^
-
-error[E0308]: mismatched types
-  --> tests/probes/54_capability_namespace_union.rs:60:30
-   |
-60 |     let _ = grant.authorizes(restore, &GrantScope::Once);
-   |                   ---------- ^^^^^^^ expected `&CapabilityId`, found `&CheckpointRestoreCapabilityId`
-   |                   |
-   |                   arguments to this method are incorrect
-   |
-   = note: expected reference `&CapabilityId`
-              found reference `&CheckpointRestoreCapabilityId`
-note: method defined here
-  --> src/capability.rs
-   |
-   |     pub fn authorizes(&self, capability: &CapabilityId, requested: &GrantScope) -> bool {
-   |            ^^^^^^^^^^

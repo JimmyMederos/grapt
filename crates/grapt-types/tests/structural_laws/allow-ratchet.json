@@ -218,9 +218,6 @@
     "crates/grapt-tui-driver/src/lib.rs": {
       "clippy::disallowed_methods": 1
     },
-    "crates/grapt-types/src/authority/live.rs": {
-      "dead_code": 2
-    },
     "crates/grapt-types/src/checkpoint.rs": {
       "unused_imports": 1
     },

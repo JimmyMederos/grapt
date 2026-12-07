@@ -17,8 +17,9 @@
 // consuming lease — is witnessed in probes 41, 41b, 42, 43, 43b and 43c, each in
 // its own error phase.
 use grapt_types::{
-    ArtifactId, AuthorityLease, CheckpointHeadId, CheckpointRestorePlanId, CompactionId,
-    DeterministicAuthorities, GitCommitId, RestoreAdmission, RestoreRescue, SessionId,
+    ArtifactId, CheckpointHeadId, CheckpointRestoreAuthorityLease, CheckpointRestorePlanId,
+    CompactionId,
+    DeterministicAuthorities, GitCommitId, PlanPreconditionObservation, RestoreAdmission, RestoreRescue, SessionId,
     SettledRestorePlan,
 };
 
@@ -45,10 +46,11 @@ fn ask_the_real_boundary(plan: &SettledRestorePlan) {
 fn apply_a_head_as_a_plan(
     head: CheckpointHeadId,
     rescue: RestoreRescue,
-    lease: AuthorityLease,
+    observation: PlanPreconditionObservation,
+    lease: CheckpointRestoreAuthorityLease,
     authorities: &DeterministicAuthorities<'_>,
 ) -> RestoreAdmission {
-    SettledRestorePlan::apply(head, rescue, lease, authorities)
+    SettledRestorePlan::apply(head, rescue, observation, lease, authorities)
 }
 
 fn main() {

@@ -1,27 +1,16 @@
-error[E0308]: mismatched types
-  --> tests/probes/41b_apply_one_plan_twice.rs:30:61
+error[E0382]: use of moved value: `plan`
+  --> tests/probes/41b_apply_one_plan_twice.rs:31:18
    |
+21 |     plan: SettledRestorePlan,
+   |     ---- move occurs because `plan` has type `SettledRestorePlan`, which does not implement the `Copy` trait
+...
 30 |     let first = plan.apply(first_rescue, first_observation, first_lease, authorities);
-   |                      -----                                  ^^^^^^^^^^^ expected `CheckpointRestoreAuthorityLease`, found `AuthorityLease`
-   |                      |
-   |                      arguments to this method are incorrect
-   |
-note: method defined here
-  --> src/checkpoint/restore_admission.rs
-   |
-   |     pub fn apply(
-   |            ^^^^^
-
-error[E0308]: mismatched types
-  --> tests/probes/41b_apply_one_plan_twice.rs:31:64
-   |
+   |                      ---------------------------------------------------------------- `plan` moved due to this method call
 31 |     let second = plan.apply(second_rescue, second_observation, second_lease, authorities);
-   |                       -----                                    ^^^^^^^^^^^^ expected `CheckpointRestoreAuthorityLease`, found `AuthorityLease`
-   |                       |
-   |                       arguments to this method are incorrect
+   |                  ^^^^ value used here after move
    |
-note: method defined here
+note: `checkpoint::restore_admission::<impl SettledRestorePlan>::apply` takes ownership of the receiver `self`, which moves `plan`
   --> src/checkpoint/restore_admission.rs
    |
-   |     pub fn apply(
-   |            ^^^^^
+   |         self,
+   |         ^^^^

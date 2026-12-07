@@ -13,12 +13,8 @@ crate::id::prefixed_id! {
 
 /// How a principal answered a permission request.
 ///
-/// Law: these variants do **not** share one generic "save" branch.
-/// [`PermissionReply::Session`] produces a process-local
-/// [`crate::capability::SessionGrant`] with no durable codec, while
-/// [`PermissionReply::Always`] is a separately typed project-rule
-/// transaction. Collapsing them is how a process-local grant becomes a
-/// resurrected durable authority after restart.
+/// A session reply covers this process-local session. An always reply persists
+/// a separate project rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PermissionReply {
     /// Authorize exactly this effect, once.

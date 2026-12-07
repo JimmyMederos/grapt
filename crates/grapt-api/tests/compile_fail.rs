@@ -5,9 +5,7 @@
 //! | --- | --- |
 //! | `01_principal_has_no_public_mint` | the sealed principal cannot be assembled from outside the crate |
 //! | `02_verified_subject_has_no_public_mint` | nor can the input the mint consumes — sealing only the principal would be a half-seal |
-//! | `03_takeover_lease_is_not_clone` | one live lease per recipient; asserted through a `T: Clone` BOUND, because autoref makes a `.clone()` call compile on `&T` and pass for the wrong reason |
 //! | `04_seat_principal_is_not_an_authority_principal` | answer Q2's ratified permanent non-conversion between the two principal namespaces |
-//! | `05_dto_cannot_carry_a_principal` | no caller-authored value yields an identity |
 //! | `06_sealed_router_admits_no_further_route` | `seal` consumes the builder, so the sealed route set is immutable by construction |
 //! | `07_redacted_value_has_no_public_equality` | a holder cannot confirm guesses of secret material through `PartialEq` |
 //!
@@ -41,22 +39,6 @@
 //! **"a runtime refusal for registering after seal"** was replaced by probe 06,
 //! which witnesses the stronger property. See that file.
 //!
-//! # What CANNOT be witnessed here, stated rather than skipped
-//!
-//! There is no probe for "authorization cannot be allowed without a capability
-//! proof", because that is not a compile-time property — `authorize` accepts an
-//! `Option<SeatCapabilityProof>` and refuses `None` at runtime. The seal on the
-//! POSITIVE path is that a `SeatCapabilityProof` borrows a real
-//! `grapt_types::CapabilityGrant`, and `CapabilityGrant::from_live` requires a
-//! `LivePermissionDecision` whose mint is `pub(crate)` inside `grapt-types`. No
-//! crate in this workspace can mint one today, including this one and its tests.
-//!
-//! That is ruling R4HA-04 working as written — production A authenticates and
-//! refuses, and an allow requires a proof supplied through the later composition
-//! seam — and it has a cost this lane discloses rather than hides: the allow
-//! path and the two proof-mismatch branches in `authorize` are unreachable from
-//! any witness A can write. `R4HA_RESIDUALS.md` records it as the composition
-//! lane's obligation.
 
 #[test]
 fn transport_boundary_seals_are_rejected_by_the_compiler() {

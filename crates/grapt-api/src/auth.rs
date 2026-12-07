@@ -53,12 +53,14 @@ impl SeatTrustBoundary {
     }
 
     /// The server-owned directory, for generation currency checks.
-    pub fn directory(&self) -> &SeatPrincipalDirectory {
+    #[cfg(test)]
+    pub(crate) fn directory(&self) -> &SeatPrincipalDirectory {
         &self.directory
     }
 
     /// Revoke a subject's mapping, advancing the directory generation.
-    pub fn revoke(&mut self, subject: &SubjectId) -> Result<(), ApiRefusal> {
+    #[cfg(test)]
+    pub(crate) fn revoke(&mut self, subject: &SubjectId) -> Result<(), ApiRefusal> {
         self.directory.revoke(subject)
     }
 
