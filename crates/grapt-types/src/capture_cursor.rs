@@ -1,11 +1,7 @@
 //! Bounded, versioned, interest-bound durable capture cursor. Law: the cursor is
 //! opaque and sealed to the exact interest it advances; it derives from accepted
 //! aggregate-scoped event identity and monotonic-with-gaps sequences, and it
-//! advances only over committed durable truth. Campaign: EVENT-STREAM-REPLAY-CURSOR-01
-//! J02 (charter `docs/campaigns/EVENT-STREAM-REPLAY-CURSOR-01.md`).
-//!
-//! Split from `event.rs` under the 1,000-line god-file guard: the cursor codec and
-//! its law tests live here; the durable event identities stay in `event`.
+//! advances only over committed durable truth.
 
 use std::cmp::Ordering;
 use std::fmt;

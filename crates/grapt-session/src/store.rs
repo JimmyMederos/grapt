@@ -1,9 +1,7 @@
 //! The Session read view: existence and placement, straight off the durable
 //! log.
 //!
-//! Law: `SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md`
-//! §"Session lifecycle", and D1's coverage finding that `session` is
-//! **event-replayable** state (`DB_EVIDENCE_D1_2026-08-08.md` §5).
+//! The session projection is replayable from durable events.
 //!
 //! # Why this reads events rather than a projection table
 //!

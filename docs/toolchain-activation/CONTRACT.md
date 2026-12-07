@@ -7,17 +7,9 @@ does not already satisfy the law.
 
 ## Authority and consumed law
 
-- Charter: `docs/campaigns/TOOLCHAIN-ACTIVATION-01.md` revision 1 (controller
-  blob `1bebe381bb71a02f9035afcc42872173afb92895`).
-- Accepted base: `6fe79ddf09272aab309d5ce14276af8db3c15da8` on branch
-  `dev`, branch `toolchain-activation`.
-- Consumed law row, exactly one: section 8 row 1 of
-  `SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md`
-  (sha256 `cca761d01667451dbac9bda6a8c6424ce6c25313fdc4457882f41fc10b2a70fc`,
-  re-verified at delivery): a tool binary activates only when its archive
-  sha256, source URL and per-target pin all match; a revoked or re-cut pin at
-  the same version refuses; identity write failure rolls back activation.
-  The disposition names the Rust owner `grapt-toolchain`.
+- A tool binary activates only when its archive checksum, source URL, and
+  target pin match. Revoked or reissued pins at the same version are refused.
+  Failure to write identity rolls back activation.
 - Law pack: `fixtures/rust-reconstruction/law-pack.json` revision 9 (source
   pins only; no additional law rows are consumed).
 - Observable compatibility evidence, not ported: the frozen-oracle witness

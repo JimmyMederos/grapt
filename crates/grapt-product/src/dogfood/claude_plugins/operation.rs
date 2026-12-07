@@ -83,7 +83,7 @@ fn add_local_market(
         Some(previous)
             if previous.root != root || previous.digest != digest || previous.remote.is_some() =>
         {
-            return Err("marketplace already exists with different contents; update is unavailable in this slice".into());
+            return Err("marketplace already exists with different contents; Grapt does not support replacing it".into());
         }
         _ => {}
     }
@@ -222,7 +222,9 @@ fn install(
         .ok_or("marketplace is not added; run plugin marketplace add first")?;
     let (market, digest) = read_market(&source.root)?;
     if digest != source.digest || &market.name != market_name {
-        return Err("marketplace catalog changed; update is unavailable in this slice".into());
+        return Err(
+            "marketplace catalog changed; Grapt does not support marketplace updates".into(),
+        );
     }
     let snapshot = match prepared {
         Some(prepared) => {

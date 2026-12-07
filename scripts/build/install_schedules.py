@@ -28,7 +28,7 @@ def _alert_on_failure(alert_agent_id):
 def _alert_template(home, control, alert_agent_id):
     _alert_sender(alert_agent_id)
     return f'''[Unit]
-Description=SE Code failure alert for failed unit %i
+Description=Grapt failure alert for failed unit %i
 [Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -47,7 +47,7 @@ def retention_units(home, worktrees=None, control=None, alert_agent_id=None):
     nomination = '' if worktrees is None else f' --worktrees {worktrees}'
     specs = {
         'secode-retention.service': f'''[Unit]
-Description=Expire seven-day SE Code scratch and archive nominated worktrees
+Description=Expire seven-day Grapt scratch and archive nominated worktrees
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -59,7 +59,7 @@ IOSchedulingClass=idle
 TimeoutStartSec=20min
 ''',
         'secode-retention.timer': '''[Unit]
-Description=Daily SE Code scratch and worktree retention
+Description=Daily Grapt scratch and worktree retention
 [Timer]
 OnCalendar=*-*-* 05:00:00
 Persistent=true
@@ -88,7 +88,7 @@ def units(root, home, agent_id, control=None, alert_agent_id=None):
     return {
         **cpu_priority.units(),
         'secode-nightly.service': f'''[Unit]
-Description=SE Code main full gate and attributed regression revert
+Description=Grapt main full gate and attributed regression revert
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={root}
@@ -99,7 +99,7 @@ ExecStopPost=/usr/bin/python3 {directory}/nightly_failure.py
 TimeoutStartSec=23h
 ''',
         'secode-nightly.timer': '''[Unit]
-Description=SE Code nightly full gate
+Description=Grapt nightly full gate
 [Timer]
 OnCalendar=*-*-* 02:00:00
 Persistent=true
@@ -107,7 +107,7 @@ Persistent=true
 WantedBy=timers.target
 ''',
         'secode-disk-hygiene.service': f'''[Unit]
-Description=Reclaim idle or finished SE Code build targets
+Description=Reclaim idle or finished Grapt build targets
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -119,7 +119,7 @@ IOSchedulingClass=idle
 TimeoutStartSec=20min
 ''',
         'secode-cleanup-alert.service': f'''[Unit]
-Description=Send the SE Code coordinator a warning when cleanup keeps refusing
+Description=Send the Grapt coordinator a warning when cleanup keeps refusing
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -131,7 +131,7 @@ IOSchedulingClass=idle
 TimeoutStartSec=5min
 ''',
         'secode-cleanup-alert.timer': '''[Unit]
-Description=Deliver the SE Code cleanup warning every five minutes
+Description=Deliver the Grapt cleanup warning every five minutes
 [Timer]
 OnBootSec=12min
 OnUnitInactiveSec=5min
@@ -139,7 +139,7 @@ OnUnitInactiveSec=5min
 WantedBy=timers.target
 ''',
         'secode-disk-hygiene.timer': '''[Unit]
-Description=Hourly SE Code derived-target cleanup
+Description=Hourly Grapt derived-target cleanup
 [Timer]
 OnBootSec=10min
 OnUnitInactiveSec=1h
@@ -147,7 +147,7 @@ OnUnitInactiveSec=1h
 WantedBy=timers.target
 ''',
         'secode-disk-pressure.service': f'''[Unit]
-Description=Warn the SE Code coordinator before disk admission stalls
+Description=Warn the Grapt coordinator before disk admission stalls
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -156,7 +156,7 @@ ExecStart=/usr/bin/python3 {directory}/disk_hygiene.py --alert-only --agent-id {
 TimeoutStartSec=1min
 ''',
         'secode-disk-pressure.timer': '''[Unit]
-Description=Check SE Code disk capacity every five minutes
+Description=Check Grapt disk capacity every five minutes
 [Timer]
 OnBootSec=2min
 OnUnitInactiveSec=5min
@@ -164,7 +164,7 @@ OnUnitInactiveSec=5min
 WantedBy=timers.target
 ''',
         'secode-job-history.service': f'''[Unit]
-Description=Archive eligible stopped SE Code jobs and warn before history fills
+Description=Archive eligible stopped Grapt jobs and warn before history fills
 {on_failure}[Service]
 Type=oneshot
 WorkingDirectory={home}
@@ -176,7 +176,7 @@ IOSchedulingClass=idle
 TimeoutStartSec=2min
 ''',
         'secode-job-history.timer': '''[Unit]
-Description=Maintain SE Code job history every five minutes
+Description=Maintain Grapt job history every five minutes
 [Timer]
 OnBootSec=2min
 OnUnitInactiveSec=5min
@@ -247,7 +247,7 @@ def shell_profile(path):
 
 
 def install_seat_shells(home, control=None):
-    """Opt in only SE Code seats; preserve existing shell startup content."""
+    """Opt in only Grapt seats; preserve existing shell startup content."""
     helper = shlex.quote(str((control or home/'.local/lib/secode-release')/'seat-shell.sh'))
     hook = ('# SE Code build environment\n'
             f'[ -z "${{BASH_VERSION:-}}" ] || [ ! -f {helper} ] || . {helper}\n'
@@ -261,7 +261,7 @@ def install_seat_shells(home, control=None):
                 continue
             start = b'# SE Code build environment\n'; end = b'# End SE Code build environment\n'
             if content.count(start) != 1 or content.count(end) != 1:
-                raise ValueError('Preserve a customized SE Code shell hook')
+                raise ValueError('Preserve a customized Grapt shell hook')
             left = content.index(start); right = content.index(end,left)+len(end)
             old = content[left:right]
             match = re.fullmatch(rb'# SE Code build environment\n\[ -z "\$\{BASH_VERSION:-\}" \] \|\| \[ ! -f (.+) \] \|\| \. \1\n# End SE Code build environment\n',old)
@@ -271,7 +271,7 @@ def install_seat_shells(home, control=None):
             if old_helper != legacy and (old_helper is None or old_helper.name!='seat-shell.sh' or
                     old_helper.parent.parent!=home/'.local/lib/secode-release-snapshots' or
                     not re.fullmatch('[0-9a-f]{9,40}',old_helper.parent.name)):
-                raise ValueError('Preserve a customized SE Code shell hook')
+                raise ValueError('Preserve a customized Grapt shell hook')
             updated = content[:left]+hook+content[right:]
         else:
             # .bashrc commonly returns early for noninteractive shells.
@@ -306,9 +306,9 @@ def main():
     parser.add_argument('--repository',type=Path,default=worktrees()/'nightly')
     parser.add_argument('--last-green',help='known full-green ancestor for the initial nightly diagnosis')
     parser.add_argument('--launcher-only',action='store_true',help='install the box launcher without fetching or changing timers')
-    parser.add_argument('--seat-shells', action='store_true', help='also enable the cache in SE Code Bash seat shells')
+    parser.add_argument('--seat-shells', action='store_true', help='also enable the cache in Grapt Bash seat shells')
     parser.add_argument('--retention-only', action='store_true', help='install only retention and its timer; no nightly fetch')
-    parser.add_argument('--retention-worktrees', type=Path, help='explicit SE Code-only worktree nomination JSON')
+    parser.add_argument('--retention-worktrees', type=Path, help='explicit Grapt-only worktree nomination JSON')
     parser.add_argument('--agent-id', help='explicit StateEngine agent for nightly author/coordinator notifications')
     parser.add_argument('--alert-agent-id',
                         help='registered StateEngine sender that speaks for the service failure alerts; adds OnFailure=secode-unit-failed@%%n.service to every timer-driven service and re-points the cleaner alert to it')
@@ -373,7 +373,7 @@ def main():
     if args.last_green:
         seed_green(root,args.last_green)
     deploy(root)
-    (root/'.git/secode-nightly-owner').write_text('Dedicated SE Code nightly clone\n')
+    (root/'.git/secode-nightly-owner').write_text('Dedicated Grapt nightly clone\n')
     directory=home/'.config/systemd/user'; directory.mkdir(parents=True,exist_ok=True)
     for name,content in specifications.items():
         (directory/name).write_text(content)

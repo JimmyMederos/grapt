@@ -27,7 +27,7 @@ impl Inbox {
     /// Locate an existing admission for this input UNDER the caller's
     /// transaction. Pending row wins; otherwise the durable admitted event,
     /// strictly decoded and corroborated by exactly one projected user
-    /// message (review B). Absent everywhere → None (fresh admission).
+    /// message. Absent everywhere → None (fresh admission).
     pub(super) fn find_existing(
         tx: &Transaction<'_>,
         session: &SessionId,

@@ -238,7 +238,7 @@ impl Snapshot {
         drop(probe);
         if fs::read_dir(&cache).map_err(io)?.take(129).count() >= 128 {
             return Err(
-                "plugin cache reached 128 retained trees; cleanup is unavailable in this slice"
+                "plugin cache reached its limit of 128 retained trees; Grapt does not support automatic cache cleanup"
                     .into(),
             );
         }

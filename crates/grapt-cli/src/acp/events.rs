@@ -965,7 +965,7 @@ mod tests {
     };
     use serde_json::json;
 
-    /// Review P-H1: a settle walks page by page; another
+    /// a settle walks page by page; another
     /// prompt's answer on a newer page is never borrowed, this prompt's own
     /// queued notice on an older page is found, another prompt's is not, and
     /// a prompt that ran later is found before its old notice.

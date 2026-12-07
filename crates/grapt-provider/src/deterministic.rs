@@ -1,9 +1,6 @@
 //! Deterministic adapter — the Rust counterpart of the oracle's `TestLLM`.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Initial rulings" — "the first adapter sequence is the deterministic test
-//! adapter, then the ChatGPT/Codex route". This slice is the deterministic one;
-//! it performs no I/O and reaches no provider.
+//! The adapter performs no I/O and reaches no provider.
 //!
 //! # Determinism
 //!

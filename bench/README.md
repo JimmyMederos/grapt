@@ -224,7 +224,7 @@ No complete weekly benchmark is claimed. Native manual-compaction setup evidence
 Grapt's supported manual trigger
 and coverage remain open.
 
-This slice was ruled Tier 2 development tooling. Ordinary synthetic tests cover
+These benchmarks are development tools. Ordinary synthetic tests cover
 matching and mismatched accounts/routes, credential rotation, environment sentinel
 absence and ignored implementation evidence. They make no provider calls. An
 affected tooling gate and independent review are used for non-Rust follow-ups;

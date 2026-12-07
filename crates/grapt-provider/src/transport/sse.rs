@@ -119,7 +119,7 @@ impl SseDecoder {
         Ok(payloads)
     }
 
-    /// The caller limits this slice to the remaining pending-frame capacity.
+    /// The caller limits the input chunk to the remaining pending-frame capacity.
     fn append(&mut self, chunk: &[u8]) -> Result<(), SseDecodeError> {
         // Splice the carried tail in front of the new bytes. The carry is at
         // most three bytes, so this is a bounded copy, not a growing buffer.

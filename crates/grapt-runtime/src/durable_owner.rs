@@ -1,16 +1,10 @@
 //! The production [`AttemptOwner`]: the seam where a Step's normalized
 //! fragments become the Session's durable assistant message.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Attempt lifecycle, tools, and durable order" steps 4 and 7 ("append
-//! durable facts/projection updates in owner order, then offer live
-//! notification after commit"; "append exactly one Step terminal fact, commit
-//! it with its projection"); rule 4 ("A Step has one and only one durable
-//! terminal fact"); §"Normalized fragment vocabulary" ("Text/reasoning/input
-//! deltas may be live-only to avoid durable projection churn, but close/
-//! terminal facts must produce a replayable canonical projection… the Rust
-//! runtime may not quietly accumulate an unbounded string just to imitate the
-//! old publisher map"); and the ordered-content row of the supersession matrix.
+//! The owner commits durable facts and their projections in order before
+//! sending live notifications. It commits exactly one terminal fact per step
+//! with its projection. Text, reasoning, and input deltas may be live-only.
+//! Close and terminal facts preserve a replayable projection.
 //!
 //! # What existed before this, and why it was not enough
 //!

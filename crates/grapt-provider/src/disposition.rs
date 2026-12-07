@@ -1,9 +1,6 @@
 //! What to do when an attempt ends, as a type that cannot express the wrong
 //! answer.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Retry and compaction classification".
-//!
 //! # Why this is a type and not a function
 //!
 //! The oracle's rule — "retryable only before visible output" — lives in

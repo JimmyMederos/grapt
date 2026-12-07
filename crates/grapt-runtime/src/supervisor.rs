@@ -1,11 +1,5 @@
 //! The attempt supervisor and its serialized owner loop.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Bounded handoff and backpressure", §"Attempt lifecycle, tools, and
-//! durable order", §"Cancellation ownership". Topology and budgets from
-//! `PROVIDER_STREAM_TOPOLOGY_AND_BUDGETS_D2_2026-08-08.md`, ruled in the
-//! provider-stream review.
-//!
 //! # Shape
 //!
 //! ```text

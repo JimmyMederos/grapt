@@ -51,7 +51,7 @@ impl Marketplace {
         match self.source(name)? {
             PluginSource::Relative(path) => Ok(path),
             PluginSource::Git(_) => {
-                Err("this slice supports relative directory plugin sources only".into())
+                Err("Grapt supports only relative directory plugin sources".into())
             }
         }
     }

@@ -552,7 +552,7 @@ fn an_ignored_keep_tokens_is_named_once_per_session() {
     assert_eq!(named[0]["metadata"]["key"], "compaction.keep.tokens");
     assert_eq!(
         named[0]["text"],
-        "Config key compaction.keep.tokens is accepted but not applied; SE uses its own recent-context retention."
+        "Config key compaction.keep.tokens is accepted but not applied; Grapt uses its own recent-context retention."
     );
     assert_eq!(bodies.len(), 2, "both prompts were answered once each");
     assert!(

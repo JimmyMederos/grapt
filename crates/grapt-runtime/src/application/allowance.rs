@@ -3,7 +3,7 @@ use grapt_types::PolicyVersion;
 /// How many Steps ONE promoted user input may chain through.
 ///
 /// Checked construction with **no default**. A tool-calling chain is otherwise
-/// unbounded, and the oracle's own ceiling is not among the evidence this slice
+/// unbounded, and the oracle's own ceiling is not among the evidence the caller
 /// was built from — so the allowance is a required, visible input rather than a
 /// number invented here. Exhausting it is a typed failure, never a silent stop
 /// that would look like the model finished.

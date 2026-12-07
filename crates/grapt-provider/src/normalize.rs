@@ -1,9 +1,5 @@
 //! Ordering validator for the normalized fragment alphabet.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Normalized fragment vocabulary" (the validation bullet list) and
-//! §"Terms and hard invariants".
-//!
 //! # The corrected expectation
 //!
 //! A malformed provider stream **must not crash**. Red-team §B.9 found that

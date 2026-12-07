@@ -1,9 +1,6 @@
 //! The Step driver: retry, compaction and timeout **policy** over the
 //! accepted attempt supervisor.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Retry and compaction classification" and §"Terms and hard invariants".
-//!
 //! # Step vs PhysicalAttempt
 //!
 //! A **Step** is one logical model-call position in a Session drain. A

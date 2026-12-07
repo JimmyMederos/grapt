@@ -372,7 +372,7 @@ fn exceeds_item_bound(
 }
 /// Public path label; the stored summary stays unchanged for model replay.
 pub(in crate::dogfood) fn se_summary_notice(text: &str) -> String {
-    format!("[Compacted with SE summary.]\n{text}")
+    format!("[Compacted with Grapt summary.]\n{text}")
 }
 
 /// The public fact, item count and usage of a committed provider compaction.

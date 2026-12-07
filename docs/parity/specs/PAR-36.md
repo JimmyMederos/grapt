@@ -234,7 +234,7 @@ the finding reaches CLI stdout. Check the public Session preset is `inspect`
 and the provider's offered tools exclude edit/write/patch/shell and arbitrary
 MCP effects. Keep this an ordinary test of existing enforcement, not a permission
 engine modification. If existing enforcement cannot satisfy it, stop implementation
-and return a concrete Tier 1 dependency; do not repair authority in this slice.
+and return a concrete Tier 1 dependency; keep authority changes in the dependency.
 
 ## What not to touch
 

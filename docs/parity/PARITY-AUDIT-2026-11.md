@@ -1,4 +1,4 @@
-# SE Code parity audit — November 2026
+# Grapt parity audit — November 2026
 
 Audit date: 2026-11-04. Independently spot-checked.
 Requested scope: Codex, Claude Code, OpenCode, with Hermes Agent as an additional
@@ -8,7 +8,7 @@ implement the backlog or expand the 0.1 release gate.
 
 ## Baseline and interpretation
 
-SE Code baseline is landed Windows `<checkout>` `dev`,
+Grapt baseline is landed Windows `<checkout>` `dev`,
 `9ea315cdb1ff3c78d7c0b96be6b8d706183750e0`, fetched on 2026-11-04.
 All SE file:line references below are relative to that commit. The primary
 interactive product is `secode-tui`, launched through
@@ -44,7 +44,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Tools
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | T01 Execute commands | Local execution [C-cli] | Bash [A-tools] | bash [O-tools] | terminal [H-tools] | **Present**: bounded shell [tools/catalog.rs:42](../../crates/secode-product/src/dogfood/tools/catalog.rs#L42). |
 | T02 PTY, background processes, poll/input | Unified exec [C-prompt] | Background Bash [A-interactive] | Bash; headless server [O-cli] | process handles [H-tools] | **Present**: `exec_command`, `write_stdin`, PTY, cursors [tools/terminal.rs:50](../../crates/secode-product/src/dogfood/tools/terminal.rs#L50). Handles are process-local; recovery uses history rather than replay. |
@@ -66,7 +66,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Terminal interactions and slash commands
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | U01 Multiline edit, paste, recall | Composer [C-commands] | Editor/history [A-interactive] | Editor/keybinds [O-keys] | CLI controls [H-cli] | **Present**: bounded editor, paste handling, recall [tui-r/editor.rs:1](../../crates/secode-tui/src/editor.rs#L1), `crates/secode-tui/src/recall.rs:1`. |
 | U02 File mentions and completion | File context [C-commands] | `@` [A-interactive] | `@` file search [O-tui] | Context files [H-context] | **Present**: workspace finder [tui-r/mentions.rs:1](../../crates/secode-tui/src/mentions.rs#L1). |
@@ -84,7 +84,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Sessions, agents and recovery
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | S01 Save/resume/rename/export | Resume/fork [C-commands] | Session management [A-sessions] | Session CLI/export [O-cli] | Session management [H-cli] | **Present**: native commands and API clients [tui-r/backend/commands.rs:160](../../crates/secode-tui/src/backend/commands.rs#L160), `crates/secode-client/src/client/export.rs:1`. |
 | S02 Background headless session | exec/cloud workflows [C-exec] [C-cloud] | Background agents [A-cli] | run/attach/server [O-cli] | Background processes [H-tools] | **Present**: `run --background`, `--resident`, attach [cli/command/help.rs:143](../../crates/secode-cli/src/command/help.rs#L143). StateEngine headless acceptance remains open in release criterion 7; feature existence does not close it. |
@@ -100,7 +100,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Sandbox and permission control
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | X01 Tool/path permissions and presets | Sandbox/approval policy [C-security] | Rules/modes [A-permissions] | allow/ask/deny patterns [O-permissions] | Approval policy [H-config] | **Present**: inspect/author/maintainer/bypass and narrower descendants [dogfood/permission_preset.rs:1](../../crates/secode-product/src/dogfood/permission_preset.rs#L1). Exact enum names need not match. |
 | X02 Native isolation | OS sandbox [C-security] | OS containment [A-sandbox] | Permission policy [O-permissions] | Backend isolation [H-tools] | **Present**: Linux bwrap, Windows containment, macOS Seatbelt [tools/sandbox/posix.rs:1](../../crates/secode-product/src/dogfood/tools/sandbox/posix.rs#L1), `crates/secode-sandbox/src/lib.rs:1`; macOS landed `6cbaf7627`, Linux activation `573aa3c30`. Platform operation was not requalified in this research. |
@@ -109,7 +109,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### MCP
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | M01 Local stdio and remote HTTP | Both [C-mcp] | Both [A-mcp] | Local/remote [O-mcp] | Both [H-mcp] | **Present**: ordinary local/remote registry [dogfood/mcp/local.rs:1](../../crates/secode-product/src/dogfood/mcp/local.rs#L1), [dogfood/mcp/remote.rs:1](../../crates/secode-product/src/dogfood/mcp/remote.rs#L1). Legacy HTTP+SSE endpoint interoperability is **unverified**, not inferred from the SSE frame decoder. |
 | M02 Remote sign-in / reconnect | OAuth [C-mcp] | OAuth [A-mcp] | OAuth [O-mcp] | OAuth [H-mcp] | **Present**: auth owner and TUI/CLI sign-in [dogfood/mcp/auth.rs:1](../../crates/secode-product/src/dogfood/mcp/auth.rs#L1), [cli/command/mcp.rs:1](../../crates/secode-cli/src/command/mcp.rs#L1). |
@@ -123,7 +123,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Hooks, skills and plugins
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | H01 Lifecycle command hooks / tool decisions | Command hooks [C-hooks] | Command hooks [A-hooks] | Plugin hooks [O-plugins] | Plugin hooks [H-plugins] | **Present**: 13 named events, tool matchers, allow/ask/deny/modify and PermissionRequest decisions [guides/HOOKS.md:1](../guides/HOOKS.md#L1). Project bindings only narrow. |
 | H02 Additional events and rich payloads | Request/interrupt events [C-hooks] | Failure/config/worktree events [A-hooks] | Event callbacks [O-plugins] | Event callbacks [H-plugins] | **Partial / PAR-16**: finite event enum and metadata/tool-input protocol; no full prompt/result/request-attempt payload contract [session/notice/lifecycle_hook.rs:1](../../crates/secode-session/src/notice/lifecycle_hook.rs#L1), [guides/HOOKS.md:183](../guides/HOOKS.md#L183). |
@@ -137,7 +137,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Providers and connections
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | V01 OpenAI / ChatGPT subscription | API/ChatGPT auth [C-cli] | — | Provider connections [O-providers] | Provider setup [H-config] | **Present**: Responses and Codex protocols [provider/request.rs:575](../../crates/secode-provider/src/request.rs#L575); browser/device ChatGPT sign-in landed `2ba291b10` / `5f2d86e09`. |
 | V02 Anthropic API key | Custom provider config [C-config] | Native [A-third-party] | Anthropic [O-providers] | Provider setup [H-config] | **Present**: AnthropicMessages family [provider/request.rs:575](../../crates/secode-provider/src/request.rs#L575); API-key session cache criterion 9 already accepted. Subscription OAuth excluded. |
@@ -150,7 +150,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Config and CLI
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | C01 Layered config, trust, instructions | config.toml/AGENTS [C-config] | Settings/CLAUDE/rules [A-settings] [A-memory] | JSONC/AGENTS [O-config] | YAML/context files [H-config] [H-context] | **Present**: user/profile/project precedence, JSONC, scoped instruction loading and Claude fallback [dogfood/instructions.rs:50](../../crates/secode-product/src/dogfood/instructions.rs#L50), `crates/secode-config/src/layer.rs:1`. File format differences are not missing capability. |
 | C02 Session model/effort/permissions | Config/commands [C-config] | Flags/commands [A-cli] | Agent/model config [O-agents] | model/config [H-config] | **Present** in TUI/API; **CLI selection gap PAR-01** [cli/compatibility.rs:93](../../crates/secode-cli/src/compatibility.rs#L93). |
@@ -168,7 +168,7 @@ this Rust repository; their labels retain the relevant file and line.
 
 ### Performance and editor/remote surfaces
 
-| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | SE Code at baseline / gap |
+| ID / capability | Codex | Claude Code | OpenCode | Hermes reference | Grapt at baseline / gap |
 | --- | --- | --- | --- | --- | --- |
 | F01 Prompt caching / usage visibility | Caching config [C-config] | Automatic caching/costs [A-cache] | Model/compaction options [O-config] | Prefix/compression config [H-config] | **Present**, measured release criterion 2 accepted at 97.7%; live per-call/session cache and cost accounting [tui-r/usage.rs:1](../../crates/secode-tui/src/usage.rs#L1), `crates/secode-product/src/cache_accounting.rs:1`. Matched-task cache comparison remains criterion 3, not a missing-feature ticket. |
 | F02 Auto/manual compaction, threshold control | Compaction settings [C-config] | compact/autocompact [A-commands] | Compaction [O-config] | Compression [H-config] | **Present**: provider-first OpenAI compaction, fallback summary and configured thresholds [dogfood/compaction_config.rs:1](../../crates/secode-product/src/dogfood/compaction_config.rs#L1). `keep.tokens` is explicitly ignored: **gap PAR-39** if recent-context retention control is required. |
@@ -266,7 +266,7 @@ Acceptance: an explicitly configured language server returns diagnostics after a
 agent edit and resolves a symbol definition/reference; stale versions are
 discarded; server crash/cancellation is bounded and visible; an untrusted project
 cannot start an executable merely by naming an extension. Process permission is
-Tier 1 for that boundary. Do not add automatic server installation in this slice.
+Tier 1 for that boundary. Automatic server installation is outside that contract.
 
 ### Remaining tickets, in descending user-impact groups
 
@@ -390,7 +390,7 @@ vendor spelling or account-specific billing commands. `product/`, `cli/` and
 
 | Outcome / competitor reference | SE baseline evidence / gap | READY-TO-ASSIGN ticket: size, Qwen, files, acceptance |
 | --- | --- | --- |
-| Archive/unarchive/delete sessions [C-commands] [O2-cli] | Native picker is selection/search, not lifecycle management: `tui/sessions.rs:1`; CLI enum `cli/command.rs:94`. ACP deletion exists: `cli/acp.rs:88`. | **PAR-45**, M, Qwen **yes** for archive/list UI, **no** for deletion policy. Add picker/CLI adapters over existing session APIs; archive preserves resume-by-ID and unarchive restores visibility; delete requires explicit preview and cannot bypass durable deletion rules. No new deletion backend in this slice. |
+| Archive/unarchive/delete sessions [C-commands] [O2-cli] | Native picker is selection/search, not lifecycle management: `tui/sessions.rs:1`; CLI enum `cli/command.rs:94`. ACP deletion exists: `cli/acp.rs:88`. | **PAR-45**, M, Qwen **yes** for archive/list UI, **no** for deletion policy. Add picker/CLI adapters over existing session APIs; archive preserves resume-by-ID and unarchive restores visibility; delete requires explicit preview and cannot bypass durable deletion rules. No new deletion backend in this feature. |
 | Persistent task goal and continuation [C-commands] [A-commands] | Planning/checklist exists; neither native slash catalog nor built-in tool catalog has a goal lifecycle: `tui/slash.rs:50`, `product/dogfood/tools/catalog.rs:4`. | **PAR-46**, M, Qwen **no**. Existing session execution/coordinator plus proposed goal state and UI adapter. An explicit goal survives restart, continues only within finite budgets, can be cleared, and reports achieved/exhausted/blocked distinctly; no implicit goal creation from an ordinary request. Tier 1 for durable state. |
 | Inspect/stop background terminals as the human [C-commands] [A-commands] | Model handles/polling exist (`product/dogfood/tools/terminal.rs:50`); no native process-management action (`tui/actions.rs:11`, `slash.rs:50`). | **PAR-47**, M, Qwen **yes** for UI after scoped listing/stop seam. Add `tui` terminal pane and a product API over the existing session terminal registry. List only this session's terminals; stop by exact owned operation, never PID pattern; a late process exit cannot stop a reused process. |
 | Hook inspection, enablement diagnostics [C-commands] [A-hooks] | Documented command hooks but no `/hooks` action (`tui/slash.rs:50`); existing resolution `product/dogfood/hooks/config.rs:1`. | **PAR-48**, S for read-only inspector, Qwen **yes**. Add native/CLI inspection over the resolved hook catalog showing origin/event/matcher/status, without secrets. Acceptance: mandatory and withheld hooks are explained, unreadable config is named, inspection runs no hook. Editing is a separate M boundary. |

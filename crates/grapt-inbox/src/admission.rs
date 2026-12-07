@@ -3,8 +3,8 @@
 //!
 //! Laws:
 //! - EVERY admission decision — reconciliation reads included — happens
-//!   inside the SAME immediate transaction as the append+projection
-//!   (review A): two contending callers serialize at BEGIN IMMEDIATE and
+//!   inside the same immediate transaction as append and projection.
+//!   Two contending callers serialize at BEGIN IMMEDIATE and
 //!   the loser deterministically observes the winner's row.
 //! - `resume: false` is admit-only; the typed `WakeDisposition` is advisory
 //!   and nothing here schedules execution.
@@ -12,14 +12,14 @@
 //!   all match. After promotion the durable admitted event AND the projected
 //!   user message are BOTH strictly decoded and corroborated; a missing,
 //!   duplicate, corrupt, or mismatched record is typed `Corruption`, never a
-//!   reconciliation and never a fresh admission (review B).
+//!   reconciliation and never a fresh admission.
 //! - Promotion selects the next eligible input UNDER the transaction that
-//!   promotes it (review D): steers first in admission order, then at most
+//!   promotes it: steers first in admission order, then at most
 //!   ONE queued input at the caller-asserted idle boundary. The projector
 //!   consumes the pending row only when its session matches the event's
-//!   session (review C). Delivery vocabulary is closed (review E). Event ids
+//!   session. Delivery vocabulary is closed. Event ids
 //!   come from an infallible mint, so a promotion boundary can never end
-//!   part-complete for want of an id (review F).
+//!   part-complete for want of an id.
 
 use crate::event::{InboxEvent, OperationDeliverySettlement};
 use grapt_store::{
@@ -122,7 +122,7 @@ pub enum InboxError {
     },
 }
 
-/// Typed wake disposition — advisory only; nothing in this slice schedules.
+/// Advisory wake disposition. Scheduling is owned by the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeDisposition {
     /// `resume: false` — durable admission only.
@@ -316,7 +316,7 @@ fn project_user(
     input: &MessageId,
     delivery: DeliveryMode,
 ) -> Result<(), grapt_store::ProjectorError> {
-    // Text is REQUIRED (review C): an admitted input without text
+    // Text is required: an admitted input without text
     // is a contract violation, never an empty default.
     let text = event
         .data
@@ -391,7 +391,7 @@ fn project_promoted(
     session: &SessionId,
     input: &MessageId,
 ) -> Result<(), grapt_store::ProjectorError> {
-    // The pending row must belong to THIS session (review C): a
+    // The pending row must belong to this session: a
     // corrupt promoted event cannot move an input across
     // sessions.
     let (text, delivery, input_type, description, metadata): (
@@ -806,7 +806,7 @@ impl<S: ExposedStore> Inbox<S> {
 
 impl<S: InboxStore> Inbox<S> {
     /// Durable admission: reconciliation reads, the decision, and the
-    /// append+projection all inside ONE immediate transaction (review A).
+    /// append+projection all inside ONE immediate transaction.
     pub fn admit(&mut self, request: AdmitRequest<'_>) -> Result<AdmitOutcome, InboxError> {
         self.admit_with_images(request, &[])
     }
@@ -989,10 +989,10 @@ impl<S: InboxStore> Inbox<S> {
 
     /// Promote every eligible pending input at this boundary. Each iteration
     /// selects the NEXT eligible input under the same immediate transaction
-    /// that appends its promoted event and consumes it (review D) —
+    /// that appends its promoted event and consumes it —
     /// concurrent promoters serialize into ordering, never a stale plan.
     /// `mint` is infallible, so a boundary can never end part-complete for
-    /// want of an id (review F).
+    /// want of an id.
     pub fn promote(
         &mut self,
         session: &SessionId,

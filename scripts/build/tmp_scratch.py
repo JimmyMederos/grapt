@@ -1,7 +1,7 @@
 """Per-run test scratch on the operator's storage, so passing tests leave the RAM-backed /tmp empty.
 
 The box mounts /tmp as tmpfs; a test that forgets to clean up spends memory
-for everyone. SE Code checkouts therefore get a fresh per-run directory on
+for everyone. Grapt checkouts therefore get a fresh per-run directory on
 the operator test scratch as their TMPDIR when one can be made. When that
 base is unavailable the caller's environment is returned unchanged:
 relocation degrades, never fails.

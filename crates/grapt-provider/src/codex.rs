@@ -1,12 +1,9 @@
 //! The ChatGPT/Codex route adapter — the first real provider transport.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Provider request boundary" ("The selected adapter alone may serialize its
+//! The selected adapter alone serializes its
 //! request into HTTP bytes. It also owns request validation, auth/header
 //! placement, stream decoding, raw finish mapping, usage accounting, and
-//! provider-specific retry classification") and §"Initial rulings" ("the first
-//! adapter sequence is the deterministic test adapter, then the ChatGPT/Codex
-//! route that reproduces the `max_output_tokens` regression").
+//! provider-specific retry classification.
 //!
 //! # What this module owns
 //!

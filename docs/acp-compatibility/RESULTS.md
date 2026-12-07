@@ -13,11 +13,10 @@ candidate descended from it without composition from another lane.
 
 ## Baseline counterexample
 
-The governed Linux accepted-base run `20260915221237-09515e8cc4cf42f5` built the exact base and drove the official initialize frame while stdin remained open. The process stayed alive for the one-second observation window, emitted zero stdout bytes, then after EOF exited 2 and diagnosed the custom format as malformed. This proves the old executable was not an ACP editor peer.
+The governed Linux accepted-base run built the exact base and drove the official initialize frame while stdin remained open. The process stayed alive for the one-second observation window, emitted zero stdout bytes, then after EOF exited 2 and diagnosed the custom format as malformed. This proves the old executable was not an ACP editor peer.
 
 - Receipt SHA-256: `50498a1c16274173e893ea3808acb6764447ec33b9ef2a4c4b9270e1892b2db1`
 - Accepted binary SHA-256: `1c84aae0c0c8725b91213e6e0302b02644e076d64ca87d3c6dcdc2275e677567`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\20260915221237-09515e8cc4cf42f5`
 
 ## Implemented outcome
 
@@ -42,7 +41,7 @@ evidence is pinned below to the immutable candidate.
 
 ## Final composition gate
 
-Governed Linux run `20260916013837-a7f048f3c4184b0c` exercised exact candidate
+A Linux run exercised exact candidate
 `81965e0d` and tree `3940f8d9`. Scoped formatting, workspace clippy, workspace
 rustdoc, workspace tests, dependency direction, compile-fail, store evidence,
 event evidence and release evidence all exited 0. The ambient-clock and
@@ -54,19 +53,17 @@ and process cleanup completed.
 - Runner receipt SHA-256: `b08be89da6f051047f5ce2253679d249f8418992f825baaeca3f5a3b46a221f8`
 - Returned receipt-file SHA-256: `eb6b001313b57eca969fa97988427fab046410357606b8cb5f4a72e705b446ed`
 - Logs SHA-256: `735e33ac5abf349590804f996086a8dc2a86f5cab31de5cbf161c183bb110bab`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\20260916013837-a7f048f3c4184b0c`
 
 The final commit also repairs two stale `grapt-types` rustdoc links found by
-the composition gate. Governed accepted-base reproduction
-`20260916013326-307f65d5a9eb4860` proved formatting and clippy green and rustdoc
-red specifically at the unresolved `AuthorityLease` and `CapabilityId` links;
+the composition gate. The accepted-base run passed formatting and Clippy
+and reproduced the rustdoc failure at the unresolved `AuthorityLease` and `CapabilityId` links;
 runner receipt SHA-256
 `3e21615b49f9a0ccf60106c001c44244624d2c491eebbb590214c5019c57decd`.
-The candidate run above proves the corrected workspace rustdoc green.
+The candidate run also passed workspace rustdoc.
 
 ## Mutation evidence
 
-Governed Linux run `20260916024359-f8bee66456c2401c` exercised the exact final
+A Linux run exercised the exact final
 candidate. All 16 declared mutants (`ACP-T01`–`T04`, `E01`–`E04`, `C01`–`C02`,
 `S01`, `M01`–`M02`, `P01`, `A01` and `D01`) produced a selected positive green,
 the named failure red, and a restored green. The `ACP-Q01` reason-checker control
@@ -78,13 +75,12 @@ author-tree scan found no stranded `MUTATED:` marker.
 - Returned receipt-file SHA-256: `7a104ea23c55b13d0dd8c91c105e00cedc99cec0e93ab200ca6184713335a461`
 - Mutation archive SHA-256: `384c99335d803a185ab9966cd7956c2548ae7be26b3dd6f318ec75078b11a060`
 - Logs SHA-256: `2d637652484b685cde6b2dfeaa009adc3fee33595948a1ad8231a9337bfda141`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\20260916024359-f8bee66456c2401c`
 
 ## Packaged interoperability
 
 ### Governed Linux, exact final candidate
 
-Run `20260916023942-9d6d8efe3a8f46d0` built production release artifacts,
+Run built production release artifacts,
 assembled the shipped package, and drove one live ACP subprocess across
 initialize, discovery, attach, ten requests, streaming, a server-to-client
 permission callback, cancellation and final EOF. Stdin remained open across the
@@ -99,11 +95,10 @@ cleanup were clean.
 - Journey receipt SHA-256: `7ca93a558eadfbfd9e7d65c2abd323ed3efbcedd079477235998567306ad304f`
 - Control receipt SHA-256: `fe79f321b37ca4f5dbe5c55a87942448d4819975cad95e071dbe6cdaddc40f9c`
 - Logs SHA-256: `b8f5e715e8e74867b135082dc878fe28e2838950fc25f5b2011a510a89f40272`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\20260916023942-9d6d8efe3a8f46d0`
 
 ### Windows artifacts and attended shipped-client witness
 
-Exact-final-candidate run `20260916024206-74c1f282e1f9419a` cross-built and
+Exact-final-candidate run cross-built and
 returned the five production Windows binaries plus their build receipt with
 matching remote/local hashes. Candidate custody and remote cleanup were clean.
 
@@ -116,7 +111,6 @@ matching remote/local hashes. Candidate custody and remote cleanup were clean.
 - Engined SHA-256: `2480dd3e1a33f4fc90f068109a292bbbcbfd17c5acbe332b1163470046d6d930`
 - Build receipt SHA-256: `4ac4696b90b6a7f4919874aad571f39a5d6ddd3e94f702a51e3508c009d22d8f`
 - Logs SHA-256: `69128a9aeb1c2df817da1ab8845c76040fc9846b465720048458509311d79551`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\20260916024206-74c1f282e1f9419a`
 
 The attended Windows product journey used the already staged production package
 from executable candidate `a4c9e3489200585a90feb470887fc18ac98ee180`
@@ -134,7 +128,6 @@ stable journal absent, root count restored from 79 to the preflight 78, and the
 CA signing key absent.
 
 - Attended receipt SHA-256: `6eab2c8c77d69098398bbd13c79321388daa33932c45f744c89a09abc0e598dd`
-- Evidence root: `E:\factory-evidence\acp-gamma-r1\windows-attended-a4c9e348`
 
 This Windows behavioral witness is attributed to `a4c9e348`, not relabelled as
 an exact-`81965e0d` execution. The final correction split large test/product
@@ -145,9 +138,8 @@ evidence are separate receipts above.
 
 ## Preserved non-credit attempts
 
-Package run `20260916004323-1006f96fbea64b93` is non-credit: it refused with
-`ARTIFACT_ABSENT` before candidate custody could be established. Package run
-`20260916004941-4260b35fa6f84b01` is also non-credit: all command steps were
+Package run is non-credit: it refused with
+`ARTIFACT_ABSENT` before candidate custody could be established. A second package run also failed custody: all command steps were
 green, but the runner correctly refused `CANDIDATE_MUTATED` because outputs had
 been written into the checkout. Both failed receipts and cleanup witnesses are
 preserved. Candidate `a4c9e348` later moved package outputs outside the checkout;
@@ -165,9 +157,9 @@ global environment or profile change.
 
 The first local ACP-T04 harness attempt at candidate `a6818be5` is explicitly retracted as mutation credit: the mutant was red, but its manifest expected a Rust slice-boundary panic while the byte-slice implementation correctly reached the witness assertion `diagnostic truncation split a UTF-8 code point`. The failed receipt is preserved outside the checkout as `failed-local-ACP-T04-a6818be5.tar.gz` (SHA-256 `cdb6c01f55ec4bda292bd27290fc0122828c35b24f2cf944f0370af3fa404e4b`); only a rerun with the corrected exact reason may count.
 
-Governed Linux mutation run `20260916000054-44a5feee983d48b0` is also retracted as full-battery credit. ACP-T01–T04, E01–E02 and C01–C02 were valid green/red/restored triples, but ACP-S01 reached a generic session-ID assertion before the catalog-retry reason named by its manifest. Runner receipt SHA-256 `faf5ab6775bb95bdaf16cac60b140e295115a19f0f7841ffb2e1da94fedcecd8`; returned partial archive SHA-256 `ca8135631fc470f5bf2e5813524ba2d26851c266283b3a2255195e290fd74559`. The test now names the retry invariant at the first failing assertion; only a complete rerun may release the mutation tier.
+An initial Linux mutation run is retracted as full-battery credit. ACP-T01–T04, E01–E02 and C01–C02 were valid green/red/restored triples, but ACP-S01 reached a generic session-ID assertion before the catalog-retry reason named by its manifest. Runner receipt SHA-256 `faf5ab6775bb95bdaf16cac60b140e295115a19f0f7841ffb2e1da94fedcecd8`; returned partial archive SHA-256 `ca8135631fc470f5bf2e5813524ba2d26851c266283b3a2255195e290fd74559`. The test now names the retry invariant at the first failing assertion; only a complete rerun may release the mutation tier.
 
-Governed Linux mutation run `20260916000504-57a0031201c447e1` is likewise retracted as full-battery credit. ACP-T01–T04, E01–E02, C01–C02, S01, M01–M02, P01 and A01 were valid green/red/restored triples. ACP-D01 did turn red, but changing the emitted delete event to `session.forked` made the list projector reject the malformed payload before the named durable-fold assertion. Runner receipt SHA-256 `4d91a0328acdc9b5bb8907f2929829c0409417009e833f9e7abab113f597093c`; returned partial archive SHA-256 `dbea7f63e4cd5e91dd13a0b0601f8237721ab294e9153e94e69ccc8f6a8dfd23`. D01 now mutates the exact durable deletion predicate so the resurrection witness must fail for its named reason; only a complete rerun may release the mutation tier.
+A second Linux mutation run is retracted as full-battery credit. ACP-T01–T04, E01–E02, C01–C02, S01, M01–M02, P01 and A01 were valid green/red/restored triples. ACP-D01 did turn red, but changing the emitted delete event to `session.forked` made the list projector reject the malformed payload before the named durable-fold assertion. Runner receipt SHA-256 `4d91a0328acdc9b5bb8907f2929829c0409417009e833f9e7abab113f597093c`; returned partial archive SHA-256 `dbea7f63e4cd5e91dd13a0b0601f8237721ab294e9153e94e69ccc8f6a8dfd23`. D01 now mutates the exact durable deletion predicate so the resurrection witness must fail for its named reason; only a complete rerun may release the mutation tier.
 
 ## Post-land corpus-pin correction
 

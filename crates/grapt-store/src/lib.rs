@@ -7,11 +7,6 @@
 /// the injected byte ceiling; every WRITE stays behind
 /// [`write::EventStore`]'s governed methods, so there is no consumer route to
 /// the table's own statements.
-///
-/// This paragraph also promised a "streaming page". R2C5I replaced that page
-/// with a one-row cursor carrying a remaining-byte budget and moved the row
-/// bounds to lane B, so there is no page here for a consumer to name — the
-/// public API docs outlived the API.
 pub mod attempt_receipt;
 pub mod audit;
 mod bound_database;

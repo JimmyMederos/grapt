@@ -1,10 +1,8 @@
 //! The provider-neutral transport core shared by every route adapter.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`. The
-//! contract seals what an adapter alone may do — "The selected adapter alone
-//! may serialize its request into HTTP bytes. It also owns request validation,
+//! Only the selected adapter serializes its request into HTTP bytes. It also owns request validation,
 //! auth/header placement, stream decoding, raw finish mapping, usage
-//! accounting, and provider-specific retry classification."
+//! accounting, and provider-specific retry classification.
 //!
 //! Nothing here breaches that seal. This module owns the parts that are
 //! **transport** rather than **protocol**: SSE framing, the bounded UTF-8

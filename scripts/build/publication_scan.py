@@ -7,6 +7,7 @@ Upstream/license phrases and the fixed test sentinels never flag, but they
 exempt only themselves, never the rest of their line. Only the scanner's own
 control file is an excluded path: it necessarily carries its patterns.
 """
+import argparse
 import os
 import re
 import subprocess
@@ -85,15 +86,12 @@ EXEMPT_DATA = {
         _regex_spans(re.compile(r'^\s*"Alpha"(?= \| "Alphabetic" =>)')),
     "third-party/regress-0.10.5/tests/unicode_property_escapes.rs":
         _regex_spans(re.compile(r'(?<=\\p\{)Alpha(?=\})')),
-    # Dated history kept as recorded: evidence roots, receipt run roots and
-    # review finding keys, whose digests and cross-references name them.
-    "docs/acp-compatibility/RESULTS.md": _regex_spans(re.compile(r"(?<![A-Za-z0-9_])E:\\factory-evidence\\acp-gamma-r1(?=\\)")),
+    # Review finding keys whose digests and cross-references name them.
     "crates/grapt-runtime/mutations/manifest.json": _regex_spans(re.compile(r"(?<![A-Za-z0-9_-])(?:U2-)?ETA-R1-F[12](?![A-Za-z0-9_-])")),
     "crates/grapt-runtime/src/provider_source/tests.rs": _regex_spans(re.compile(r"(?<![A-Za-z0-9_-])U2-ETA-R1-F[12](?![A-Za-z0-9_-])")),
     "crates/grapt-permission/mutations/manifest.json": _regex_spans(re.compile(r"(?<![A-Za-z0-9_-])ETA-R2-01(?![A-Za-z0-9_-])")),
     # A live Windows bench directory and its lock, held for the box-infra rename.
     "scripts/build/windows_native_worker.py": _regex_spans(re.compile(r"(?<![A-Za-z0-9_])E:/temp/kappa-perf-bench02-20261024(?![A-Za-z0-9_.-])")),
-    "scripts/stateengine-native/WINDOWS-BOUND-MCP.md": _regex_spans(re.compile(r"(?<![A-Za-z0-9_])E:/temp/kappa-perf-bench02-20261024(?![A-Za-z0-9_.-])")),
 }
 EXEMPT_DATA.update({
     f"fixtures/toolchain-activation/receipts/{name}.json": _regex_spans(re.compile(r"(?<![A-Za-z0-9_])C:\\\\fixtures\\\\(?:toolchain-delta-r1(?=\\\\)|rust-toolchain-delta-r1(?=\"))"))
@@ -128,6 +126,230 @@ HYGIENE = (
 )
 SELF_PATH = "scripts/build/publication_scan.py"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+WINDOWS_DRIVE = re.compile(r"""(?<![\w$])[A-Za-z]:\\+[^"'`<>|;,)\]}\t\r\n]*""")
+FLEET_RUN = re.compile(
+    r"\bR[0-9]+(?:-[A-Z][A-Z0-9]+){2,}-[0-9]{2,}\b", re.IGNORECASE,
+)
+DATED_RUN = re.compile(r"\b[0-9]{14}-[a-f0-9]{16}\b", re.IGNORECASE)
+# Frozen receipt inputs contain keys validated as part of custody or toolchain activation.
+DATED_RUN_RECEIPTS = frozenset({
+    "fixtures/qualification-custody/qcu201-genuine-receipt.json",
+    "fixtures/toolchain-activation/receipts/tma-188ea36a-workspace-final-windows-serialized-run.json",
+    "fixtures/toolchain-activation/receipts/tma-2e4946a1-workspace-final-carrier-run.json",
+    "fixtures/toolchain-activation/receipts/tma-2e4946a1-workspace-final-windows-serialized-run.json",
+    "fixtures/toolchain-activation/receipts/tma-e495a153-carrier-run.json",
+})
+SEAT_LANE = re.compile(
+    r"\b(?i:lane|review)[ \t-]+(?:[A-Z](?:-H[0-9]+)?|"
+    r"(?i:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|"
+    r"omicron|rho|sigma|tau|xi))\b"
+)
+LEGACY_COPY = re.compile(r"\b(?:SE[ \t]+(?:Code|compacts|summary)|this[ \t]+slice)\b", re.IGNORECASE)
+LEGACY_SHELL_MARKER = re.compile(r"# (?:End )?SE Code build environment\b")
+LEGACY_PROVENANCE = frozenset({
+    "third-party/conpty-oxide-0.1.2/PROVENANCE.md",
+    "third-party/windows-spawn-0.1.0/PROVENANCE.md",
+    "third-party/windows-spawn-0.1.0/src/diagnostics.rs",
+})
+
+# Dedicated Windows path fixtures. The other rules still apply to these files.
+WINDOWS_PATH_FIXTURES = frozenset({
+    "crates/grapt-cli/src/installation/acl/tests.rs",
+    "crates/grapt-permission/src/command_safety/tests.rs",
+    "third-party/conpty-oxide-0.1.2/src/backend_tests.rs",
+    "third-party/conpty-oxide-0.1.2/src/error_tests.rs",
+})
+# Known path examples by exact file and normalized token.
+WINDOWS_PATH_EXAMPLES = {
+    "crates/grapt-cli/src/installation/mod.rs": {'c:\\...'},
+    "crates/grapt-cli/src/installation/user_path.rs": {
+        'c:\\%other%\\bin', 'c:\\another\\bin', 'c:\\foreign', 'c:\\later', 'c:\\my tool\\bin',
+        'c:\\new\\bin', 'c:\\other', 'c:\\owned\\bin', 'c:\\shadow', 'c:\\users\\example\\bin',
+        'c:\\users\\example\\bin-extra',
+    },
+    "crates/grapt-cli/src/installation/windows_acl_stage_tests.rs": {
+        'c:\\program files\\powershell\\7\\modules', 'c:\\program files\\powershell\\modules',
+        'c:\\users\\example\\documents\\powershell\\modules',
+        'c:\\windows\\system32\\windowspowershell\\v1.0\\modules',
+    },
+    "crates/grapt-cli/src/installation/windows_bootstrap.rs": {
+        'c:\\con', 'c:\\name', 'c:\\name.', 'c:\\package\\grapt.exe', 'c:\\prefix\\bin\\other.exe',
+        'c:\\prefix\\versions\\1111111111111111111111111111111111111111\\bin\\grapt.exe',
+        'c:\\users\\example\\appdata\\local\\grapt',
+        'c:\\users\\example\\appdata\\local\\grapt\\bin\\grapt.exe', 'c:\\users\\example\\grapt',
+        'c:\\{',
+    },
+    "crates/grapt-cli/src/installation/windows_stage_tests.rs": {'c:\\windows'},
+    "crates/grapt-cli/src/operator_text.rs": {
+        'c:\\$cash', 'c:\\con', 'c:\\my tools\\grapt\\bin', 'c:\\my tools\\工具',
+        'c:\\my tools\\工具\\bin', 'c:\\name.', 'c:\\name.\\bin', 'c:\\next package', 'c:\\o',
+        'c:\\o‘brien\\工具', 'c:\\o‘‘brien\\工具\\bin', 'c:\\o’brien\\工具', 'c:\\o’’brien\\工具\\bin',
+        'c:\\o‚brien\\工具', 'c:\\o‚‚brien\\工具\\bin', 'c:\\o‛brien\\工具', 'c:\\o‛‛brien\\工具\\bin',
+        'c:\\packages\\b', 'c:\\packages\\b\\grapt.exe', 'c:\\private\\grapt', 'c:\\tools\\grapt',
+        'c:\\tools\\grapt\\bin', 'c:\\users\\example\\grapt', 'c:\\users\\example\\my repo',
+        'c:\\{', 'e:\\temp\\package',
+    },
+    "crates/grapt-cli/src/server_log/tests.rs": {
+        'c:\\users\\example\\my profile', 'c:\\users\\example\\my profile\\logs\\server.log',
+    },
+    "crates/grapt-cli/tests/first_run_command.rs": {
+        'c:\\users\\example\\appdata\\roaming',
+        'c:\\users\\example\\appdata\\roaming\\grapt\\default',
+    },
+    "crates/grapt-client-transport/src/http.rs": {'c:\\work\\project a&b'},
+    "crates/grapt-config/src/reload.rs": {'c:\\'},
+    "crates/grapt-config/tests/support/mod.rs": {'c:\\'},
+    "crates/grapt-mcp/src/host/declaration.rs": {
+        'c:\\work', 'c:\\work\\..\\..\\x', 'c:\\work\\child\\..', 'c:\\x',
+    },
+    "crates/grapt-permission/src/command_safety/lexer.rs": {'c:\\work'},
+    "crates/grapt-permission/src/preset/tests.rs": {
+        'c:\\profile\\service.conf', 'c:\\repo\\grapt.json', 'c:\\repo\\grapt.jsonc',
+    },
+    "crates/grapt-permission/tests/permission_http/call_literals.rs": {
+        'c:\\*', 'c:\\outside\\approved[?',
+    },
+    "crates/grapt-product/src/dogfood/continuation/history_tool/skill_failure_tests.rs": {
+        'c:\\work', 'c:\\work\\nstderr tail: not applicable\\nnext: use shell/ssh for other trees.',
+    },
+    "crates/grapt-product/src/dogfood/execution/publication.rs": {'e:\\project'},
+    "crates/grapt-product/src/dogfood/history_json/recovery_tests.rs": {'c:\\work'},
+    "crates/grapt-product/src/dogfood/path_display.rs": {
+        'c:\\work', 'c:\\work /mnt/work',
+    },
+    "crates/grapt-product/src/dogfood/tools/terminal/windows_process.rs": {
+        'c:\\trailing \\shell.exe', 'c:\\trailing.\\shell.exe', 'c:\\windows\\powershell.exe',
+    },
+    "crates/grapt-product/src/tools_local/terminal/shim_protocol.rs": {
+        'c:\\program files\\powershell\\7\\pwsh.exe', 'c:\\windows\\system32\\cmd.exe',
+    },
+    "crates/grapt-product/tests/dogfood_headless/provider_error_text.rs": {
+        'c:\\users\\private_profile\\project\\file',
+    },
+    "crates/grapt-product/tests/dogfood_headless/provider_fixture.rs": {'c:\\temp'},
+    "crates/grapt-product/tests/dogfood_headless/tui_busy_seat.rs": {'s:\\n{'},
+    "crates/grapt-provider/src/error_mask/secret_shapes.rs": {
+        'c:\\users\\example\\…', 'c:\\users\\…',
+    },
+    "crates/grapt-provider/src/error_mask/secret_shapes_tests.rs": {
+        'c:\\users\\example\\project\\file', 'c:\\users\\example\\project\\service.conf',
+    },
+    "crates/grapt-provider/src/transport/error_text.rs": {'c:\\users\\example\\project\\file'},
+    "crates/grapt-provider/src/transport/fixtures/responses-terminal-usage.json": {
+        'c:\\backend\\reply token-value-never-printed sk-private-echo',
+    },
+    "crates/grapt-provider/src/transport/fixtures/terminal_usage.rs": {'c:\\backend\\reply'},
+    "crates/grapt-runtime/src/attempt_admission/tests/session_application/runtime_and_harness/races_and_direct_placement.rs": {
+        'c:\\users\\example', 'c:\\work\\canon',
+    },
+    "crates/grapt-runtime/tests/session_application.rs": {'e:\\public-refusal'},
+    "crates/grapt-sandbox/src/tests.rs": {'c:\\windows'},
+    "crates/grapt-service/src/custody.rs": {
+        'c:\\workspace', 'c:\\workspace\\repo', 'c:\\workspace\\repo-receipts',
+        'c:\\workspace\\repo\\out', 'c:\\workspace\\repo\\receipts',
+    },
+    "crates/grapt-session/src/deletion.rs": {'e:\\legacy\\work'},
+    "crates/grapt-session/tests/session_list_keyset.rs": {
+        'c:\\workspace/repo', 'c:\\workspace\\repo',
+    },
+    "crates/grapt-stateengine-ipc/src/wire.rs": {'c:\\se.exe'},
+    "crates/grapt-store/tests/event_feed.rs": {'c:\\workspace\\repo'},
+    "crates/grapt-tui/src/backend/diff_labels.rs": {
+        'c:\\work\\.known-root', 'c:\\work\\.known-root\\crates',
+        'c:\\work\\.known-root\\crates\\a.rs',
+    },
+    "crates/grapt-tui/src/slash/expand.rs": {
+        'c:\\src\\a b.rs', 'c:\\src\\a b.rs then 界 path',
+    },
+    "crates/grapt-types/src/capture_cursor.rs": {'c:\\workspace\\repo'},
+    "crates/grapt-types/src/location.rs": {
+        'c:\\workspace\\repo', 'e:\\',
+    },
+    "crates/grapt-types/src/path.rs": {
+        'c:\\repo\\case', 'c:\\repo\\file',
+    },
+    "crates/grapt-worktree/src/path.rs": {
+        'e:\\com¹\\child', 'e:\\con\\child', 'e:\\parent \\child', 'e:\\parent.\\child',
+        'e:\\repo\\file:stream', 'e:\\temp\\isolated checkout',
+    },
+    "docs/permission/PRIOR-ART.md": {'c:\\workspace'},
+    "fixtures/benchmarks/tasks.json": {'d:\\n   p=path(d'},
+    "fixtures/toolchain-activation/receipts/base-6fe79ddf-counterexample.json": {
+        'c:\\fixtures\\rust-toolchain-delta-r1',
+    },
+    "fixtures/toolchain-activation/receipts/tma-188ea36a-workspace-final-windows-serialized-run.json": {
+        'c:\\fixtures\\rust-toolchain-delta-r1',
+        'c:\\workspace\\repo\\fixtures\\rust-reconstruction (test step',
+        'e:\\temp\\tma-compose-fe4e3fa6\\tma-188ea36a-workspace-final-windows-serialized.json',
+    },
+    "fixtures/toolchain-activation/receipts/tma-2e4946a1-workspace-final-carrier-run.json": {
+        'c:\\fixtures\\toolchain-delta-r1\\20260918021252-db7af5d6b16a47d6',
+        'c:\\fixtures\\toolchain-delta-r1\\20260918021252-db7af5d6b16a47d6\\logs.tar.gz',
+        'c:\\windows\\system32\\openssh\\scp.exe',
+    },
+    "fixtures/toolchain-activation/receipts/tma-2e4946a1-workspace-final-windows-serialized-run.json": {
+        'c:\\fixtures\\rust-toolchain-delta-r1',
+        'c:\\workspace\\repo\\fixtures\\rust-reconstruction (test step',
+        'e:\\temp\\tma-c3-windows-serialized\\tma-2e4946a1-workspace-final-windows-serialized.json',
+    },
+    "fixtures/toolchain-activation/receipts/tma-65ba30a7-workspace-final-windows-serialized-run.json": {
+        'c:\\fixtures\\rust-toolchain-delta-r1',
+        'c:\\workspace\\repo\\fixtures\\rust-reconstruction (test step',
+        'e:\\temp\\tma-holdfix-65ba30a7\\tma-65ba30a7-workspace-final-windows-serialized.json',
+    },
+    "fixtures/toolchain-activation/receipts/tma-b139d590-workspace-final-windows-serialized-run.json": {
+        'c:\\fixtures\\rust-toolchain-delta-r1',
+        'c:\\workspace\\repo\\fixtures\\rust-reconstruction (test step',
+        'e:\\temp\\tma-n1-b139d590\\tma-b139d590-workspace-final-windows-serialized.json',
+    },
+    "fixtures/toolchain-activation/receipts/tma-e495a153-carrier-run.json": {
+        'c:\\fixtures\\toolchain-delta-r1\\20260917222036-31cfbd65bc8a4848',
+        'c:\\fixtures\\toolchain-delta-r1\\20260917222036-31cfbd65bc8a4848\\artifacts\\artifacts\\tma-mutations-receipt.json',
+        'c:\\fixtures\\toolchain-delta-r1\\20260917222036-31cfbd65bc8a4848\\logs.tar.gz',
+        'c:\\windows\\system32\\openssh\\scp.exe',
+    },
+    "remote-compute/test_profile.py": {'c:\\workspace\\repo'},
+    "scripts/build/gate_scratch.py": {'c:\\temp'},
+    "scripts/build/removed_inputs.py": {'c:\\fixtures\\'},
+    "scripts/build/test_gate_scratch.py": {'c:\\temp'},
+    "scripts/build/test_publication_scan.py": {'c:\\users\\'},
+    "scripts/build/test_removed_inputs.py": {'c:\\{'},
+    "scripts/cache/seat-day-codex.mjs": {'d:\\d\\d:\\d\\d(?:\\.\\d{1'},
+    "scripts/cache/seat-day-operations.mjs": {'d:\\d\\d:\\d\\d(?:\\.\\d+'},
+    "scripts/package/windows_package.py": {'c:\\program files'},
+    "third-party/regress-0.10.5/tests/escape_tests.rs": {'c:\\program files\\myapp'},
+    "third-party/regress-0.10.5/tests/pcre_tests.rs": {'d:\\d\\d'},
+    "third-party/se-windows-ipc-client-0.1.4/src/volume.rs": {'c:\\state'},
+    "third-party/windows-spawn-0.1.0/README.md": {'c:\\windows\\system32\\cmd.exe'},
+    "third-party/windows-spawn-0.1.0/examples/managed_output.rs": {'c:\\windows\\system32\\cmd.exe'},
+    "third-party/windows-spawn-0.1.0/examples/suspended_inspection.rs": {'c:\\windows\\system32\\cmd.exe'},
+    "third-party/windows-spawn-0.1.0/src/plan.rs": {'c:\\'},
+    "third-party/windows-spawn-0.1.0/src/transaction.rs": {'c:\\path with spaces\\'},
+}
+
+
+def _publication_violation(line, path):
+    """Check new publication rules against the original line, independently of old exemptions."""
+    if path == SELF_PATH:
+        return None
+    if path not in WINDOWS_PATH_FIXTURES:
+        examples = WINDOWS_PATH_EXAMPLES.get(path, ())
+        for match in WINDOWS_DRIVE.finditer(line):
+            spelling = re.sub(r"\\+", r"\\", match.group().rstrip()).casefold()
+            if spelling not in examples:
+                return "windows-drive-path"
+    if FLEET_RUN.search(line) or (path not in DATED_RUN_RECEIPTS and DATED_RUN.search(line)):
+        return "fleet-run-id"
+    if SEAT_LANE.search(line):
+        return "seat-lane-name"
+    if path in LEGACY_PROVENANCE:
+        line = line.replace("SE Code", "")
+    if path == "scripts/build/install_schedules.py":
+        line = LEGACY_SHELL_MARKER.sub("", line)
+    if LEGACY_COPY.search(line):
+        return "legacy-product-copy"
+    return None
 
 
 def _git(*args):
@@ -222,7 +444,7 @@ def _hygiene_violation(line, name=None, path=None):
     for rule, rx in HYGIENE:
         if rx.search(_exempt(line, path)):
             return rule
-    return None
+    return _publication_violation(line, path)
 
 
 def _trailer_index(lines):
@@ -316,3 +538,41 @@ def check(base, head="HEAD", contributor=False):
     # anonymous hosted checkout's identity only when a scan has an accepted base.
     return check_commits(commits_between(base, head), _identity_from(base),
                          contributor=contributor)
+
+
+def check_checkout():
+    """Check the new publication rules across all tracked text in the checkout."""
+    # git grep selects candidates and ignores binary files. The same Python
+    # rules and exceptions used by the per-commit gate decide each candidate.
+    candidates = subprocess.run(
+        ["git", "grep", "--full-name", "-nIz", "-iE", "-e",
+         r"[A-Za-z]:\\|R[0-9]+-|[0-9]{14}-|lane|review|SE[[:blank:]]|this[[:blank:]]"],
+        stdout=subprocess.PIPE, check=False,
+    )
+    if candidates.returncode not in (0, 1):
+        candidates.check_returncode()
+    violations = []
+    for record in re.finditer(r"([^\0]+)\0([0-9]+)\0([^\n]*)\n",
+                              candidates.stdout.decode("utf-8", "replace")):
+        path, number, line = record.groups()
+        rule = _publication_violation(line, path)
+        if rule:
+            violations.append(f"publication-scan: {path}:{number}: {rule}")
+    return violations
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("base", nargs="?", help="accepted commit for the commit-range scan")
+    parser.add_argument("head", nargs="?", default="HEAD")
+    parser.add_argument("--contributor", action="store_true", help="skip commit identity and message checks")
+    args = parser.parse_args()
+    if args.contributor and args.base is None:
+        parser.error("--contributor requires a base commit")
+    violations = check_checkout() if args.base is None else check(args.base, args.head, args.contributor)
+    print("\n".join(violations) if violations else "publication scan: clean")
+    return int(bool(violations))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

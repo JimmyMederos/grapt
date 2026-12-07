@@ -1,6 +1,5 @@
 //! The opaque injected credential capability.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`.
 //! The boundary is an opaque injected credential capability only: no credential
 //! storage or authority conversion.
 //!

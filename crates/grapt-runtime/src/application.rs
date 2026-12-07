@@ -1,15 +1,10 @@
 //! The concrete production [`SessionApplication`]: the Session Inbox, the
 //! Step driver, the Session store, and the Location service map wired into one
 //! adapter the [`SessionCoordinator`](crate::SessionCoordinator) can drive.
-//! Law: `SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md`
-//! §"Session lifecycle"; `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! rules 1 and 6; and the delivery law in `AGENTS.md`: placement is discovered
-//! "through `SessionStore` plus `LocationServiceMap.get(session.location)` only
-//! when a drain starts", steers "promote at the next safe step boundary while
-//! the current drain requires continuation", a queued input "remains pending
-//! until the Session would otherwise become idle", and "promoting any new user
-//! input resets the selected agent's step allowance; a batch of steers resets it
-//! once".
+//! The coordinator resolves placement through the session store and service
+//! map when a drain starts. Steers promote at the next safe step boundary.
+//! Queued input stays pending until the session would become idle. Promotion
+//! resets the selected agent's step allowance once for each batch.
 //! # One drain, one Location: [`RuntimeDrain`]
 //! [`SessionApplication::begin_drain`] reads the Session's seed, canonicalizes
 //! it to a [`LocationId`], resolves that Location's runtime through the service

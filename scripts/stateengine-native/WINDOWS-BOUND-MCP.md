@@ -23,7 +23,7 @@ acquiring the PC. Obtain the independent readiness ACCEPT, then the attended
 GO and reservation before this visible invocation:
 
 ```text
-python windows_bound_mcp.py --binaries E:/temp/bound-mcp-binaries --source FULL_COMMIT --payload PINNED_PAYLOAD --scratch E:/temp/bound-mcp-UNIQUE --bench-kit E:/temp/kappa-perf-bench02-20261024 --go-msg msg-ACTUAL_GO --readiness-accept msg-ACTUAL_ACCEPT --expires-unix HARD_DEADLINE
+python windows_bound_mcp.py --binaries E:/temp/bound-mcp-binaries --source FULL_COMMIT --payload PINNED_PAYLOAD --scratch E:/temp/bound-mcp-UNIQUE --bench-kit PATH_TO_INSTALLED_BENCH_KIT --go-msg msg-ACTUAL_GO --readiness-accept msg-ACTUAL_ACCEPT --expires-unix HARD_DEADLINE
 ```
 
 The controller uses the installed lease and 32-process kill-on-close job before

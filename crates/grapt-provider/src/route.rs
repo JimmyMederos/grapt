@@ -1,8 +1,7 @@
 //! Route endpoints, their configuration precedence, and catalog-backed model
 //! selection.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Provider request boundary" — "Routing is resolved above this boundary...
+//! Routing is resolved before adapter selection.
 //! The adapter receives the resolved target but cannot select a different
 //! provider, model family, account, credential version or route." This module
 //! is what turns *configuration* into that resolved endpoint, and it does so
