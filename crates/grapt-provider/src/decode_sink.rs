@@ -58,11 +58,8 @@ pub(crate) const MAX_OPEN_TOOL_INPUTS: usize = 16;
 
 /// The most bytes one tool-input accumulation may reach before it is refused.
 ///
-/// Shares [`AdapterState::MAX_BYTES`] with the stream buffer for one reason: a
-/// tool input is provider-controlled text, and the capture bound is a statement
-/// about how much provider-controlled text this process will hold, not about
-/// which field it arrived in.
-pub(crate) const MAX_TOOL_INPUT_BYTES: usize = AdapterState::MAX_BYTES;
+/// Tool argument admission stays within the executor's input budget.
+pub(crate) const MAX_TOOL_INPUT_BYTES: usize = 256 * 1024;
 
 /// One tool input being reassembled.
 #[derive(Debug)]

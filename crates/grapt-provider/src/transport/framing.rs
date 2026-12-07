@@ -22,6 +22,13 @@ impl Framing {
             Self::EventStream(stream) => stream.feed(bytes),
         }
     }
+    pub(crate) fn take_heartbeat(&mut self) -> bool {
+        match self {
+            Self::Sse(sse) => sse.take_heartbeat(),
+            Self::EventStream(_) => false,
+        }
+    }
+
     pub(crate) fn finish(&mut self) -> Result<Vec<String>, &'static str> {
         match self {
             Self::Sse(sse) => sse.finish().map_err(message),

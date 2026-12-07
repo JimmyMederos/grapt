@@ -87,6 +87,7 @@ pub(super) async fn verify(base: &str, secret: VaultSecret) -> Result<VerifiedKe
                     return Err(KeyError::Listing);
                 }
                 return Ok(VerifiedKey {
+                    metadata_placement: None,
                     cloudflare: None,
                     base: base.to_owned(),
                     secret,

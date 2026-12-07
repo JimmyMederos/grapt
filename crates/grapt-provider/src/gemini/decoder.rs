@@ -52,7 +52,7 @@ impl Decoder {
                 return;
             }
         };
-        if let Some(error) = value.get("error") {
+        if let Some(error) = present(&value, "error") {
             fail_frame(error, sink);
             return;
         }
@@ -66,12 +66,17 @@ impl Decoder {
                 sink.invalid_usage(error);
             }
         }
-        if value["promptFeedback"].get("blockReason").is_some() {
+        if present(&value["promptFeedback"], "blockReason")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| reason != "BLOCK_REASON_UNSPECIFIED")
+        {
             sink.terminal(FinishReason::ContentFilter, self.usage.take());
             return;
         }
         let Some(candidates) = value.get("candidates").and_then(Value::as_array) else {
-            if value.get("usageMetadata").is_none() {
+            let known_empty = value.get("candidates").is_some_and(Value::is_null)
+                || value.get("promptFeedback").is_some();
+            if !known_empty && value.get("usageMetadata").is_none() {
                 sink.fail(
                     Failure::InvalidProviderOutput,
                     "Gemini frame has no candidates or usage",
@@ -97,7 +102,7 @@ impl Decoder {
             sink.fail(Failure::InvalidProviderOutput, reason);
             return;
         }
-        if let Some(reason) = candidate.get("finishReason") {
+        if let Some(reason) = present(candidate, "finishReason") {
             let Some(reason) = reason.as_str() else {
                 sink.fail(
                     Failure::InvalidProviderOutput,
@@ -105,6 +110,9 @@ impl Decoder {
                 );
                 return;
             };
+            if reason == "FINISH_REASON_UNSPECIFIED" {
+                return;
+            }
             if let Err(reason) = self.close_text(sink) {
                 sink.fail(Failure::InvalidProviderOutput, reason);
                 return;
@@ -131,7 +139,7 @@ impl Decoder {
         candidate: &Value,
         sink: &mut DecodeSink<'_>,
     ) -> Result<(), &'static str> {
-        if let Some(parts) = candidate["content"].get("parts") {
+        if let Some(parts) = present(&candidate["content"], "parts") {
             let parts = parts
                 .as_array()
                 .filter(|parts| parts.len() <= 1024)
@@ -139,7 +147,7 @@ impl Decoder {
             if self.finish.is_some() && !parts.is_empty() {
                 return Err("Gemini output followed its finish");
             }
-            for (index, part) in parts.iter().enumerate() {
+            for (index, part) in parts.iter().filter(|part| !part.is_null()).enumerate() {
                 // Distinct parts in one response keep their positional context.
                 if index != 0 {
                     self.close_text(sink)?;
@@ -151,7 +159,7 @@ impl Decoder {
     }
 
     fn part(&mut self, raw: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
-        if let Some(call) = raw.get("functionCall") {
+        if let Some(call) = present(raw, "functionCall") {
             if !call.is_object() {
                 return Err("Gemini function call is not an object");
             }
@@ -159,8 +167,7 @@ impl Decoder {
             if self.calls.len() >= 16 {
                 return Err("Gemini function call count exceeds its bound");
             }
-            let mut call = call.clone();
-            let id = match call.get("id") {
+            let id = match present(call, "id") {
                 Some(value) => value
                     .as_str()
                     .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -171,12 +178,14 @@ impl Decoder {
             if !self.calls.insert(id.clone()) {
                 return Err("Gemini repeated a function call identity");
             }
-            call["id"] = json!(id);
-            if call.get("args").is_none() {
-                call["args"] = json!({});
+            let mut part = json!({"functionCall": {
+                "id": id,
+                "name": call["name"],
+                "args": present(call, "args").cloned().unwrap_or_else(|| json!({})),
+            }});
+            if let Some(signature) = present(raw, "thoughtSignature") {
+                part["thoughtSignature"] = signature.clone();
             }
-            let mut part = raw.clone();
-            part["functionCall"] = call;
             let part = super::replay::part(&part)?;
             let state = super::replay::state(&part, &self.binding)?;
             let call = &part["functionCall"];
@@ -192,15 +201,19 @@ impl Decoder {
             sink.tool_input_closed_with_state(&key, state);
             return Ok(());
         }
+        let mut raw = raw.clone();
+        if let Some(fields) = raw.as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
         if raw.get("text").is_none() && raw.get("thoughtSignature").is_some() {
             self.close_text(sink)?;
-            let state = super::replay::state(raw, &self.binding)?;
+            let state = super::replay::state(&raw, &self.binding)?;
             // An empty signed part still owns replay state at this position.
             sink.text_delta("");
             sink.close_text_with_state(state);
             return Ok(());
         }
-        let part = super::replay::part(raw)?;
+        let part = super::replay::part(&raw)?;
         let thought = part["thought"] == true;
         let text = part["text"].as_str().ok_or("Gemini part has no text")?;
         let merge = self.text.as_ref().is_some_and(|held| {
@@ -277,5 +290,10 @@ fn fail_frame(error: &Value, sink: &mut DecodeSink<'_>) {
         detail.push_str("; message: ");
         detail.push_str(message);
     }
-    sink.fail(class, &detail);
+    let classification = crate::classify::gemini_context_classification(error);
+    sink.fail_classified(class, classification, &detail);
+}
+
+fn present<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {
+    value.get(field).filter(|value| !value.is_null())
 }

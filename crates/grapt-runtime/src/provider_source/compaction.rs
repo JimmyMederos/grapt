@@ -354,16 +354,13 @@ impl ProviderCompactionCall {
                 return Err("summary call was interrupted before admission".into());
             }
         }
-        let preparation = source
+        let mut preparation = source
             .admit(context.step, ordinal, context.generation)
             .await;
-        let progress = Arc::new(tokio::sync::Notify::new());
-        let progress_owner = crate::step::ProgressOwner {
-            inner: owner,
-            progress: progress.clone(),
-            commits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            provider_finished: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
+        let (activity, mut receiver) = crate::step::provider_activity();
+        preparation.observe_activity(Arc::clone(&activity));
+        let progress_owner = crate::step::ProgressOwner::new(owner);
+        let progress = Arc::clone(&progress_owner.progress);
         let prepared = AttemptProtocol::prepare(
             preparation,
             Arc::new(NoSummaryTools),
@@ -381,6 +378,9 @@ impl ProviderCompactionCall {
         let interrupt = prepared.interrupt;
         let mut running = std::pin::pin!(prepared.run);
         let mut deadline = std::pin::pin!(tokio::time::sleep(timeout));
+        let mut provider_ceiling = std::pin::pin!(tokio::time::sleep(
+            crate::step::MAX_PROVIDER_ATTEMPT_DURATION
+        ));
         let mut interrupt_available = true;
         loop {
             let interrupted = *cancel.borrow();
@@ -397,7 +397,21 @@ impl ProviderCompactionCall {
                 () = progress.notified() => {
                     deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
                 }
-                () = &mut deadline => {
+                Ok(()) = receiver.changed() => {
+                    if let Some(at) = *receiver.borrow_and_update() {
+                        let idle_until = (at + timeout).max(deadline.deadline());
+                        deadline.as_mut().reset(idle_until);
+                    }
+                }
+                () = &mut provider_ceiling => {
+                    interrupt.interrupt(AttemptCancelCause::ProviderDeadline);
+                    let (owner, report) = running.await;
+                    return Ok((owner.inner, report));
+                }
+                () = &mut deadline, if receiver.borrow().is_some() => {
+                    if receiver.borrow().is_none() || receiver.has_changed().unwrap_or(false) {
+                        continue;
+                    }
                     interrupt.interrupt(AttemptCancelCause::NoProgress);
                     let (owner, report) = running.await;
                     return Ok((owner.inner, report));

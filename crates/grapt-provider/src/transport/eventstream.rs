@@ -2,6 +2,8 @@
 //! License and attribution notices are retained in THIRD_PARTY_NOTICES.md.
 use serde_json::{json, Value};
 
+const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+
 #[derive(Debug, Default)]
 pub(crate) struct EventStream {
     buffer: Vec<u8>,
@@ -32,7 +34,7 @@ impl EventStream {
     fn frame_length(&self) -> Result<usize, &'static str> {
         let length = number(&self.buffer[..4])? as usize;
         let headers = number(&self.buffer[4..8])? as usize;
-        if !(16..=crate::AdapterState::MAX_BYTES).contains(&length)
+        if !(16..=MAX_MESSAGE_BYTES).contains(&length)
             || headers > length - 16
             || headers > 16 * 1024
         {

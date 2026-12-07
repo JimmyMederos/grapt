@@ -118,6 +118,7 @@ pub async fn verify(
         serde_json::from_slice(&bytes).map_err(|_| KeyError::Completion)?;
     validate_gateway_reply(scope.wire(), &reply)?;
     Ok(VerifiedKey {
+        metadata_placement: None,
         watsonx_project: None,
         base: base.to_owned(),
         secret,

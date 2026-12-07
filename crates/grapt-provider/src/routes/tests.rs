@@ -69,6 +69,18 @@ impl Harness {
         self.pending.iter().collect()
     }
 
+    fn tool_calls(&self) -> Vec<(&str, &str)> {
+        self.pending
+            .iter()
+            .filter_map(|fragment| match fragment {
+                AttemptFragment::ToolCalled { call, input, .. } => {
+                    Some((call.as_str(), input.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A compact rendering, so a sequence assertion reads as a transcript
     /// rather than as a wall of struct literals.
     fn shape(&self) -> Vec<String> {
@@ -560,60 +572,46 @@ fn compat_settles_every_open_tool_call_when_the_response_completes() {
         r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"two","arguments":"{}"}}]}}]}"#,
         r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
     ]);
-    let called: Vec<String> = harness
-        .fragments()
-        .into_iter()
-        .filter_map(|fragment| match fragment {
-            AttemptFragment::ToolCalled { call, input, .. } => {
-                Some(format!("{}:{input}", call.as_str()))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        called,
-        vec!["call_a:{}".to_owned(), "call_b:{}".to_owned()],
-        "every open call must be settled, not just the last: {:?}",
-        harness.shape()
-    );
-    assert!(
-        !harness
-            .shape()
-            .iter()
-            .any(|entry| entry.starts_with("tool.invalid")),
-        "a completed response has no invalid tool input: {:?}",
-        harness.shape()
-    );
+    assert_eq!(harness.tool_calls(), [("call_a", "{}"), ("call_b", "{}")]);
+    assert!(!harness
+        .shape()
+        .iter()
+        .any(|entry| entry.starts_with("tool.invalid")));
+}
+
+#[test]
+fn compat_settles_sequential_indexless_tool_calls_independently() {
+    for (reason, terminal) in [
+        ("tool_calls", "terminal:ToolCalls"),
+        ("eos", "terminal:Stop"),
+        ("end_turn", "terminal:Stop"),
+    ] {
+        let finish = serde_json::json!({"choices":[{"finish_reason":reason}]}).to_string();
+        let harness = compat(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"one","arguments":"{\"a\":1}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"two","arguments":"{\"b\":2}"}}]}}]}"#,
+            &finish,
+        ]);
+        assert_eq!(
+            harness.tool_calls(),
+            [("call_a", r#"{"a":1}"#), ("call_b", r#"{"b":2}"#)],
+            "{reason}"
+        );
+        assert_eq!(harness.shape().last().map(String::as_str), Some(terminal));
+    }
 }
 
 #[test]
 fn compat_still_refuses_a_tool_call_the_provider_never_completed() {
-    // FAILURE half of the same contract, and the reason the fix is not simply
-    // "always settle". A stream that ends with NO `finish_reason` is genuinely
-    // truncated: the provider never said the call was complete, so calling the
-    // tool with whatever arrived would dispatch arguments that may be a partial
-    // JSON prefix. This must still refuse.
     let harness = compat(&[
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"go","arguments":"{\"a\":"}}]}}]}"#,
     ]);
-    assert!(
-        !harness
-            .shape()
-            .iter()
-            .any(|entry| entry.starts_with("tool.called")),
-        "an uncompleted tool call must never be dispatched: {:?}",
-        harness.shape()
-    );
-    // And no terminal at all: the shared stream turns EOF-without-terminal into
-    // the typed transport failure, which is the truthful outcome.
-    assert!(
-        !harness
-            .shape()
-            .iter()
-            .any(|entry| entry.starts_with("terminal")),
-        "a truncated stream must not manufacture a terminal: {:?}",
-        harness.shape()
-    );
+    assert!(harness.tool_calls().is_empty());
+    // With no finish reason, the stream layer reports a transport failure.
+    assert!(!harness
+        .shape()
+        .iter()
+        .any(|entry| entry.starts_with("terminal")));
 }
 
 #[test]
@@ -630,19 +628,14 @@ fn compat_reads_a_trailing_usage_only_chunk() {
     // AFTER the finish reason — so a decoder that terminated on the finish
     // would emit a terminal with no usage and then discard the chunk that had
     // it, which is precisely what this assertion caught.
-    let usage = harness
-        .fragments()
-        .into_iter()
-        .find_map(|fragment| match fragment {
-            AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
-            _ => None,
-        });
-    let usage = match usage {
-        Some(usage) => usage,
-        None => panic!(
+    let Some(usage) = harness.pending.iter().find_map(|fragment| match fragment {
+        AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
+        _ => None,
+    }) else {
+        panic!(
             "the terminal must carry the trailing usage: {:?}",
             harness.shape()
-        ),
+        );
     };
     assert_eq!(usage.input_total().value(), Some(9));
     assert_eq!(usage.output().value(), Some(2));
@@ -656,12 +649,11 @@ fn compat_treats_an_in_band_error_object_as_a_failure_not_an_unknown_frame() {
     // transport reports as a RETRYABLE transport failure — so a hard
     // authentication error would be retried four more times.
     let harness = compat(&[r#"{"error":{"type":"invalid_api_key","message":"bad key"}}"#]);
-    let class = match harness.terminal_class() {
-        Some(class) => class.clone(),
-        None => panic!("an in-band error must produce a failure terminal"),
-    };
-    assert_eq!(class, ProviderFailureClass::Authentication);
-    assert!(!class.is_retryable());
+    assert_eq!(
+        harness.terminal_class(),
+        Some(&ProviderFailureClass::Authentication)
+    );
+    assert!(!ProviderFailureClass::Authentication.is_retryable());
 }
 
 #[test]
@@ -672,16 +664,11 @@ fn compat_does_not_leak_the_vendor_error_message_into_the_diagnostic() {
     let harness = compat(&[
         r#"{"error":{"type":"invalid_request_error","message":"key sk-secret-xyz is bad"}}"#,
     ]);
-    let message = harness
-        .fragments()
-        .into_iter()
-        .find_map(|fragment| match fragment {
-            AttemptFragment::ProviderFailure { message, .. } => Some(message.clone()),
-            _ => None,
-        });
-    let message = match message {
-        Some(message) => message,
-        None => panic!("an in-band error must produce a failure terminal"),
+    let Some(message) = harness.pending.iter().find_map(|fragment| match fragment {
+        AttemptFragment::ProviderFailure { message, .. } => Some(message),
+        _ => None,
+    }) else {
+        panic!("an in-band error must produce a failure terminal");
     };
     assert!(
         !message.contains("sk-secret-xyz"),

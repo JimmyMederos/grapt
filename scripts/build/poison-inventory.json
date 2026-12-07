@@ -3957,7 +3957,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless/provider_fixture.rs",
-   "line": 777,
+   "line": 782,
    "function": "custody_within",
    "guard": null,
    "kind": "unresolved",
@@ -3975,7 +3975,7 @@
   },
   {
    "file": "crates/grapt-product/tests/dogfood_headless/provider_fixture.rs",
-   "line": 837,
+   "line": 842,
    "function": "locked",
    "guard": "mutex",
    "kind": "std-lock",

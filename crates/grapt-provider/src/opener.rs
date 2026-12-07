@@ -188,6 +188,16 @@ impl OpenedAttempt {
 #[derive(Debug, Default)]
 pub struct AttemptCapacity(Option<crate::transport::slot::SlotReservation>);
 
+/// Provider transport activity that never enters the conversation history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderActivity {
+    WaitingForCooldown,
+    CooldownFinished,
+    Heartbeat,
+}
+
+pub type ProviderActivityObserver = std::sync::Arc<dyn Fn(ProviderActivity) + Send + Sync>;
+
 /// The one byte source of one attempt. Yields the closed [`AttemptFragment`]
 /// alphabet both transports normalize into, ALWAYS starting with
 /// `AttemptOpened` — even when the send itself failed, because the consumer's
@@ -226,9 +236,16 @@ impl AttemptReader {
     /// Cancellation is dropping the reader: request, response and capacity slot
     /// are owned here and die with it.
     pub async fn next_fragment(&mut self) -> Option<AttemptFragment> {
+        self.next_fragment_observing(None).await
+    }
+
+    pub async fn next_fragment_observing(
+        &mut self,
+        activity: Option<&ProviderActivityObserver>,
+    ) -> Option<AttemptFragment> {
         loop {
             match std::mem::replace(&mut self.state, ReaderState::Finished) {
-                ReaderState::Staged(staged) => match staged.send().await {
+                ReaderState::Staged(staged) => match staged.send(activity).await {
                     ProviderOpen::Streaming(stream) => {
                         self.state = ReaderState::Streaming(stream);
                     }
@@ -248,7 +265,7 @@ impl AttemptReader {
                     }
                 },
                 ReaderState::Streaming(mut stream) => {
-                    let next = stream.next_fragment().await;
+                    let next = stream.next_fragment_observing(activity).await;
                     self.error_detail = stream.take_error_detail();
                     if next.is_some() {
                         self.state = ReaderState::Streaming(stream);

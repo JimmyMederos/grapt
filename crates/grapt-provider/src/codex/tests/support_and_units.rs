@@ -254,7 +254,7 @@ fn length_finish_is_truncated_never_idle() {
 #[test]
 fn the_sse_decoder_is_bounded_before_it_grows() {
     let mut decoder = SseDecoder::new();
-    let oversized = vec![b'x'; AdapterState::MAX_BYTES + 1];
+    let oversized = vec![b'x'; crate::transport::sse::MAX_FRAME_BYTES + 1];
     assert!(
         decoder.feed(&oversized).is_err(),
         "a frame larger than the capture bound must be refused, not buffered"

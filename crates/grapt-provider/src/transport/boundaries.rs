@@ -72,8 +72,12 @@ fn decode(family: ProtocolFamily, payloads: &[&str]) -> Vec<AttemptFragment> {
             ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => {
                 responses.decode(payload, &mut sink)
             }
-            ProtocolFamily::AnthropicMessages => anthropic.decode(payload, &mut sink),
-            ProtocolFamily::VertexAnthropic => anthropic.decode(payload, &mut sink),
+            ProtocolFamily::AnthropicMessages => {
+                anthropic.decode(payload, &mut sink);
+            }
+            ProtocolFamily::VertexAnthropic => {
+                anthropic.decode(payload, &mut sink);
+            }
             ProtocolFamily::OpenAiCompatible => compat.decode(payload, &mut sink),
             ProtocolFamily::BedrockConverse => bedrock.decode(payload, &mut sink),
             ProtocolFamily::GoogleGemini => gemini.decode(payload, &mut sink),

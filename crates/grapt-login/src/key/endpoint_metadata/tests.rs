@@ -17,11 +17,26 @@ async fn serve_one(listener: tokio::net::TcpListener, reply: String) -> String {
             .unwrap_or_else(|error| panic!("fixture read failed: {error}"));
         request.push(byte);
     }
+    let request =
+        String::from_utf8(request).unwrap_or_else(|error| panic!("request is not text: {error}"));
+    if let Some(length) = request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+            .flatten()
+    }) {
+        assert!(length <= 8192, "fixture request body exceeded its bound");
+        let mut body = vec![0; length];
+        socket
+            .read_exact(&mut body)
+            .await
+            .unwrap_or_else(|error| panic!("fixture body read failed: {error}"));
+    }
     socket
         .write_all(reply.as_bytes())
         .await
         .unwrap_or_else(|error| panic!("fixture write failed: {error}"));
-    String::from_utf8(request).unwrap_or_else(|error| panic!("request is not text: {error}"))
+    request
 }
 
 fn listing() -> Vec<u8> {
@@ -39,6 +54,7 @@ fn secret() -> VaultSecret {
 /// test at the product seam.
 fn verified(listing: Vec<u8>, base: &str) -> VerifiedKey {
     VerifiedKey {
+        metadata_placement: Some(crate::key::KeyPlacement::Bearer),
         base: base.to_owned(),
         secret: secret(),
         binding: DestinationBinding::key(
@@ -49,6 +65,48 @@ fn verified(listing: Vec<u8>, base: &str) -> VerifiedKey {
         cloudflare: None,
         watsonx_project: None,
     }
+}
+
+#[tokio::test]
+async fn a_verified_anthropic_key_keeps_its_header_for_model_discovery(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", listener.local_addr()?);
+    let socket = listener.into_std()?;
+    let metadata = tokio::net::TcpListener::from_std(socket.try_clone()?)?;
+    let listener = tokio::net::TcpListener::from_std(socket)?;
+    let completion = tokio::spawn(serve_one(
+        listener,
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"content\":[],\"stop_reason\":\"end_turn\"}"
+            .into(),
+    ));
+    let verified = crate::key::verify_model_listing(
+        &base,
+        secret(),
+        "vendor/model",
+        listing(),
+        crate::key::KeyProtocol::Messages,
+    )
+    .await?;
+    let completion = completion.await?.to_ascii_lowercase();
+    assert!(completion.starts_with("post /v1/messages "));
+    assert!(completion.contains("\r\nx-api-key: fixture-key\r\n"));
+
+    let metadata = tokio::spawn(serve_one(
+        metadata,
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"data\":[{\"id\":\"vendor/model\",\"context_length\":131072}]}".into(),
+    ));
+    let enriched = enrich_listing(&verified, "vendor/model").await;
+    let metadata = metadata.await?.to_ascii_lowercase();
+    assert!(metadata.starts_with("get /v1/models "));
+    assert!(metadata.contains("\r\nx-api-key: fixture-key\r\n"));
+    assert!(metadata.contains("\r\nanthropic-version: 2023-06-01\r\n"));
+    assert!(!metadata.contains("\r\nauthorization:"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&enriched)?["data"][0]["context_length"],
+        131072
+    );
+    Ok(())
 }
 
 #[tokio::test]

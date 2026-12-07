@@ -12,7 +12,8 @@
 //! hands back `data:` payload strings and nothing more; it parses no JSON and
 //! knows no event name.
 
-use crate::fragment::AdapterState;
+/// Largest pending wire event, including the delimiters and UTF-8 carry.
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // SSE decoding
@@ -73,6 +74,9 @@ pub(crate) struct SseDecoder {
     /// state.
     pub(crate) carry: Vec<u8>,
     failed: Option<SseDecodeError>,
+    scan_at: usize,
+    line_start: usize,
+    heartbeat: bool,
     /// Only the stream's first decoded character can be a byte order mark.
     at_start: bool,
 }
@@ -87,6 +91,9 @@ impl SseDecoder {
             buffer: String::new(),
             carry: Vec::new(),
             failed: None,
+            scan_at: 0,
+            line_start: 0,
+            heartbeat: false,
             at_start: true,
         }
     }
@@ -103,10 +110,10 @@ impl SseDecoder {
             // A final CR can be resolved by looking at the next byte without
             // retaining it. This matters when that delimiter exactly fills
             // the frame bound: a following non-LF starts a new valid frame.
-            if self.buffer.len() + self.carry.len() == AdapterState::MAX_BYTES {
+            if self.buffer.len() + self.carry.len() == MAX_FRAME_BYTES {
                 self.extract(&mut payloads, remaining[0] != b'\n');
             }
-            let room = AdapterState::MAX_BYTES - self.buffer.len() - self.carry.len();
+            let room = MAX_FRAME_BYTES - self.buffer.len() - self.carry.len();
             if room == 0 {
                 return Err(self.fail(SseDecodeError::Oversized));
             }
@@ -166,22 +173,29 @@ impl SseDecoder {
             self.at_start = false;
             text = text.strip_prefix('\u{feff}').unwrap_or(text);
         }
-        // Geometric String growth could allocate above the pending-frame cap
-        // when a sliced UTF-8 character leaves capacity just below it.
-        self.buffer.reserve_exact(text.len());
+        // Grow geometrically even on tiny reads. The required length was
+        // checked before appending, and the frame ceiling is a power of two.
+        let required = self.buffer.len() + text.len();
+        if required > self.buffer.capacity() {
+            self.buffer
+                .reserve_exact(required.next_power_of_two() - self.buffer.len());
+        }
         self.buffer.push_str(text);
     }
 
     fn extract(&mut self, payloads: &mut Vec<String>, trailing_cr_decided: bool) {
-        while let Some((frame_end, next_start)) =
-            Self::event_boundary(&self.buffer, trailing_cr_decided)
-        {
-            let frame = self.buffer[..frame_end].to_owned();
-            self.buffer.drain(..next_start);
-            if let Some(data) = Self::event_data(&frame) {
+        while let Some((frame_end, next_start)) = self.event_boundary(trailing_cr_decided) {
+            if let Some(data) = Self::event_data(&self.buffer[..frame_end]) {
                 payloads.push(data);
             }
+            self.buffer.drain(..next_start);
+            self.scan_at = 0;
+            self.line_start = 0;
         }
+    }
+
+    pub(super) fn take_heartbeat(&mut self) -> bool {
+        std::mem::take(&mut self.heartbeat)
     }
 
     /// The stream ended.
@@ -207,13 +221,7 @@ impl SseDecoder {
             return Err(self.fail(SseDecodeError::NotUtf8));
         }
         let mut payloads = Vec::new();
-        while let Some((frame_end, next_start)) = Self::event_boundary(&self.buffer, true) {
-            let frame = self.buffer[..frame_end].to_owned();
-            self.buffer.drain(..next_start);
-            if let Some(data) = Self::event_data(&frame) {
-                payloads.push(data);
-            }
-        }
+        self.extract(&mut payloads, true);
         Ok(payloads)
     }
 
@@ -245,24 +253,36 @@ impl SseDecoder {
         }
     }
 
-    /// Find the first event boundary: two consecutive line terminators.
+    /// Scan through the first blank line. Resume at the last scanned byte
+    /// on the next read, including a trailing CR whose length is still unknown.
     ///
     /// Returns `(end of the frame's content, start of the next frame)`.
-    fn event_boundary(text: &str, at_eof: bool) -> Option<(usize, usize)> {
-        let mut index = 0;
+    fn event_boundary(&mut self, at_eof: bool) -> Option<(usize, usize)> {
+        let text = &self.buffer;
+        let mut index = self.scan_at;
         while index < text.len() {
             let Some(first) = Self::terminator_at(text, index, at_eof) else {
+                if text.as_bytes()[index] == b'\r' {
+                    break;
+                }
                 index += 1;
                 continue;
             };
-            let after_first = index + first;
-            match Self::terminator_at(text, after_first, at_eof) {
-                Some(second) => return Some((index, after_first + second)),
-                None => {
-                    index = after_first;
-                }
+            let line = &text[self.line_start..index];
+            if line
+                .strip_prefix(':')
+                .is_some_and(|comment| comment.trim() == "ping")
+            {
+                self.heartbeat = true;
             }
+            let after_first = index + first;
+            if line.is_empty() {
+                return Some((self.line_start, after_first));
+            }
+            self.line_start = after_first;
+            index = after_first;
         }
+        self.scan_at = index;
         None
     }
 

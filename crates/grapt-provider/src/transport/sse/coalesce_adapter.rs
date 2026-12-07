@@ -83,7 +83,11 @@ async fn sc_oversize_envelope_reaches_product_with_identical_adapter_states() {
 
 #[tokio::test]
 async fn an_oversized_frame_has_identical_adapter_failure_across_reads() {
-    let bytes = format!("data: {}\n\n", "x".repeat(AdapterState::MAX_BYTES + 1)).into_bytes();
+    let bytes = format!(
+        "data: {}\n\n",
+        "x".repeat(crate::transport::sse::MAX_FRAME_BYTES + 1)
+    )
+    .into_bytes();
     let coalesced = fragments(&bytes, bytes.len()).await;
     assert!(coalesced.iter().any(|fragment| matches!(fragment,
         AttemptFragment::ProviderFailure { class: ProviderFailureClass::InvalidProviderOutput, message, .. }
