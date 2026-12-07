@@ -144,7 +144,7 @@ string_enum! { pub enum PluginOriginDto {
     Unknown => "unknown"
 } }
 string_enum! { pub enum PluginStatusDto { Active => "active", Blocked => "blocked" } }
-closed_object! { pub struct PluginInfoDto => "Plugin.Info" {
+closed_object! { named pub struct PluginInfoDto => "Plugin.Info" {
     required id: DtoString => "id",
     required exported_id: DtoString => "exportedID",
     required declared_target: DtoString => "declaredTarget",

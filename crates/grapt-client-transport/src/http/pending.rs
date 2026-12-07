@@ -1,7 +1,6 @@
 //! Incremental acquisition for recovery reads. One poll performs bounded,
 //! nonblocking I/O; the existing encoder and head parser remain authoritative.
 
-use super::framing::Framing;
 use super::*;
 
 const IO_PER_POLL: usize = 8;
@@ -10,12 +9,7 @@ pub(super) struct PendingHttp {
     stream: TcpStream,
     request: Vec<u8>,
     written: usize,
-    head: Vec<u8>,
-    response: Option<WireResponse>,
-    /// The reply's framing, once its head has arrived. A subscription
-    /// hands it on with its socket, mid-chunk if need be.
-    framing: Option<Framing>,
-    bound: usize,
+    reply: ReplyReader,
     subscription: bool,
     reads: usize,
     pub(super) allowance: crate::allowance::Allowance,
@@ -47,10 +41,11 @@ impl PendingHttp {
             stream,
             request,
             written: 0,
-            head: Vec::new(),
-            response: None,
-            framing: None,
-            bound,
+            reply: if subscription {
+                ReplyReader::new()
+            } else {
+                ReplyReader::bounded(bound)
+            },
             subscription,
             reads: 0,
             allowance: crate::allowance::Allowance::within(READ_TIMEOUT),
@@ -67,10 +62,9 @@ impl PendingHttp {
         self.allowance.human_wait(waiting);
     }
 
-    /// The socket and the rest of its reply's framing, for a subscription
-    /// that stays open after its head.
-    pub(super) fn into_stream(self) -> (TcpStream, Option<Framing>) {
-        (self.stream, self.framing)
+    /// Carry the decoder across the transition from opening to streaming.
+    pub(super) fn into_stream(self) -> (TcpStream, ReplyReader) {
+        (self.stream, self.reply)
     }
 
     pub(super) fn poll(&mut self) -> Result<Option<WireResponse>, TransportError> {
@@ -91,10 +85,8 @@ impl PendingHttp {
                 }
                 continue;
             }
-            if self.response.is_some()
-                && (self.subscription || self.framing.as_ref().is_some_and(Framing::ended))
-            {
-                return Ok(self.response.take());
+            if (self.subscription || self.reply.ended()) && self.reply.head().is_some() {
+                return Ok(self.reply.take_response());
             }
             if self.reads >= MAX_READS {
                 return Err(TransportError::Unavailable {
@@ -109,53 +101,24 @@ impl PendingHttp {
             };
             self.reads += 1;
             if count == 0 {
-                let complete = self
-                    .framing
-                    .as_mut()
-                    .is_some_and(|framing| framing.close().is_ok());
-                let closed = self.response.take().filter(|_| complete);
-                return closed.map(Some).ok_or_else(|| TransportError::Unavailable {
-                    reason: "response socket closed before completion".into(),
+                self.reply.close().map_err(retry_body)?;
+                return self.reply.take_response().map(Some).ok_or_else(|| {
+                    TransportError::Unavailable {
+                        reason: "response socket closed before completion".into(),
+                    }
                 });
             }
-            if let (Some(response), Some(framing)) = (&mut self.response, &mut self.framing) {
-                framing
-                    .decode(&chunk[..count], &mut response.body)
-                    .map_err(|reason| TransportError::Unavailable { reason })?;
-                if response.body.len() > self.bound {
-                    return Err(TransportError::ResponseTooLarge { bound: self.bound });
-                }
-            } else {
-                if self.head.len().saturating_add(count) > MAX_HEAD_BYTES + chunk.len() {
-                    return Err(HttpError::HeadTooLarge.into_transport());
-                }
-                self.head.extend_from_slice(&chunk[..count]);
-                if let Some(head) = final_head(&mut self.head)? {
-                    if !self.subscription
-                        && head
-                            .content_length
-                            .is_some_and(|length| length > self.bound)
-                    {
-                        return Err(TransportError::ResponseTooLarge { bound: self.bound });
-                    }
-                    let mut framing = Framing::for_head(&head);
-                    let mut body = Vec::new();
-                    framing
-                        .decode(&head.body_prefix, &mut body)
-                        .map_err(|reason| TransportError::Unavailable { reason })?;
-                    if body.len() > self.bound {
-                        return Err(TransportError::ResponseTooLarge { bound: self.bound });
-                    }
-                    self.framing = Some(framing);
-                    self.response = Some(WireResponse {
-                        status: head.status,
-                        body,
-                    });
-                    self.head.clear();
-                }
-            }
+            self.reply.push(&chunk[..count]).map_err(retry_body)?;
         }
         Ok(None)
+    }
+}
+
+/// Recovery reads can be reissued after a truncated or undecodable body.
+fn retry_body(error: TransportError) -> TransportError {
+    match error {
+        TransportError::AfterSend { reason } => TransportError::Unavailable { reason },
+        other => other,
     }
 }
 

@@ -1,6 +1,8 @@
 //! Advisory subscription and explicit Session-scoped approval attachment.
-use super::{route, AdvisoryStream, ApiClient, ApiClientError, Backend, EventBody};
+use super::exchange::Body;
+use super::{route, AdvisoryStream, ApiClient, ApiClientError, Backend};
 use grapt_client_transport::contract::Operation;
+use grapt_client_transport::local::LocalSubscription;
 use grapt_client_transport::transport::WireRequest;
 use grapt_types::SessionId;
 use std::collections::VecDeque;
@@ -56,33 +58,51 @@ impl ApiClient {
         // of any other media type is dropped, released, unread.
         let body = match &self.backend {
             Backend::Loopback(loopback) => {
-                let (head, events) = loopback.subscribe(request, &headers).await?;
+                let (head, events) = self
+                    .open_loopback(
+                        loopback,
+                        request,
+                        &headers,
+                        "text/event-stream",
+                        super::ReplyAllowance::Idle(self.event_idle),
+                    )
+                    .await?;
                 let status = super::exchange::status(head.status)?;
                 if !status.is_success() {
                     return Err(ApiClientError::Status(status));
                 }
                 event_media(head.content_type.as_deref())?;
-                EventBody::Loopback(events)
+                Body::Loopback(events)
             }
             Backend::Remote(remote) => {
-                let (status, content_type, body) =
-                    remote.subscribe(&self.endpoint, request, &headers).await?;
+                let (status, content_type, body) = remote
+                    .subscribe(self.endpoint.locate(request)?, &headers)
+                    .await
+                    .map_err(ApiClientError::Transport)?;
                 if !status.is_success() {
                     return Err(ApiClientError::Status(status));
                 }
                 event_media(content_type.as_deref())?;
-                EventBody::Remote(body)
+                Body::Remote(body)
             }
             Backend::InProcess(local) => {
-                let request = local.request(request, &headers, "text/event-stream");
-                let events = local.subscribe(request, local.request_allowance()).await?;
+                let events = match local
+                    .subscribe(request, &headers, self.request_allowance)
+                    .await
+                    .map_err(super::in_process::refused)?
+                {
+                    LocalSubscription::Opened(events) => events,
+                    LocalSubscription::Refused(status) => {
+                        return Err(super::in_process::status_error(status))
+                    }
+                };
                 event_media(events.content_type())?;
-                EventBody::Local(events)
+                Body::Events(events)
             }
         };
         Ok(AdvisoryStream {
             body,
-            buffered: Vec::new(),
+            framer: super::SseFramer::new(self.limits.values().sse_frame_bytes),
             pending: VecDeque::new(),
             limits: self.limits,
             skipped_kinds: 0,

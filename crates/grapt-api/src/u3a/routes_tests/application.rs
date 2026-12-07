@@ -1,6 +1,6 @@
 //! Transport-only application fixture. Any dispatch is a witness failure.
 use super::*;
-use crate::u3a::SessionActiveApplicationError;
+use crate::u3a::{MessageListView, SessionActiveApplicationError};
 
 #[derive(Debug)]
 struct NeverApplication;
@@ -551,6 +551,7 @@ impl ApplicationPort for NeverApplication {
         _principal: SealedPrincipal,
         _session_id: WireId<grapt_types::SessionId>,
         _query: MessageListQueryDto,
+        _view: MessageListView,
     ) -> ApplicationFuture<SessionMessagesResponseDto, SessionMessagesApplicationError> {
         never!()
     }

@@ -43,32 +43,32 @@ pub fn session_info(
         Optional::absent(),
     );
     let location = LocationRefDto::new(Required::new(dto_string(directory)?), Optional::absent());
-    Ok(SessionInfoDto::new(
-        Required::new(id.clone()),
+    Ok(SessionInfoDto {
+        id: Required::new(id.clone()),
         // `parentID`. A subagent's session sets it; a session the user started
         // leaves it absent.
-        match parent {
+        parent_id: match parent {
             Some(parent) => Optional::present(parent.clone()),
             None => Optional::absent(),
         },
-        Optional::absent(),
-        Required::new(project),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::present(MoneyUSDDto::new(finite(0.0)?)),
-        Optional::present(grapt_api::u3a::SessionInfoDtoCostStatus::KnownNonbillable),
-        Optional::present(tokens),
-        Required::new(time),
-        Required::new(dto_string(title)?),
-        Required::new(location),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-    ))
+        fork: Optional::absent(),
+        project_id: Required::new(project),
+        agent: Optional::absent(),
+        preset: Optional::absent(),
+        model: Optional::absent(),
+        cost: Optional::present(MoneyUSDDto::new(finite(0.0)?)),
+        cost_status: Optional::present(grapt_api::u3a::SessionInfoDtoCostStatus::KnownNonbillable),
+        tokens: Optional::present(tokens),
+        time: Required::new(time),
+        title: Required::new(dto_string(title)?),
+        location: Required::new(location),
+        subpath: Optional::absent(),
+        revert: Optional::absent(),
+        metrics: Optional::absent(),
+        state: Optional::absent(),
+        state_error: Optional::absent(),
+        metadata_status: Optional::absent(),
+    })
 }
 
 /// Encode a real `SessionsResponseDto`.

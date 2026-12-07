@@ -36,8 +36,30 @@ use crate::transport::{
 };
 use crate::watched::WatchedSessions;
 
+#[cfg(feature = "async-http")]
+mod asynchronous;
+#[cfg(feature = "async-http")]
+pub use asynchronous::{AsyncLocal, LocalEvents, LocalSubscription};
+
 mod lane;
 use lane::Lane;
+
+/// Assemble a local request from the same wire parts sent to a socket.
+fn local_request(
+    method: Method,
+    target: String,
+    headers: &[(&str, String)],
+    body: Option<&[u8]>,
+) -> LocalRequest {
+    let mut request = LocalRequest::new(method.as_str(), target);
+    for (name, value) in headers {
+        request = request.header(*name, value.clone());
+    }
+    match body {
+        Some(body) => request.body(body.to_vec()),
+        None => request,
+    }
+}
 
 /// The endpoint a local stream's binding names: every local host is this
 /// process.
@@ -290,14 +312,7 @@ impl LocalConnection {
             resume,
             body.is_some(),
         );
-        let mut request = LocalRequest::new(method.as_str(), outgoing::target(path, query));
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
-        match body {
-            Some(body) => request.body(body.to_vec()),
-            None => request,
-        }
+        local_request(method, outgoing::target(path, query), &headers, body)
     }
 
     /// The subscribe request for the Sessions watched now.

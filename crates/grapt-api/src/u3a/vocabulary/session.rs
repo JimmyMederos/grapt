@@ -70,7 +70,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct SessionInfoDto => "Session.Info" {
+    named pub struct SessionInfoDto => "Session.Info" {
         required id: WireId<grapt_types::SessionId> => "id",
         optional parent_id: WireId<grapt_types::SessionId> => "parentID",
         optional fork: SessionInfoDtoFork => "fork",
@@ -158,7 +158,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct SessionMessageAssistantDto => "Session.Message.Assistant" {
+    named pub struct SessionMessageAssistantDto => "Session.Message.Assistant" {
         required kind: SessionMessageAssistantDtoType => "type",
         required id: WireId<grapt_types::MessageId> => "id",
         optional metadata: OpenObject => "metadata",
@@ -244,7 +244,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct SessionMessageAssistantToolDto => "Session.Message.Assistant.Tool" {
+    named pub struct SessionMessageAssistantToolDto => "Session.Message.Assistant.Tool" {
         required kind: SessionMessageAssistantToolDtoType => "type",
         required id: WireId<grapt_types::ToolCallId> => "id",
         required name: DtoString => "name",
@@ -378,7 +378,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct SessionMessageCompactionCompletedDto => "Session.Message.Compaction.Completed" {
+    named pub struct SessionMessageCompactionCompletedDto => "Session.Message.Compaction.Completed" {
         required kind: SessionMessageCompactionCompletedDtoType => "type",
         required status: SessionMessageCompactionCompletedDtoStatus => "status",
         required id: WireId<grapt_types::MessageId> => "id",
@@ -453,7 +453,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct SessionMessageCompactionRunningDto => "Session.Message.Compaction.Running" {
+    named pub struct SessionMessageCompactionRunningDto => "Session.Message.Compaction.Running" {
         required kind: SessionMessageCompactionRunningDtoType => "type",
         required status: SessionMessageCompactionRunningDtoStatus => "status",
         required id: WireId<grapt_types::MessageId> => "id",
@@ -539,7 +539,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct SessionMessageShellDto => "Session.Message.Shell" {
+    named pub struct SessionMessageShellDto => "Session.Message.Shell" {
         required kind: SessionMessageShellDtoType => "type",
         required id: WireId<grapt_types::MessageId> => "id",
         optional metadata: OpenObject => "metadata",

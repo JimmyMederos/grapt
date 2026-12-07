@@ -764,17 +764,8 @@ pub trait ApplicationPort:
         principal: SealedPrincipal,
         session_id: WireId<grapt_types::SessionId>,
         query: MessageListQueryDto,
+        view: MessageListView,
     ) -> ApplicationFuture<SessionMessagesResponseDto, SessionMessagesApplicationError>;
-
-    fn session_messages_view(
-        &self,
-        principal: SealedPrincipal,
-        session_id: WireId<grapt_types::SessionId>,
-        query: MessageListQueryDto,
-        _view: MessageListView,
-    ) -> ApplicationFuture<SessionMessagesResponseDto, SessionMessagesApplicationError> {
-        self.session_messages(principal, session_id, query)
-    }
 
     fn session_message(
         &self,
