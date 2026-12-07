@@ -60,10 +60,10 @@ impl Barrier {
         }
         let wait = PollDeadline::within(self.allowance);
         while wait.pending() {
-            let (next, _) = self
-                .wake
-                .wait_timeout(state, Duration::from_millis(250))
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (next, _) = match self.wake.wait_timeout(state, Duration::from_millis(250)) {
+                Ok(waited) => waited,
+                Err(poisoned) => poisoned.into_inner(),
+            };
             state = next;
             if state.generation != generation {
                 return state.generation;
