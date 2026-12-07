@@ -13,6 +13,7 @@ use super::tests::{
 };
 use super::*;
 use std::error::Error;
+use std::fmt;
 
 /// The PLR111 witness: the bound lives in the ControlGroup query itself,
 /// not only in the attach loop that consumes its verdict (PLR108's seam).
@@ -82,34 +83,84 @@ const STUB_WRITER_REAP_BOUND: Duration = Duration::from_secs(2);
 /// is refused; an overrun or unreadable status kills the writer and bounds
 /// its reap, naming a failed kill or an unreaped pid. The refusal never
 /// carries a witness's diagnostic, so it cannot score as an intended red.
-fn run_stub_writer(mut writer: std::process::Command, bound: Duration) -> Result<(), String> {
+/// What an overrun stub writer did before the bound passed.
+#[derive(Debug, thiserror::Error)]
+enum StubOutcome {
+    #[error("outlived its {0:?} bound")]
+    OutlivedBound(Duration),
+    #[error("had an unreadable status ({0})")]
+    UnreadableStatus(std::io::Error),
+}
+
+/// How an overrun stub writer's pid ended after the cleanup kill.
+#[derive(Debug, thiserror::Error)]
+enum StubEnd {
+    #[error("pid {0} was killed and reaped ({1})")]
+    Reaped(u32, std::process::ExitStatus),
+    #[error("residue: pid {0} was not reaped within {1:?}")]
+    NotReaped(u32, Duration),
+    #[error("residue: pid {0} had an unreadable status ({1})")]
+    Unreadable(u32, std::io::Error),
+}
+
+/// The cleanup kill's verdict, rendered inline in an overrun refusal.
+#[derive(Debug)]
+struct KillNote(Option<std::io::Error>);
+
+impl fmt::Display for KillNote {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(error) => write!(formatter, "; its kill failed ({error})"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The bounded stub writer's refusal, in the exact shape the witness
+/// reports it: what the writer did, and — once it had started — how its
+/// pid ended and whether the cleanup kill failed. The composed display is
+/// the witness's exact diagnostic.
+#[derive(Debug, thiserror::Error)]
+enum StubWriterFailure {
+    /// The writer never started; there is no pid to reap or kill.
+    #[error("did not start ({0})")]
+    DidNotStart(std::io::Error),
+    /// The writer started and exited unsuccessfully within its bound; the
+    /// exit status is the whole diagnostic.
+    #[error("exited {0}")]
+    Exited(std::process::ExitStatus),
+    /// The writer outlived its bound or its status became unreadable; the
+    /// cleanup kill and the reap compose the rest of the diagnostic.
+    #[error("{0}; {1}{2}")]
+    Overrun(StubOutcome, StubEnd, KillNote),
+}
+
+fn run_stub_writer(
+    mut writer: std::process::Command,
+    bound: Duration,
+) -> Result<(), StubWriterFailure> {
     let mut child = writer
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("did not start ({error})"))?;
-    let failure = match wait_for_writer(&mut child, bound) {
+        .map_err(StubWriterFailure::DidNotStart)?;
+    let outcome = match wait_for_writer(&mut child, bound) {
         Ok(Some(status)) if status.success() => return Ok(()),
-        Ok(Some(status)) => return Err(format!("exited {status}")),
-        Ok(None) => format!("outlived its {bound:?} bound"),
-        Err(error) => format!("had an unreadable status ({error})"),
+        Ok(Some(status)) => return Err(StubWriterFailure::Exited(status)),
+        Ok(None) => StubOutcome::OutlivedBound(bound),
+        Err(error) => StubOutcome::UnreadableStatus(error),
     };
-    let kill = child.kill().err().map_or(String::new(), |error| {
-        format!("; its kill failed ({error})")
-    });
-    let reap = match wait_for_writer(&mut child, STUB_WRITER_REAP_BOUND) {
-        Ok(Some(status)) => format!("pid {} was killed and reaped ({status})", child.id()),
-        Ok(None) => format!(
-            "residue: pid {} was not reaped within {STUB_WRITER_REAP_BOUND:?}",
-            child.id()
-        ),
-        Err(error) => format!(
-            "residue: pid {} had an unreadable status ({error})",
-            child.id()
-        ),
+    let kill = match child.kill().err() {
+        Some(error) => KillNote(Some(error)),
+        None => KillNote(None),
     };
-    Err(format!("{failure}; {reap}{kill}"))
+    let end = match wait_for_writer(&mut child, STUB_WRITER_REAP_BOUND) {
+        Ok(Some(status)) => StubEnd::Reaped(child.id(), status),
+        Ok(None) => StubEnd::NotReaped(child.id(), STUB_WRITER_REAP_BOUND),
+        Err(error) => StubEnd::Unreadable(child.id(), error),
+    };
+    Err(StubWriterFailure::Overrun(outcome, end, kill))
 }
 
 /// The writer's exit status once it exits, or None when `bound` passes.
@@ -140,9 +191,10 @@ fn a_stalled_or_failing_stub_writer_is_refused_within_its_bound() {
     let overrun = run_stub_writer(stalled, bound);
     let elapsed = started.elapsed();
     assert!(
-        overrun.as_ref().is_err_and(
-            |failure| failure.contains("outlived") && failure.contains("killed and reaped")
-        ),
+        overrun.as_ref().is_err_and(|failure| {
+            failure.to_string().contains("outlived")
+                && failure.to_string().contains("killed and reaped")
+        }),
         "a stalled stub writer was not killed and reaped: {overrun:?}"
     );
     assert!(
@@ -155,9 +207,9 @@ fn a_stalled_or_failing_stub_writer_is_refused_within_its_bound() {
     failing_late.args(["-c", "sleep 0.5; exit 3"]);
     let failing = run_stub_writer(failing_late, STUB_WRITER_BOUND);
     assert!(
-        failing
-            .as_ref()
-            .is_err_and(|failure| failure.starts_with("exited") && failure.contains('3')),
+        failing.as_ref().is_err_and(|failure| {
+            failure.to_string().starts_with("exited") && failure.to_string().contains('3')
+        }),
         "a failing stub writer was accepted: {failing:?}"
     );
 }
@@ -276,7 +328,7 @@ fn a_stalled_containment_query_is_killed_at_the_stated_bound() -> Result<(), Box
     );
     let elapsed = started.elapsed();
     assert!(
-        matches!(result, Err(ref error) if error.contains(UNAVAILABLE_REASON)),
+        matches!(result, Err(ref error) if error.to_string().contains(UNAVAILABLE_REASON)),
         "a stalled containment query must fail closed as UNAVAILABLE, but the query returned {result:?}"
     );
     assert!(

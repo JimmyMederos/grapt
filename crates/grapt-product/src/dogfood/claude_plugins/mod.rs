@@ -156,7 +156,7 @@ fn read_market(root: &Path) -> Result<(Marketplace, String), String> {
     parse_market(&bytes)
 }
 fn parse_market(bytes: &[u8]) -> Result<(Marketplace, String), String> {
-    let marketplace = Marketplace::parse(bytes)?;
+    let marketplace = Marketplace::parse(bytes).map_err(|error| error.to_string())?;
     let digest =
         grapt_plugin::claude::tree_digest(std::iter::once(("marketplace.json", bytes, false)));
     Ok((marketplace, digest))

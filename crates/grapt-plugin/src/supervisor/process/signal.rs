@@ -99,10 +99,56 @@ pub(super) trait Probe {
 /// launchd adopts every orphan on macOS.
 const LAUNCHD: u32 = 1;
 
+/// The kernel's refusal to deliver a kill, carried as the typed errno the
+/// kernel reported. Only the macOS backend signals processes directly, so
+/// only it produces one; every other platform compiles the type for the
+/// trait and never constructs it.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KillFailure(nix::errno::Errno);
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KillFailure(i32);
+
+#[cfg(target_os = "macos")]
+impl KillFailure {
+    /// The errno a platform kill returned.
+    pub(super) fn new(errno: nix::errno::Errno) -> Self {
+        Self(errno)
+    }
+}
+
+impl fmt::Display for KillFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(target_os = "macos")]
+        {
+            // The errno's own platform text, exactly as the kernel reported it.
+            self.0.fmt(formatter)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            write!(formatter, "errno {}", self.0)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::error::Error for KillFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // The kernel's errno is the cause, so a `Refusal::Failed` walk
+        // reaches the typed errno instead of a raw integer.
+        Some(&self.0)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl std::error::Error for KillFailure {}
+
 /// The kills themselves. Production maps "no such process" to `Ok`.
 pub(super) trait Signals {
-    fn kill(&mut self, pid: i32) -> Result<(), String>;
-    fn kill_group(&mut self, group: i32) -> Result<(), String>;
+    fn kill(&mut self, pid: i32) -> Result<(), KillFailure>;
+    fn kill_group(&mut self, group: i32) -> Result<(), KillFailure>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +173,7 @@ pub(super) enum Refusal {
     /// The target could not be verified as the bridge's.
     Unverified(u32),
     /// The kill itself failed.
-    Failed(u32, String),
+    Failed(u32, KillFailure),
 }
 
 impl fmt::Display for Refusal {
@@ -147,6 +193,20 @@ impl fmt::Display for Refusal {
             }
             Self::Unverified(id) => write!(formatter, "{id} could not be verified as the bridge's"),
             Self::Failed(id, error) => write!(formatter, "{id} could not be killed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotABridgeId(_)
+            | Self::Own(_)
+            | Self::Reused(_)
+            | Self::BeforeLeader(_)
+            | Self::ParentChanged(_)
+            | Self::Unverified(_) => None,
+            Self::Failed(_, error) => Some(error),
         }
     }
 }
@@ -232,15 +292,32 @@ pub(super) fn signal_settled(
     deadline: tokio::time::Instant,
 ) -> Result<Sent, Refusal> {
     loop {
-        match signal(target, own, probe, signals) {
+        let outcome = signal(target, own, probe, signals);
+        let retry = match &outcome {
             Err(Refusal::Unverified(_))
                 if matches!(target, Target::Process { .. })
                     && tokio::time::Instant::now() < deadline =>
             {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                true
             }
-            outcome => return outcome,
+            // Every outcome is listed so a new `Refusal` variant fails
+            // here with E0004 until its retry policy is decided.
+            Ok(Sent::Signalled | Sent::Gone)
+            | Err(
+                Refusal::NotABridgeId(_)
+                | Refusal::Own(_)
+                | Refusal::Reused(_)
+                | Refusal::BeforeLeader(_)
+                | Refusal::ParentChanged(_)
+                | Refusal::Unverified(_)
+                | Refusal::Failed(..),
+            ) => false,
+        };
+        if retry {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            continue;
         }
+        return outcome;
     }
 }
 

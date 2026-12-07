@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 use super::validation::CommandEnvironment as _;
 use super::*;
+use crate::error::BridgeError;
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub(super) const UNSUPPORTED_PLATFORM: &str = "plugin supervision is unsupported on this platform";
@@ -167,15 +168,73 @@ pub(super) enum ViolationKind {
     Other,
 }
 
+/// Why the containment evidence query could not answer for one bridge. A
+/// missing answer fails closed: the caller treats it as the violation it
+/// was looking for, with this exact diagnostic. The evidence query is a
+/// Linux systemd concept, so the type exists only where it is constructed.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(super) enum ContainmentEvidenceError {
+    /// The bounded systemd query produced no usable OOM evidence.
+    Unavailable,
+    /// The unit's LoadState is not one the OOM evidence can be read in;
+    /// the state names why the evidence failed closed.
+    UnreadableLoadState(String),
+    /// The bounded systemd query itself failed — for example the unit
+    /// binary was missing (ENOENT). The process's own error is the cause;
+    /// the fail-closed diagnostic is the unavailable text, byte for byte.
+    QueryFailed(std::io::Error),
+    /// The unit's properties were not valid UTF-8; the decoder's own error
+    /// is the cause, same fail-closed diagnostic.
+    PropertiesNotUtf8(std::str::Utf8Error),
+    /// The OOM counter was not a number; the parser's own error is the
+    /// cause, same fail-closed diagnostic.
+    CounterNotNumeric(std::num::ParseIntError),
+}
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for ContainmentEvidenceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // Every failure class fails closed with the same exact
+            // diagnostic; the cause variants keep their real errors on
+            // the `source()` walk, never in the text.
+            Self::Unavailable
+            | Self::QueryFailed(_)
+            | Self::PropertiesNotUtf8(_)
+            | Self::CounterNotNumeric(_) => formatter.write_str(
+                "plugin containment OOM evidence was unavailable; the owned bridge was terminated fail-closed",
+            ),
+            Self::UnreadableLoadState(state) => write!(
+                formatter,
+                "plugin containment OOM evidence is unavailable: the unit's LoadState is {state}"
+            ),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for ContainmentEvidenceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unavailable | Self::UnreadableLoadState(_) => None,
+            Self::QueryFailed(error) => Some(error),
+            Self::PropertiesNotUtf8(error) => Some(error),
+            Self::CounterNotNumeric(error) => Some(error),
+        }
+    }
+}
+
 /// The classified end of the bridge output stream. `Exited` and
 /// `StillRunning` are the named outcomes the process state decided at
-/// the stated bound; `Corrupt` carries the original stream error
-/// verbatim for a process that broke the frame contract while alive.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// the stated bound; `Corrupt` carries the stream's own error — its
+/// `source()` walk reaches the real decoder or reader error — for a
+/// process that broke the frame contract while alive.
+#[derive(Debug)]
 pub(super) enum StreamEnd {
     Exited(String),
     StillRunning(String),
-    Corrupt(String),
+    Corrupt(BridgeError),
 }
 
 #[derive(Clone)]
@@ -245,7 +304,7 @@ pub(super) struct ProcessControl {
 }
 
 #[cfg(windows)]
-type ProcessCompletion = Arc<Mutex<Option<Receiver<Result<(), String>>>>>;
+type ProcessCompletion = Arc<Mutex<Option<Receiver<Result<(), std::io::Error>>>>>;
 
 impl ProcessControl {
     /// Stop containment, then reap within the cleanup grace. A launcher that
@@ -360,7 +419,7 @@ impl ProcessControl {
                 }
             })?;
         *held = None;
-        reaped.map_err(PluginError::Protocol)
+        reaped.map_err(|error| PluginError::Protocol(error.to_string()))
     }
 
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
@@ -431,7 +490,7 @@ impl ProcessControl {
             .and_then(|value| value.as_ref().map(|violation| violation.reason.clone()));
         recorded.or_else(|| match self.containment_violation() {
             Ok(reason) => reason,
-            Err(reason) => Some(reason),
+            Err(error) => Some(error.to_string()),
         })
     }
 
@@ -442,21 +501,22 @@ impl ProcessControl {
         self.violation.lock().ok().and_then(|value| value.clone())
     }
 
-    fn containment_violation(&self) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    fn containment_violation(&self) -> Result<Option<String>, ContainmentEvidenceError> {
         match &self.containment {
-            #[cfg(target_os = "linux")]
             ProcessContainment::Systemd { unit } => linux::containment_violation_evidence_at(
                 "/usr/bin/systemctl",
                 unit,
                 self.memory_max_bytes,
             ),
-            #[cfg(windows)]
-            ProcessContainment::Windows { .. } => Ok(None),
-            #[cfg(target_os = "macos")]
-            ProcessContainment::Watchdog { .. } => Ok(None),
-            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-            _ => Err(UNSUPPORTED_PLATFORM.to_owned()),
         }
+    }
+
+    /// No other platform contains bridges in a systemd unit, so there is no
+    /// evidence query to fail; the violation query trivially answers none.
+    #[cfg(not(target_os = "linux"))]
+    fn containment_violation(&self) -> Result<Option<String>, std::convert::Infallible> {
+        Ok(None)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -742,7 +802,7 @@ pub(super) fn settle_stream_end_classification(
     recorded: Option<&Violation>,
     observe_exit: &mut dyn FnMut() -> bool,
     bound: Duration,
-    stream_error: Option<String>,
+    stream_error: Option<BridgeError>,
 ) -> StreamEnd {
     let deadline = match tokio::time::Instant::now().checked_add(bound) {
         Some(deadline) => deadline,
@@ -764,7 +824,7 @@ pub(super) fn settle_stream_end_classification(
     }
 }
 
-fn stream_end_without_exit(stream_error: Option<String>) -> StreamEnd {
+fn stream_end_without_exit(stream_error: Option<BridgeError>) -> StreamEnd {
     match stream_error {
         Some(error) => StreamEnd::Corrupt(error),
         None => StreamEnd::StillRunning(

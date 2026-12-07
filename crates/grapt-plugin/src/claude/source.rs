@@ -20,13 +20,13 @@ pub struct GitSource {
 impl GitSource {
     /// Normalize the marketplace CLI's GitHub shorthand or explicit Git URL.
     /// Filesystem paths are classified by the product before calling this decoder.
-    pub fn marketplace(value: &str) -> Result<Self, String> {
+    pub fn marketplace(value: &str) -> Result<Self, ClaudeError> {
         operand(value, "marketplace source")?;
         let (url, git_ref) = match value.split_once('#') {
             Some((url, revision)) => {
                 operand(revision, "ref")?;
                 if revision.contains('#') {
-                    return Err("marketplace Git source has more than one ref fragment".into());
+                    return Err(ClaudeError::MultipleRefFragments);
                 }
                 (url, Some(revision.to_owned()))
             }
@@ -38,7 +38,7 @@ impl GitSource {
                 .iter()
                 .any(|prefix| url.starts_with(prefix))
             {
-                return Err("marketplace Git URL has an unsupported protocol".into());
+                return Err(ClaudeError::MarketplaceProtocolUnsupported);
             }
             url.to_owned()
         } else {
@@ -53,17 +53,17 @@ impl GitSource {
     }
 }
 impl PluginSource {
-    pub fn parse(value: &Value) -> Result<Self, String> {
+    pub fn parse(value: &Value) -> Result<Self, ClaudeError> {
         if let Some(path) = value.as_str() {
             return relative(path).map(Self::Relative);
         }
         let source = value
             .as_object()
-            .ok_or("plugin source must be a path or object")?;
+            .ok_or(ClaudeError::SourceNotPathOrObject)?;
         let kind = source
             .get("source")
             .and_then(Value::as_str)
-            .ok_or("plugin source object requires source")?;
+            .ok_or(ClaudeError::SourceMissingKind)?;
         let url = match kind {
             "github" => {
                 fields(source, &["source", "repo", "ref", "sha"])?;
@@ -87,28 +87,28 @@ impl PluginSource {
                         .iter()
                         .any(|prefix| url.starts_with(prefix))
                     {
-                        return Err("plugin git URL has an unsupported protocol".into());
+                        return Err(ClaudeError::GitProtocolUnsupported);
                     }
                     url.to_owned()
                 }
             }
-            _ => return Err("plugin source type is not supported yet".into()),
+            _ => return Err(ClaudeError::SourceTypeUnsupported),
         };
         let git_ref = source
             .get("ref")
             .map(|value| {
-                let value = value.as_str().ok_or("plugin git ref must be text")?;
+                let value = value.as_str().ok_or(ClaudeError::GitRefNotText)?;
                 operand(value, "ref").map(str::to_owned)
             })
             .transpose()?;
         let git_sha = source
             .get("sha")
             .map(|value| {
-                let value = value.as_str().ok_or("plugin git sha must be text")?;
+                let value = value.as_str().ok_or(ClaudeError::GitShaNotText)?;
                 if !(value.len() == 40 || value.len() == 64)
                     || !value.bytes().all(|b| b.is_ascii_hexdigit())
                 {
-                    return Err("plugin git sha must be a complete commit identity".to_owned());
+                    return Err(ClaudeError::GitShaIncomplete);
                 }
                 Ok(value.to_ascii_lowercase())
             })
@@ -116,7 +116,7 @@ impl PluginSource {
         let subdir = if kind == "git-subdir" {
             let path = required(source, "path")?;
             if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
-                return Err("plugin git subdirectory must be relative".into());
+                return Err(ClaudeError::GitSubdirNotRelative);
             }
             relative(&format!("./{}", path.strip_prefix("./").unwrap_or(path)))?
         } else {
@@ -130,23 +130,23 @@ impl PluginSource {
         }))
     }
 }
-fn required<'a>(source: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
+fn required<'a>(source: &'a Map<String, Value>, key: &'static str) -> Result<&'a str, ClaudeError> {
     source
         .get(key)
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("plugin source requires {key}"))
+        .ok_or(ClaudeError::SourceRequiresKey { key })
 }
-fn operand<'a>(value: &'a str, kind: &str) -> Result<&'a str, String> {
+fn operand<'a>(value: &'a str, kind: &'static str) -> Result<&'a str, ClaudeError> {
     if value.is_empty()
         || value.len() > 4096
         || value.starts_with('-')
         || value.chars().any(char::is_control)
     {
-        return Err(format!("plugin git {kind} must be a bounded operand"));
+        return Err(ClaudeError::OperandNotBounded { kind });
     }
     Ok(value)
 }
-fn github(value: &str) -> Result<String, String> {
+fn github(value: &str) -> Result<String, ClaudeError> {
     operand(value, "repository")?;
     let parts = value.split('/').collect::<Vec<_>>();
     if parts.len() != 2
@@ -158,14 +158,15 @@ fn github(value: &str) -> Result<String, String> {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
     {
-        return Err("GitHub plugin repository requires owner/repo".into());
+        return Err(ClaudeError::GitHubRepositoryShape);
     }
     Ok(format!("https://github.com/{value}"))
 }
 
 #[cfg(test)]
 #[test]
-fn source_objects_keep_git_pins_and_contained_subdirectories() -> Result<(), String> {
+fn source_objects_keep_git_pins_and_contained_subdirectories(
+) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::json;
     let market = GitSource::marketplace("team/plugins#release")?;
     assert_eq!(market.url, "https://github.com/team/plugins");

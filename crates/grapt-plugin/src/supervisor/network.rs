@@ -4,6 +4,7 @@
 // and generation retirement, without ambient proxy or automatic redirects.
 
 //! Bounded HTTP(S) broker. The guest has no native socket authority.
+use crate::error::NetworkError;
 use crate::PluginAccess;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{dns, header, Client, Method};
@@ -17,8 +18,64 @@ use std::time::Duration;
 const BODY_MAX: usize = 128 * 1024;
 const HEADERS_MAX: usize = 16 * 1024;
 static DNS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
-static TLS: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+/// Serializes the fallible cold-start builds: concurrent cold starts
+/// construct at most one runtime and one TLS configuration, the slots keep
+/// the first success, and a failed build is retried by the next caller.
+static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The broker's runtime, built once and shared by every fetch. A failed
+/// build never touches the slot: the next fetch retries the bounded build,
+/// so a transient resource failure recovers instead of killing the broker
+/// for the process lifetime, and each refusal keeps the builder's own
+/// error as its cause.
+fn broker_runtime() -> Result<&'static tokio::runtime::Runtime, NetworkError> {
+    if let Some(runtime) = RUNTIME.get() {
+        return Ok(runtime);
+    }
+    // A builder that panicked poisoned the build mutex; the guard protects
+    // the build section, not shared state, so the next caller recovers the
+    // guard and retries instead of failing the broker for the process life.
+    let _guard = BUILD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(runtime) = RUNTIME.get() {
+        return Ok(runtime);
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()
+        .map_err(NetworkError::RuntimeUnavailable)?;
+    // Under the build guard the slot is still empty, so this build wins;
+    // `get_or_init` keeps the first success without a failure path.
+    Ok(RUNTIME.get_or_init(|| built))
+}
+
+/// The broker's TLS configuration, built once and shared. As with the
+/// runtime, a failed initialization is retried with its real cause kept.
+fn broker_tls() -> Result<&'static Arc<rustls::ClientConfig>, NetworkError> {
+    if let Some(config) = TLS.get() {
+        return Ok(config);
+    }
+    let _guard = BUILD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(config) = TLS.get() {
+        return Ok(config);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(NetworkError::TlsProtocol)?;
+    let config = builder
+        .with_platform_verifier()
+        .map_err(NetworkError::TlsTrust)?;
+    let built = Arc::new(config.with_no_client_auth());
+    Ok(TLS.get_or_init(|| built))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,14 +112,12 @@ pub(super) fn fetch(
     live: impl Fn() -> bool,
     payload: Value,
     frame: usize,
-) -> Result<Value, String> {
+) -> Result<Value, NetworkError> {
     if !live() {
-        return Err(
-            "plugin_network_closed: this plugin call or generation is no longer live".into(),
-        );
+        return Err(NetworkError::CallClosed);
     }
-    let request: FetchRequest = serde_json::from_value(payload)
-        .map_err(|_| "plugin_network_invalid: malformed fetch request".to_owned())?;
+    let request: FetchRequest =
+        serde_json::from_value(payload).map_err(NetworkError::MalformedRequest)?;
     let (url, allow_loopback) = access.admit_url(&request.url)?;
     let limit = BODY_MAX.min(frame / 8);
     if request.headers.len() > 64
@@ -73,20 +128,24 @@ pub(super) fn fetch(
             .sum::<usize>()
             > HEADERS_MAX
     {
-        return Err("plugin_network_headers: at most 64 headers and 16 KiB are permitted".into());
+        return Err(NetworkError::RequestHeadersBound);
     }
     let body = match request.body {
-        Some(body) if body.len() <= limit.div_ceil(3) * 4 => STANDARD
-            .decode(body)
-            .map_err(|_| "plugin_network_invalid: malformed body encoding".to_owned())?,
-        Some(_) => return Err("plugin_network_body: request body exceeds the broker bound".into()),
+        Some(body) if body.len() <= limit.div_ceil(3) * 4 => {
+            STANDARD.decode(body).map_err(NetworkError::MalformedBody)?
+        }
+        Some(_) => return Err(NetworkError::RequestBodyBound),
         None => Vec::new(),
     };
     if body.len() > limit {
-        return Err("plugin_network_body: request body exceeds the broker bound".into());
+        return Err(NetworkError::RequestBodyBound);
     }
-    let method = Method::from_bytes(request.method.as_bytes())
-        .map_err(|_| "plugin_network_method: invalid HTTP method".to_owned())?;
+    let method = Method::from_bytes(request.method.as_bytes()).map_err(|error| {
+        // `http::method::InvalidMethod` cannot be named without adding the
+        // http dependency, which would change Cargo.lock; the parser's own
+        // error rides as the io error's cause instead.
+        NetworkError::InvalidMethod(std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+    })?;
     if ![
         Method::GET,
         Method::HEAD,
@@ -98,12 +157,12 @@ pub(super) fn fetch(
     ]
     .contains(&method)
     {
-        return Err("plugin_network_method: only ordinary HTTP methods are supported; CONNECT and protocol upgrades are denied".into());
+        return Err(NetworkError::MethodDenied);
     }
     let mut headers = header::HeaderMap::new();
     for (name, value) in request.headers {
         let name = header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "plugin_network_headers: invalid header name".to_owned())?;
+            .map_err(NetworkError::InvalidHeaderName)?;
         if matches!(
             name.as_str(),
             "host"
@@ -114,39 +173,25 @@ pub(super) fn fetch(
                 | "transfer-encoding"
                 | "content-length"
         ) {
-            return Err(
-                "plugin_network_headers: routing, proxy and upgrade headers are denied".into(),
-            );
+            return Err(NetworkError::RoutingHeadersDenied);
         }
-        let value = header::HeaderValue::from_str(&value)
-            .map_err(|_| "plugin_network_headers: invalid header value".to_owned())?;
+        let value =
+            header::HeaderValue::from_str(&value).map_err(NetworkError::InvalidHeaderValue)?;
         headers.append(name, value);
     }
     headers.insert(
         header::ACCEPT_ENCODING,
         header::HeaderValue::from_static("identity"),
     );
-    let runtime = RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .max_blocking_threads(4)
-                .enable_all()
-                .build()
-                .map_err(|_| {
-                    "plugin_network_unavailable: broker runtime could not start".to_owned()
-                })
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let runtime = broker_runtime()?;
     runtime.block_on(async {
         let retired = async {
             while live() { tokio::time::sleep(Duration::from_millis(20)).await; }
-            Err("plugin_network_closed: this plugin call or generation was retired".to_owned())
+            Err(NetworkError::Retired)
         };
         tokio::select! {
             result = tokio::time::timeout(Duration::from_secs(30), exchange(url, method, headers, body, limit, allow_loopback)) =>
-                result.map_err(|_| "plugin_network_timeout: HTTP exchange exceeded 30 seconds".to_owned())?,
+                result.map_err(NetworkError::ExchangeTimeout)?,
             result = retired => result,
         }
     })
@@ -157,9 +202,9 @@ async fn resolve_pinned_addresses<F>(
     port: u16,
     allow_loopback: bool,
     lookup: F,
-) -> Result<Vec<SocketAddr>, String>
+) -> Result<Vec<SocketAddr>, NetworkError>
 where
-    F: FnOnce(&str, u16) -> Result<Vec<SocketAddr>, String> + Send + 'static,
+    F: FnOnce(&str, u16) -> Result<Vec<SocketAddr>, NetworkError> + Send + 'static,
 {
     // The permit moves into the resolver worker: a timed-out OS lookup keeps
     // its slot until it actually exits, so cancellation cannot queue unbounded
@@ -167,31 +212,45 @@ where
     let permit = DNS_SLOTS
         .acquire()
         .await
-        .map_err(|_| "plugin_network_dns: resolver closed")?;
+        .map_err(NetworkError::ResolverClosed)?;
     let resolve_host = host.to_owned();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let addresses = lookup(resolve_host.as_str(), port)?;
         grapt_tools::web::validate_public_addresses(addresses, allow_loopback).map_err(|error| {
             match error {
-                grapt_tools::web::FetchError::Address => {
-                    "plugin_network_blocked: private, loopback, link-local and metadata addresses are denied".to_owned()
-                }
-                _ => "plugin_network_dns: lookup requires 1..32 addresses".to_owned(),
+                grapt_tools::web::FetchError::Address => NetworkError::BlockedAddress(error),
+                // `validate_public_addresses` can only refuse an address or
+                // the lookup count; every other variant is unreachable here
+                // and fails closed as the count refusal.
+                grapt_tools::web::FetchError::Url
+                | grapt_tools::web::FetchError::Dns
+                | grapt_tools::web::FetchError::Budget
+                | grapt_tools::web::FetchError::TimedOut
+                | grapt_tools::web::FetchError::Client
+                | grapt_tools::web::FetchError::Transport
+                | grapt_tools::web::FetchError::Status(_)
+                | grapt_tools::web::FetchError::Headers
+                | grapt_tools::web::FetchError::Redirect
+                | grapt_tools::web::FetchError::Oversized
+                | grapt_tools::web::FetchError::ContentType
+                | grapt_tools::web::FetchError::Encoding
+                | grapt_tools::web::FetchError::HtmlComplexity
+                | grapt_tools::web::FetchError::Html => NetworkError::LookupCount,
             }
         })
     })
     .await
-    .map_err(|_| "plugin_network_dns: resolver worker failed".to_owned())?
+    .map_err(NetworkError::ResolverWorker)?
 }
 
 const MAX_DNS_ANSWERS: usize = 32;
 
-fn os_lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+fn os_lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, NetworkError> {
     (host, port)
         .to_socket_addrs()
         .map(|iter| iter.take(MAX_DNS_ANSWERS + 1).collect())
-        .map_err(|_| "plugin_network_dns: lookup failed".to_owned())
+        .map_err(NetworkError::LookupFailed)
 }
 
 async fn exchange(
@@ -201,7 +260,7 @@ async fn exchange(
     body: Vec<u8>,
     limit: usize,
     allow_loopback: bool,
-) -> Result<Value, String> {
+) -> Result<Value, NetworkError> {
     exchange_with_lookup(url, method, headers, body, limit, allow_loopback, os_lookup).await
 }
 
@@ -213,33 +272,21 @@ async fn exchange_with_lookup<F>(
     limit: usize,
     allow_loopback: bool,
     lookup: F,
-) -> Result<Value, String>
+) -> Result<Value, NetworkError>
 where
-    F: FnOnce(&str, u16) -> Result<Vec<SocketAddr>, String> + Send + 'static,
+    F: FnOnce(&str, u16) -> Result<Vec<SocketAddr>, NetworkError> + Send + 'static,
 {
     let host = url
         .host_str()
-        .ok_or("plugin_network_invalid: missing host")?
+        .ok_or(NetworkError::MissingHost)?
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
     let port = url
         .port_or_known_default()
-        .ok_or("plugin_network_invalid: missing port")?;
+        .ok_or(NetworkError::MissingPort)?;
     let addresses = resolve_pinned_addresses(&host, port, allow_loopback, lookup).await?;
-    let tls = TLS
-        .get_or_init(|| {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .map_err(|_| "plugin_network_tls: protocol initialization failed".to_owned())?
-                .with_platform_verifier()
-                .map_err(|_| "plugin_network_tls: trust initialization failed".to_owned())?
-                .with_no_client_auth();
-            Ok(Arc::new(config))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let tls = broker_tls()?;
     let client = Client::builder()
         .use_preconfigured_tls((**tls).clone())
         .dns_resolver(Arc::new(PinnedDns { host, addresses }))
@@ -253,14 +300,14 @@ where
         .no_deflate()
         .no_zstd()
         .build()
-        .map_err(|_| "plugin_network_client: HTTP client could not start".to_owned())?;
+        .map_err(NetworkError::ClientUnavailable)?;
     let mut response = client
         .request(method, url)
         .headers(headers)
         .body(body)
         .send()
         .await
-        .map_err(|_| "plugin_network_transport: HTTP exchange failed".to_owned())?;
+        .map_err(NetworkError::ExchangeFailed)?;
     if response.headers().len() > 64
         || response
             .headers()
@@ -269,10 +316,10 @@ where
             .sum::<usize>()
             > HEADERS_MAX
     {
-        return Err("plugin_network_headers: response exceeds the header bound".into());
+        return Err(NetworkError::ResponseHeadersBound);
     }
     if response.status() == reqwest::StatusCode::SWITCHING_PROTOCOLS {
-        return Err("plugin_network_upgrade: protocol upgrades are denied".into());
+        return Err(NetworkError::UpgradeDenied);
     }
     let status = response.status().as_u16();
     let headers = response
@@ -282,17 +329,13 @@ where
             value
                 .to_str()
                 .map(|value| (name.as_str().to_owned(), value.to_owned()))
-                .map_err(|_| "plugin_network_headers: response header is not text".to_owned())
+                .map_err(NetworkError::ResponseHeaderNotText)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "plugin_network_transport: response body failed".to_owned())?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(NetworkError::BodyFailed)? {
         if body.len().saturating_add(chunk.len()) > limit {
-            return Err("plugin_network_body: response body exceeds the broker bound".into());
+            return Err(NetworkError::ResponseBodyBound);
         }
         body.extend_from_slice(&chunk);
     }
@@ -364,7 +407,7 @@ mod tests {
             .err()
             .ok_or("expected SSRF refusal before transport")?;
             assert!(
-                error.starts_with("plugin_network_blocked:"),
+                error.to_string().starts_with("plugin_network_blocked:"),
                 "expected plugin_network_blocked, got {error}"
             );
         }
@@ -392,7 +435,7 @@ mod tests {
             .err()
             .ok_or("expected SSRF refusal under loopback grant")?;
             assert!(
-                error.starts_with("plugin_network_blocked:"),
+                error.to_string().starts_with("plugin_network_blocked:"),
                 "expected plugin_network_blocked, got {error}"
             );
         }
@@ -405,21 +448,56 @@ mod tests {
         Ok(())
     }
 
+    /// Concurrent cold starts resolve to the one shared broker runtime and
+    /// TLS configuration: no caller constructs its own.
+    #[test]
+    fn concurrent_cold_starts_share_one_broker_runtime_and_tls_config(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        const CALLERS: usize = 8;
+        let barrier = Arc::new(std::sync::Barrier::new(CALLERS));
+        let spawned: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || -> Result<_, NetworkError> {
+                    barrier.wait();
+                    let runtime = broker_runtime()?;
+                    let tls = broker_tls()?;
+                    Ok((runtime, tls))
+                })
+            })
+            .collect();
+        let mut results = Vec::new();
+        for spawn in spawned {
+            let joined = spawn.join().map_err(|_| "the cold-start caller panicked")?;
+            results.push(joined?);
+        }
+        assert!(
+            results
+                .iter()
+                .all(|(runtime, tls)| std::ptr::eq(*runtime, results[0].0)
+                    && std::ptr::eq(*tls, results[0].1)),
+            "concurrent cold starts must share the one runtime and TLS config"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn exchange_dials_injected_pinned_dns_address_for_domain_host(
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let addr = listener.local_addr()?;
         let port = addr.port();
-        let peer = std::thread::spawn(move || -> Result<(), String> {
-            let (mut stream, _) = listener.accept().map_err(|err| err.to_string())?;
-            let mut buf = [0u8; 512];
-            let _ = stream.read(&mut buf);
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                .map_err(|err| err.to_string())?;
-            Ok(())
-        });
+        let peer = std::thread::spawn(
+            move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                let (mut stream, _) = listener.accept()?;
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                )?;
+                Ok(())
+            },
+        );
 
         let url = url::Url::parse(&format!("http://pinned.example:{port}/ping"))?;
         let response = exchange_with_lookup(
@@ -433,7 +511,9 @@ mod tests {
                 if host == "pinned.example" && req_port == port {
                     Ok(vec![addr])
                 } else {
-                    Err("unexpected lookup".to_owned())
+                    Err(NetworkError::LookupFailed(std::io::Error::other(
+                        "unexpected lookup",
+                    )))
                 }
             },
         )

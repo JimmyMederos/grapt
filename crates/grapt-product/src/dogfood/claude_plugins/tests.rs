@@ -358,7 +358,8 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         &std::fs::read_to_string(fixture.market.join(".claude-plugin/marketplace.json"))
             .map_err(io)?,
     )?;
-    let source = grapt_plugin::claude::GitSource::marketplace("team/plugins#release")?;
+    let source = grapt_plugin::claude::GitSource::marketplace("team/plugins#release")
+        .map_err(|error| error.to_string())?;
     let commit = "ab".repeat(20);
     let request = || {
         serde_json::from_value::<ClaudePluginRequestDto>(json!({
@@ -378,7 +379,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         let bytes = std::fs::read(fixture.environment.config.join("grapt.jsonc")).map_err(io)?;
         operation::decode_registry(&bytes)
     };
-    let market_name = Name::new("local")?;
+    let market_name = Name::new("local").map_err(|error| error.to_string())?;
     let market = read_registry()?
         .marketplaces
         .get(&market_name)
@@ -438,7 +439,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
     assert!(refusal.contains("provenance changed"), "{refusal}");
     assert!(!read_registry()?
         .installed
-        .contains_key(&PluginId::new("two@local")?));
+        .contains_key(&PluginId::new("two@local").map_err(|error| error.to_string())?));
     assert_embedded_credentials_refused(&fixture.environment, directory)
 }
 

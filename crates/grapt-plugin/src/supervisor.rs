@@ -136,6 +136,11 @@ impl PluginHostContext {
 }
 
 pub trait PluginHost: Send + Sync + 'static {
+    /// One host operation from one bridge process. The `Err` text is wire
+    /// payload: it is serialized verbatim (bounded to 4096 bytes) into the
+    /// bridge's host-response frame, so this seam is deliberately a plain
+    /// string rather than a typed error. The product host implements it
+    /// with its own domain diagnostics.
     fn call(
         &self,
         context: &PluginHostContext,

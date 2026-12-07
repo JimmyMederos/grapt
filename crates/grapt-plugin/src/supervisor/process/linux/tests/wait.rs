@@ -26,9 +26,7 @@ fn settled_unit_does_not_shorten_launcher_exit_wait() -> Result<(), Box<dyn Erro
                     // Fault injection: keep a real settled unit loaded past the old
                     // ten-second grace, then perform the existing containment stop.
                     thread::sleep(Duration::from_secs(14));
-                    delayed
-                        .stop_containment()
-                        .map_err(|error| error.to_string())
+                    delayed.stop_containment()
                 })?,
         );
         wait_for_exit(&control, &unit)
@@ -75,7 +73,7 @@ fn live_launcher_still_fails_at_the_witness_cap() -> Result<(), Box<dyn Error>> 
 }
 
 fn finish_stopper(
-    stopper: Option<thread::JoinHandle<Result<(), String>>>,
+    stopper: Option<thread::JoinHandle<Result<(), PluginError>>>,
 ) -> Result<(), Box<dyn Error>> {
     let Some(stopper) = stopper else {
         return Ok(());

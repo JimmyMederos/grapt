@@ -11,6 +11,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 
 use super::owned::PluginProcess;
 use super::*;
+use crate::error::BridgeError;
 use crate::protocol::{HostRequest, Response};
 
 type Reply = Result<Response, PluginError>;
@@ -31,10 +32,41 @@ pub(super) struct Channel {
     pending_limit: usize,
 }
 
+/// Why a channel closed: the exact reason every consumer renders, plus
+/// the typed bridge violation when the closure carried one, so callers
+/// walk `source()` to the violation's real cause.
+#[derive(Clone)]
+pub(super) enum Closure {
+    Reason(String),
+    /// The typed violation, shared by every exchange the closure settles;
+    /// `BridgeError` is not `Clone` (it carries `io::Error` and decoder
+    /// errors), so the share is an `Arc`.
+    Violation(Arc<BridgeError>),
+}
+
+impl Closure {
+    /// The error every waiting and later exchange receives.
+    fn error(&self) -> PluginError {
+        match self {
+            Self::Reason(reason) => PluginError::Protocol(reason.clone()),
+            Self::Violation(violation) => PluginError::ProtocolViolation(Arc::clone(violation)),
+        }
+    }
+
+    /// The exact reason text; both closures render the same text their
+    /// original string seam produced.
+    fn reason(&self) -> String {
+        match self {
+            Self::Reason(reason) => reason.clone(),
+            Self::Violation(violation) => violation.to_string(),
+        }
+    }
+}
+
 struct ChannelState {
     next: u64,
     pending: BTreeMap<u64, SyncSender<Reply>>,
-    closed: Option<String>,
+    closed: Option<Closure>,
 }
 
 impl Channel {
@@ -98,8 +130,8 @@ impl Channel {
         let (sender, receiver) = mpsc::sync_channel(1);
         let correlation = {
             let mut state = self.state.lock().map_err(|_| PluginError::Poisoned)?;
-            if let Some(reason) = &state.closed {
-                return Err(PluginError::Protocol(reason.clone()));
+            if let Some(closure) = &state.closed {
+                return Err(closure.error());
             }
             if state.pending.len() >= self.pending_limit {
                 return Err(PluginError::Protocol(format!(
@@ -163,15 +195,22 @@ impl Channel {
         self.state
             .lock()
             .ok()
-            .and_then(|state| state.closed.clone())
+            .and_then(|state| state.closed.as_ref().map(Closure::reason))
     }
 
     /// Close the channel and settle every waiting exchange with `reason`.
     pub(super) fn close(&self, reason: &str) {
+        self.close_with(Closure::Reason(reason.to_owned()));
+    }
+
+    /// Close the channel with the exact closure: every waiting exchange
+    /// and every later exchange receives the closure's error, and a typed
+    /// violation keeps its real cause on the `source()` walk.
+    pub(super) fn close_with(&self, closure: Closure) {
         let pending = match self.state.lock() {
             Ok(mut state) => {
                 if state.closed.is_none() {
-                    state.closed = Some(reason.to_owned());
+                    state.closed = Some(closure.clone());
                 }
                 std::mem::take(&mut state.pending)
             }
@@ -182,31 +221,34 @@ impl Channel {
             input.take();
         }
         for (_, waiter) in pending {
-            let _ = waiter.try_send(Err(PluginError::Protocol(reason.to_owned())));
+            let _ = waiter.try_send(Err(closure.error()));
         }
     }
 
     /// Deliver a reply to the one exchange waiting for it.
-    fn deliver(&self, response: Response) -> Result<(), String> {
+    fn deliver(&self, response: Response) -> Result<(), BridgeError> {
         if response.version != PROTOCOL_VERSION || response.generation != self.generation.value() {
-            return Err("bridge reply identity does not match its generation".to_owned());
+            return Err(BridgeError::ReplyIdentity);
         }
         let waiter = self
             .state
             .lock()
-            .map_err(|_| "plugin bridge channel is poisoned".to_owned())?
+            .map_err(|_| BridgeError::ChannelPoisoned)?
             .pending
             .remove(&response.correlation);
         let Some(waiter) = waiter else {
-            return Err(format!(
-                "bridge reply correlation {} is unknown, late, or duplicated",
-                response.correlation
-            ));
+            return Err(BridgeError::UnknownReplyCorrelation(response.correlation));
         };
         let _ = waiter.try_send(Ok(response));
         Ok(())
     }
 
+    /// The host-error `outcome` is wire payload: its `Err` text is
+    /// serialized verbatim (bounded to 4096 bytes) into the bridge's
+    /// host-response frame, so this seam is deliberately a plain string.
+    /// Typed broker and host-context failures render to their exact
+    /// diagnostics at `serve_host_request`, the one place the wire shape
+    /// is decided.
     pub(super) fn write_host_response(
         &self,
         correlation: u64,
@@ -306,14 +348,14 @@ pub(super) fn read_line<R: BufRead>(
     limit: usize,
     prefix: &[u8],
     line: &mut Vec<u8>,
-) -> Result<Line, String> {
+) -> Result<Line, BridgeError> {
     line.clear();
     let mut stray = false;
     loop {
-        let available = reader.fill_buf().map_err(|error| error.to_string())?;
+        let available = reader.fill_buf().map_err(BridgeError::Io)?;
         if available.is_empty() {
             return if !stray && !line.is_empty() && line.starts_with(prefix) {
-                Err("plugin bridge closed its output inside a frame".to_owned())
+                Err(BridgeError::ClosedInsideFrame)
             } else {
                 Ok(Line::End)
             };
@@ -335,9 +377,9 @@ pub(super) fn read_line<R: BufRead>(
                 line.clear();
             } else if line.len().saturating_add(1) > limit {
                 return Err(if terminated {
-                    "bridge frame exceeds the frame bound".to_owned()
+                    BridgeError::FrameBound
                 } else {
-                    "bridge frame exceeds the frame bound before its terminator".to_owned()
+                    BridgeError::FrameBoundBeforeTerminator
                 });
             }
         }
@@ -419,8 +461,8 @@ pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>
     let prefix = match read_line(&mut reader, process.frame_bytes(), b"", &mut line) {
         Ok(Line::Frame) => match crate::protocol::BridgeHello::frame_prefix(&line) {
             Ok(prefix) => prefix,
-            Err(reason) => {
-                process.corrupt(reason);
+            Err(error) => {
+                process.corrupt_violation(error);
                 return;
             }
         },
@@ -440,8 +482,9 @@ pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>
                 return;
             }
             Ok(Line::Stray) => continue,
-            Ok(Line::Frame) => serde_json::from_slice::<BridgeFrame>(&line)
-                .map_err(|error| format!("bridge frame is malformed: {error}")),
+            Ok(Line::Frame) => {
+                serde_json::from_slice::<BridgeFrame>(&line).map_err(BridgeError::FrameMalformed)
+            }
             Err(error) => {
                 process.settle_stream_end(Some(error));
                 return;
@@ -452,20 +495,20 @@ pub(super) fn read_bridge_output<R: Read>(output: R, process: Arc<PluginProcess>
             Ok(BridgeFrame::HostRequest(request)) => process.accept_host_request(request).err(),
             Err(error) => Some(error),
         };
-        if let Some(reason) = violation {
-            process.corrupt(reason);
+        if let Some(violation) = violation {
+            process.corrupt_violation(violation);
             return;
         }
     }
 }
 
 impl PluginProcess {
-    fn accept_host_request(&self, request: HostRequest) -> Result<(), String> {
+    fn accept_host_request(&self, request: HostRequest) -> Result<(), BridgeError> {
         if request.kind != HostFrameKind::HostRequest
             || request.version != PROTOCOL_VERSION
             || request.generation != self.generation().value()
         {
-            return Err("plugin host request identity does not match the generation".to_owned());
+            return Err(BridgeError::HostRequestIdentity);
         }
         let refused = match self.host_queues() {
             Some(queues) => queues.submit(request).err(),
@@ -475,9 +518,11 @@ impl PluginProcess {
             self.channel()
                 .write_host_response(
                     request.correlation,
+                    // The queue bound is wire payload: the bridge learns its
+                    // host request was refused by this exact text.
                     Err("plugin host request queue bound is exhausted".to_owned()),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| BridgeError::HostResponse(Box::new(error)))?;
         }
         Ok(())
     }

@@ -171,11 +171,14 @@ impl Census for World {
 struct Kills(Rc<RefCell<Vec<i32>>>);
 
 impl Signals for Kills {
-    fn kill(&mut self, pid: i32) -> Result<(), String> {
-        Err(format!("reclaim must never signal a single process: {pid}"))
+    fn kill(&mut self, pid: i32) -> Result<(), signal::KillFailure> {
+        // A tripwire, not an errno: reclaim signals only recorded groups,
+        // so any single-process kill violates the invariant and the
+        // witness must fail on it immediately, naming the pid.
+        panic!("reclaim must never signal a single process: {pid}")
     }
 
-    fn kill_group(&mut self, group: i32) -> Result<(), String> {
+    fn kill_group(&mut self, group: i32) -> Result<(), signal::KillFailure> {
         self.0.borrow_mut().push(group);
         Ok(())
     }

@@ -13,6 +13,7 @@
 //! is killed with its whole process group. Jobs and test threads stay at
 //! two, and logs are kept under `$RUNNER_TEMP/macos-results`.
 
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -112,9 +113,14 @@ struct Copied {
 
 /// Copy the workspace, minus build output and history, within stated
 /// bounds. Symlinks are not followed or copied.
-fn copy_tree(from: &Path, to: &Path, depth: usize, copied: &mut Copied) -> Result<(), String> {
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    depth: usize,
+    copied: &mut Copied,
+) -> Result<(), Box<dyn Error>> {
     if depth > COPY_DEPTH {
-        return Err(format!("{} exceeds the copy depth bound", from.display()));
+        return Err(format!("{} exceeds the copy depth bound", from.display()).into());
     }
     std::fs::create_dir(to).map_err(|error| format!("{}: {error}", to.display()))?;
     for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
@@ -130,7 +136,7 @@ fn copy_tree(from: &Path, to: &Path, depth: usize, copied: &mut Copied) -> Resul
             copied.entries += 1;
             copied.bytes += metadata.len();
             if copied.entries > COPY_FILES || copied.bytes > COPY_BYTES {
-                return Err("the workspace exceeds the copy bounds".to_owned());
+                return Err("the workspace exceeds the copy bounds".into());
             }
         }
         if metadata.is_dir() {
@@ -149,9 +155,9 @@ struct Nested(Option<std::process::Child>);
 
 impl Nested {
     /// The exit, once observed; the child is then reaped and released.
-    fn exited(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+    fn exited(&mut self) -> Result<Option<std::process::ExitStatus>, Box<dyn Error>> {
         let Some(child) = self.0.as_mut() else {
-            return Err("nested cargo custody was already released".to_owned());
+            return Err("nested cargo custody was already released".into());
         };
         let status = child.try_wait().map_err(|error| error.to_string())?;
         if status.is_some() {
@@ -161,7 +167,7 @@ impl Nested {
     }
 
     /// Kill the whole group and reap within the bound; report a survivor.
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<(), Box<dyn Error>> {
         let Some(mut child) = self.0.take() else {
             return Ok(());
         };
@@ -177,7 +183,7 @@ impl Nested {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("the nested cargo survived its kill within the reap bound".to_owned());
+                return Err("the nested cargo survived its kill within the reap bound".into());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -231,7 +237,7 @@ impl Harness {
     /// Run the native witnesses in their own process group, logging live to
     /// a file. Past `bound`, or past the log bound, the whole group is
     /// killed and reaped and the phase is an error.
-    fn run(&self, log: &str, bound: Duration) -> Result<Run, String> {
+    fn run(&self, log: &str, bound: Duration) -> Result<Run, Box<dyn Error>> {
         let path = self.results.join(log);
         let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
         let errors = file.try_clone().map_err(|error| error.to_string())?;
@@ -256,9 +262,9 @@ impl Harness {
             let oversized = std::fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_BYTES);
             if tokio::time::Instant::now() >= deadline || oversized {
                 let stopped = nested.stop();
-                return Err(format!(
-                    "{log}: exceeded its time or log bound; cleanup: {stopped:?}"
-                ));
+                return Err(
+                    format!("{log}: exceeded its time or log bound; cleanup: {stopped:?}").into(),
+                );
             }
             std::thread::sleep(Duration::from_millis(200));
         };
@@ -277,21 +283,22 @@ impl Harness {
         })
     }
 
-    fn green(&self, log: &str, bound: Duration) -> Result<(), String> {
+    fn green(&self, log: &str, bound: Duration) -> Result<(), Box<dyn Error>> {
         let run = self.run(log, bound)?;
         let passed = format!("test result: ok. {NATIVE_WITNESSES} passed");
         if run.success && run.ran() == Some(NATIVE_WITNESSES) && run.text.contains(&passed) {
             Ok(())
         } else {
-            Err(format!(
-                "{log}: expected all {NATIVE_WITNESSES} native witnesses to run and pass"
-            ))
+            Err(
+                format!("{log}: expected all {NATIVE_WITNESSES} native witnesses to run and pass")
+                    .into(),
+            )
         }
     }
 }
 
 #[test]
-fn native_mutations_each_fail_their_witness() -> Result<(), String> {
+fn native_mutations_each_fail_their_witness() -> Result<(), Box<dyn Error>> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest
         .parent()
@@ -314,12 +321,12 @@ fn native_mutations_each_fail_their_witness() -> Result<(), String> {
     copy_tree(workspace, &harness.tree, 0, &mut Copied::default())?;
     let crate_dir = harness.tree.join("crates/grapt-plugin");
     harness.green("mutation-baseline-green.log", BASELINE_BOUND)?;
-    let mut verdicts = Vec::new();
+    let mut verdicts: Vec<(&str, Result<(), Box<dyn Error>>)> = Vec::new();
     for mutation in &MUTATIONS {
         let path = crate_dir.join(mutation.file);
         let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
         if source.matches(mutation.original).count() != 1 {
-            return Err(format!("{}: mutation anchor is not unique", mutation.name));
+            return Err(format!("{}: mutation anchor is not unique", mutation.name).into());
         }
         std::fs::write(
             &path,
@@ -335,11 +342,11 @@ fn native_mutations_each_fail_their_witness() -> Result<(), String> {
             .filter(|name| !mutation.allowed.contains(&name.as_str()))
             .collect();
         let verdict = if !run.built() {
-            Err("did not build".to_owned())
+            Err("did not build".into())
         } else if run.success || !failed.iter().any(|name| name == mutation.required) {
-            Err(format!("survived: {} did not fail", mutation.required))
+            Err(format!("survived: {} did not fail", mutation.required).into())
         } else if !unrelated.is_empty() {
-            Err(format!("unrelated witnesses failed: {unrelated:?}"))
+            Err(format!("unrelated witnesses failed: {unrelated:?}").into())
         } else {
             Ok(())
         };

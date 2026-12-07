@@ -4,8 +4,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Condvar, OnceLock, Weak};
 
 use super::process::{settle_stream_end_classification, StreamEnd, ViolationKind};
-use super::transport::{Channel, HostQueues};
+use super::transport::{Channel, Closure, HostQueues};
 use super::*;
+use crate::error::{BridgeError, NetworkError};
 use crate::protocol::HostRequest;
 
 /// The exit-status observation bound at stream end: how long the reader
@@ -508,6 +509,10 @@ impl PluginProcess {
     }
 
     pub(super) fn serve_host_request(&self, request: HostRequest) {
+        // The outcome is the host-response wire payload: the error text is
+        // serialized verbatim into the bridge's frame, so the typed broker
+        // and host-context failures render to their exact diagnostics here,
+        // at the one boundary where the wire shape is decided.
         let outcome = if request.operation == HostOperation::NetworkFetch {
             // Top-level module evaluation may fetch before the exported plugin
             // identity is bound. Authority is already fixed by this process's
@@ -524,11 +529,13 @@ impl PluginProcess {
                     request.payload,
                     self.limits.frame_bytes,
                 )
+                .map_err(|error| error.to_string())
             } else {
-                Err("plugin_network_closed: this plugin generation is no longer live".into())
+                Err(NetworkError::GenerationClosed.to_string())
             }
         } else {
             self.host_context(request.authority)
+                .map_err(|error| error.to_string())
                 .and_then(|context| self.host.call(&context, request.operation, request.payload))
         };
         if let Err(error) = self
@@ -541,16 +548,19 @@ impl PluginProcess {
         }
     }
 
-    fn host_context(&self, authority: Option<u64>) -> Result<PluginHostContext, String> {
-        let (plugin, owner) =
-            self.plugin.get().cloned().ok_or_else(|| {
-                "plugin host requests require a loaded plugin identity".to_owned()
-            })?;
+    fn host_context(&self, authority: Option<u64>) -> Result<PluginHostContext, BridgeError> {
+        let (plugin, owner) = self
+            .plugin
+            .get()
+            .cloned()
+            .ok_or(BridgeError::HostIdentityMissing)?;
         let grant = match authority {
             None => None,
-            Some(id) => Some(self.calls.live(id, self.instance).ok_or_else(|| {
-                "plugin call authority is not live on this plugin process".to_owned()
-            })?),
+            Some(id) => Some(
+                self.calls
+                    .live(id, self.instance)
+                    .ok_or(BridgeError::HostAuthorityNotLive)?,
+            ),
         };
         Ok(PluginHostContext {
             generation: self.generation,
@@ -563,6 +573,24 @@ impl PluginProcess {
 
     pub(super) fn corrupt(&self, reason: String) {
         self.fail(reason);
+    }
+
+    /// Corrupt this process with a typed bridge violation: the recorded
+    /// violation and every settlement keep the violation's exact
+    /// diagnostic, and every waiting and later exchange walks `source()`
+    /// to the violation's real cause.
+    pub(super) fn corrupt_violation(&self, violation: BridgeError) {
+        self.access.live.store(false, Ordering::Release);
+        let reason = violation.to_string();
+        self.channel
+            .close_with(Closure::Violation(Arc::new(violation)));
+        if self
+            .control
+            .terminate_for(ViolationKind::Other, reason)
+            .is_ok()
+        {
+            self.release_budget();
+        }
     }
 
     /// End this process alone: settle its exchanges with `reason` and
@@ -584,7 +612,7 @@ impl PluginProcess {
     /// The launcher's exit is observed within the stated bound before the
     /// outcome is named; a stream error is classified against that
     /// observed state, never before it.
-    pub(super) fn settle_stream_end(&self, stream_error: Option<String>) {
+    pub(super) fn settle_stream_end(&self, stream_error: Option<BridgeError>) {
         self.access.live.store(false, Ordering::Release);
         let recorded = self.control.recorded_violation();
         let outcome = settle_stream_end_classification(
@@ -597,7 +625,7 @@ impl PluginProcess {
             StreamEnd::Exited(reason) | StreamEnd::StillRunning(reason) => {
                 self.channel.close(&reason)
             }
-            StreamEnd::Corrupt(reason) => self.corrupt(reason),
+            StreamEnd::Corrupt(violation) => self.corrupt_violation(violation),
         }
     }
 

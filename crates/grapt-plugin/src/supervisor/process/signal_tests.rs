@@ -25,12 +25,12 @@ impl Probe for Table {
 struct Recorded(Vec<(&'static str, i32)>);
 
 impl Signals for Recorded {
-    fn kill(&mut self, pid: i32) -> Result<(), String> {
+    fn kill(&mut self, pid: i32) -> Result<(), KillFailure> {
         self.0.push(("kill", pid));
         Ok(())
     }
 
-    fn kill_group(&mut self, group: i32) -> Result<(), String> {
+    fn kill_group(&mut self, group: i32) -> Result<(), KillFailure> {
         self.0.push(("killpg", group));
         Ok(())
     }

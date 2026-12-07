@@ -52,8 +52,8 @@ pub struct Manifest {
 }
 impl Manifest {
     /// Capabilities are explicit. Unsupported declarations never become metadata.
-    pub fn parse(bytes: Option<&[u8]>, entry: &Value) -> Result<Self, String> {
-        let entry = entry.as_object().ok_or("plugin entry must be an object")?;
+    pub fn parse(bytes: Option<&[u8]>, entry: &Value) -> Result<Self, ClaudeError> {
+        let entry = entry.as_object().ok_or(ClaudeError::EntryNotObject)?;
         let mut allowed = METADATA.to_vec();
         allowed.extend(["source", "strict", "category", "tags"]);
         fields(entry, &allowed)?;
@@ -66,7 +66,7 @@ impl Manifest {
             .and_then(|m| m.get("name"))
             .or_else(|| entry.get("name"))
             .and_then(Value::as_str)
-            .ok_or_else(|| "plugin requires name".to_owned())
+            .ok_or(ClaudeError::MissingName)
             .and_then(Name::new)?;
         validate_manifest_flags(own, entry)?;
         let mut collected = CollectedComponents {
@@ -116,9 +116,9 @@ impl Manifest {
 fn validate_manifest_flags(
     own: Option<&serde_json::Map<String, Value>>,
     entry: &serde_json::Map<String, Value>,
-) -> Result<(), String> {
+) -> Result<(), ClaudeError> {
     if entry.get("strict").is_some_and(|v| !v.is_boolean()) {
-        return Err("marketplace strict must be boolean".into());
+        return Err(ClaudeError::StrictNotBoolean);
     }
     if own.is_some()
         && entry.get("strict") == Some(&Value::Bool(false))
@@ -126,13 +126,13 @@ fn validate_manifest_flags(
             .iter()
             .any(|key| entry.contains_key(*key))
     {
-        return Err("plugin has conflicting marketplace and plugin manifests".into());
+        return Err(ClaudeError::ManifestConflict);
     }
     let enabled = entry
         .get("defaultEnabled")
         .or_else(|| own.and_then(|m| m.get("defaultEnabled")));
     if enabled.is_some_and(|v| v != &Value::Bool(true)) {
-        return Err("disabled-by-default plugins require enable support in a later slice".into());
+        return Err(ClaudeError::DisabledByDefaultUnsupported);
     }
     Ok(())
 }
@@ -148,7 +148,7 @@ struct CollectedComponents {
 }
 
 impl CollectedComponents {
-    fn ingest_layer(&mut self, layer: &serde_json::Map<String, Value>) -> Result<(), String> {
+    fn ingest_layer(&mut self, layer: &serde_json::Map<String, Value>) -> Result<(), ClaudeError> {
         if let Some(value) = layer.get("hooks") {
             self.ingest_hooks(value)?;
         }
@@ -174,7 +174,7 @@ impl CollectedComponents {
             for path in paths(value)? {
                 let path = relative(path)?;
                 if path.extension().and_then(|value| value.to_str()) != Some("md") {
-                    return Err("declared plugin agents must name Markdown files".into());
+                    return Err(ClaudeError::AgentNotMarkdown);
                 }
                 self.required_paths.push(path.clone());
                 self.agents.get_or_insert_with(Vec::new).push(path);
@@ -184,60 +184,57 @@ impl CollectedComponents {
         Ok(())
     }
 
-    fn ingest_hooks(&mut self, value: &Value) -> Result<(), String> {
+    fn ingest_hooks(&mut self, value: &Value) -> Result<(), ClaudeError> {
         let values = value
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(std::slice::from_ref(value));
         if values.len() > 128 {
-            return Err("plugin exceeds 128 hook sources".into());
+            return Err(ClaudeError::TooManyHookSources);
         }
         for value in values {
             if let Some(path) = value.as_str() {
                 let path = relative(path)?;
                 if path.extension().and_then(|v| v.to_str()) != Some("json") {
-                    return Err("plugin hooks require JSON files".into());
+                    return Err(ClaudeError::HookNotJsonFile);
                 }
                 self.required_paths.push(path.clone());
                 self.hooks.push(HookSource::Path(path));
             } else if value.is_object() {
                 self.hooks.push(HookSource::Inline(value.clone()));
             } else {
-                return Err("plugin hooks require JSON paths or event objects".into());
+                return Err(ClaudeError::HookNotPathOrObject);
             }
         }
         if self.hooks.len() > 129 {
-            return Err("plugin exceeds 128 declared hook sources".into());
+            return Err(ClaudeError::TooManyDeclaredHookSources);
         }
         Ok(())
     }
 }
-fn paths(value: &Value) -> Result<Vec<&str>, String> {
+fn paths(value: &Value) -> Result<Vec<&str>, ClaudeError> {
     if let Some(path) = value.as_str() {
         return Ok(vec![path]);
     }
     let values = value
         .as_array()
         .filter(|v| v.len() <= 128)
-        .ok_or("component paths require a path or at most 128 paths")?;
+        .ok_or(ClaudeError::ComponentPathsShape)?;
     values
         .iter()
-        .map(|v| {
-            v.as_str()
-                .ok_or_else(|| "component path must be a string".into())
-        })
+        .map(|v| v.as_str().ok_or(ClaudeError::ComponentPathNotText))
         .collect()
 }
-fn command_sources(value: &Value, output: &mut Vec<CommandSource>) -> Result<(), String> {
+fn command_sources(value: &Value, output: &mut Vec<CommandSource>) -> Result<(), ClaudeError> {
     if let Some(entries) = value.as_object() {
         if entries.len() > 128 {
-            return Err("plugin exceeds 128 commands".into());
+            return Err(ClaudeError::TooManyCommands);
         }
         for (name, entry) in entries {
             let name = Name::new(name)?;
             let entry = entry
                 .as_object()
-                .ok_or("inline command must be an object")?;
+                .ok_or(ClaudeError::InlineCommandNotObject)?;
             fields(entry, &["source", "content", "description", "argumentHint"])?;
             let description = text(entry, "description")?;
             let hint = text(entry, "argumentHint")?;
@@ -254,7 +251,7 @@ fn command_sources(value: &Value, output: &mut Vec<CommandSource>) -> Result<(),
                     description,
                     hint,
                 },
-                _ => return Err("inline command requires exactly one source or content".into()),
+                _ => return Err(ClaudeError::InlineCommandSourceConflict),
             });
         }
     } else {
@@ -263,17 +260,17 @@ fn command_sources(value: &Value, output: &mut Vec<CommandSource>) -> Result<(),
         }
     }
     if output.len() > 128 {
-        return Err("plugin exceeds 128 command sources".into());
+        return Err(ClaudeError::TooManyCommandSources);
     }
     Ok(())
 }
-fn text(object: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+fn text(object: &Map<String, Value>, key: &'static str) -> Result<Option<String>, ClaudeError> {
     object
         .get(key)
         .map(|v| {
             v.as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| format!("command {key} must be a string"))
+                .ok_or(ClaudeError::CommandFieldNotText { key })
         })
         .transpose()
 }

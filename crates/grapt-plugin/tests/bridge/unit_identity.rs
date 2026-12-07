@@ -265,7 +265,10 @@ fn next_helper_unit() -> Result<String, Box<dyn Error>> {
 /// Runs the fixed readlink helper in `helper`, then stops that unit and
 /// proves it absent whatever the helper's outcome. The outer error is a
 /// cleanup failure and is never excused; the inner one is the read.
-fn run_readlink_helper(helper: &str, pid: u32) -> Result<Result<PathBuf, String>, Box<dyn Error>> {
+fn run_readlink_helper(
+    helper: &str,
+    pid: u32,
+) -> Result<Result<PathBuf, Box<dyn Error>>, Box<dyn Error>> {
     run_readlink_helper_within(helper, pid, HELPER_CLIENT_BOUND)
 }
 
@@ -276,7 +279,7 @@ fn run_readlink_helper_within(
     helper: &str,
     pid: u32,
     client_bound: Duration,
-) -> Result<Result<PathBuf, String>, Box<dyn Error>> {
+) -> Result<Result<PathBuf, Box<dyn Error>>, Box<dyn Error>> {
     let mut command = Command::new("/usr/bin/systemd-run");
     command
         .args(["--user", "--pipe", "--wait", "--collect", "--quiet"])
@@ -286,15 +289,13 @@ fn run_readlink_helper_within(
         .arg("/usr/bin/readlink")
         .arg("-e")
         .arg(format!("/proc/{pid}/exe"));
-    let read = bounded_output(command, client_bound, OUTPUT_BYTES)
-        .and_then(|output| {
-            if output.status.success() {
-                parse_helper_output(&output.stdout)
-            } else {
-                Err(format!("the executable helper exited {}", output.status).into())
-            }
-        })
-        .map_err(|error| error.to_string());
+    let read = bounded_output(command, client_bound, OUTPUT_BYTES).and_then(|output| {
+        if output.status.success() {
+            parse_helper_output(&output.stdout)
+        } else {
+            Err(format!("the executable helper exited {}", output.status).into())
+        }
+    });
     stop_helper(helper)?;
     Ok(read)
 }
@@ -458,16 +459,17 @@ fn collect_output(
     reader: &mut UnixStream,
     deadline: tokio::time::Instant,
     cap: usize,
-) -> Result<Output, String> {
+) -> Result<Output, Box<dyn Error>> {
     let mut stdout = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
         let Some(left) = remaining(deadline) else {
-            return Err(match child.try_wait() {
+            let failure = match child.try_wait() {
                 Ok(Some(status)) => format!("exited {status} with its stdout still held open"),
                 Ok(None) => "outlived its bound".to_owned(),
                 Err(error) => format!("had an unreadable status ({error})"),
-            });
+            };
+            return Err(failure.into());
         };
         reader
             .set_read_timeout(Some(left))
@@ -477,7 +479,7 @@ fn collect_output(
             Ok(read) => {
                 stdout.extend_from_slice(&chunk[..read]);
                 if stdout.len() > cap {
-                    return Err(format!("wrote more than {cap} bytes"));
+                    return Err(format!("wrote more than {cap} bytes").into());
                 }
             }
             Err(error)
@@ -485,7 +487,7 @@ fn collect_output(
                     error.kind(),
                     ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
                 ) => {}
-            Err(error) => return Err(format!("had an unreadable stdout ({error})")),
+            Err(error) => return Err(format!("had an unreadable stdout ({error})").into()),
         }
     }
     let status =
@@ -498,19 +500,19 @@ fn collect_output(
 }
 
 /// Polls `child` until it exits or `deadline` passes.
-fn wait_until(child: &mut Child, deadline: tokio::time::Instant) -> Result<ExitStatus, String> {
+fn wait_until(
+    child: &mut Child,
+    deadline: tokio::time::Instant,
+) -> Result<ExitStatus, Box<dyn Error>> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if remaining(deadline).is_some() => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Ok(None) => return Err(format!("pid {} did not exit", child.id())),
+            Ok(None) => return Err(format!("pid {} did not exit", child.id()).into()),
             Err(error) => {
-                return Err(format!(
-                    "pid {} had an unreadable status ({error})",
-                    child.id()
-                ))
+                return Err(format!("pid {} had an unreadable status ({error})", child.id()).into())
             }
         }
     }
@@ -766,8 +768,8 @@ fn a_pending_reap_is_bounded_and_named() -> Result<(), Box<dyn Error>> {
     let elapsed = started.elapsed();
     let reaped = kill_and_reap(&mut child);
     assert_eq!(
-        pending,
-        Err(format!("pid {} did not exit", child.id())),
+        pending.err().map(|error| error.to_string()),
+        Some(format!("pid {} did not exit", child.id())),
         "a pending reap was not named"
     );
     assert!(elapsed < bound + Duration::from_millis(700), "{elapsed:?}");
@@ -796,7 +798,8 @@ fn the_readlink_helper_reads_a_live_pid_and_always_leaves_no_unit() -> Result<()
     let overrun =
         run_readlink_helper_within(&helper, std::process::id(), Duration::from_millis(1))?
             .err()
-            .ok_or("the helper met a 1 ms client bound")?;
+            .ok_or("the helper met a 1 ms client bound")?
+            .to_string();
     assert!(
         overrun.contains("outlived its bound") && overrun.contains("was killed and reaped"),
         "{overrun}"

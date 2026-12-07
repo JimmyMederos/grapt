@@ -373,30 +373,29 @@ pub(super) fn memory_boundary_reason(memory_max_bytes: u64) -> String {
 }
 
 pub(super) fn classify_systemd_oom_evidence(
-    output: Result<(bool, &[u8]), ()>,
+    output: Result<(bool, &[u8]), std::io::Error>,
     memory_max_bytes: u64,
-) -> Result<Option<String>, String> {
-    const UNAVAILABLE: &str =
-        "plugin containment OOM evidence was unavailable; the owned bridge was terminated fail-closed";
-    let (success, stdout) = output.map_err(|()| UNAVAILABLE.to_owned())?;
+) -> Result<Option<String>, ContainmentEvidenceError> {
+    let (success, stdout) = output.map_err(ContainmentEvidenceError::QueryFailed)?;
     if !success {
-        return Err(UNAVAILABLE.to_owned());
+        return Err(ContainmentEvidenceError::Unavailable);
     }
-    let properties = std::str::from_utf8(stdout).map_err(|_| UNAVAILABLE.to_owned())?;
+    let properties =
+        std::str::from_utf8(stdout).map_err(ContainmentEvidenceError::PropertiesNotUtf8)?;
     let oom_kills = properties
         .lines()
         .find_map(|line| line.strip_prefix("OOMKills="))
-        .ok_or_else(|| UNAVAILABLE.to_owned())?
+        .ok_or(ContainmentEvidenceError::Unavailable)?
         .parse::<u64>()
-        .map_err(|_| UNAVAILABLE.to_owned())?;
+        .map_err(ContainmentEvidenceError::CounterNotNumeric)?;
     let result = properties
         .lines()
         .find_map(|line| line.strip_prefix("Result="))
-        .ok_or_else(|| UNAVAILABLE.to_owned())?;
+        .ok_or(ContainmentEvidenceError::Unavailable)?;
     let load_state = properties
         .lines()
         .find_map(|line| line.strip_prefix("LoadState="))
-        .ok_or_else(|| UNAVAILABLE.to_owned())?;
+        .ok_or(ContainmentEvidenceError::Unavailable)?;
     // R2 (consolidated review HOLD, 2026-09-26): positive evidence first.
     // systemd's own verdict that the unit was OOM-killed stands under any
     // LoadState and whether or not the OOMKills counter is populated - a
@@ -433,8 +432,8 @@ pub(super) fn classify_systemd_oom_evidence(
         "not-found" => None,
         "stub" => None,
         other => {
-            return Err(format!(
-                "plugin containment OOM evidence is unavailable: the unit's LoadState is {other}"
+            return Err(ContainmentEvidenceError::UnreadableLoadState(
+                other.to_owned(),
             ))
         }
     };
@@ -553,7 +552,7 @@ pub(super) fn containment_violation_evidence_at(
     systemctl_path: &str,
     unit: &str,
     memory_max_bytes: u64,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ContainmentEvidenceError> {
     let mut command = Command::new(systemctl_path);
     command
         .arg("--user")
@@ -564,12 +563,16 @@ pub(super) fn containment_violation_evidence_at(
         .arg("--property=Result")
         .arg("--property=LoadState")
         .env_clear();
-    let output = bounded_command_output_within(command, UNIT_MAIN_STATE_ALLOWANCE);
-    let evidence = match output.as_ref() {
-        Ok(output) => Ok((output.status.success(), output.stdout.as_slice())),
-        Err(_) => Err(()),
-    };
-    classify_systemd_oom_evidence(evidence, memory_max_bytes)
+    // The spawn or read failure keeps its real error for the cause walk;
+    // the diagnostic stays the fail-closed text. The classification runs
+    // inside the arm so the query's stdout outlives the borrowed slice.
+    match bounded_command_output_within(command, UNIT_MAIN_STATE_ALLOWANCE) {
+        Ok(output) => {
+            let evidence = Ok((output.status.success(), output.stdout.as_slice()));
+            classify_systemd_oom_evidence(evidence, memory_max_bytes)
+        }
+        Err(error) => classify_systemd_oom_evidence(Err(error), memory_max_bytes),
+    }
 }
 
 /// The decision over one live query: a settled terminal main-process
@@ -740,7 +743,7 @@ fn check_exit_or_containment_violation(control: &ProcessControl) -> bool {
             true
         }
         Err(reason) => {
-            let _ = control.terminate_for(ViolationKind::Other, reason);
+            let _ = control.terminate_for(ViolationKind::Other, reason.to_string());
             true
         }
         Ok(None) => false,

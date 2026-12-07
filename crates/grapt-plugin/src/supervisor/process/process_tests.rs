@@ -109,9 +109,11 @@ fn a_stream_end_observes_a_late_exit_within_the_bound_and_classifies_it_as_exite
         Duration::from_millis(400),
         None,
     );
-    assert_eq!(
-        outcome,
-        StreamEnd::Exited("plugin bridge exited without replying".to_owned()),
+    assert!(
+        matches!(
+            &outcome,
+            StreamEnd::Exited(reason) if reason == "plugin bridge exited without replying"
+        ),
         "an exit observed within the bound must be classified as Exited: {outcome:?}"
     );
     assert!(
@@ -129,12 +131,11 @@ fn a_stream_end_without_exit_within_the_bound_names_the_still_running_process() 
     let outcome =
         settle_stream_end_classification(None, &mut || false, Duration::from_millis(200), None);
     let elapsed = started.elapsed();
-    assert_eq!(
-        outcome,
-        StreamEnd::StillRunning(
-            "plugin bridge closed its output while the process was still running".to_owned()
-        )
-    );
+    assert!(matches!(
+        &outcome,
+        StreamEnd::StillRunning(reason)
+            if reason == "plugin bridge closed its output while the process was still running"
+    ));
     assert!(
         elapsed >= Duration::from_millis(200),
         "the observation bound did not run: {elapsed:?}"
@@ -159,7 +160,10 @@ fn a_stream_end_keeps_a_recorded_resource_violation_reason() {
         Duration::from_millis(200),
         None,
     );
-    assert_eq!(outcome, StreamEnd::Exited(recorded.reason.clone()));
+    assert!(matches!(
+        &outcome,
+        StreamEnd::Exited(reason) if reason == &recorded.reason
+    ));
 }
 
 /// A recorded non-limit violation (evidence loss, invalidation)
@@ -177,10 +181,10 @@ fn a_stream_end_demotes_a_recorded_other_violation() {
         Duration::from_millis(200),
         None,
     );
-    assert_eq!(
-        outcome,
-        StreamEnd::Exited("plugin bridge exited without replying".to_owned())
-    );
+    assert!(matches!(
+        &outcome,
+        StreamEnd::Exited(reason) if reason == "plugin bridge exited without replying"
+    ));
 }
 
 /// A stream error on a process that never reported an exit stays the
@@ -191,11 +195,11 @@ fn a_stream_end_with_a_stream_error_and_no_exit_keeps_the_corruption_verbatim() 
         None,
         &mut || false,
         Duration::from_millis(200),
-        Some("plugin bridge closed its output inside a frame".to_owned()),
+        Some(BridgeError::ClosedInsideFrame),
     );
-    assert_eq!(
-        outcome,
-        StreamEnd::Corrupt("plugin bridge closed its output inside a frame".to_owned())
+    assert!(
+        matches!(outcome, StreamEnd::Corrupt(BridgeError::ClosedInsideFrame)),
+        "the stream error must stay the original corruption: {outcome:?}"
     );
 }
 
@@ -207,10 +211,10 @@ fn a_stream_end_exited_outranks_the_stream_error() {
         None,
         &mut || true,
         Duration::from_millis(200),
-        Some("plugin bridge closed its output inside a frame".to_owned()),
+        Some(BridgeError::ClosedInsideFrame),
     );
-    assert_eq!(
-        outcome,
-        StreamEnd::Exited("plugin bridge exited without replying".to_owned())
-    );
+    assert!(matches!(
+        &outcome,
+        StreamEnd::Exited(reason) if reason == "plugin bridge exited without replying"
+    ));
 }

@@ -10,7 +10,7 @@ pub(in crate::dogfood) fn parse(
     namespace: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Result<(Definition, Vec<String>), String> {
-    grapt_plugin::claude::Name::new(namespace)?;
+    grapt_plugin::claude::Name::new(namespace).map_err(|error| error.to_string())?;
     let fields = metadata
         .as_hash()
         .ok_or("plugin agent frontmatter must be an object")?;

@@ -1,9 +1,7 @@
 //! Host-admitted filesystem roots and HTTP origins for one plugin process.
+use crate::error::{AccessError, NetworkError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-const BLOCKED_MSG: &str =
-    "plugin_network_blocked: private, loopback, link-local and metadata addresses are denied";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PluginAccess {
@@ -27,24 +25,20 @@ impl PluginAccess {
     pub(crate) fn resolve(
         value: Option<&serde_json::Value>,
         directory: &Path,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AccessError> {
         let Some(value) = value else {
             return Ok(Self::default());
         };
-        let declaration: Declaration = serde_json::from_value(value.clone()).map_err(|_| {
-            "plugin permissions must declare read/write path lists and network HTTP(S) origins"
-                .to_owned()
-        })?;
+        let declaration: Declaration =
+            serde_json::from_value(value.clone()).map_err(AccessError::InvalidDeclaration)?;
         if declaration.read.len() + declaration.write.len() > 64 || declaration.network.len() > 64 {
-            return Err(
-                "plugin permissions exceed 64 filesystem roots or 64 network origins".into(),
-            );
+            return Err(AccessError::DeclarationBound);
         }
         let mut network = Vec::new();
         for raw in declaration.network {
             let url = parse_url(&raw, false)?;
             if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-                return Err("plugin network permissions require exact HTTP(S) origins without paths, queries or fragments".into());
+                return Err(AccessError::OriginShape);
             }
             network.push(url.origin().ascii_serialization());
         }
@@ -82,7 +76,7 @@ impl PluginAccess {
     /// keeping private, link-local, metadata, and all other origins blocked.
     #[cfg(any(test, feature = "loopback-testkit"))]
     #[doc(hidden)]
-    pub fn allow_loopback_origin_for_tests(&mut self, raw: &str) -> Result<(), String> {
+    pub fn allow_loopback_origin_for_tests(&mut self, raw: &str) -> Result<(), AccessError> {
         let url = parse_url_shape(raw)?;
         let is_loopback_host = match url.host() {
             Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -91,12 +85,10 @@ impl PluginAccess {
             None => false,
         };
         if !is_loopback_host {
-            return Err(
-                "plugin loopback test grant accepts only loopback IP literals or localhost".into(),
-            );
+            return Err(AccessError::LoopbackGrantNotLoopback);
         }
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-            return Err("plugin network permissions require exact HTTP(S) origins without paths, queries or fragments".into());
+            return Err(AccessError::OriginShape);
         }
         let origin = url.origin().ascii_serialization();
         if !self.network.contains(&origin) {
@@ -110,24 +102,23 @@ impl PluginAccess {
         Ok(())
     }
 
-    pub(crate) fn admit_url(&self, raw: &str) -> Result<(url::Url, bool), String> {
+    pub(crate) fn admit_url(&self, raw: &str) -> Result<(url::Url, bool), NetworkError> {
         let candidate = parse_url_shape(raw)?;
         let origin = candidate.origin().ascii_serialization();
         let allow_loopback = self.allows_loopback_origin(&origin);
-        grapt_tools::web::validate_public_host(&candidate, allow_loopback)
-            .map_err(|_| BLOCKED_MSG.to_owned())?;
+        grapt_tools::web::validate_public_host(&candidate, allow_loopback).map_err(blocked_host)?;
         if !self.network.contains(&origin) {
-            return Err(format!("plugin_network_denied: add {origin} to this plugin's permissions.network in user-global or launch-explicit configuration"));
+            return Err(NetworkError::OriginDenied { origin });
         }
         Ok((candidate, allow_loopback))
     }
 }
 
-fn resolve_roots(paths: Vec<String>, directory: &Path) -> Result<Vec<PathBuf>, String> {
+fn resolve_roots(paths: Vec<String>, directory: &Path) -> Result<Vec<PathBuf>, AccessError> {
     let mut roots = Vec::new();
     for raw in paths {
         if raw.is_empty() || raw.len() > 4096 || raw.contains(['\0', '*']) {
-            return Err("plugin permission path is empty, wildcarded or oversized".to_owned());
+            return Err(AccessError::PathShape);
         }
         let path = Path::new(&raw);
         let path = if path.is_absolute() {
@@ -135,9 +126,9 @@ fn resolve_roots(paths: Vec<String>, directory: &Path) -> Result<Vec<PathBuf>, S
         } else {
             directory.join(path)
         };
-        let path = std::fs::canonicalize(path).map_err(|_| "plugin permission path is unavailable; create the intended directory before declaring it".to_owned())?;
+        let path = std::fs::canonicalize(path).map_err(AccessError::PathUnavailable)?;
         if path.parent().is_none() {
-            return Err("plugin permission cannot grant a filesystem root; declare the specific workspace directory".to_owned());
+            return Err(AccessError::PathIsRoot);
         }
         roots.push(path);
     }
@@ -146,28 +137,52 @@ fn resolve_roots(paths: Vec<String>, directory: &Path) -> Result<Vec<PathBuf>, S
     Ok(roots)
 }
 
-fn parse_url_shape(raw: &str) -> Result<url::Url, String> {
+fn parse_url_shape(raw: &str) -> Result<url::Url, NetworkError> {
     if raw.len() > 8192 || raw.chars().any(char::is_control) {
-        return Err("plugin_network_invalid: URL exceeds its bound or contains controls".into());
+        return Err(NetworkError::UrlUnbounded);
     }
-    let url = url::Url::parse(raw)
-        .map_err(|_| "plugin_network_invalid: use an absolute HTTP(S) URL".to_owned())?;
+    let url = url::Url::parse(raw).map_err(NetworkError::UrlUnparseable)?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.host_str().is_some_and(|host| host.contains('*'))
     {
-        return Err("plugin_network_invalid: use a bounded HTTP(S) URL without credentials or wildcard hosts".into());
+        return Err(NetworkError::UrlShape);
     }
     Ok(url)
 }
 
-fn parse_url(raw: &str, allow_loopback: bool) -> Result<url::Url, String> {
+fn parse_url(raw: &str, allow_loopback: bool) -> Result<url::Url, NetworkError> {
     let url = parse_url_shape(raw)?;
-    grapt_tools::web::validate_public_host(&url, allow_loopback)
-        .map_err(|_| BLOCKED_MSG.to_owned())?;
+    grapt_tools::web::validate_public_host(&url, allow_loopback).map_err(blocked_host)?;
     Ok(url)
+}
+
+/// The public-host validator's refusal, classified exactly: a non-public
+/// IP literal is a blocked address; a refused domain — a single-label name
+/// or a reserved suffix — is a blocked host. The validator can only answer
+/// those two, and the remaining variants are enumerated so a new refusal
+/// fails here until classified; anything unreachable fails closed as the
+/// blocked host.
+fn blocked_host(error: grapt_tools::web::FetchError) -> NetworkError {
+    match error {
+        grapt_tools::web::FetchError::Address => NetworkError::BlockedAddress(error),
+        grapt_tools::web::FetchError::Url => NetworkError::BlockedDomain(error),
+        grapt_tools::web::FetchError::Dns
+        | grapt_tools::web::FetchError::Budget
+        | grapt_tools::web::FetchError::TimedOut
+        | grapt_tools::web::FetchError::Client
+        | grapt_tools::web::FetchError::Transport
+        | grapt_tools::web::FetchError::Status(_)
+        | grapt_tools::web::FetchError::Headers
+        | grapt_tools::web::FetchError::Redirect
+        | grapt_tools::web::FetchError::Oversized
+        | grapt_tools::web::FetchError::ContentType
+        | grapt_tools::web::FetchError::Encoding
+        | grapt_tools::web::FetchError::HtmlComplexity
+        | grapt_tools::web::FetchError::Html => NetworkError::BlockedDomain(error),
+    }
 }
 
 #[cfg(test)]

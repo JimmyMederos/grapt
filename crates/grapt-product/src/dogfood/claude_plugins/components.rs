@@ -26,7 +26,8 @@ pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, S
             ));
         }
     }
-    let manifest = Manifest::parse(snapshot.bytes(".claude-plugin/plugin.json"), entry)?;
+    let manifest = Manifest::parse(snapshot.bytes(".claude-plugin/plugin.json"), entry)
+        .map_err(|error| error.to_string())?;
     for path in &manifest.required_paths {
         if !snapshot.contains(path) {
             return Err("declared plugin component path does not exist".into());
@@ -125,7 +126,7 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
     slash = boolean("user-invocable", slash)?;
     autoinvoke = !boolean("disable-model-invocation", !autoinvoke)?;
     let name = text("name")?.unwrap_or(&name).to_owned();
-    Name::new(&name)?;
+    Name::new(&name).map_err(|error| error.to_string())?;
     Ok(Prompt {
         name,
         path: path.to_owned(),

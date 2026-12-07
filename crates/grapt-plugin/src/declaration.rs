@@ -219,7 +219,7 @@ pub fn resolve_declarations(
                     continue;
                 }
                 let identified = crate::PluginAccess::resolve(permissions.as_ref(), &directory)
-                    .map_err(DeclarationError::Permissions)
+                    .map_err(|error| DeclarationError::Permissions(error.to_string()))
                     .and_then(|permissions| {
                         identify(&target, &directory).map(|executable| (executable, permissions))
                     });

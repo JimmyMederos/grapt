@@ -49,19 +49,20 @@ fn snapshot(system: &mut System) -> Table {
 struct Kernel;
 
 impl signal::Signals for Kernel {
-    fn kill(&mut self, pid: i32) -> Result<(), String> {
+    fn kill(&mut self, pid: i32) -> Result<(), signal::KillFailure> {
         sent(kill(NixPid::from_raw(pid), Signal::SIGKILL))
     }
 
-    fn kill_group(&mut self, group: i32) -> Result<(), String> {
+    fn kill_group(&mut self, group: i32) -> Result<(), signal::KillFailure> {
         sent(killpg(NixPid::from_raw(group), Signal::SIGKILL))
     }
 }
 
-fn sent(outcome: nix::Result<()>) -> Result<(), String> {
+fn sent(outcome: nix::Result<()>) -> Result<(), signal::KillFailure> {
     match outcome {
         Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        Err(error) => Err(error.to_string()),
+        // The typed errno rides with the failure; no raw integer seam.
+        Err(error) => Err(signal::KillFailure::new(error)),
     }
 }
 
@@ -189,7 +190,16 @@ fn kill_all(targets: Vec<Target>, settle: Duration) -> Result<(), PluginError> {
     for target in targets {
         match signal::signal_settled(target, own, &Live, &mut Kernel, deadline) {
             Ok(Sent::Signalled | Sent::Gone) | Err(Refusal::Reused(_)) => {}
-            Err(refusal) => unverified.push(refusal.to_string()),
+            // Every refusal is listed so a new `Refusal` variant fails
+            // here with E0004 until its teardown policy is decided.
+            Err(
+                refusal @ (Refusal::NotABridgeId(_)
+                | Refusal::Own(_)
+                | Refusal::BeforeLeader(_)
+                | Refusal::ParentChanged(_)
+                | Refusal::Unverified(_)
+                | Refusal::Failed(..)),
+            ) => unverified.push(refusal.to_string()),
         }
     }
     if unverified.is_empty() {
