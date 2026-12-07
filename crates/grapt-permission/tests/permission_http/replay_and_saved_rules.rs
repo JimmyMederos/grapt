@@ -631,7 +631,7 @@ fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
     ];
     {
         // Seed the committed canonical facts using the store's governed append path.
-        let store = store_at(Some(&source), &session)?;
+        let mut store = store_at(Some(&source), &session)?;
         let held = store.held_writers();
         let tx = store.governed_transaction()?;
         for (id, kind_name, version, data) in &events {
