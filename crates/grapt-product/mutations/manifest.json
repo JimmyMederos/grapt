@@ -1109,7 +1109,7 @@
       "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "        if coordinates.adapter != receipt.adapter() {",
       "new": "        if false && coordinates.adapter != receipt.adapter() {",
-      "red": "an adapter-version change reached content comparison instead of exact invalidation"
+      "red": "a version change reached content comparison instead of exact invalidation"
     },
     {
       "id": "PCU09",
