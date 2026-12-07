@@ -5,11 +5,11 @@ use crate::dogfood::tools;
 
 pub(super) fn input(
     artifacts: &grapt_artifact::FilesystemArtifactStore,
-    user: &grapt_inbox::PromotedMessage,
+    user: &grapt_session::inbox::PromotedMessage,
 ) -> Result<grapt_provider::CodexInputItem, String> {
     use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};
-    let refs = if user.kind == grapt_inbox::PromotedInputKind::User {
-        grapt_inbox::user_image_references(user.metadata.as_ref())?
+    let refs = if user.kind == grapt_session::inbox::PromotedInputKind::User {
+        grapt_session::inbox::user_image_references(user.metadata.as_ref())?
     } else {
         Vec::new()
     };

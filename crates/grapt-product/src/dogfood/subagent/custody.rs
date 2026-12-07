@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_subagent::{SubagentCancelReason, SubagentService, SubagentTerminal};
+use grapt_session::subagent::{SubagentCancelReason, SubagentService, SubagentTerminal};
 use grapt_types::{CasOutcome, ClockAuthority, SessionId, SubagentOperationId};
 use tokio::sync::{oneshot, watch, Mutex};
 use tokio::task::JoinSet;

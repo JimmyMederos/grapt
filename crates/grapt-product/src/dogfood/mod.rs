@@ -159,9 +159,9 @@ use grapt_api::u3a::{
 };
 use grapt_api::DogfoodEventHub;
 use grapt_artifact::{ArtifactStore, ReadBudget};
-use grapt_inbox::{Inbox, InboxGateway, InboxGatewayOwner};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
+use grapt_session::inbox::{Inbox, InboxGateway, InboxGatewayOwner};
 use grapt_session::{AssistantMessage, SessionSeed};
 use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 #[cfg(test)]
@@ -303,7 +303,7 @@ impl ServerApplication {
     /// Run `work` on the writer thread and wait for it, off async workers.
     fn on_writer<R: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> R + Send + 'static,
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> R + Send + 'static,
     ) -> Result<R, WriterRefusal> {
         read_projection::blocking(|| self.gateway.exclusive_blocking(work))
             .map_err(WriterRefusal::Gateway)
@@ -477,7 +477,10 @@ impl ServerApplication {
 /// Whether a client-requested Session id already has a recorded writer: an
 /// unreadable authority counts as claimed, because only a clean "not elected"
 /// proves a retry is safe.
-fn requested_claimed(inbox: &grapt_inbox::LentInbox<'_>, requested: Option<&SessionId>) -> bool {
+fn requested_claimed(
+    inbox: &grapt_session::inbox::LentInbox<'_>,
+    requested: Option<&SessionId>,
+) -> bool {
     requested.is_some_and(|session| {
         !matches!(
             inbox

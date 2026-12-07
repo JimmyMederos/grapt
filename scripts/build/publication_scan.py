@@ -242,7 +242,7 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-client-transport/src/wire/tests.rs": {'c:/git/usr/bin/ssh.exe'},
     "crates/grapt-config/src/reload.rs": {'c:\\'},
     "crates/grapt-config/tests/support/mod.rs": {'c:\\'},
-    "crates/grapt-instruction/tests/instruction_service.rs": {'c:/workspace'},
+    "crates/grapt-session/src/instruction/instruction_service_tests.rs": {'c:/workspace'},
     "crates/grapt-login/src/profile_security/windows_protocol.rs": {
         'c:/private/account', 'c:/private/account synthetic_credential_not_valid',
     },

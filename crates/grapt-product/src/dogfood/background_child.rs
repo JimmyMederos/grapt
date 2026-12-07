@@ -1,7 +1,7 @@
 //! Background terminals belong to the existing service-owned prompt future.
 
 use super::{backend_result::ExecutionFailure, subagent, ServerApplication};
-use grapt_subagent::{
+use grapt_session::subagent::{
     OperationStatus, SubagentCancelReason, SubagentMode, SubagentService, SubagentTerminal,
 };
 use grapt_types::{ExecutionId, SessionId, SubagentOperationId};
@@ -73,7 +73,7 @@ impl BackgroundChild {
     /// its drop owner before the next await can abandon the claimed operation.
     pub(super) fn for_followup(
         application: &ServerApplication,
-        run: &grapt_subagent::FollowupRun,
+        run: &grapt_session::subagent::FollowupRun,
         cancellation: watch::Receiver<bool>,
         wake_cancellation: watch::Receiver<bool>,
     ) -> Self {

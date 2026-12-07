@@ -47,7 +47,7 @@ fn source_call(
                     created_ms: clock.now().as_millis(),
                     data: &data,
                 },
-                &mut [&mut grapt_inbox::InboxProjector],
+                &mut [&mut grapt_session::inbox::InboxProjector],
             )?;
             notices.discard();
         }
@@ -171,14 +171,16 @@ fn historical_operation_mail_does_not_become_a_child_receipt_or_wake() -> TestRe
     let expected = {
         let presented = parent.clone();
         let rows = on_writer(&app, move |held| {
-            Ok(grapt_inbox::operation_mail::presented_rows(
-                held.store(),
-                &presented,
-                None,
-                None,
-                u64::MAX,
-                None,
-            )?)
+            Ok(
+                grapt_session::inbox::operation_mail::presented_rows_classified(
+                    held.store(),
+                    &presented,
+                    None,
+                    None,
+                    u64::MAX,
+                    None,
+                )?,
+            )
         })?;
         match rows.as_slice() {
             [(_, text)] => text.clone(),

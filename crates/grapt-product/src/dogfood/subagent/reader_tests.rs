@@ -81,7 +81,7 @@ async fn an_initial_child_preserves_context_capacity_before_its_first_step(
     let expected = failure.public().message;
     let admitted_seq = app.on_writer(move |inbox| {
         let outcome = inbox
-            .admit(grapt_inbox::AdmitRequest {
+            .admit(grapt_session::inbox::AdmitRequest {
                 event_id: &event,
                 session: &owner,
                 input: &input,
@@ -91,7 +91,7 @@ async fn an_initial_child_preserves_context_capacity_before_its_first_step(
                 created_ms: clock.now().as_millis(),
             })
             .map_err(|error| error.to_string())?;
-        let grapt_inbox::AdmitOutcome::Admitted { seq, .. } = outcome else {
+        let grapt_session::inbox::AdmitOutcome::Admitted { seq, .. } = outcome else {
             return Err("child fixture did not admit a new input".into());
         };
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);

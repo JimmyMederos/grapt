@@ -19,7 +19,7 @@ pub(in crate::dogfood) fn history(
 }
 
 pub(in crate::dogfood) async fn history_snapshot(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
     call: Option<ToolCallId>,

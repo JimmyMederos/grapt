@@ -1,5 +1,5 @@
 //! Decide whether an inbox admission advises an execution wake.
-use grapt_inbox::{AdmitOutcome, WakeDisposition};
+use grapt_session::inbox::{AdmitOutcome, WakeDisposition};
 
 pub(crate) fn should_execute(outcome: &AdmitOutcome) -> bool {
     matches!(

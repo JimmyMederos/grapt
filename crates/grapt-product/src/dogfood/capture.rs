@@ -241,11 +241,11 @@ fn is_agent_mail(kind: &str, event: &DecodedEvent) -> Result<bool, CapturePageEr
         return Ok(false);
     }
     if !matches!(
-        grapt_inbox::InboxEvent::decode("session.input.admitted", 1, &event.data)
+        grapt_session::inbox::InboxEvent::decode("session.input.admitted", 1, &event.data)
             .map_err(|error| corrupt_row(&event.id, error.to_string()))?,
         Some(
-            grapt_inbox::InboxEvent::OperationDeliveryAdmitted { .. }
-                | grapt_inbox::InboxEvent::AgentMessageAdmitted(_)
+            grapt_session::inbox::InboxEvent::OperationDeliveryAdmitted { .. }
+                | grapt_session::inbox::InboxEvent::AgentMessageAdmitted(_)
         )
     ) {
         return Err(corrupt_row(&event.id, "invalid typed agent mail"));

@@ -80,7 +80,7 @@ impl DurableContinuation {
 }
 
 impl DurableContinuation {
-    pub(super) fn refuse_declared_overflow<S: grapt_inbox::ExposedStore>(
+    pub(super) fn refuse_declared_overflow<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
@@ -157,7 +157,7 @@ impl ContinuationRead<'_, '_> {
         self.structural_admission_from(inbox, from)
     }
 
-    fn structural_admission_from<S: grapt_inbox::ExposedStore>(
+    fn structural_admission_from<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
@@ -184,7 +184,7 @@ impl ContinuationRead<'_, '_> {
         let promoted = probe(Probe::Promoted, rows)?;
         let agent_mail = probe(
             Probe::AgentMail,
-            grapt_inbox::operation_mail::MAX_PRESENTED_ROWS,
+            grapt_session::inbox::operation_mail::MAX_PRESENTED_ROWS,
         )?;
         let mail = probe(Probe::Mail, rows)?;
         let event = probe(Probe::Event, grapt_session::MAX_HISTORY_ROWS)?;
@@ -197,7 +197,10 @@ impl ContinuationRead<'_, '_> {
             (terminal, rows),
             (item, MAX_CONTEXT_ITEMS),
             (promoted, rows),
-            (agent_mail, grapt_inbox::operation_mail::MAX_PRESENTED_ROWS),
+            (
+                agent_mail,
+                grapt_session::inbox::operation_mail::MAX_PRESENTED_ROWS,
+            ),
             (mail, rows),
             (event, grapt_session::MAX_HISTORY_ROWS),
             (event_bytes, grapt_session::MAX_HISTORY_DATA_BYTES),
@@ -291,7 +294,7 @@ impl ContinuationRead<'_, '_> {
 /// synthetic input at its text. It reads no artifact: a window past it is
 /// refused before its payloads are held, where the request's own byte bound
 /// applied only after.
-fn declared_bytes_over<S: grapt_inbox::ExposedStore>(
+fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,
@@ -318,7 +321,8 @@ fn declared_bytes_over<S: grapt_inbox::ExposedStore>(
 
 /// Every structural bound must mirror the read it guards; the agent-mail
 /// read lives in another crate, so its equality is checked here.
-const _: () = assert!(grapt_inbox::operation_mail::MAX_PRESENTED_ROWS == MAX_CONTINUATION_ROWS);
+const _: () =
+    assert!(grapt_session::inbox::operation_mail::MAX_PRESENTED_ROWS == MAX_CONTINUATION_ROWS);
 /// A compaction reads its whole window through the recent projection, which
 /// must hold every row the history fold it summarizes may hold.
 const _: () = assert!(grapt_session::MAX_HISTORY_ROWS < recent::MAX_RECENT_WINDOW_ROWS);

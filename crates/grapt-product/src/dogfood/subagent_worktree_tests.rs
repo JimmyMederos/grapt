@@ -171,7 +171,7 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
 /// the driver's claim when `claimed`): its status, checkout, active children.
 async fn dropped_spawn(
     claimed: bool,
-) -> Result<(grapt_subagent::OperationStatus, bool, i64), Box<dyn std::error::Error>> {
+) -> Result<(grapt_session::subagent::OperationStatus, bool, i64), Box<dyn std::error::Error>> {
     let root = Root::new()?;
     commit_source(&root.0)?;
     let (app, mut driver) = crate::dogfood::test_provider::open(
@@ -200,9 +200,10 @@ async fn dropped_spawn(
     driver.run_until(std::future::ready(())).await?;
     let (session, parent) = (child.session.clone(), parent.clone());
     let (status, active) = on_writer(&app, move |held| {
-        let status = grapt_subagent::SubagentService::child_operation_on(held.store(), &session)?
-            .ok_or("child operation")?
-            .1;
+        let status =
+            grapt_session::subagent::SubagentService::child_operation_on(held.store(), &session)?
+                .ok_or("child operation")?
+                .1;
         let active: i64 = held.store().connection().query_row(
             "SELECT COUNT(*) FROM subagent_operation
              WHERE parent_session_id = ?1 AND status IN ('admitted', 'running', 'ambiguous')",
@@ -223,9 +224,11 @@ async fn a_spawn_dropped_before_its_claim_settles_the_child_and_removes_its_chec
     let (status, exists, active) = dropped_spawn(false).await?;
     assert_eq!(
         status,
-        grapt_subagent::OperationStatus::Terminal(grapt_subagent::SubagentTerminal::Cancelled(
-            grapt_subagent::SubagentCancelReason::Interrupted
-        ))
+        grapt_session::subagent::OperationStatus::Terminal(
+            grapt_session::subagent::SubagentTerminal::Cancelled(
+                grapt_session::subagent::SubagentCancelReason::Interrupted
+            )
+        )
     );
     assert!(!exists, "the unused child checkout was left on disk");
     assert_eq!(
@@ -242,7 +245,7 @@ async fn a_spawn_dropped_after_its_claim_leaves_the_child_to_its_owner() -> Test
     let (status, exists, active) = dropped_spawn(true).await?;
     assert!(matches!(
         status,
-        grapt_subagent::OperationStatus::Running(_)
+        grapt_session::subagent::OperationStatus::Running(_)
     ));
     assert!(exists, "a claimed child's checkout was removed");
     assert_eq!(active, 1);
@@ -320,7 +323,7 @@ async fn cancelling_spawn_during_real_git_creation_removes_the_registration_at_s
 
 #[tokio::test]
 async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> TestResult {
-    use grapt_subagent::{OperationStatus, SubagentService, SubagentTerminal};
+    use grapt_session::subagent::{OperationStatus, SubagentService, SubagentTerminal};
 
     let root = Root::new()?;
     let (app, mut driver) = crate::dogfood::test_provider::open(

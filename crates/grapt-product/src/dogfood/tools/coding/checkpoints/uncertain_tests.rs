@@ -1,7 +1,7 @@
 //! A create that fails after opening its file makes the turn's undo unavailable.
 use super::*;
-use grapt_inbox::InboxGatewayOwner;
 use grapt_runtime::BoundedToolInput;
+use grapt_session::inbox::InboxGatewayOwner;
 use grapt_store::{EventStore, OsRandomIds, SystemClock};
 use std::path::PathBuf;
 

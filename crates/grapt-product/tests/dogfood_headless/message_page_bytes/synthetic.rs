@@ -1,6 +1,6 @@
 //! Synthetic inputs remain readable through both transcript consumers.
 use super::*;
-use grapt_inbox::{Inbox, SyntheticAdmitRequest};
+use grapt_session::inbox::{Inbox, SyntheticAdmitRequest};
 use grapt_store::AggregateId;
 use grapt_types::{DeliveryMode, EventId, MessageId};
 

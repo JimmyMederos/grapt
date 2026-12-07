@@ -7,7 +7,7 @@ struct PreparedRequest {
     authority: grapt_policy::SnapshotBuilder,
     request: ProviderRequest,
     context: Option<grapt_types::RequestContextIdentity>,
-    operation_mail: Option<grapt_inbox::operation_mail::OperationMailBatch>,
+    operation_mail: Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
 }
 
 impl PreparedRequest {

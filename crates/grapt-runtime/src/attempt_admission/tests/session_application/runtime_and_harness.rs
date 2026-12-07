@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grapt_inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_provider::{
     AttemptFragment, AttemptStream, DeterministicAdapter, FinishReason, Script, ScriptBuilder,
 };
+use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
@@ -405,7 +405,7 @@ impl LocationRuntime for TestLocation {
         session: &SessionId,
         promotion: &Promotion,
         cursor: HistoryCursor,
-        gateway: grapt_inbox::InboxGateway,
+        gateway: grapt_session::inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         if self.refuse_chain {
             return Err(LocationError::Refused {

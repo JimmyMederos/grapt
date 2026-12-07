@@ -9,7 +9,6 @@ use grapt_artifact::{
     ArtifactKind, ArtifactMetadata, ArtifactStore, CaptureBound, CaptureError, CapturedArtifact,
     FetchError, ReadBudget, ReadPage, Sensitivity, StatError,
 };
-use grapt_inbox::{AdmitRequest, InboxGateway, InboxGatewayOwner, LentInbox};
 use grapt_provider::AttemptFragment;
 use grapt_runtime::{
     AttemptAdmissionRefusal, AttemptPreparation, AttemptSource, BoundedArtifactWriter,
@@ -19,6 +18,7 @@ use grapt_runtime::{
     RuntimeApplication, SessionCoordinator, SessionWriter, StepAllowance, StepChain, StepPolicy,
     ToolCancellation, ToolExecutionTerminal, ToolOutcome, ToolRunner,
 };
+use grapt_session::inbox::{AdmitRequest, InboxGateway, InboxGatewayOwner, LentInbox};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
@@ -116,7 +116,7 @@ impl LocationRuntime for RefusedLocation {
         session: &SessionId,
         _promotion: &Promotion,
         cursor: HistoryCursor,
-        gateway: grapt_inbox::InboxGateway,
+        gateway: grapt_session::inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         let writer = SessionWriter::elect(gateway, session.clone())
             .await
@@ -165,7 +165,7 @@ impl LocationRuntime for SupersededLocation {
         session: &SessionId,
         _promotion: &Promotion,
         _cursor: HistoryCursor,
-        _gateway: grapt_inbox::InboxGateway,
+        _gateway: grapt_session::inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         Err(LocationError::Refused {
             location: "test".to_owned(),
@@ -207,7 +207,7 @@ impl LocationRuntime for OvertakenLocation {
         session: &SessionId,
         _promotion: &Promotion,
         cursor: HistoryCursor,
-        gateway: grapt_inbox::InboxGateway,
+        gateway: grapt_session::inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         let refused = |reason: String| LocationError::Refused {
             location: "test".to_owned(),

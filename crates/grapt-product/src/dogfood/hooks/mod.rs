@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_session::notice::LifecycleHookScope;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};

@@ -21,7 +21,7 @@ const MAX_ARGUMENT_PREVIEW: usize = 256;
 pub(super) const FACTS_LABEL: &str = "[Harness-retained facts from durable history before the continuation summary. These are exact records, not model-written. Earlier user inputs are quoted verbatim, oldest first; the current user input remains authoritative.]\n";
 
 /// The facts for history before `until`, or `None` when there are none.
-pub(super) fn retained_facts<S: grapt_inbox::ExposedStore>(
+pub(super) fn retained_facts<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
@@ -34,7 +34,7 @@ pub(super) fn retained_facts<S: grapt_inbox::ExposedStore>(
     Ok((!facts.is_empty()).then(|| format!("{FACTS_LABEL}{facts}")))
 }
 
-fn user_inputs<S: grapt_inbox::ExposedStore>(
+fn user_inputs<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     current: &MessageId,
@@ -43,7 +43,7 @@ fn user_inputs<S: grapt_inbox::ExposedStore>(
 ) -> Result<(), String> {
     let users = match inbox.promoted_messages_window(session, until, MAX_CONTINUATION_ROWS) {
         Ok(users) => users,
-        Err(grapt_inbox::InboxError::PromotedPageTooLong { .. }) => {
+        Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => {
             facts.push_str(
                 "Earlier user inputs exceed the retained bound; only the summary carries them.\n",
             );
@@ -53,7 +53,9 @@ fn user_inputs<S: grapt_inbox::ExposedStore>(
     };
     let users = users
         .iter()
-        .filter(|user| user.kind == grapt_inbox::PromotedInputKind::User && &user.input != current)
+        .filter(|user| {
+            user.kind == grapt_session::inbox::PromotedInputKind::User && &user.input != current
+        })
         .collect::<Vec<_>>();
     let Some((first, later)) = users.split_first() else {
         return Ok(());

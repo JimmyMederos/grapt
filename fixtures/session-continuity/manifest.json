@@ -161,7 +161,7 @@
     },
     {
       "id": "background-subagents",
-      "reason": "The product composes only foreground subagents; grapt-subagent background claim/deliver has no product caller, so background delivery is not claimed."
+      "reason": "The product composes only foreground subagents; grapt-session subagent background claim/deliver has no product caller, so background delivery is not claimed."
     },
     {
       "id": "checkpoint-session-binding",

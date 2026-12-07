@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_store::gateway::WriteFailure;
 use grapt_store::{
     AggregateId, AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, ReserveInput,
@@ -33,7 +33,7 @@ pub(super) struct Reservation {
     pub(super) ceiling: AttemptRecordCeiling,
     pub(super) context: Option<grapt_types::RequestContextIdentity>,
     pub(super) fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
-    pub(super) operation_mail: Option<grapt_inbox::operation_mail::OperationMailBatch>,
+    pub(super) operation_mail: Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn Clock>,
 }

@@ -96,8 +96,6 @@ grapt-artifact = { path = "../grapt-artifact" }
 grapt-config = { path = "../grapt-config" }
 grapt-event = { path = "../grapt-event" }
 grapt-form = { path = "../grapt-form" }
-grapt-inbox = { path = "../grapt-inbox" }
-grapt-instruction = { path = "../grapt-instruction" }
 grapt-mcp = { path = "../grapt-mcp" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
@@ -109,10 +107,9 @@ grapt-runtime = { path = "../grapt-runtime" }
 grapt-schema = { path = "../grapt-schema" }
 grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-service = { path = "../grapt-service" }
-grapt-session = { path = "../grapt-session" }
+grapt-session = { path = "../grapt-session", features = ["subagent"] }
 grapt-stateengine-ipc = { path = "../grapt-stateengine-ipc" }
 grapt-store = { path = "../grapt-store" }
-grapt-subagent = { path = "../grapt-subagent" }
 grapt-types = { path = "../grapt-types" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

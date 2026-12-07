@@ -44,7 +44,9 @@ fn local_capacity_after_planning_is_typed_and_admission_recovers_with_one_free_r
 #[test]
 fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_subagent::{SubagentAdmission, SubagentMode, SubagentService, SubagentTerminal};
+    use grapt_session::subagent::{
+        SubagentAdmission, SubagentMode, SubagentService, SubagentTerminal,
+    };
     use grapt_types::{
         CasOutcome, EffectiveGraphId, OperationId, RuntimeGeneration, SubagentOperationId,
     };
@@ -113,7 +115,7 @@ fn local_capacity_product_plan_reconciles_background_results_through_the_writer(
     // Preparing a request must neither use a query-only writer nor consume mail.
     let reader = pool.checkout()?;
     assert!(
-        grapt_inbox::operation_mail::OperationMailBatch::has_unpresented_results(
+        grapt_session::inbox::operation_mail::OperationMailBatch::has_unpresented_results(
             reader.store(),
             &fixture.session,
         )?

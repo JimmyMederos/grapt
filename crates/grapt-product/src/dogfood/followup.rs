@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grapt_api::SealedPrincipal;
-use grapt_session::{SessionRecord, SessionStore};
-use grapt_subagent::{
+use grapt_session::subagent::{
     AgentMessageRequest, FollowupCancelReason, FollowupDecision, FollowupReceipt, FollowupStart,
     FollowupState, SubagentAdmission, SubagentMode, SubagentService,
 };
+use grapt_session::{SessionRecord, SessionStore};
 use grapt_types::{
     ClockAuthority, EffectiveGraphId, EventId, ExecutionId, IdAuthority, MessageId, OperationId,
     SessionId, SubagentOperationId, ToolCallId,
@@ -69,7 +69,7 @@ fn response(child: &SessionId, receipt: &FollowupReceipt) -> Result<Vec<u8>, Str
 /// run, so none waits on a pooled reader, and none holds an inbox lock.
 fn on_writer<R: Send + 'static>(
     app: &ServerApplication,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let gateway = app.inbox_gateway();
     super::read_projection::blocking(|| gateway.exclusive_blocking(work))
@@ -456,15 +456,21 @@ fn abandon(
             return Err("followup lost its exact run binding".into());
         }
         let terminal = match reason {
-            FollowupCancelReason::Interrupted => grapt_subagent::SubagentTerminal::Cancelled(
-                grapt_subagent::SubagentCancelReason::Interrupted,
-            ),
-            FollowupCancelReason::ProcessLoss => grapt_subagent::SubagentTerminal::Cancelled(
-                grapt_subagent::SubagentCancelReason::ProcessLoss,
-            ),
-            FollowupCancelReason::Unavailable => grapt_subagent::SubagentTerminal::Failed {
-                error: "the owned followup execution was abandoned".into(),
-            },
+            FollowupCancelReason::Interrupted => {
+                grapt_session::subagent::SubagentTerminal::Cancelled(
+                    grapt_session::subagent::SubagentCancelReason::Interrupted,
+                )
+            }
+            FollowupCancelReason::ProcessLoss => {
+                grapt_session::subagent::SubagentTerminal::Cancelled(
+                    grapt_session::subagent::SubagentCancelReason::ProcessLoss,
+                )
+            }
+            FollowupCancelReason::Unavailable => {
+                grapt_session::subagent::SubagentTerminal::Failed {
+                    error: "the owned followup execution was abandoned".into(),
+                }
+            }
         };
         subagent::settle(app, &run.operation, &terminal)?;
         if reason == FollowupCancelReason::Unavailable {

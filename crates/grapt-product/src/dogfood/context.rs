@@ -5,8 +5,8 @@ use grapt_api::u3a::{
     ApplicationFuture, InstructionEntryKeyDto, InstructionEntryListDto, InstructionEntryPutDto,
     InstructionInspectionDto, NoContent, SessionCapabilityPutDto, SessionLookupApplicationError,
 };
-use grapt_instruction::InstructionService;
 use grapt_runtime::SessionPortError;
+use grapt_session::instruction::InstructionService;
 use grapt_session::SessionStoreError;
 use grapt_types::{
     ClockAuthority, DeterministicAuthorities, IdAuthority, InstructionKey, SessionId,
@@ -19,7 +19,7 @@ use super::ServerApplication;
 
 impl ServerApplication {
     // Composition still owns a shared inbox until the final gateway cutover.
-    pub(super) fn control_gateway(&self) -> grapt_inbox::InboxGateway {
+    pub(super) fn control_gateway(&self) -> grapt_session::inbox::InboxGateway {
         self.inbox_gateway()
     }
 
@@ -214,7 +214,7 @@ fn prepare_config_binding(
 
 fn commit_capability(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
     principal: grapt_api::SealedPrincipal,
     request: &SessionCapabilityPutDto,
@@ -381,7 +381,7 @@ pub(crate) fn remove(
 
 fn revoke_native_target(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {
     if application.external_host {

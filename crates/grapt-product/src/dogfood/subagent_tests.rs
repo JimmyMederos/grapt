@@ -15,7 +15,7 @@ type WriterResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 /// Run fixture work on the application's inbox writer and wait for it.
 fn on_writer<R: Send + 'static>(
     app: &ServerApplication,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> WriterResult<R> + Send + 'static,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> WriterResult<R> + Send + 'static,
 ) -> Result<R, Box<dyn std::error::Error>> {
     app.on_writer(work)?
         .map_err(|error| error as Box<dyn std::error::Error>)

@@ -1,5 +1,5 @@
 use super::*;
-use grapt_inbox::{AdmitRequest, Inbox};
+use grapt_session::inbox::{AdmitRequest, Inbox};
 use grapt_session::service_state;
 use grapt_session::{create_session, execution, SessionListProjector, SessionSeed};
 use grapt_types::{DeliveryMode, ExecutionId, IdToken, ProjectId};
@@ -45,10 +45,10 @@ fn store() -> Result<EventStore> {
 }
 pub(super) fn initialize(store: &mut EventStore) -> Result {
     let tx = store.governed_transaction()?;
-    grapt_instruction::InstructionService::ensure_tables_within(&tx)?;
+    grapt_session::instruction::InstructionService::ensure_tables_within(&tx)?;
     grapt_form::FormService::initialize_within(&tx)?;
     grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
-    grapt_subagent::SubagentService::ensure_schema_within(&tx)?;
+    grapt_session::subagent::SubagentService::ensure_schema_within(&tx)?;
     tx.commit()?.discard();
     Ok(())
 }
@@ -230,7 +230,9 @@ fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
     let session = seed(&mut store, &Ids::default(), "ses_retired_mail", None, 10)?;
     let key = grapt_types::InstructionKey::new("stateengine-identity").ok_or("key")?;
     let binding = r#"{"scope":"project","project_id":"prj_cleanup","agent_id":"coder"}"#;
-    grapt_instruction::InstructionService::put_entry(&mut store, &session, &key, binding, 11)?;
+    grapt_session::instruction::InstructionService::put_entry(
+        &mut store, &session, &key, binding, 11,
+    )?;
     let scope = RemoteMailboxScope {
         projects: ProjectPair::new(
             SourceProjectId::try_new("source")?,
@@ -283,21 +285,7 @@ fn public_preview_reads_a_store_the_retired_mail_consumer_wrote() -> Result {
         .claim
         .ok_or("the recorded mail offered no wake")?;
     let mut inbox = Inbox::new(store)?;
-    let metadata = claim.metadata();
-    inbox.admit_native_mail_wake(
-        &claim,
-        grapt_inbox::SyntheticAdmitRequest {
-            event_id: &"evt_retired_wake".parse()?,
-            session: &session,
-            input: &"msg_retired_wake".parse()?,
-            text: "wake",
-            description: Some("Native inbox wake"),
-            metadata: Some(&metadata),
-            delivery: DeliveryMode::Queue,
-            resume: true,
-            created_ms: 13,
-        },
-    )?;
+    crate::retired_mail_fixture::record(inbox.store_mut(), &claim, &session, "wake", 13)?;
     inbox.hold_native_mail_wakes(&session, 14)?;
     let connection = inbox.store().connection();
     for kind in [

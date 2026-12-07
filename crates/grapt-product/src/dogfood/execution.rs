@@ -9,7 +9,6 @@ use grapt_api::u3a::{
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
 use grapt_artifact::FilesystemArtifactStore;
-use grapt_inbox::{Inbox, InboxGateway};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
 use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, TokenUsage};
@@ -19,6 +18,7 @@ use grapt_runtime::{
     Promotion, ProviderAttemptSource, RuntimeApplication, SessionCoordinator, StepChain,
     StepPolicy, WakeOutcome,
 };
+use grapt_session::inbox::{Inbox, InboxGateway};
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, ClockAuthority, ContentKind, EventId, ExecutionId, IdAuthority, LocationId, MessageId,
@@ -238,7 +238,7 @@ impl LocationRuntime for LiveLocation {
         session: &SessionId,
         promotion: &Promotion,
         cursor: HistoryCursor,
-        gateway: grapt_inbox::InboxGateway,
+        gateway: grapt_session::inbox::InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         self.open_step_chain(session, promotion, cursor, gateway)
             .await

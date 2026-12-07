@@ -1,0 +1,585 @@
+//! Durable instruction application service and rebuildable Session-owned cache.
+//!
+//! The durable log contains only changed source keys and content hashes. Blob
+//! values are content-addressed once. The ordered Session log and blob table
+//! reproduce the `instruction_state` fold cache.
+
+use crate::instruction::InstructionDeltaError;
+use grapt_store::{AggregateId, AppendInput, Appended, EventStore, WriteError};
+use grapt_types::{
+    EventId, EventSeq, EventVersion, ForkBoundaryError, ForkLineageError, InstructionEpoch,
+    InstructionKey, SessionId,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+mod history;
+mod projection;
+mod request_history;
+mod storage;
+
+use history::{
+    check_cache, decode_observations, decode_required, fold_history, resolve_delta, resolve_map,
+    write_folded_state, CacheStatus, Fold, Observed,
+};
+pub use projection::InstructionProjector;
+use storage::{
+    decode_entry, ensure_tables, insert_blob, instruction_event_data, load_blob, load_entry,
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstructionValue {
+    Text(String),
+    Structured(Value),
+}
+
+impl InstructionValue {
+    fn stored(&self) -> String {
+        match self {
+            Self::Text(value) => value.clone(),
+            Self::Structured(value) => grapt_event::canonical_string(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceObservation {
+    /// Retain the first available value for this Session, including across
+    /// instruction-epoch changes. Used for a model's immutable tool catalog.
+    AvailableOnce {
+        key: InstructionKey,
+        value: InstructionValue,
+    },
+    Available {
+        key: InstructionKey,
+        value: InstructionValue,
+    },
+    Unavailable {
+        key: InstructionKey,
+    },
+    Removed {
+        key: InstructionKey,
+    },
+}
+
+impl SourceObservation {
+    fn key(&self) -> &InstructionKey {
+        match self {
+            Self::Available { key, .. }
+            | Self::AvailableOnce { key, .. }
+            | Self::Unavailable { key }
+            | Self::Removed { key } => key,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct RefreshInput {
+    pub event: EventId,
+    pub session: SessionId,
+    pub created_ms: i64,
+    /// Sources that must be observed before the first complete delta commits.
+    pub required: Vec<InstructionKey>,
+    /// Missing keys mean "not sampled". `Unavailable` is explicit and retains
+    /// the prior value after initialization.
+    pub observations: Vec<SourceObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    Updated { seq: EventSeq, changed: usize },
+    Unchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedInstruction {
+    pub key: InstructionKey,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstructionChange {
+    Value(ResolvedInstruction),
+    Removed { key: InstructionKey },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionUpdate {
+    pub seq: EventSeq,
+    pub changes: Vec<InstructionChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstructionHistory {
+    pub epoch: InstructionEpoch,
+    pub through: EventSeq,
+    pub initial: Vec<ResolvedInstruction>,
+    pub updates: Vec<InstructionUpdate>,
+    /// Journal rows this read could not decode and left out of the fold.
+    pub skipped: Vec<SkippedInstructionEvent>,
+}
+
+impl InstructionHistory {
+    /// No row of the journal could be read: `None` when there were none, else
+    /// an empty history that still names every skipped row.
+    pub(in crate::instruction) fn unreadable(
+        skipped: Vec<SkippedInstructionEvent>,
+    ) -> Option<Self> {
+        (!skipped.is_empty()).then(|| Self {
+            epoch: InstructionEpoch::FIRST,
+            through: EventSeq::FIRST,
+            initial: Vec::new(),
+            updates: Vec::new(),
+            skipped,
+        })
+    }
+}
+
+/// One instruction journal row a fold could not decode, for example one an
+/// older or newer writer left. The fold goes on without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedInstructionEvent {
+    pub session: SessionId,
+    pub seq: Option<EventSeq>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for SkippedInstructionEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.seq {
+            Some(seq) => write!(
+                formatter,
+                "session {} seq {}: {}",
+                self.session,
+                seq.value(),
+                self.reason
+            ),
+            None => write!(formatter, "session {}: {}", self.session, self.reason),
+        }
+    }
+}
+
+/// Current applicable values, and the journal rows the read left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentInstructions {
+    /// `None` when the Session has no active instruction history.
+    pub values: Option<Vec<ResolvedInstruction>>,
+    pub skipped: Vec<SkippedInstructionEvent>,
+}
+
+/// What a Session's instructions record for one key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedValue {
+    /// The Session has never had instructions: it is new.
+    Never,
+    /// Its instructions, or the last ones a move or rewind cleared, lack it.
+    Absent,
+    Present(String),
+    /// Journal rows could not be read, so what it records is unknown.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryOutcome {
+    Applied,
+    Unchanged,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum InstructionError {
+    #[error("instruction entry exceeds {bound}")]
+    EntryBound { bound: &'static str },
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("event store: {0}")]
+    Store(#[from] WriteError),
+    #[error("event decode: {0}")]
+    Decode(#[from] grapt_store::DecodeError),
+    #[error("instruction state is corrupt: {reason}")]
+    Corruption { reason: String },
+    #[error("initial instruction discovery is incomplete for {keys:?}")]
+    InitialIncomplete { keys: Vec<String> },
+    #[error("instruction observation repeats source {key}")]
+    DuplicateObservation { key: String },
+    #[error("required instruction source repeats {key}")]
+    DuplicateRequired { key: String },
+    #[error("instruction-relevant event {kind}.{version} is unsupported")]
+    UnsupportedVersion { kind: String, version: u32 },
+    #[error("instruction entry time {updated_ms} precedes its prior time {prior_ms}")]
+    TimeRegression { prior_ms: i64, updated_ms: i64 },
+    #[error("instruction delta: {0}")]
+    Delta(#[from] InstructionDeltaError),
+    /// A durable `session.forked` fact did not satisfy the promoted boundary
+    /// law. Typed rather than folded into `Corruption` so the exact refusal
+    /// survives the seam.
+    #[error("instruction fork boundary: {0}")]
+    ForkBoundary(#[from] ForkBoundaryError),
+    /// The fork chain itself was refused while walking it.
+    #[error("instruction fork lineage: {0}")]
+    ForkLineage(#[from] ForkLineageError),
+}
+
+#[derive(Debug, Default)]
+pub struct InstructionService;
+
+impl InstructionService {
+    pub fn ensure_tables(store: &mut EventStore) -> Result<(), InstructionError> {
+        if storage::schema_is_current(store.connection())? {
+            return Ok(());
+        }
+        let tx = store.governed_transaction()?;
+        ensure_tables(&tx)?;
+        tx.commit()?.discard();
+        Ok(())
+    }
+
+    /// [`Self::ensure_tables`] inside a transaction the caller holds, so a
+    /// composition can install several owners' schemas in one commit.
+    pub fn ensure_tables_within(tx: &rusqlite::Transaction<'_>) -> Result<(), InstructionError> {
+        ensure_tables(tx)
+    }
+
+    pub fn refresh(
+        store: &mut EventStore,
+        input: RefreshInput,
+    ) -> Result<RefreshOutcome, InstructionError> {
+        let session = input.session.clone();
+        Self::refresh_folded(store, &session, |_, _| Ok((input, ()))).map(|(outcome, ())| outcome)
+    }
+
+    /// Refresh with an input chosen from what the Session records for each
+    /// of `keys`, in order, read from the same fold the refresh applies, so
+    /// the journal is read once. A move or rewind clears the Session's
+    /// instructions but not what it began with, so a cleared Session answers
+    /// from the values it last held.
+    pub fn refresh_recorded<E: From<InstructionError>>(
+        store: &mut EventStore,
+        session: &SessionId,
+        keys: &[InstructionKey],
+        build: impl FnOnce(&[RecordedValue]) -> Result<RefreshInput, E>,
+    ) -> Result<(RefreshOutcome, Vec<RecordedValue>), E> {
+        Self::refresh_folded(store, session, |conn, fold| {
+            let recorded = keys
+                .iter()
+                .map(|key| recorded_in(conn, fold, key))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((build(&recorded)?, recorded))
+        })
+    }
+
+    fn refresh_folded<T, E: From<InstructionError>>(
+        store: &mut EventStore,
+        session: &SessionId,
+        build: impl FnOnce(&rusqlite::Connection, &Fold) -> Result<(RefreshInput, T), E>,
+    ) -> Result<(RefreshOutcome, T), E> {
+        let held = store.held_writers();
+        let aggregate = AggregateId::Session(session.clone());
+        let tx = store
+            .governed_transaction()
+            .map_err(InstructionError::from)?;
+        ensure_tables(&tx)?;
+        // Refresh folds the journal and checks the cache before it appends, so
+        // a corrupt cache fails closed here; its projector then continues from
+        // the cache this check just proved.
+        let fold = fold_history(&tx, session)?;
+        let cache = check_cache(&tx, session, &fold)?;
+        if cache != CacheStatus::Present {
+            write_folded_state(&tx, session, fold.persistable())?;
+        }
+        let (input, chosen) = build(&tx, &fold)?;
+        if input.session != *session {
+            return Err(InstructionError::Corruption {
+                reason: "refresh input names another Session".into(),
+            }
+            .into());
+        }
+        let outcome = Self::apply_refresh(tx, held, aggregate, fold, input)?;
+        Ok((outcome, chosen))
+    }
+
+    fn apply_refresh(
+        tx: grapt_store::GovernedTransaction<'_>,
+        held: grapt_store::HeldWriters,
+        aggregate: AggregateId,
+        fold: Fold,
+        input: RefreshInput,
+    ) -> Result<RefreshOutcome, InstructionError> {
+        let truth = fold.history;
+        let required = decode_required(input.required)?;
+        let observations = decode_observations(input.observations)?;
+
+        if truth.is_none() {
+            let incomplete = required
+                .iter()
+                .filter(|key| {
+                    observations
+                        .get(*key)
+                        .is_none_or(|observation| matches!(observation, Observed::Unavailable))
+                })
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            if !incomplete.is_empty() {
+                return Err(InstructionError::InitialIncomplete { keys: incomplete });
+            }
+        }
+
+        let mut next = truth
+            .as_ref()
+            .map(|truth| truth.state.current.clone())
+            .unwrap_or_default();
+        let mut changed = BTreeMap::new();
+        for (key, observation) in observations {
+            match observation {
+                Observed::Available { hash, value, once } => {
+                    if next.get(&key) == Some(&hash) || (once && next.contains_key(&key)) {
+                        continue;
+                    }
+                    insert_blob(&tx, hash, &value)?;
+                    next.insert(key.clone(), hash);
+                    changed.insert(key, Some(hash));
+                }
+                Observed::Unavailable => {}
+                Observed::Removed => {
+                    if next.remove(&key).is_some() {
+                        changed.insert(key, None);
+                    }
+                }
+            }
+        }
+
+        if truth.is_some() && changed.is_empty() {
+            tx.commit()?.discard();
+            return Ok(RefreshOutcome::Unchanged);
+        }
+
+        let data = instruction_event_data(&input.session, &changed);
+        let version = EventVersion::new(2).ok_or_else(|| InstructionError::UnsupportedVersion {
+            kind: "session.instructions.updated".into(),
+            version: 2,
+        })?;
+        let mut projector = InstructionProjector;
+        let appended = EventStore::append_within(
+            &tx,
+            AppendInput {
+                id: &input.event,
+                aggregate: aggregate.clone(),
+                writer: held.token(&aggregate)?,
+                kind_name: "session.instructions.updated",
+                version,
+                created_ms: input.created_ms,
+                data: &data,
+            },
+            &mut [&mut projector],
+        )?;
+        let seq = match appended {
+            Appended::Committed { seq } => seq,
+            Appended::Idempotent { seq } => {
+                return Err(InstructionError::Corruption {
+                    reason: format!(
+                        "instruction event retry at sequence {seq} is outside the active durable state"
+                    ),
+                });
+            }
+        };
+        tx.commit()?.discard();
+        Ok(RefreshOutcome::Updated {
+            seq: EventSeq::new(seq),
+            changed: changed.len(),
+        })
+    }
+
+    pub fn history(
+        store: &EventStore,
+        session: &SessionId,
+    ) -> Result<Option<InstructionHistory>, InstructionError> {
+        let fold = fold_history(store.connection(), session)?;
+        check_cache(store.connection(), session, &fold)?;
+        let Some(truth) = fold.history else {
+            return Ok(InstructionHistory::unreadable(fold.skipped));
+        };
+        Ok(Some(InstructionHistory {
+            epoch: truth.state.epoch,
+            through: truth.state.through,
+            initial: resolve_map(store.connection(), &truth.state.initial)?,
+            updates: truth
+                .updates
+                .iter()
+                .map(|update| {
+                    Ok(InstructionUpdate {
+                        seq: update.seq,
+                        changes: resolve_delta(store.connection(), &update.delta)?,
+                    })
+                })
+                .collect::<Result<_, InstructionError>>()?,
+            skipped: fold.skipped,
+        }))
+    }
+
+    /// Current applicable values, validated against the same journal and cache
+    /// as chronological instruction history.
+    pub fn current(
+        store: &EventStore,
+        session: &SessionId,
+    ) -> Result<CurrentInstructions, InstructionError> {
+        let fold = fold_history(store.connection(), session)?;
+        check_cache(store.connection(), session, &fold)?;
+        let values = fold
+            .state()
+            .map(|state| resolve_map(store.connection(), &state.current))
+            .transpose()?;
+        Ok(CurrentInstructions {
+            values,
+            skipped: fold.skipped,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn rebuild(
+        store: &mut EventStore,
+        session: &SessionId,
+    ) -> Result<Option<InstructionHistory>, InstructionError> {
+        let tx = store.governed_transaction()?;
+        ensure_tables(&tx)?;
+        let fold = fold_history(&tx, session)?;
+        write_folded_state(&tx, session, fold.persistable())?;
+        tx.commit()?.discard();
+        Self::history(store, session)
+    }
+
+    pub fn put_entry(
+        store: &mut EventStore,
+        session: &SessionId,
+        key: &InstructionKey,
+        value: &str,
+        updated_ms: i64,
+    ) -> Result<EntryOutcome, InstructionError> {
+        if key.as_str().len() > 256 {
+            return Err(InstructionError::EntryBound {
+                bound: "256 key bytes",
+            });
+        }
+        if value.len() > 65_536 {
+            return Err(InstructionError::EntryBound {
+                bound: "65,536 value bytes",
+            });
+        }
+        let tx = store.governed_transaction()?;
+        ensure_tables(&tx)?;
+        storage::entry_bounds(&tx, session, Some((key, value.len())))?;
+        let existing = load_entry(&tx, session, key)?;
+        if existing
+            .as_ref()
+            .is_some_and(|entry| !entry.removed && entry.value.as_deref() == Some(value))
+        {
+            tx.commit()?.discard();
+            return Ok(EntryOutcome::Unchanged);
+        }
+        if let Some(entry) = &existing {
+            if updated_ms < entry.updated_ms {
+                return Err(InstructionError::TimeRegression {
+                    prior_ms: entry.updated_ms,
+                    updated_ms,
+                });
+            }
+        }
+        let created = existing.map_or(updated_ms, |entry| entry.created_ms);
+        if updated_ms < created {
+            return Err(InstructionError::TimeRegression {
+                prior_ms: created,
+                updated_ms,
+            });
+        }
+        tx.execute(
+            "INSERT INTO instruction_entry
+                (session_id, key, value, removed, time_created, time_updated)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)
+             ON CONFLICT(session_id, key) DO UPDATE SET
+                value = excluded.value, removed = 0, time_updated = excluded.time_updated",
+            rusqlite::params![session.as_str(), key.as_str(), value, created, updated_ms],
+        )?;
+        tx.commit()?.discard();
+        Ok(EntryOutcome::Applied)
+    }
+
+    pub fn remove_entry(
+        store: &mut EventStore,
+        session: &SessionId,
+        key: &InstructionKey,
+        updated_ms: i64,
+    ) -> Result<EntryOutcome, InstructionError> {
+        let tx = store.governed_transaction()?;
+        ensure_tables(&tx)?;
+        storage::entry_bounds(&tx, session, None)?;
+        let Some(existing) = load_entry(&tx, session, key)? else {
+            tx.commit()?.discard();
+            return Ok(EntryOutcome::Unchanged);
+        };
+        if existing.removed {
+            tx.commit()?.discard();
+            return Ok(EntryOutcome::Unchanged);
+        }
+        if updated_ms < existing.updated_ms {
+            return Err(InstructionError::TimeRegression {
+                prior_ms: existing.updated_ms,
+                updated_ms,
+            });
+        }
+        tx.execute(
+            "UPDATE instruction_entry
+             SET value = NULL, removed = 1, time_updated = ?3
+             WHERE session_id = ?1 AND key = ?2",
+            rusqlite::params![session.as_str(), key.as_str(), updated_ms],
+        )?;
+        tx.commit()?.discard();
+        Ok(EntryOutcome::Applied)
+    }
+
+    pub fn entries(
+        store: &EventStore,
+        session: &SessionId,
+    ) -> Result<Vec<ResolvedInstruction>, InstructionError> {
+        storage::entry_bounds(store.connection(), session, None)?;
+        let mut stmt = store.connection().prepare(
+            "SELECT key, value, removed, time_created, time_updated
+             FROM instruction_entry WHERE session_id = ?1 ORDER BY key",
+        )?;
+        let mut rows = stmt.query([session.as_str()])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            let key_raw: String = row.get(0)?;
+            let entry = decode_entry(row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)?;
+            if entry.removed {
+                continue;
+            }
+            entries.push(ResolvedInstruction {
+                key: InstructionKey::new(key_raw).ok_or_else(|| InstructionError::Corruption {
+                    reason: "instruction entry has an empty key".into(),
+                })?,
+                value: entry.value.ok_or_else(|| InstructionError::Corruption {
+                    reason: "live instruction entry has no value".into(),
+                })?,
+            });
+        }
+        Ok(entries)
+    }
+}
+
+/// What `fold` records for `key`; unreadable when it had to skip rows.
+fn recorded_in(
+    conn: &rusqlite::Connection,
+    fold: &Fold,
+    key: &InstructionKey,
+) -> Result<RecordedValue, InstructionError> {
+    if !fold.skipped.is_empty() {
+        return Ok(RecordedValue::Unreadable);
+    }
+    let values = match (&fold.history, &fold.cleared) {
+        (Some(history), _) => &history.state.current,
+        (None, Some(cleared)) => cleared,
+        (None, None) => return Ok(RecordedValue::Never),
+    };
+    match values.get(key) {
+        Some(hash) => Ok(RecordedValue::Present(load_blob(conn, *hash)?)),
+        None => Ok(RecordedValue::Absent),
+    }
+}

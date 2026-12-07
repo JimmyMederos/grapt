@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use grapt_api::u3a::{DogfoodEvent, NativeNoticeRequestDto, SessionPromptApplicationError};
-use grapt_inbox::{Inbox, InboxGateway, SyntheticAdmitRequest};
+use grapt_session::inbox::{Inbox, InboxGateway, SyntheticAdmitRequest};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::remote_mail::RemoteMailboxMessageId;
 use grapt_types::{ClockAuthority, DeliveryMode, EventId, MessageId, Secret, SessionId};
@@ -47,7 +47,7 @@ impl ExternalNoticeFence {
 
     /// The caller holds the Inbox lock through authorization and promotion.
     /// Capability mutation follows the same Inbox-then-custody lock order.
-    pub(in crate::dogfood) fn validate_within<S: grapt_inbox::ExposedStore>(
+    pub(in crate::dogfood) fn validate_within<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
     ) -> Result<(), NativeWakeRefusal> {
@@ -185,23 +185,24 @@ impl<'request> PreparedNotice<'request> {
                     .ok_or_else(|| {
                         refusal("Session requires an authenticated capability rebind")
                     })?;
-                let grapt_inbox::admission::ExternalNoticeAdmission { sequence, pending } = inbox
-                    .admit_external_notice(
-                        &target,
-                        &binding,
-                        SyntheticAdmitRequest {
-                            event_id: &event,
-                            session: &session,
-                            input: &input,
-                            text: &text,
-                            description: Some("Native inbox notice"),
-                            metadata: Some(&metadata),
-                            delivery: DeliveryMode::Steer,
-                            resume: true,
-                            created_ms: clock.now().as_millis(),
-                        },
-                    )
-                    .map_err(refusal)?;
+                let grapt_session::inbox::admission::ExternalNoticeAdmission { sequence, pending } =
+                    inbox
+                        .admit_external_notice(
+                            &target,
+                            &binding,
+                            SyntheticAdmitRequest {
+                                event_id: &event,
+                                session: &session,
+                                input: &input,
+                                text: &text,
+                                description: Some("Native inbox notice"),
+                                metadata: Some(&metadata),
+                                delivery: DeliveryMode::Steer,
+                                resume: true,
+                                created_ms: clock.now().as_millis(),
+                            },
+                        )
+                        .map_err(refusal)?;
                 let capability = Arc::clone(capability);
                 drop(held);
                 // The admission is durable. A projection failure invalidates

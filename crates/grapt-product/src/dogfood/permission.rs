@@ -95,7 +95,7 @@ fn invalid_request(error: impl ToString) -> PermissionApplicationError {
 /// Decide a permission request synchronously; the route answers at once.
 fn create_now(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     principal: &SealedPrincipal,
     session: SessionId,
     request: PermissionCreateRequestDto,
@@ -242,7 +242,7 @@ pub(crate) fn reply(
 
 fn reply_now(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     principal: &SealedPrincipal,
     session: &SessionId,
     id: &PermissionId,
@@ -416,8 +416,8 @@ fn write_refusal(error: grapt_store::gateway::GatewayError) -> PermissionApplica
 }
 
 async fn write<T: Send + 'static>(
-    gateway: &grapt_inbox::InboxGateway,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<T, PermissionApplicationError>
+    gateway: &grapt_session::inbox::InboxGateway,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, PermissionApplicationError>
         + Send
         + 'static,
 ) -> Result<T, PermissionApplicationError> {

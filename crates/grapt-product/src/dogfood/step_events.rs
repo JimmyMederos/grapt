@@ -4,10 +4,10 @@ use grapt_api::u3a::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, ModelRefDto,
     StepStartedData, WireId,
 };
-use grapt_inbox::Inbox;
+use grapt_session::inbox::Inbox;
 use grapt_types::{AgentId, MessageId, SessionId, StepNumber};
 
-pub(super) fn opening<S: grapt_inbox::ExposedStore>(
+pub(super) fn opening<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     step: StepNumber,

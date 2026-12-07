@@ -14,20 +14,20 @@ EVIDENCE = json.loads((PROFILE_ROOT / "secode-linux-evidence.json").read_text(en
 QCU = json.loads((PROFILE_ROOT / "qualification-custody.json").read_text(encoding="utf-8"))
 FIXTURE_CALLERS = (
     "crates/grapt-form/tests/form_service.rs",
-    "crates/grapt-instruction/tests/f4a_corpus_rows.rs",
+    "crates/grapt-session/tests/instruction/f4a_corpus_rows.rs",
     "crates/grapt-permission/tests/permission_service.rs",
     "crates/grapt-provider/tests/d2_transcripts.rs",
-    "crates/grapt-subagent/tests/subagent_operation.rs",
+    "crates/grapt-session/src/subagent/subagent_operation.rs",
 )
 FIXTURE_CALLER_FRAGMENTS = {
-    "crates/grapt-subagent/tests/subagent_operation.rs": (
-        "crates/grapt-subagent/tests/subagent_operation/child_listing.rs",
-        "crates/grapt-subagent/tests/subagent_operation/lifecycle_claim.rs",
-        "crates/grapt-subagent/tests/subagent_operation/delivery_persistence.rs",
-        "crates/grapt-subagent/tests/subagent_operation/recovery_concurrency.rs",
-        "crates/grapt-subagent/tests/subagent_operation/child_context.rs",
-        "crates/grapt-subagent/tests/subagent_operation/durable_delivery_r3.rs",
-        "crates/grapt-subagent/tests/subagent_operation/mail_presentation.rs",
+    "crates/grapt-session/src/subagent/subagent_operation.rs": (
+        "crates/grapt-session/src/subagent/subagent_operation/child_listing.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/lifecycle_claim.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/delivery_persistence.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/recovery_concurrency.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/child_context.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/durable_delivery_r3.rs",
+        "crates/grapt-session/src/subagent/subagent_operation/mail_presentation.rs",
     ),
 }
 FORMER_LINUX_FAILURES = (

@@ -1,7 +1,7 @@
 //! An owner whose write has an unknown outcome refuses to go on, so a retry
 //! cannot repeat a write that committed anyway.
 use super::*;
-use grapt_inbox::InboxGatewayOwner;
+use grapt_session::inbox::InboxGatewayOwner;
 use grapt_store::commit_executor::CommitExecutor;
 use grapt_store::gateway::GatewayConfig;
 use std::sync::mpsc;

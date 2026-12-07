@@ -1,8 +1,8 @@
 //! Child Session creation and mode selection through the existing domain service.
 
 use grapt_runtime::SessionPorts;
+use grapt_session::subagent::{SubagentAdmission, SubagentMode, SubagentService};
 use grapt_session::SessionSeed;
-use grapt_subagent::{SubagentAdmission, SubagentMode, SubagentService};
 use grapt_types::{
     AgentId, ClockAuthority, DeterministicAuthorities, EffectiveGraphId, IdAuthority, OperationId,
     SessionId, SubagentOperationId, ToolCallId,
@@ -202,7 +202,7 @@ fn admission_routing(
 }
 
 fn create_child_session(
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     authorities: &DeterministicAuthorities<'_>,
     parent: &SessionId,
     agent: &AgentId,
@@ -222,7 +222,7 @@ fn create_child_session(
         parent,
         &call,
         &placement,
-        &mut [&mut grapt_inbox::InboxProjector],
+        &mut [&mut grapt_session::inbox::InboxProjector],
     )
     .map_err(|error| format!("the child's history could not be forked: {error}"))?;
     grapt_session::selection::select_agent_committed(
@@ -244,7 +244,7 @@ fn create_child_session(
 }
 
 fn select_child_model(
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     selection: Option<serde_json::Value>,

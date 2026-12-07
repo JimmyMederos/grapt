@@ -16,7 +16,7 @@ use crate::input::{read_prompt_cache_scope, PromptCacheScope};
 /// `service_root`.
 pub(super) fn session_cache_key_via_gateway(
     service_root: &Path,
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     project: &ProjectId,
     target: &ResolvedModelTarget,

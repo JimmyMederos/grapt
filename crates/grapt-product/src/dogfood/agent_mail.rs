@@ -1,7 +1,7 @@
 //! Reconcile through the existing subagent and inbox owners at safe boundaries.
-use grapt_inbox::operation_mail::OperationMailBatch;
-use grapt_inbox::InboxGateway;
-use grapt_subagent::{DeliveryLimits, SubagentService};
+use grapt_session::inbox::operation_mail::OperationMailBatch;
+use grapt_session::inbox::InboxGateway;
+use grapt_session::subagent::{DeliveryLimits, SubagentService};
 use grapt_types::SessionId;
 
 pub(super) fn reconcile_on(
@@ -37,7 +37,12 @@ fn prepare_on(
     let cause = match SubagentService::child_context_on(store, parent)
         .map_err(|error| error.to_string())?
     {
-        Some(context) if matches!(context.status, grapt_subagent::OperationStatus::Running(_)) => {
+        Some(context)
+            if matches!(
+                context.status,
+                grapt_session::subagent::OperationStatus::Running(_)
+            ) =>
+        {
             SubagentService::followup_cause_on(store, &context.operation)
                 .map_err(|error| error.to_string())?
         }

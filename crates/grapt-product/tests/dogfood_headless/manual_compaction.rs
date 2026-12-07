@@ -3,7 +3,7 @@
 //! drain, and always settles. The request is admitted while the service is
 //! stopped, so each journey also crosses a restart with it pending.
 use super::*;
-use grapt_inbox::{CompactionAdmitRequest, Inbox};
+use grapt_session::inbox::{CompactionAdmitRequest, Inbox};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{EventId, MessageId};
 

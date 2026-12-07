@@ -139,7 +139,7 @@ pub(crate) fn revoke(
 /// answered. Returns whether more withdrawal work remains.
 fn withdraw(
     application: &ServerApplication,
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     principal: &SealedPrincipal,
     session: &SessionId,
     project: &grapt_types::ProjectId,

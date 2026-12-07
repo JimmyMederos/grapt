@@ -1987,7 +1987,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission_view.rs",
-   "line": 94,
+   "line": 96,
    "function": "poll",
    "guard": "self.published",
    "kind": "std-lock",
@@ -2004,7 +2004,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission_view.rs",
-   "line": 131,
+   "line": 133,
    "function": "allocation_bytes",
    "guard": "self.published",
    "kind": "std-lock",
@@ -2021,7 +2021,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/permission_view.rs",
-   "line": 183,
+   "line": 185,
    "function": "publish",
    "guard": "self.view.published",
    "kind": "std-lock",
@@ -2142,7 +2142,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_submission.rs",
-   "line": 303,
+   "line": 304,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",

@@ -2,8 +2,8 @@
 //! Only model-visible descriptions are retained here, never launch identities,
 //! connections or permission grants. Dispatch always uses the live snapshot.
 
-use grapt_instruction::{InstructionValue, SourceObservation};
 use grapt_provider::{ToolDefinition, ToolInputFormat};
+use grapt_session::instruction::{InstructionValue, SourceObservation};
 use serde::{Deserialize, Serialize};
 
 pub(super) const FROZEN: &str = "core/mcp-tool-epoch";

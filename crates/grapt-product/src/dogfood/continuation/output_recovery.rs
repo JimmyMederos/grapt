@@ -6,7 +6,7 @@ use super::*;
 use grapt_session::history::AssistantMessage;
 use grapt_types::{EventSeq, ProviderCompletionDisposition, StepNumber};
 
-pub(super) fn rows<S: grapt_inbox::ExposedStore>(
+pub(super) fn rows<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     messages: &[AssistantMessage],

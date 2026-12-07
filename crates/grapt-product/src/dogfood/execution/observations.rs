@@ -38,7 +38,7 @@ pub(super) async fn elect_and_start(
 }
 
 pub(super) async fn elect_and_begin(
-    gateway: grapt_inbox::InboxGateway,
+    gateway: grapt_session::inbox::InboxGateway,
     (clock, ids): (Arc<SystemClock>, Arc<OsRandomIds>),
     session: SessionId,
     execution: ExecutionId,
@@ -68,7 +68,7 @@ pub(super) async fn elect_and_begin(
 /// other answer, including a read-back that itself fails, keeps the original
 /// uncertain refusal, so an uncertain start never reads as nothing committed.
 pub(super) async fn reconcile(
-    gateway: grapt_inbox::InboxGateway,
+    gateway: grapt_session::inbox::InboxGateway,
     session: SessionId,
     execution: ExecutionId,
     begin: bool,

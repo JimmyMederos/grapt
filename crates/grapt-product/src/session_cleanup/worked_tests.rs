@@ -11,7 +11,7 @@ use grapt_event::{
     session_tool_identity,
     session_tool_terminal::ToolTerminalFact,
 };
-use grapt_inbox::{AdmitRequest, Inbox, PromoteScope};
+use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope};
 use grapt_session::{execution, SessionHistoryStore};
 use grapt_types::{
     ContentKind, ContentOrdinal, DeliveryMode, EventId, EventVersion, ExecutionId, MessageId,

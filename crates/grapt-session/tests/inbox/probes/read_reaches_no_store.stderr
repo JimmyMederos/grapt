@@ -1,0 +1,13 @@
+error[E0599]: the method `store` exists for reference `&grapt_session::inbox::Inbox<ReadOnlyStore<'_>>`, but its trait bounds were not satisfied
+ --> tests/inbox/probes/read_reaches_no_store.rs:3:44
+  |
+3 |     let _read = gateway.read(|inbox| inbox.store().connection().is_autocommit());
+  |                                            ^^^^^ private field, not a method
+  |
+ ::: src/inbox/admission.rs
+  |
+  | pub struct ReadOnlyStore<'s>(&'s mut EventStore);
+  | ---------------------------- doesn't satisfy `ReadOnlyStore<'_>: ExposedStore`
+  |
+  = note: the following trait bounds were not satisfied:
+          `ReadOnlyStore<'_>: ExposedStore`

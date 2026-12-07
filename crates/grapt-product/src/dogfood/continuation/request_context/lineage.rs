@@ -9,7 +9,7 @@ pub(super) struct ForkLineage {
 }
 
 impl DurableContinuation {
-    pub(super) fn fork_lineage<S: grapt_inbox::ExposedStore>(
+    pub(super) fn fork_lineage<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
     ) -> Result<ForkLineage, ContextError> {
@@ -39,7 +39,7 @@ impl DurableContinuation {
             None
         };
         let child = if inherited_before.is_some() {
-            grapt_subagent::SubagentService::child_context_on(inbox.store(), &self.session)
+            grapt_session::subagent::SubagentService::child_context_on(inbox.store(), &self.session)
                 .map_err(|error| error.to_string())?
         } else {
             None

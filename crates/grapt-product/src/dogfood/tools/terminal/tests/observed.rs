@@ -387,7 +387,7 @@ async fn completion_survives_eviction_and_owner_loss_without_replaying_commands(
     let clock = Arc::new(SystemClock);
     // Owned here, not by a fixture, so the store can be closed before the
     // owner-loss child opens it.
-    let store_owner = grapt_inbox::InboxGatewayOwner::start(
+    let store_owner = grapt_session::inbox::InboxGatewayOwner::start(
         grapt_store::EventStore::open(&path, "terminal-retention")?,
         grapt_store::gateway::GatewayConfig::default(),
     )?;

@@ -44,7 +44,7 @@ impl ServerApplication {
                     ));
                 }
                 inbox
-                    .resume_native_mail_target(grapt_inbox::NativeMailResume {
+                    .resume_native_mail_target(grapt_session::inbox::NativeMailResume {
                         session: &owner,
                         hold: &hold,
                         target: &target,

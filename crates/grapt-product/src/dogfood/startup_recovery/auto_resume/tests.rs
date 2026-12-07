@@ -18,7 +18,8 @@ use std::collections::HashSet;
 
 fn test_store() -> Result<(EventStore, OsRandomIds, SystemClock), String> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
-    grapt_inbox::Inbox::ensure_tables(store.connection()).map_err(|error| error.to_string())?;
+    grapt_session::inbox::Inbox::ensure_tables(store.connection())
+        .map_err(|error| error.to_string())?;
     let tx = store
         .governed_transaction()
         .map_err(|error| error.to_string())?;
@@ -796,17 +797,17 @@ fn non_resume_synthetic_or_missing_start_never_inherits_finished_human_turn() ->
 }
 
 fn admit_resume_in_inbox(
-    inbox: &mut grapt_inbox::Inbox,
+    inbox: &mut grapt_session::inbox::Inbox,
     ids: &OsRandomIds,
     clock: &SystemClock,
     session: &SessionId,
     resume_id: &grapt_types::MessageId,
-) -> Result<grapt_inbox::AdmitOutcome, String> {
+) -> Result<grapt_session::inbox::AdmitOutcome, String> {
     let ev: EventId = format!("evt_{}", ids.mint().as_str())
         .parse()
         .map_err(|e| format!("{e}"))?;
     inbox
-        .admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
+        .admit_synthetic(grapt_session::inbox::SyntheticAdmitRequest {
             event_id: &ev,
             session,
             input: resume_id,
@@ -837,7 +838,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
         clock.now().as_millis(),
         Some(&resume_id),
     )?;
-    let mut inbox = grapt_inbox::Inbox::new(store).map_err(|e| e.to_string())?;
+    let mut inbox = grapt_session::inbox::Inbox::new(store).map_err(|e| e.to_string())?;
     let _ = admit_resume_in_inbox(&mut inbox, &ids, &clock, &session, &resume_id)?;
     let pending_rows = |conn: &rusqlite::Connection| -> Result<i64, String> {
         conn.query_row(
@@ -864,8 +865,8 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
     let retried = admit_resume_in_inbox(&mut inbox, &ids, &clock, &session, &resume_id)?;
     assert_eq!(
         retried,
-        grapt_inbox::AdmitOutcome::Reconciled {
-            wake: grapt_inbox::WakeDisposition::Settled
+        grapt_session::inbox::AdmitOutcome::Reconciled {
+            wake: grapt_session::inbox::WakeDisposition::Settled
         }
     );
     assert!(!crate::dogfood::wake_admission::should_execute(&retried));
@@ -875,7 +876,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
         .parse()
         .map_err(|e| format!("{e}"))?;
     inbox
-        .admit(grapt_inbox::AdmitRequest {
+        .admit(grapt_session::inbox::AdmitRequest {
             event_id: &ev_human,
             session: &session,
             input: &human_id,
@@ -895,7 +896,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
     let promoted = inbox
         .promote_next(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
@@ -905,7 +906,7 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
     let second = inbox
         .promote_next(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
@@ -968,7 +969,7 @@ fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<
     let session: SessionId = "ses_auto_stale_epoch".parse().map_err(|e| format!("{e}"))?;
 
     let mut store_a = EventStore::open(&db_path, "test").map_err(|e| e.to_string())?;
-    grapt_inbox::Inbox::ensure_tables(store_a.connection()).map_err(|e| e.to_string())?;
+    grapt_session::inbox::Inbox::ensure_tables(store_a.connection()).map_err(|e| e.to_string())?;
     let tx = store_a.governed_transaction().map_err(|e| e.to_string())?;
     ensure_schema_within(&tx)?;
     tx.commit().map_err(|e| e.to_string())?.discard();
@@ -986,7 +987,7 @@ fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<
         clock.now().as_millis(),
         Some(&resume_id),
     )?;
-    let mut inbox_a = grapt_inbox::Inbox::new(store_a).map_err(|e| e.to_string())?;
+    let mut inbox_a = grapt_session::inbox::Inbox::new(store_a).map_err(|e| e.to_string())?;
     let _ = admit_resume_in_inbox(&mut inbox_a, &ids, &clock, &session, &resume_id)?;
 
     // Second store elects a newer writer epoch and appends a newer human prompt
@@ -1016,7 +1017,7 @@ fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<
     let err = inbox_a
         .promote_next(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
@@ -1025,7 +1026,7 @@ fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<
     assert!(
         matches!(
             err,
-            grapt_inbox::InboxError::Store(grapt_store::WriteError::Election(
+            grapt_session::inbox::InboxError::Store(grapt_store::WriteError::Election(
                 grapt_store::ElectionError::StaleWriter { .. }
             ))
         ),
@@ -1052,11 +1053,11 @@ fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<
     Ok(())
 }
 
-fn assert_stale_inbox_error(err: grapt_inbox::InboxError) {
+fn assert_stale_inbox_error(err: grapt_session::inbox::InboxError) {
     assert!(
         matches!(
             err,
-            grapt_inbox::InboxError::Store(grapt_store::WriteError::Election(
+            grapt_session::inbox::InboxError::Store(grapt_store::WriteError::Election(
                 grapt_store::ElectionError::StaleWriter { .. }
             ))
         ),
@@ -1069,7 +1070,7 @@ struct StaleTwoStoreFixture {
     session: SessionId,
     origin: u64,
     resume_1: grapt_types::MessageId,
-    inbox_a: grapt_inbox::Inbox,
+    inbox_a: grapt_session::inbox::Inbox,
     store_b: EventStore,
     stale_writer: grapt_store::FencedWriter,
 }
@@ -1084,7 +1085,7 @@ fn open_two_store_stale_resume_fixture(session_raw: &str) -> Result<StaleTwoStor
     let clock = SystemClock;
     let session: SessionId = session_raw.parse().map_err(|e| format!("{e}"))?;
     let mut store_a = EventStore::open(&db_path, "test").map_err(|e| e.to_string())?;
-    grapt_inbox::Inbox::ensure_tables(store_a.connection()).map_err(|e| e.to_string())?;
+    grapt_session::inbox::Inbox::ensure_tables(store_a.connection()).map_err(|e| e.to_string())?;
     let tx = store_a.governed_transaction().map_err(|e| e.to_string())?;
     ensure_schema_within(&tx)?;
     tx.commit().map_err(|e| e.to_string())?.discard();
@@ -1102,7 +1103,7 @@ fn open_two_store_stale_resume_fixture(session_raw: &str) -> Result<StaleTwoStor
         clock.now().as_millis(),
         Some(&resume_1),
     )?;
-    let mut inbox_a = grapt_inbox::Inbox::new(store_a).map_err(|e| e.to_string())?;
+    let mut inbox_a = grapt_session::inbox::Inbox::new(store_a).map_err(|e| e.to_string())?;
     let _ = admit_resume_in_inbox(&mut inbox_a, &ids, &clock, &session, &resume_1)?;
 
     let mut store_b = EventStore::open(&db_path, "test").map_err(|e| e.to_string())?;
@@ -1138,7 +1139,7 @@ fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), Str
             .governed_transaction()
             .map_err(|e| e.to_string())?;
         assert_stale_inbox_error(
-            grapt_inbox::Inbox::register_resume_input_within(
+            grapt_session::inbox::Inbox::register_resume_input_within(
                 &tx,
                 fx.stale_writer,
                 &fx.session,
@@ -1171,9 +1172,13 @@ fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), Str
             .governed_transaction()
             .map_err(|e| e.to_string())?;
         assert_stale_inbox_error(
-            grapt_inbox::Inbox::retire_resume_inputs_within(&tx, fx.stale_writer, &fx.session)
-                .err()
-                .ok_or("stale retire_resume_inputs_within must fail")?,
+            grapt_session::inbox::Inbox::retire_resume_inputs_within(
+                &tx,
+                fx.stale_writer,
+                &fx.session,
+            )
+            .err()
+            .ok_or("stale retire_resume_inputs_within must fail")?,
         );
     }
     let ret_err = upsert_row(
@@ -1231,7 +1236,7 @@ fn empty_promotion_retirement_reports_retired_only_for_stream_refresh() -> Resul
         clock.now().as_millis(),
         Some(&resume_id),
     )?;
-    let mut inbox = grapt_inbox::Inbox::new(store).map_err(|e| e.to_string())?;
+    let mut inbox = grapt_session::inbox::Inbox::new(store).map_err(|e| e.to_string())?;
     let _ = admit_resume_in_inbox(&mut inbox, &ids, &clock, &session, &resume_id)?;
     // A newer human prompt arrives in the event log so `resume_id` is superseded
     // during `promote_next_with_retirement`, leaving zero promotable rows.
@@ -1251,24 +1256,24 @@ fn empty_promotion_retirement_reports_retired_only_for_stream_refresh() -> Resul
     let outcome = inbox
         .promote_next_with_retirement(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
         .map_err(|e| e.to_string())?;
     assert_eq!(
         outcome,
-        grapt_inbox::PromoteOutcome::RetiredOnly { retired: 1 }
+        grapt_session::inbox::PromoteOutcome::RetiredOnly { retired: 1 }
     );
     let second = inbox
         .promote_next_with_retirement(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
         .map_err(|e| e.to_string())?;
-    assert_eq!(second, grapt_inbox::PromoteOutcome::Empty);
+    assert_eq!(second, grapt_session::inbox::PromoteOutcome::Empty);
     Ok(())
 }
 
@@ -1291,7 +1296,7 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Resul
         clock.now().as_millis(),
         Some(&resume_id),
     )?;
-    let mut inbox = grapt_inbox::Inbox::new(store).map_err(|e| e.to_string())?;
+    let mut inbox = grapt_session::inbox::Inbox::new(store).map_err(|e| e.to_string())?;
     let _ = admit_resume_in_inbox(&mut inbox, &ids, &clock, &session, &resume_id)?;
     let ev: EventId = format!("evt_{}", ids.mint().as_str())
         .parse()
@@ -1300,7 +1305,7 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Resul
     let promoted = inbox
         .promote_next(
             &session,
-            grapt_inbox::PromoteScope::InputAtIdle,
+            grapt_session::inbox::PromoteScope::InputAtIdle,
             &mut mint,
             clock.now().as_millis(),
         )
@@ -1320,8 +1325,8 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Resul
     let retried = admit_resume_in_inbox(&mut inbox, &ids, &clock, &session, &resume_id)?;
     assert_eq!(
         retried,
-        grapt_inbox::AdmitOutcome::Reconciled {
-            wake: grapt_inbox::WakeDisposition::Settled
+        grapt_session::inbox::AdmitOutcome::Reconciled {
+            wake: grapt_session::inbox::WakeDisposition::Settled
         }
     );
     assert!(!crate::dogfood::wake_admission::should_execute(&retried));

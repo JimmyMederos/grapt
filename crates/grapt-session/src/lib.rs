@@ -14,6 +14,8 @@ pub mod event;
 pub mod execution;
 mod fork_boundary;
 pub mod history;
+pub mod inbox;
+pub mod instruction;
 pub mod interrupted_turn;
 pub mod lifecycle;
 pub mod list;
@@ -25,6 +27,8 @@ pub mod rewind;
 pub mod selection;
 pub mod service_state;
 pub mod store;
+#[cfg(feature = "subagent")]
+pub mod subagent;
 pub mod terminal;
 pub mod title;
 

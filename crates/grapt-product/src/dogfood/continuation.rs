@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_event::session_tool_terminal::{self, StoredTerminal};
-use grapt_inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_permission::PermissionEvent;
 use grapt_provider::{
     CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName, MAX_CODEX_TOOL_TEXT_BYTES,
 };
+use grapt_session::inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_session::SessionHistoryStore;
 use grapt_store::session_event_queries::{scoped_rows, scoped_terminals, Scope, ScopedTerminal};
 use grapt_store::write::EventStore;
@@ -155,7 +155,7 @@ pub(super) struct DurableContinuation {
 #[derive(Debug)]
 pub(in crate::dogfood) struct ContinuationRead<'a, 's> {
     continuation: &'a DurableContinuation,
-    inbox: &'a grapt_inbox::SnapshotInbox<'s>,
+    inbox: &'a grapt_session::inbox::SnapshotInbox<'s>,
 }
 
 struct RequestContext {
@@ -331,7 +331,7 @@ impl DurableContinuation {
     pub(in crate::dogfood) fn operation_mail(
         &self,
         step: grapt_types::StepNumber,
-    ) -> Result<Option<grapt_inbox::operation_mail::OperationMailBatch>, String> {
+    ) -> Result<Option<grapt_session::inbox::operation_mail::OperationMailBatch>, String> {
         super::agent_mail::prepare(&self.gateway, &self.session, step)
     }
 
@@ -708,7 +708,7 @@ impl DurableContinuation {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_instruction::InstructionUpdate],
+        updates: &[grapt_session::instruction::InstructionUpdate],
     ) -> Result<
         (
             Vec<CodexInputItem>,
@@ -729,7 +729,7 @@ impl ContinuationRead<'_, '_> {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_instruction::InstructionUpdate],
+        updates: &[grapt_session::instruction::InstructionUpdate],
     ) -> Result<
         (
             Vec<CodexInputItem>,

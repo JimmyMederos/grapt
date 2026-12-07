@@ -44,7 +44,7 @@ pub(crate) struct PromptDriver {
     session_ends: Option<Arc<super::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<super::mcp::McpRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
-    scan_indexes: Option<Box<grapt_inbox::InboxGateway>>,
+    scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
     auto_resume_app: Option<Arc<super::ServerApplication>>,
     auto_resume_principal: Option<grapt_api::SealedPrincipal>,
@@ -65,7 +65,7 @@ struct TaskCustody {
     failed: Cancel,
 }
 
-fn build_scan_indexes(gateway: &grapt_inbox::InboxGateway) {
+fn build_scan_indexes(gateway: &grapt_session::inbox::InboxGateway) {
     let built = gateway
         .exclusive_blocking(|inbox| inbox.store_mut().build_mailbox_scan_indexes())
         .map_err(|error| error.to_string())
@@ -211,7 +211,7 @@ impl PromptDriver {
     pub(super) fn attach_mcp(&mut self, mcp: Arc<super::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
-    pub(super) fn attach_scan_indexes(&mut self, gateway: grapt_inbox::InboxGateway) {
+    pub(super) fn attach_scan_indexes(&mut self, gateway: grapt_session::inbox::InboxGateway) {
         self.scan_indexes = Some(Box::new(gateway));
     }
     pub(super) fn attach_auto_resume_app(&mut self, application: Arc<super::ServerApplication>) {

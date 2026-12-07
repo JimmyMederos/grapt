@@ -189,7 +189,7 @@ fn lost_reply(session: &SessionId) -> grapt_runtime::SessionWriterError {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_back_that_fails_keeps_the_start_uncertain() -> TestResult {
     let contested = Contested::new()?;
-    let owner = grapt_inbox::InboxGatewayOwner::start(
+    let owner = grapt_session::inbox::InboxGatewayOwner::start(
         grapt_store::EventStore::open(&contested.path, "challenger")?,
         grapt_store::gateway::GatewayConfig::default(),
     )?;

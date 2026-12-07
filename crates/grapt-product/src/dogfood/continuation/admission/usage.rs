@@ -62,8 +62,8 @@ impl super::super::ContinuationRead<'_, '_> {
 
 /// One attempt's provider-confirmed input and context, read from the Session's
 /// durable usage rows; harness estimates never count as confirmed.
-pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &grapt_types::SessionId,
     attempt: &grapt_types::PhysicalAttemptId,
 ) -> Result<ConfirmedUsage, String> {

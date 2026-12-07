@@ -62,8 +62,8 @@
 use std::sync::Arc;
 
 use grapt_artifact::ArtifactStore;
-use grapt_inbox::{InboxError, InboxGateway, LentInbox, PromoteScope};
 use grapt_provider::NormalizedFinish;
+use grapt_session::inbox::{InboxError, InboxGateway, LentInbox, PromoteScope};
 use grapt_session::{SessionStore, SessionStoreError};
 use grapt_store::gateway::GatewayError;
 use grapt_store::FencedWriter;
@@ -909,12 +909,12 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             return Ok(None);
         };
         let promoted = match outcome {
-            grapt_inbox::PromoteOutcome::Promoted(promoted) => promoted,
-            grapt_inbox::PromoteOutcome::RetiredOnly { .. } => {
+            grapt_session::inbox::PromoteOutcome::Promoted(promoted) => promoted,
+            grapt_session::inbox::PromoteOutcome::RetiredOnly { .. } => {
                 drain.runtime.notify_pending_inputs_changed(&drain.session);
                 return Ok(None);
             }
-            grapt_inbox::PromoteOutcome::Empty => return Ok(None),
+            grapt_session::inbox::PromoteOutcome::Empty => return Ok(None),
         };
         let promotion = Promotion {
             input: PendingInputId::new(promoted.input),
@@ -967,7 +967,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             .await
             .map_err(|error| gateway_error(&drain.session, &error))?
             .map_err(|error| run_error(&drain.session, error))?;
-        let maximum = grapt_inbox::admission::options::max_steps(input.metadata.as_ref())
+        let maximum = grapt_session::inbox::admission::options::max_steps(input.metadata.as_ref())
             .map_err(|error| drain.run_failure(error.into()))?;
         let cursor = input.seq;
         let agent_maximum = drain

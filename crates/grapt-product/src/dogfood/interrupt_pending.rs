@@ -232,7 +232,7 @@ impl ServerApplication {
         .await?
         .into_iter()
         .find(|row| {
-            row.kind == grapt_inbox::PromotedInputKind::User
+            row.kind == grapt_session::inbox::PromotedInputKind::User
                 && row
                     .metadata
                     .as_ref()

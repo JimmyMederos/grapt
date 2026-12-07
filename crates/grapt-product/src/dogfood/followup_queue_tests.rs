@@ -93,7 +93,7 @@ async fn a_lost_queue_answer_reads_the_followup_back_and_keeps_its_wake() -> Tes
     })?;
     assert_eq!(
         durable.map(|followup| followup.state),
-        Some(grapt_subagent::FollowupState::Queued)
+        Some(grapt_session::subagent::FollowupState::Queued)
     );
     Ok(())
 }
@@ -178,7 +178,7 @@ fn stale_receipt_wakes(tag: &str, settled: bool) -> Result<bool, Box<dyn std::er
                 held.store_mut(),
                 &message,
                 generation,
-                grapt_subagent::FollowupCancelReason::Interrupted,
+                grapt_session::subagent::FollowupCancelReason::Interrupted,
                 4,
             )?)
         })?;
@@ -222,7 +222,7 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
         created_ms: 3,
     });
     // A concurrent queue or an exact retry finds the row it did not admit.
-    let stranded = grapt_subagent::FollowupReceipt {
+    let stranded = grapt_session::subagent::FollowupReceipt {
         admitted: false,
         ..queue(&fixture.app, &message).map_err(|_| "the queue was refused")?
     };
@@ -237,7 +237,7 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
             held.store_mut(),
             &message,
             generation,
-            grapt_subagent::FollowupCancelReason::Interrupted,
+            grapt_session::subagent::FollowupCancelReason::Interrupted,
             4,
         )?;
         Ok(SubagentService::followup_on(held.store(), &message)?)

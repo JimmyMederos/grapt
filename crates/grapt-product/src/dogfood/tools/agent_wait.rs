@@ -84,7 +84,7 @@ pub(in crate::dogfood) async fn run(
 }
 
 fn observe(
-    inbox: &mut grapt_inbox::LentInbox<'_>,
+    inbox: &mut grapt_session::inbox::LentInbox<'_>,
     parent: &SessionId,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<&'static str>, String> {

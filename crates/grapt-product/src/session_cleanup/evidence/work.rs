@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use grapt_event::EventKind;
 use grapt_form::FormEvent;
-use grapt_inbox::{InboxEvent, InboxFold};
 use grapt_permission::{PermissionEvent, PermissionFold};
+use grapt_session::inbox::{InboxEvent, InboxFold};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
 use grapt_types::{
     BlockerState, CancelledBy, ExternalEffectState, FormAnswer, FormBlockerState, FormId,
@@ -265,7 +265,7 @@ fn validate_session_context(
         {
             return Err("instruction delta envelope is malformed".into());
         }
-        grapt_instruction::InstructionFold::default()
+        grapt_session::instruction::InstructionFold::default()
             .apply(
                 session.clone(),
                 data.get("delta").ok_or("missing instruction delta")?,

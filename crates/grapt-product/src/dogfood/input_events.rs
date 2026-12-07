@@ -5,7 +5,7 @@ use grapt_api::u3a::{
     AggregateIdDto, DogfoodEvent, DurableEvent, DurableEventRef, FiniteF64, WireId,
 };
 use grapt_api::DogfoodEventHub;
-use grapt_inbox::{ExposedStore, Inbox};
+use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::SessionId;
 
 #[cfg(test)]
@@ -224,9 +224,9 @@ pub(super) fn admitted_data(
     let raw = value.get("input").ok_or("input admission has no input")?;
     let input = if raw.get("type").and_then(serde_json::Value::as_str) == Some("synthetic") {
         if !matches!(
-            grapt_inbox::InboxEvent::decode("session.input.admitted", 1, &value)
+            grapt_session::inbox::InboxEvent::decode("session.input.admitted", 1, &value)
                 .map_err(|error| error.to_string())?,
-            Some(grapt_inbox::InboxEvent::SyntheticAdmitted { .. })
+            Some(grapt_session::inbox::InboxEvent::SyntheticAdmitted { .. })
         ) {
             return Err("synthetic admission has no Rust authorization".into());
         }

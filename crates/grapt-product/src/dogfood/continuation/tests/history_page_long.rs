@@ -132,7 +132,7 @@ fn rewind_before(
             held.store_mut(),
             &authorities,
             &selected,
-            &mut [&mut grapt_inbox::InboxProjector],
+            &mut [&mut grapt_session::inbox::InboxProjector],
         )
         .map_err(|error| error.to_string())?;
         Ok(())

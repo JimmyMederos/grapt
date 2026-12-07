@@ -91,10 +91,12 @@ impl LiveApplication {
             .runtime
             .inbox_gateway()
             .exclusive(move |inbox| {
-                let subagent =
-                    grapt_subagent::SubagentService::child_context_on(inbox.store(), &child)
-                        .map_err(|error| error.to_string())?
-                        .is_some();
+                let subagent = grapt_session::subagent::SubagentService::child_context_on(
+                    inbox.store(),
+                    &child,
+                )
+                .map_err(|error| error.to_string())?
+                .is_some();
                 let mail = match &started_by {
                     Some(input) => inbox
                         .is_seat_mail_wake(&child, input)
@@ -195,7 +197,7 @@ pub(super) async fn already_promoted(
     let input = input.clone();
     gateway
         .exclusive(move |inbox| {
-            if grapt_subagent::SubagentService::child_context_on(inbox.store(), &session)
+            if grapt_session::subagent::SubagentService::child_context_on(inbox.store(), &session)
                 .map_err(|error| error.to_string())?
                 .is_none()
             {

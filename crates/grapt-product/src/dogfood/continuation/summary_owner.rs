@@ -15,7 +15,7 @@ pub(super) enum Rejection {
 }
 
 pub(super) struct SummaryOwner {
-    pub gateway: grapt_inbox::InboxGateway,
+    pub gateway: grapt_session::inbox::InboxGateway,
     pub artifacts: Arc<FilesystemArtifactStore>,
     pub session: SessionId,
     pub ids: Arc<dyn IdAuthority + Send + Sync>,

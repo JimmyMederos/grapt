@@ -59,7 +59,9 @@ impl Drop for ReaderLease<'_> {
 }
 
 impl PermissionView {
-    pub(super) fn attach(gateway: &grapt_inbox::InboxGateway) -> Result<Arc<Self>, String> {
+    pub(super) fn attach(
+        gateway: &grapt_session::inbox::InboxGateway,
+    ) -> Result<Arc<Self>, String> {
         let view = Arc::new(Self::default());
         let projection = Arc::new(ViewProjection(Arc::clone(&view)));
         super::read_projection::blocking(|| {

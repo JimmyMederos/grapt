@@ -17,7 +17,7 @@ struct Candidate {
 /// A snapshot per execution keeps the harness note stable throughout its
 /// provider requests. Old observations remain available after compaction.
 pub(in crate::dogfood) async fn notice_snapshot(
-    gateway: &grapt_inbox::InboxGateway,
+    gateway: &grapt_session::inbox::InboxGateway,
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
     live: Arc<TerminalRegistry>,

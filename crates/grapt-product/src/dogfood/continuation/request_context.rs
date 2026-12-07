@@ -56,7 +56,7 @@ impl Conversation {
 /// The promoted users the request carries, up to and including the current
 /// input.
 struct UserWindow {
-    users: Vec<grapt_inbox::PromotedMessage>,
+    users: Vec<grapt_session::inbox::PromotedMessage>,
     /// The next user's position: a replay at an earlier input must not
     /// acquire a later user's context.
     ceiling: u64,
@@ -83,7 +83,7 @@ impl DurableContinuation {
     /// `provider_summaries`: whether a provider compaction may stand for the
     /// history it covered. Grapt's own summarizer, which needs text, and a target
     /// that cannot redeem it rebuild from that durable history instead.
-    fn request_context_at<S: grapt_inbox::ExposedStore>(
+    fn request_context_at<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         prompt: &str,
@@ -152,7 +152,7 @@ impl DurableContinuation {
 
     /// The promoted users through the current input, which must match the
     /// prompt being continued.
-    fn user_window<S: grapt_inbox::ExposedStore>(
+    fn user_window<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         retained: Option<&retained::RetainedContext>,
@@ -186,13 +186,13 @@ impl DurableContinuation {
 
     /// The promoted users of the read window, from the retained cut when a
     /// descriptor stands.
-    fn promoted_users<S: grapt_inbox::ExposedStore>(
+    fn promoted_users<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         retained: Option<&retained::RetainedContext>,
         from: Option<grapt_types::EventSeq>,
         until: Option<grapt_types::EventSeq>,
-    ) -> Result<Vec<grapt_inbox::PromotedMessage>, ContextError> {
+    ) -> Result<Vec<grapt_session::inbox::PromotedMessage>, ContextError> {
         Ok(match (retained, until) {
             // A summary window starting past the retained cut: the caller
             // chose it within the read bounds, so no descriptor is consulted.
@@ -227,7 +227,7 @@ impl DurableContinuation {
 
     /// Permissions, calls and terminals since the read start, then the
     /// folded assistant history.
-    fn durable_history<S: grapt_inbox::ExposedStore>(
+    fn durable_history<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
@@ -262,7 +262,7 @@ impl DurableContinuation {
 
     /// Mail, presented operation mail and output recovery notices below the
     /// ceiling.
-    fn push_delivered_rows<S: grapt_inbox::ExposedStore>(
+    fn push_delivered_rows<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         conversation: &mut Conversation,
@@ -273,7 +273,7 @@ impl DurableContinuation {
         for (seq, item) in mail::rows(inbox.store(), &self.session, from, until, ceiling)? {
             conversation.push(seq, item)?;
         }
-        for (seq, content) in grapt_inbox::operation_mail::presented_rows_classified(
+        for (seq, content) in grapt_session::inbox::operation_mail::presented_rows_classified(
             inbox.store(),
             &self.session,
             from,
@@ -297,7 +297,7 @@ impl DurableContinuation {
 
     /// Order the conversation, apply the request bounds and attach what the
     /// retained compaction contributes.
-    fn finish<S: grapt_inbox::ExposedStore>(
+    fn finish<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         conversation: Conversation,
@@ -371,7 +371,7 @@ impl DurableContinuation {
 
     /// The retained prefix, recovery reference and summary, checked to fit
     /// beside a conversation of `bytes` and `items`.
-    fn retained_parts<S: grapt_inbox::ExposedStore>(
+    fn retained_parts<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
         retained: Option<retained::RetainedContext>,
@@ -432,10 +432,10 @@ impl DurableContinuation {
 
     /// Keep the compaction's original input and the current input exact in
     /// their durable positions, even when the retained cut precedes them.
-    fn include_current_inputs<S: grapt_inbox::ExposedStore>(
+    fn include_current_inputs<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
-        users: &mut Vec<grapt_inbox::PromotedMessage>,
+        users: &mut Vec<grapt_session::inbox::PromotedMessage>,
         retained_input: Option<&MessageId>,
     ) -> Result<(), ContextError> {
         for input in retained_input
@@ -446,9 +446,9 @@ impl DurableContinuation {
                 let current = inbox
                     .promoted_input(&self.session, input)
                     .map_err(|error| error.to_string())?;
-                users.push(grapt_inbox::PromotedMessage {
+                users.push(grapt_session::inbox::PromotedMessage {
                     input: input.clone(),
-                    kind: grapt_inbox::PromotedInputKind::User,
+                    kind: grapt_session::inbox::PromotedInputKind::User,
                     text: current.text,
                     description: None,
                     metadata: None,

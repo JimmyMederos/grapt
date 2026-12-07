@@ -21,8 +21,8 @@ use grapt_event::session_step_ended::StepEndedFact;
 use grapt_event::session_step_failed::StepFailedFact;
 use grapt_event::session_step_observed::{CompletionObservedAt, ObservedStep};
 use grapt_event::session_tool_terminal::ToolTerminalFact;
-use grapt_inbox::InboxGateway;
 use grapt_provider::{FinishReason, NormalizedFinish};
+use grapt_session::inbox::InboxGateway;
 use grapt_store::gateway::WriteFailure;
 use grapt_store::{Appended, FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::{EventId, PhysicalAttemptId, SessionId, StepNumber, ToolCallId};
@@ -565,7 +565,7 @@ mod tests {
 
     use super::*;
     use crate::owner::{RecordingOwner, StepFailure};
-    use grapt_inbox::InboxGatewayOwner;
+    use grapt_session::inbox::InboxGatewayOwner;
     use grapt_store::gateway::GatewayConfig;
     use grapt_store::{AggregateId, EventStore};
     use grapt_types::{InterruptionSource, PolicyVersion, StepTerminalReason, ToolTerminalOutcome};

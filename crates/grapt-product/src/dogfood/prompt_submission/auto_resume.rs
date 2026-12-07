@@ -63,7 +63,7 @@ impl ServerApplication {
                     return Ok(Err(reason));
                 }
                 let admission = inbox
-                    .admit_synthetic(grapt_inbox::SyntheticAdmitRequest {
+                    .admit_synthetic(grapt_session::inbox::SyntheticAdmitRequest {
                         event_id: &event,
                         session: &owner,
                         input: &admitted_input,
@@ -105,7 +105,7 @@ impl ServerApplication {
         if matches!(
             admission,
             AdmitOutcome::Reconciled {
-                wake: grapt_inbox::WakeDisposition::Settled
+                wake: grapt_session::inbox::WakeDisposition::Settled
             }
         ) {
             return Ok(AutoResumeAdmission::Superseded("retired_resume_input"));
@@ -314,7 +314,7 @@ async fn drive_one(
 /// the driver cannot leave it running.
 fn on_writer<T: Send + 'static>(
     application: &ServerApplication,
-    work: impl FnOnce(&mut grapt_inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let gateway = application.inbox_gateway();
     read_projection::blocking(|| gateway.exclusive_blocking(work))

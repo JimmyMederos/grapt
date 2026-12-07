@@ -3,7 +3,7 @@
 //! moves, rewinds and forks, so its cached prompt prefix never shifts: a
 //! Session that began before the record existed keeps both the retired tools
 //! and the base guidance bytes it began with. Every epoch's calls are served.
-use grapt_instruction::{InstructionValue, RecordedValue, SourceObservation};
+use grapt_session::instruction::{InstructionValue, RecordedValue, SourceObservation};
 use grapt_types::InstructionKey;
 
 pub(super) const KEY: &str = "core/builtin-tool-epoch";

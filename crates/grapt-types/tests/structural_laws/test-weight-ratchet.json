@@ -13,9 +13,6 @@
     "grapt-config": {
       "test lines per 1000 production lines": 1143
     },
-    "grapt-instruction": {
-      "test lines per 1000 production lines": 1047
-    },
     "grapt-plugin": {
       "test lines per 1000 production lines": 1238
     },
@@ -36,9 +33,6 @@
     },
     "grapt-service": {
       "test lines per 1000 production lines": 1781
-    },
-    "grapt-session": {
-      "test lines per 1000 production lines": 1140
     },
     "grapt-store": {
       "test lines per 1000 production lines": 1354

@@ -17,11 +17,11 @@
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_inbox::InboxGateway;
 use grapt_provider::{
     AdapterState, AttemptCustody, AttemptFragment, AttemptOpener, AttemptReader,
     ProviderFailureClass,
 };
+use grapt_session::inbox::InboxGateway;
 use grapt_store::{
     AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, TerminalCoordinates,
     WriteError,
@@ -491,7 +491,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         (terminal, writer): (TerminalCoordinates, FencedWriter),
         (context, operation_mail): (
             Option<&grapt_types::RequestContextIdentity>,
-            Option<&grapt_inbox::operation_mail::OperationMailBatch>,
+            Option<&grapt_session::inbox::operation_mail::OperationMailBatch>,
         ),
         fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
     ) -> Result<reservation::Reservation, String> {

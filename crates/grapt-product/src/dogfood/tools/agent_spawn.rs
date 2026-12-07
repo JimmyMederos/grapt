@@ -126,7 +126,7 @@ pub(super) async fn run(
         "delivery": "steer",
         "resume": true,
     }))?;
-    let mut options = ChildOptions::new(grapt_subagent::SubagentMode::Background);
+    let mut options = ChildOptions::new(grapt_session::subagent::SubagentMode::Background);
     if task.fork_history {
         options = options.with_history_before(call.clone());
     }
@@ -158,7 +158,7 @@ pub(super) async fn run(
     {
         let error = format!("the background child could not start: {error:?}");
         custody
-            .fail(grapt_subagent::SubagentTerminal::Failed {
+            .fail(grapt_session::subagent::SubagentTerminal::Failed {
                 error: error.clone(),
             })
             .await?;

@@ -7,7 +7,7 @@ use grapt_api::DogfoodEventHub;
 use grapt_form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
 };
-use grapt_inbox::InboxGateway;
+use grapt_session::inbox::InboxGateway;
 use grapt_store::{AggregateId, OsRandomIds, SystemClock};
 use grapt_types::{
     ClockAuthority, EventId, FormId, FormSuspensionReason, IdAuthority, LocationRef,

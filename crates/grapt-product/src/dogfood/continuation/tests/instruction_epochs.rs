@@ -11,10 +11,10 @@ fn typed_updates_preserve_the_prior_input_prefix_and_refuse_duplicate_positions(
     )?;
     let continuation = fixture.continuation(fixture.input.clone())?;
     let baseline = continuation.request_input("inspect", false)?;
-    let update = grapt_instruction::InstructionUpdate {
+    let update = grapt_session::instruction::InstructionUpdate {
         seq: grapt_types::EventSeq::new(2),
-        changes: vec![grapt_instruction::InstructionChange::Value(
-            grapt_instruction::ResolvedInstruction {
+        changes: vec![grapt_session::instruction::InstructionChange::Value(
+            grapt_session::instruction::ResolvedInstruction {
                 key: grapt_types::InstructionKey::new("project/agents").ok_or("instruction key")?,
                 value: "updated project rule".into(),
             },
@@ -45,9 +45,9 @@ fn typed_updates_preserve_the_prior_input_prefix_and_refuse_duplicate_positions(
         .parse()
         .map_err(|error| format!("{error}"))?;
     promote_test_input(fixture.inbox()?, &fixture.session, &next, "later prompt")?;
-    let future = grapt_instruction::InstructionUpdate {
+    let future = grapt_session::instruction::InstructionUpdate {
         seq: grapt_types::EventSeq::new(65_535),
-        changes: vec![grapt_instruction::InstructionChange::Removed {
+        changes: vec![grapt_session::instruction::InstructionChange::Removed {
             key: grapt_types::InstructionKey::new("future/source").ok_or("future key")?,
         }],
     };

@@ -367,7 +367,7 @@ impl History<'_, '_> {
         &self,
         session: &SessionId,
         rows: &[PublicRow],
-    ) -> Result<BTreeMap<MessageId, grapt_inbox::AdmissionCoordinates>, String> {
+    ) -> Result<BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>, String> {
         let inputs = rows
             .iter()
             .filter(|row| matches!(row.source, IndexSource::Input))
@@ -389,7 +389,7 @@ impl History<'_, '_> {
         &self,
         session: &SessionId,
         row: PublicRow,
-        coordinates: &BTreeMap<MessageId, grapt_inbox::AdmissionCoordinates>,
+        coordinates: &BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>,
     ) -> Result<IndexedRow, String> {
         let loaded = match row.source {
             IndexSource::Input => self.promoted_user_row_at(
@@ -484,8 +484,8 @@ impl History<'_, '_> {
 }
 
 /// A bounded identity probe into visible durable history, without reading payloads.
-pub(crate) fn recovery_point<S: grapt_inbox::ExposedStore>(
-    inbox: &grapt_inbox::Inbox<S>,
+pub(crate) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
+    inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
     before: grapt_types::EventSeq,
 ) -> Result<(Option<MessageId>, Option<u64>), String> {

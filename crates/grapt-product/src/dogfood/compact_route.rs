@@ -72,7 +72,7 @@ impl ServerApplication {
         // Admission runs on the writer, never behind WAL readers.
         let admitted = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
-                inbox.admit_compaction(grapt_inbox::CompactionAdmitRequest {
+                inbox.admit_compaction(grapt_session::inbox::CompactionAdmitRequest {
                     event_id: &event,
                     session: &owner,
                     input: &input,

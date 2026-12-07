@@ -25,7 +25,7 @@ impl ApplicationRead<'_, '_> {
         let mut barrier = held
             .pending_compaction(session)
             .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-        let compaction_row = |barrier: grapt_inbox::PendingCompaction| {
+        let compaction_row = |barrier: grapt_session::inbox::PendingCompaction| {
             decode(json!({
                 "type": "compaction", "admittedSeq": barrier.seq,
                 "id": barrier.input.as_str(), "sessionID": session.as_str(),
@@ -46,16 +46,16 @@ impl ApplicationRead<'_, '_> {
             }
             if let Some(metadata) = row.metadata {
                 data["metadata"] = match row.kind {
-                    grapt_inbox::PromotedInputKind::User => metadata,
-                    grapt_inbox::PromotedInputKind::Synthetic => {
+                    grapt_session::inbox::PromotedInputKind::User => metadata,
+                    grapt_session::inbox::PromotedInputKind::Synthetic => {
                         super::input_metadata::public_metadata(metadata)
                     }
                 };
             }
             let value = json!({
                 "type":match row.kind {
-                    grapt_inbox::PromotedInputKind::User => "user",
-                    grapt_inbox::PromotedInputKind::Synthetic => "synthetic",
+                    grapt_session::inbox::PromotedInputKind::User => "user",
+                    grapt_session::inbox::PromotedInputKind::Synthetic => "synthetic",
                 },
                 "admittedSeq":row.seq, "id":row.input.as_str(), "sessionID":session.as_str(),
                 "timeCreated":row.created_ms,
@@ -63,10 +63,10 @@ impl ApplicationRead<'_, '_> {
                 "delivery":match row.delivery { DeliveryMode::Steer => "steer", DeliveryMode::Queue => "queue" },
             });
             let decoded = match row.kind {
-                grapt_inbox::PromotedInputKind::User => decode(value)
+                grapt_session::inbox::PromotedInputKind::User => decode(value)
                     .map(Box::new)
                     .map(grapt_api::u3a::SessionPendingInfoDto::User),
-                grapt_inbox::PromotedInputKind::Synthetic => decode(value)
+                grapt_session::inbox::PromotedInputKind::Synthetic => decode(value)
                     .map(Box::new)
                     .map(grapt_api::u3a::SessionPendingInfoDto::Synthetic),
             }

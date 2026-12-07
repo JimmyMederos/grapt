@@ -5,7 +5,7 @@ impl ProductPlan {
         &self,
         step: StepNumber,
         input: &mut Vec<grapt_provider::CodexInputItem>,
-    ) -> Result<Option<grapt_inbox::operation_mail::OperationMailBatch>, PlanRefusal> {
+    ) -> Result<Option<grapt_session::inbox::operation_mail::OperationMailBatch>, PlanRefusal> {
         let batch = match &self.context {
             PlanContext::Durable(continuation) => continuation.operation_mail(step),
             PlanContext::Transient(_) => Ok(None),

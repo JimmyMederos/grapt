@@ -1,6 +1,6 @@
 //! Admit deadline-bound observations of the inbox writer for waiting tools.
-use grapt_inbox::{InboxGateway, LentInbox};
 use grapt_runtime::ToolCancellation;
+use grapt_session::inbox::{InboxGateway, LentInbox};
 use grapt_types::InterruptionSource;
 use std::sync::{
     atomic::{AtomicBool, Ordering},

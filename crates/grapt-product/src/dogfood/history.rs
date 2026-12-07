@@ -686,7 +686,7 @@ impl<'a, 's> History<'a, 's> {
         &self,
         session: &SessionId,
         sequence: u64,
-        coordinates: grapt_inbox::AdmissionCoordinates,
+        coordinates: grapt_session::inbox::AdmissionCoordinates,
     ) -> Result<IndexedRow, String> {
         let inbox = self.application.inbox();
         let sequence = grapt_types::EventSeq::new(sequence);
@@ -698,7 +698,7 @@ impl<'a, 's> History<'a, 's> {
         let id = serde_json::to_string(input.as_str()).map_err(|error| error.to_string())?;
         let text = serde_json::to_string(&promoted.text).map_err(|error| error.to_string())?;
         let encoded = match promoted.kind {
-            grapt_inbox::PromotedInputKind::User => {
+            grapt_session::inbox::PromotedInputKind::User => {
                 let metadata = promoted
                     .metadata
                     .filter(|value| {
@@ -715,7 +715,7 @@ impl<'a, 's> History<'a, 's> {
                     coordinates.created_ms
                 )
             }
-            grapt_inbox::PromotedInputKind::Synthetic => {
+            grapt_session::inbox::PromotedInputKind::Synthetic => {
                 let metadata = promoted
                     .metadata
                     .map(super::input_metadata::public_metadata)

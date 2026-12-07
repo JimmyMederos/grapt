@@ -2,7 +2,9 @@
 //! snapshot, or the writer's own inbox for a memory store, which has no
 //! independent reader.
 use super::{Inbox, ServerApplication};
-use grapt_inbox::{AdmissionCoordinates, InboxError, LentInbox, PendingInput, PromotedMessage};
+use grapt_session::inbox::{
+    AdmissionCoordinates, InboxError, LentInbox, PendingInput, PromotedMessage,
+};
 use grapt_store::EventStore;
 use grapt_types::{MessageId, SessionId};
 use std::cell::{RefCell, RefMut};
@@ -135,7 +137,7 @@ impl ReadInbox<'_, '_> {
     pub(crate) fn pending_compaction(
         &self,
         session: &SessionId,
-    ) -> Result<Option<grapt_inbox::PendingCompaction>, InboxError> {
+    ) -> Result<Option<grapt_session::inbox::PendingCompaction>, InboxError> {
         on_inbox!(self, |inbox| inbox.pending_compaction(session))
     }
 

@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grapt_inbox::{ExposedStore, Inbox, InboxGateway};
-use grapt_instruction::{InstructionService, InstructionValue, RefreshInput, SourceObservation};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_session::inbox::{ExposedStore, Inbox, InboxGateway};
+use grapt_session::instruction::{
+    InstructionService, InstructionValue, RefreshInput, SourceObservation,
+};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, InstructionKey, SessionId};
 
 const BASE: &str = "You are Grapt, a coding assistant working in the user's repository. \
@@ -229,7 +231,7 @@ pub(super) struct PreparedInstructions {
     pub(super) tools: tool_epoch::SessionTools,
     pub(super) current: Vec<CodexInputItem>,
     pub(super) initial: Vec<CodexInputItem>,
-    pub(super) updates: Vec<grapt_instruction::InstructionUpdate>,
+    pub(super) updates: Vec<grapt_session::instruction::InstructionUpdate>,
     pub(super) notices: Vec<CodexInputItem>,
     initial_session_index: Option<usize>,
     current_session_index: Option<usize>,
@@ -330,7 +332,9 @@ pub(in crate::dogfood) fn snapshot<S: ExposedStore>(
 }
 
 /// Name each journal row the instruction fold left out; the turn goes on.
-pub(in crate::dogfood) fn warn_skipped(skipped: &[grapt_instruction::SkippedInstructionEvent]) {
+pub(in crate::dogfood) fn warn_skipped(
+    skipped: &[grapt_session::instruction::SkippedInstructionEvent],
+) {
     for row in skipped {
         crate::server_log::warn(format!(
             "instruction warning reason=undecodable-journal-row detail={row}"
