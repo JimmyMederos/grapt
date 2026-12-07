@@ -100,7 +100,7 @@ fn initialize_production_inbox(
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     grapt_form::FormService::initialize(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
-    grapt_shell::schema::initialize(&mut store)
+    grapt_store::shell_schema::initialize(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     PermissionHttpState::initialize(&mut store)
         .map_err(|error| ServerRefusal::Compose(error.to_string()))?;

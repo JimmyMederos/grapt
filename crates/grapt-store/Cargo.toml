@@ -23,6 +23,10 @@ path = "tests/write_chokepoint.rs"
 name = "open_memory"
 path = "tests/open_memory.rs"
 
+[[test]]
+name = "shell_schema"
+path = "tests/shell_schema.rs"
+
 [dependencies]
 sha2 = { workspace = true }
 grapt-types = { path = "../grapt-types" }

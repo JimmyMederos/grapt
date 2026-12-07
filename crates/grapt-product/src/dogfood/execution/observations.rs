@@ -3,6 +3,7 @@ use crate::dogfood::{execution_types::ExecutionRefusal, session_status::LiveActi
 use grapt_api::DogfoodEventHub;
 use grapt_runtime::{SessionWriter, SessionWriterError};
 use grapt_session::execution::{Failure, Observation, Outcome};
+use grapt_session::service_state;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
 use std::sync::Arc;
@@ -49,8 +50,7 @@ pub(super) async fn elect_and_begin(
             return Ok(None);
         }
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        grapt_service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run)
-            .map(Some)
+        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run).map(Some)
     })
     .await;
     match elected {
@@ -394,7 +394,7 @@ impl LiveExecutor {
             let (owner, run, turn) = (session.clone(), execution.clone(), input.clone());
             self.location.access.write_blocking(move |store, authorities| {
                 let now_ms = authorities.now().as_millis();
-                grapt_service_state::lifecycle::record_with(
+                service_state::lifecycle::record_with(
                     store,
                     authorities,
                     &owner,

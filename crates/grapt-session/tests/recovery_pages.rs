@@ -1,6 +1,6 @@
 //! Restart recovery records every still-active Session as disconnected,
 //! however many pages they span, and a recovered Session is no longer active.
-use grapt_service_state::{record, recover, Change, Kind, State};
+use grapt_session::service_state::{record, recover, Change, Kind, State};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{

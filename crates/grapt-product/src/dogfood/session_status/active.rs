@@ -161,7 +161,11 @@ impl LiveActiveExecutions {
             .get(&session)
             .map(|entry| entry.execution.clone());
         if let Some(execution) = execution {
-            self.record_state(&session, &execution, grapt_service_state::Change::Start);
+            self.record_state(
+                &session,
+                &execution,
+                grapt_session::service_state::Change::Start,
+            );
         }
         (
             PreparingGuard {

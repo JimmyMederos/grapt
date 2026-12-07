@@ -31,7 +31,7 @@ impl RetryFeedback {
         self.active.record_state(
             &self.session,
             &self.execution,
-            grapt_service_state::Change::Update,
+            grapt_session::service_state::Change::Update,
         );
     }
 

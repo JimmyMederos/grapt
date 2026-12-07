@@ -1242,11 +1242,7 @@
         "dogfood::tools::sandbox::posix::tests::unrelated_unix_peer_receives_no_policy_or_environment": 0.011,
         "dogfood::tools::sandbox::tests::callback_output_cannot_replace_native_receipts_or_change_interpolation_bytes": 0.183,
         "dogfood::tools::sandbox::tests::isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy": 0.018,
-        "dogfood::tools::schema::anthropic_original::atlas_original_schema_still_rejects_ambiguous_and_missing_modes": 0.021,
         "dogfood::tools::schema::published_input::a_plugin_without_an_mcp_route_uses_the_original_composite_schema": 0.017,
-        "dogfood::tools::schema::tests::acyclic_local_reference_validates_before_dispatch": 0.019,
-        "dogfood::tools::schema::tests::adversarial_schema_expansion_regex_and_pairwise_work_are_bounded": 0.021,
-        "dogfood::tools::schema::tests::cyclic_external_dynamic_and_backtracking_patterns_refuse": 0.02,
         "dogfood::tools::shadow::tests::command_shapes_cannot_echo_scripts_targets_or_unknown_names": 0.009,
         "dogfood::tools::shadow::tests::concrete_dispatches_keep_distinct_ordinals_and_closed_redacted_phases": 0.011,
         "dogfood::tools::shadow::tests::dropping_an_unfinished_dispatch_records_abandonment_without_completion": 0.008,
@@ -1416,6 +1412,10 @@
         "startup::tests::a_lock_free_registration_is_dead_despite_a_live_pid": 0.013,
         "startup::tests::await_retirement_waits_on_the_lock_not_the_pid": 0.114,
         "startup::tests::startup_snapshot_cannot_overwrite_changed_or_corrupt_registration": 0.012,
+        "tools_local::schema::anthropic_original::atlas_original_schema_still_rejects_ambiguous_and_missing_modes": 0.021,
+        "tools_local::schema::tests::acyclic_local_reference_validates_before_dispatch": 0.019,
+        "tools_local::schema::tests::adversarial_schema_expansion_regex_and_pairwise_work_are_bounded": 0.021,
+        "tools_local::schema::tests::cyclic_external_dynamic_and_backtracking_patterns_refuse": 0.02,
         "usage_accounting::command::tests::lua_output_bound_refuses_before_allocating_over_limit": 0.029,
         "usage_accounting::pricing::catalog::tests::actual_haiku_usage_reconciles_to_catalog_cost_without_billing_inference": 0.01,
         "usage_accounting::pricing::catalog::tests::context_tiers_apply_above_the_threshold_and_never_guess_unsupported_bands": 0.011,
@@ -2024,12 +2024,6 @@
     "grapt-session::integration": {
       "total": 20.434
     },
-    "grapt-shell::schema_single_commit": {
-      "total": 0.16299999999999998
-    },
-    "grapt-shell::shell_operation": {
-      "total": 0.6970000000000002
-    },
     "grapt-store": {
       "total": 10.912999999999995
     },
@@ -2047,6 +2041,9 @@
     },
     "grapt-store::integration": {
       "total": 10.438
+    },
+    "grapt-store::shell_schema": {
+      "total": 0.16299999999999998
     },
     "grapt-store::write_chokepoint": {
       "total": 13.396999999999998

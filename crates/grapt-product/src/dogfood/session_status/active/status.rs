@@ -63,7 +63,11 @@ impl LiveActiveExecutions {
             emitter.note_active(session);
             true
         });
-        self.record_state(session, execution, grapt_service_state::Change::Update);
+        self.record_state(
+            session,
+            execution,
+            grapt_session::service_state::Change::Update,
+        );
     }
 
     pub(in crate::dogfood) fn compacting(
@@ -94,6 +98,10 @@ impl LiveActiveExecutions {
                 true
             },
         );
-        self.record_state(session, execution, grapt_service_state::Change::Update);
+        self.record_state(
+            session,
+            execution,
+            grapt_session::service_state::Change::Update,
+        );
     }
 }

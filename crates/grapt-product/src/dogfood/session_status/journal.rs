@@ -1,6 +1,6 @@
 //! Commit authoritative observations before offering their revision to clients.
 use super::*;
-use grapt_service_state::{Change, Snapshot, State};
+use grapt_session::service_state::{self, Change, Snapshot, State};
 use grapt_types::{DeterministicAuthorities, ExecutionId};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,8 +52,7 @@ impl Journal {
             std::thread::scope(|scope| {
                 let holder = scope.spawn(move || {
                     gateway.exclusive_blocking(move |inbox| {
-                        let current =
-                            grapt_service_state::read(inbox.store().connection(), &session);
+                        let current = service_state::read(inbox.store().connection(), &session);
                         if checked_tx.send(current).is_ok() {
                             // Ends when the offer is made or abandoned.
                             let _ended = released.recv();
@@ -126,7 +125,7 @@ impl SessionStatusEmitter {
                     return Ok(None);
                 }
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-                grapt_service_state::record(
+                service_state::record(
                     inbox.store_mut(),
                     &authorities,
                     &owner,
@@ -164,9 +163,8 @@ impl SessionStatusEmitter {
         let snapshot = {
             let _ordered = journal.ordered();
             let owner = session.clone();
-            let snapshot = journal.on_writer(move |inbox| {
-                grapt_service_state::read(inbox.store().connection(), &owner)
-            })?;
+            let snapshot = journal
+                .on_writer(move |inbox| service_state::read(inbox.store().connection(), &owner))?;
             present(&snapshot)?;
             snapshot
         };

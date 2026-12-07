@@ -9,5 +9,6 @@ pub mod filesystem;
 pub mod patch;
 pub mod read_lines;
 pub mod read_window;
+pub(crate) mod schema;
 pub mod search;
 pub mod terminal;

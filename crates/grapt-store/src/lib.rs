@@ -84,6 +84,7 @@ pub mod session_list;
 /// Governed appends for the assistant message a Step produces: its identity,
 /// its ordered content items, and its usage observations.
 pub mod session_message;
+pub mod shell_schema;
 pub mod step_ended;
 pub mod step_failed;
 pub mod stored_terminal;

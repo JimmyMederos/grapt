@@ -2,7 +2,7 @@
 use super::*;
 use crate::dogfood::session_status::SessionStatusEmitter;
 use grapt_api::u3a::{ServerConnectedEvent, SessionStatusInfo, SseLimitValues, SseLimits};
-use grapt_service_state::{Action, Change, Reason, State};
+use grapt_session::service_state::{self, Action, Change, Reason, State};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn wait_state(reason: Reason) -> State {
     State::described(
-        grapt_service_state::Kind::Waiting,
+        service_state::Kind::Waiting,
         reason,
         "Waiting for the current input request.",
         Some(Action::Wait),
@@ -210,7 +210,7 @@ fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
                 );
                 let newer = std::thread::spawn(move || {
                     let recorded = gateway.exclusive_blocking(move |inbox| {
-                        grapt_service_state::record(
+                        service_state::record(
                             inbox.store_mut(),
                             &DeterministicAuthorities::new(&*clock, &*ids),
                             &session,

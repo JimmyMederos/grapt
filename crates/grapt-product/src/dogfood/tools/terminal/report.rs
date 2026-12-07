@@ -1,6 +1,6 @@
 //! Model-visible process observations; exit, pipe drain and cleanup are independent.
 use super::output::Page;
-use grapt_shell::{CleanupState, PipeState, ShellTerminal};
+use crate::tools_local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_types::OperationId;
 
 pub(super) struct ProcessReport {

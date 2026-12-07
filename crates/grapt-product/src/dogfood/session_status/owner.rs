@@ -2,7 +2,7 @@
 use super::LiveActiveExecutions;
 use crate::dogfood::execution_types::StatusInputs;
 use crate::dogfood::human_input;
-use grapt_service_state::{Action, Change, Kind, Reason, Snapshot, State};
+use grapt_session::service_state::{Action, Change, Kind, Reason, Snapshot, State};
 use grapt_types::{ExecutionId, SessionId};
 
 pub(crate) enum ConfirmationError {

@@ -23,6 +23,7 @@ pub mod projection;
 pub mod record;
 pub mod rewind;
 pub mod selection;
+pub mod service_state;
 pub mod store;
 pub mod terminal;
 pub mod title;
