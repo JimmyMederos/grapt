@@ -57,6 +57,11 @@ pub trait Spelled {
     fn spelled(&self) -> &str;
 }
 
+/// Pass a Session identity from the wire to a domain-facing subscription.
+pub fn session_identity(session: &SessionWireId) -> grapt_types::SessionId {
+    session.as_inner().clone()
+}
+
 impl Spelled for SessionWireId {
     fn spelled(&self) -> &str {
         self.as_inner().as_str()
