@@ -32,7 +32,7 @@
       "test lines per 1000 production lines": 1174
     },
     "grapt-tui": {
-      "test lines per 1000 production lines": 1006
+      "test lines per 1000 production lines": 1002
     },
     "grapt-types": {
       "test lines per 1000 production lines": 1721

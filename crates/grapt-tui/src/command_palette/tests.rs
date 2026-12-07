@@ -1,5 +1,8 @@
 use super::*;
-use crate::backend::{Backend, Command};
+use crate::{
+    backend::{Backend, Command},
+    ui::ActiveModal,
+};
 use std::sync::mpsc;
 
 #[test]
@@ -42,10 +45,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> R
         &mut ui,
         &backend,
     )?;
-    assert!(matches!(
-        ui.modal,
-        Some(crate::ui::ActiveModal::Command { .. })
-    ));
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
     assert!(
         commands.try_recv().is_err(),
         "UI help does not submit model work"
@@ -126,12 +126,9 @@ fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Resul
         );
         ui.forms.focused = false;
         ui.modal = Some(match overlay {
-            0 => crate::ui::ActiveModal::Command {
-                pane: crate::command_pane::Pane::new(vec!["help".into()]),
-                mcp: None,
-            },
-            1 => crate::ui::ActiveModal::Sessions(crate::sessions::Picker::new(&[])),
-            _ => crate::ui::ActiveModal::Models(crate::models::Picker::default()),
+            0 => crate::test_support::command(vec!["help".into()]),
+            1 => ActiveModal::Sessions(crate::sessions::Picker::new(&[])),
+            _ => ActiveModal::Models(crate::models::Picker::default()),
         });
         crate::keys::handle_key(
             KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),

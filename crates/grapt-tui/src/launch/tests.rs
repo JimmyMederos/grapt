@@ -323,10 +323,9 @@ fn read_only_command_result_cancels_delayed_startup_without_touching_its_draft()
     let before = draft(&ui);
     ui.launch.update(Readiness::Ready);
     ui.launch.painted();
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["read-only result".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(
+        vec!["read-only result".into()],
+    ));
     assert!(!finish(&mut ui, &backend));
     ui.modal = None;
     assert!(!finish(&mut ui, &backend));

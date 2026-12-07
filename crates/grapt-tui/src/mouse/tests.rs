@@ -39,9 +39,7 @@ fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text() -> Resul
         for scroll in [0, 7] {
             let mut ui = Ui::new(false);
             ui.composer.insert_str("KEEP_AGENT_DRAFT\nsecond line");
-            ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
-                Vec::new(),
-            )));
+            ui.modal = Some(crate::test_support::agents(Vec::new()));
             ui.navigation.edges = (true, true);
             ui.transcript.from_top = true;
             ui.transcript.scroll = scroll;
@@ -107,7 +105,7 @@ fn native_console_records_preserve_wheel_direction_without_editor_keys() {
 #[test]
 fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions_visible(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_client::wire::{form_id, session_id, FormField, FormOwner, FormRow};
+    use grapt_client::wire::session_id;
     for (width, height) in [(80, 24), (160, 40)] {
         let mut ui = Ui::new(false);
         ui.composer.insert_str("KEEP_RECOVERY_DRAFT");
@@ -115,19 +113,10 @@ fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions
         ui.forms.update(
             Some(session.clone()),
             None,
-            vec![FormRow {
-                metadata: Default::default(),
-                id: form_id("frm_wheel_feedback")?,
-                owner: FormOwner::Session(session),
-                title: "Pending question".into(),
-                fields: vec![FormField {
-                    attributes: Default::default(),
-                    key: "branch".into(),
-                    kind: "string".into(),
-                    title: None,
-                    required: true,
-                }],
-            }],
+            vec![crate::test_support::question(
+                "frm_wheel_feedback",
+                &session,
+            )?],
         );
         ui.forms.focused = false;
         ui.transcript.update(
@@ -151,18 +140,50 @@ fn long_history_keeps_submission_recovery_offline_feedback_and_pending_questions
             for scroll in [0, 6] {
                 ui.transcript.scroll = scroll;
                 terminal.draw(|frame| ui.draw(frame))?;
-                let screen: String = terminal
-                    .backend()
-                    .buffer()
-                    .content
-                    .iter()
-                    .map(|cell| cell.symbol())
-                    .collect();
+                let screen = crate::test_support::screen(&terminal);
                 assert!(screen.contains(&status), "recovery hidden: {screen}");
                 assert!(screen.contains("question"), "pending question hidden");
                 assert!(screen.contains("KEEP_RECOVERY_DRAFT"));
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_focused_question_owns_the_wheel() -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_client::wire::session_id;
+    let mut ui = Ui::new(false);
+    ui.composer.insert_str("KEEP_DRAFT");
+    let session = session_id("ses_wheel_question")?;
+    ui.forms.update(
+        Some(session.clone()),
+        None,
+        vec![crate::test_support::question(
+            "frm_wheel_question",
+            &session,
+        )?],
+    );
+    assert!(ui.forms.focused, "a discovered question focuses itself");
+    ui.navigation.edges = (true, true);
+    ui.transcript.from_top = true;
+    ui.transcript.scroll = 6;
+    for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown] {
+        handle(
+            MouseEvent {
+                kind,
+                column: 4,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut ui,
+        );
+        assert_eq!(
+            ui.transcript.scroll, 6,
+            "{kind:?} scrolled past the question"
+        );
+        assert!(ui.navigation.advance(&mut ui.transcript).is_none());
+    }
+    assert_eq!(ui.composer.lines(), ["KEEP_DRAFT"]);
     Ok(())
 }

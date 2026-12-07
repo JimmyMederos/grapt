@@ -106,13 +106,7 @@ fn disabled_choices_are_visible_and_refused_and_a_command_burst_keeps_the_draft(
     assert!(commands.try_recv().is_err());
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("disabled"));
     assert!(shown.contains("Model000"));
     press(&mut ui, &backend, KeyCode::Esc)?;
@@ -149,13 +143,7 @@ fn catalog_paging_search_efforts_and_cancel_preserve_the_editor() -> TestResult 
             }
             let mut terminal = Terminal::new(TestBackend::new(width, height))?;
             terminal.draw(|frame| ui.draw(frame))?;
-            let shown: String = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect();
+            let shown = crate::test_support::screen(&terminal);
             assert!(shown.contains(expected), "{shown}");
             assert!(shown.contains("Esc close"));
         }
@@ -231,13 +219,7 @@ fn ctrl_u_clears_only_the_model_filter_and_pending_selection_ignores_it() -> Tes
         assert_eq!(picker.selected(), Some(&chosen));
         let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         assert!(shown.contains("Ctrl+U clear filter") && shown.contains("Model001"));
         crate::keys::paste(&"界".repeat(85), &mut ui);
         crate::keys::paste("é", &mut ui);

@@ -5,7 +5,7 @@ use crate::{
         Backend,
     },
     keys,
-    ui::Ui,
+    ui::{ActiveModal, Ui},
 };
 use crossterm::event::{KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
@@ -85,10 +85,7 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
         .map(|i| format!("line {i} with 中 and a long readable explanation"))
         .chain(["TAIL result".into()])
         .collect();
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: Pane::new(rows),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(rows));
     for (width, height) in [(40, 16), (100, 30), (9, 7), (1, 1)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
@@ -99,13 +96,7 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
         )?;
         terminal.draw(|frame| ui.draw(frame))?;
         if width > 30 {
-            let text: String = terminal
-                .backend()
-                .buffer()
-                .content
-                .iter()
-                .map(|c| c.symbol())
-                .collect();
+            let text = crate::test_support::screen(&terminal);
             assert!(text.contains("TAIL result"), "{text}");
         }
     }
@@ -174,10 +165,9 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
     assert!(ui.running());
     assert!(ui.modal.is_none());
     // A later switch clears an open command pane the same way.
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: Pane::new(vec!["old workspace result".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(vec![
+        "old workspace result".into()
+    ]));
     ui.session_update(
         Some(grapt_client::wire::session_id("ses_next_switch")?),
         true,
@@ -211,15 +201,60 @@ fn command_feedback_stays_visible_at_narrow_widths() -> TestResult {
         ui.status = "Use /new to start a session with the selected agent, model and effort.".into();
         let mut terminal = Terminal::new(TestBackend::new(width, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(text.contains("Use /new to start"), "{width}: {text}");
         assert_eq!(keys::draft(&ui), "/new extra");
     }
+    Ok(())
+}
+
+#[test]
+fn delayed_results_keep_a_filtered_palette() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(ActiveModal::Palette(
+        crate::command_palette::Picker::default(),
+    ));
+    for ch in "dif".chars() {
+        crate::command_palette::key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            None,
+            &mut ui,
+        );
+    }
+    // A delayed roster, a status-only notice and a held read all land late.
+    ui.roster_update(Vec::new());
+    ui.command_update(completion(
+        "/mcp",
+        false,
+        None,
+        Some(View::Notice("MCP resource 503".into())),
+    ));
+    ui.command_update(completion(
+        "/diff",
+        false,
+        None,
+        Some(View::Text(vec!["DIFF rows".into()])),
+    ));
+    assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
+    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    let text = crate::test_support::screen(&terminal);
+    assert!(
+        text.contains("Search: dif"),
+        "the filter was clobbered: {text}"
+    );
+    // With the slot free, the same results still open their views.
+    ui.modal = None;
+    ui.command_update(completion(
+        "/diff",
+        false,
+        None,
+        Some(View::Text(vec!["DIFF rows".into()])),
+    ));
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
+    ui.modal = None;
+    ui.roster_update(Vec::new());
+    assert!(matches!(ui.modal, Some(ActiveModal::Agents(_))));
     Ok(())
 }

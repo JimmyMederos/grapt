@@ -68,6 +68,50 @@ pub(crate) fn slice(
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+/// The one open result-pane modal, as command results and Help open it.
+pub(crate) fn command(rows: Vec<String>) -> crate::ui::ActiveModal {
+    crate::ui::ActiveModal::Command {
+        pane: crate::command_pane::Pane::new(rows),
+        mcp: None,
+    }
+}
+
+/// The painted screen as one string of cell symbols, for text assertions.
+pub(crate) fn screen(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|c| c.symbol())
+        .collect()
+}
+
+/// The one open agent-roster modal.
+pub(crate) fn agents(rows: Vec<grapt_client::wire::AgentRow>) -> crate::ui::ActiveModal {
+    crate::ui::ActiveModal::Agents(crate::agents::Picker::new(rows))
+}
+
+/// One outstanding question with a single required string field.
+pub(crate) fn question(
+    id: &str,
+    session: &grapt_client::wire::SessionWireId,
+) -> Result<grapt_client::wire::FormRow> {
+    Ok(grapt_client::wire::FormRow {
+        metadata: Default::default(),
+        id: grapt_client::wire::form_id(id)?,
+        owner: grapt_client::wire::FormOwner::Session(session.clone()),
+        title: "Pending question".into(),
+        fields: vec![grapt_client::wire::FormField {
+            attributes: Default::default(),
+            key: "answer".into(),
+            kind: "string".into(),
+            title: None,
+            required: true,
+        }],
+    })
+}
+
 pub(crate) struct Profile(pub(crate) PathBuf);
 impl Profile {
     pub(crate) fn new() -> Result<Self> {

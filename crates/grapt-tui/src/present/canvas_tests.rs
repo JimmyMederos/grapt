@@ -36,9 +36,7 @@ fn moved_rows_match_full_paints_after_overlay_and_composer_geometry_changes() ->
         for target in [&mut ui, &mut fresh] {
             target.transcript.scroll = step * 3;
             if step == 2 {
-                target.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
-                    Vec::new(),
-                )));
+                target.modal = Some(crate::test_support::agents(Vec::new()));
             } else if step == 3 {
                 target.modal = None;
             } else if step == 5 {

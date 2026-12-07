@@ -101,10 +101,9 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
     assert_eq!(crate::keys::draft(&ui), "draftl");
     assert!(ui.modal.is_none());
     crate::keys::handle_at(ctrl('x'), &mut ui, &backend, Duration::from_secs(3))?;
-    ui.modal = Some(ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["asynchronous result".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(vec![
+        "asynchronous result".into()
+    ]));
     crate::keys::handle_at(
         event(KeyCode::Char('l')),
         &mut ui,

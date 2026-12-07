@@ -202,11 +202,13 @@ impl Ui {
     }
 
     /// Whether anything above the conversation owns input: a permission ask,
-    /// the connect screen, an open modal or the recall search.
+    /// the connect screen, an open modal, a focused question or the recall
+    /// search.
     pub fn input_owned(&self) -> bool {
         self.connect.visible()
             || self.permission.is_some()
             || self.modal.is_some()
+            || self.forms.focused
             || self.recall.searching()
     }
 
@@ -329,6 +331,16 @@ impl Ui {
         });
     }
 
+    /// Whether the open modal is one the user is working in — the palette
+    /// search or the settings picker. A late backend result never displaces
+    /// it; the panes a result opens replace one another instead.
+    fn user_working(&self) -> bool {
+        matches!(
+            self.modal,
+            Some(ActiveModal::Palette(_) | ActiveModal::Settings(_))
+        )
+    }
+
     pub fn command_update(&mut self, done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
         self.pending = None;
@@ -341,11 +353,25 @@ impl Ui {
                 &mut self.composer,
             );
         }
-
-        if done.view.is_some() {
-            self.modal = None;
-        }
         match done.view {
+            // A status-only notice is a footer line, never a modal: it
+            // retires just the panes a result replaces, keeping the palette
+            // or settings the user is working in.
+            Some(View::Notice(message)) => {
+                if !self.user_working() {
+                    self.modal = None;
+                }
+                self.command_notice = Some(message);
+            }
+            // Safety details are never dropped behind an overlay; they take
+            // the slot as any result pane does.
+            Some(View::NoticeText { notice, rows }) => {
+                self.show_notice_text(notice, rows);
+            }
+            // The palette and settings are the user's while open: a result
+            // view arriving late is dropped rather than clobbering their
+            // filter or choices.
+            Some(_) if self.user_working() => {}
             Some(View::Grants(snapshot)) => {
                 self.modal = Some(ActiveModal::Grants(crate::grants::Pane::new(snapshot)))
             }
@@ -360,10 +386,6 @@ impl Ui {
                     &self.agents,
                 )))
             }
-            Some(View::Notice(message)) => self.command_notice = Some(message),
-            Some(View::NoticeText { notice, rows }) => {
-                self.show_notice_text(notice, rows);
-            }
             Some(View::Mcp { rows, verbose }) => {
                 self.modal = Some(ActiveModal::Command {
                     pane: crate::command_pane::Pane::new(rows),
@@ -377,6 +399,20 @@ impl Ui {
                 })
             }
             None => {}
+        }
+    }
+
+    /// A roster refresh opens the picker only when no other modal owns the
+    /// slot, and refreshes one already open in place. A delayed or
+    /// background roster — startup, a catalog refresh — never displaces a
+    /// modal the user opened.
+    pub fn roster_update(&mut self, roster: Vec<grapt_client::wire::AgentRow>) -> bool {
+        match self.modal {
+            None | Some(ActiveModal::Agents(_)) => {
+                self.modal = Some(ActiveModal::Agents(crate::agents::Picker::new(roster)));
+                true
+            }
+            Some(_) => false,
         }
     }
 

@@ -29,9 +29,7 @@ fn transcript_drag_copies_unicode_and_right_click_respects_modal_ownership() -> 
     assert_eq!(ui.composer.lines(), ["kept draft"]);
     report(b"\x1b[<2;3;8M", &mut ui)?;
     assert!(matches!(ui.clipboard.take_request(), Some(Action::Paste)));
-    ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
-        Vec::new(),
-    )));
+    ui.modal = Some(crate::test_support::agents(Vec::new()));
     report(b"\x1b[<2;3;8M", &mut ui)?;
     assert!(ui.clipboard.take_request().is_none());
     ui.modal = None;

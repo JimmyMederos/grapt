@@ -77,13 +77,7 @@ fn usage_updates_stay_in_details_and_open_details_disable_input_shortcut(
     );
     ui.modal = Some(crate::ui::ActiveModal::Usage(crate::usage::Pane::default()));
     terminal.draw(|f| presenter.render(&mut ui, f, true))?;
-    let text = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|c| c.symbol())
-        .collect::<String>();
+    let text = crate::test_support::screen(&terminal);
     assert!(text.contains("Usage · live session"));
     assert!(text.contains("Cache:"));
     let before = terminal.backend().buffer().clone();
@@ -114,24 +108,12 @@ fn recovery_feedback_invalidates_cached_chrome_without_losing_draft(
         .as_ref()
         .is_some_and(|c| !c.matches(&ui, ratatui::layout::Rect::new(0, 0, 40, 16))));
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
-    let text = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|c| c.symbol())
-        .collect::<String>();
+    let text = crate::test_support::screen(&terminal);
     assert!(text.contains("Execution failed"));
     assert!(text.contains("KEPT draft"));
     ui.feedback = None;
     terminal.draw(|f| presenter.render(&mut ui, f, false))?;
-    let text = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|c| c.symbol())
-        .collect::<String>();
+    let text = crate::test_support::screen(&terminal);
     assert!(!text.contains("Execution failed"));
     assert!(text.contains("KEPT draft"));
     Ok(())
@@ -144,19 +126,12 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::e
     ui.composer.insert_str("retained draft");
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["CORE COMMAND RESULT".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(vec![
+        "CORE COMMAND RESULT".into()
+    ]));
     for input in [true, false] {
         terminal.draw(|frame| presenter.render(&mut ui, frame, input))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(text.contains("CORE COMMAND RESULT"));
         assert!(
             presenter.chrome.is_none(),
@@ -165,13 +140,7 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::e
     }
     ui.modal = None;
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    let text: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let text = crate::test_support::screen(&terminal);
     assert!(!text.contains("CORE COMMAND RESULT"));
     assert!(text.contains("retained draft"));
     Ok(())
@@ -198,9 +167,7 @@ fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
         .collect::<Result<Vec<_>, grapt_client::wire::WireError>>()?;
     let mut ui = Ui::new(false);
     ui.composer.insert_str("KEPT draft");
-    ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
-        agents,
-    )));
+    ui.modal = Some(crate::test_support::agents(agents));
     for code in [KeyCode::Down, KeyCode::Char('x'), KeyCode::Up, KeyCode::Esc] {
         assert!(
             matches!(ui.modal, Some(crate::ui::ActiveModal::Agents(_))),
@@ -219,9 +186,7 @@ fn agent_picker_temporarily_disables_completions_and_preserves_the_editor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = Ui::new(false);
     ui.composer.insert_str("/rew");
-    ui.modal = Some(crate::ui::ActiveModal::Agents(crate::agents::Picker::new(
-        Vec::new(),
-    )));
+    ui.modal = Some(crate::test_support::agents(Vec::new()));
     let mut presenter = Presenter::default();
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
@@ -250,10 +215,7 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints(
     let mut ui = Ui::new(false);
     ui.policy = Some("Bypass permissions on | Preset: bypass | effective: bypass".into());
     ui.bypass_permissions = true;
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["PERMISSIONS".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(vec!["PERMISSIONS".into()]));
     let mut presenter = Presenter::default();
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.modal = None;
@@ -261,36 +223,18 @@ fn bypass_indicator_survives_pane_close_status_and_input_paints(
         ui.status = status.into();
         ui.composer.insert_str("x");
         terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-        let screen = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
+        let screen = crate::test_support::screen(&terminal);
         assert!(screen.contains("Bypass permissions on"), "{status}");
     }
     ui.policy = Some("Preset: bypass | effective: inspect".into());
     ui.bypass_permissions = false;
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    let screen = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
+    let screen = crate::test_support::screen(&terminal);
     assert!(!screen.contains("effective: inspect"));
     assert!(!screen.contains("Bypass permissions on"));
     ui.policy = Some("Preset unavailable: disconnected".into());
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    let screen = terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect::<String>();
+    let screen = crate::test_support::screen(&terminal);
     assert!(screen.contains("Preset unavailable"));
     assert!(!screen.contains("effective: inspect"));
     Ok(())
@@ -312,15 +256,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
         .advance(ui.mail_attention, std::time::Duration::from_secs(30));
     ui.composer.insert_str("a draft");
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
-    let screen = |terminal: &Terminal<TestBackend>| {
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>()
-    };
+    let screen = |terminal: &Terminal<TestBackend>| crate::test_support::screen(terminal);
     assert!(screen(&terminal).contains("offline"));
     ui.mail_attention = Some(grapt_api::u3a::MailAttentionInfo::Retrying);
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
@@ -328,10 +264,7 @@ fn mail_offline_survives_pane_close_typing_and_clears_only_on_readback(
     terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
     assert!(screen(&terminal).contains("offline"));
     assert!(!screen(&terminal).contains("retrying"));
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["STATUS".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(vec!["STATUS".into()]));
     terminal.draw(|frame| presenter.render(&mut ui, frame, false))?;
     ui.modal = None;
     ui.composer.insert_str(" still here");
@@ -380,10 +313,6 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
         crate::ui::ActiveModal::Grants(crate::grants::Pane::new(snapshot))
     };
     let usage = || crate::ui::ActiveModal::Usage(crate::usage::Pane::default());
-    let command = || crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["COMMAND PANE".into()]),
-        mcp: None,
-    };
     let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 18))?;
     let (mut ui, mut presenter) = (Ui::new(false), Presenter::default());
     let mut paint = |ui: &mut Ui| -> Result<String, Box<dyn std::error::Error>> {
@@ -395,17 +324,20 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
             .map(|cell| cell.symbol())
             .collect())
     };
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
     // One modal paints alone; Esc closes it and leaves no ghost of it.
     let rows: [(crate::ui::ActiveModal, &str); 3] = [
         (grants(), "GRANTS"),
         (usage(), "live session"),
-        (command(), "COMMAND PANE"),
+        (
+            crate::test_support::command(vec!["COMMAND PANE".into()]),
+            "COMMAND PANE",
+        ),
     ];
     for (modal, shown) in rows {
         ui.modal = Some(modal);
         let painted = paint(&mut ui)?;
         assert!(painted.contains(shown), "{shown} is not painted");
-        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         crate::keys::handle_key(esc, &mut ui, &backend)?;
         assert!(ui.modal.is_none());
         assert!(
@@ -413,8 +345,7 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
             "a closed modal stayed painted"
         );
     }
-    // A modal opened over another replaces it: the slot holds one, so the
-    // first is gone for keys and paint alike.
+    // A modal opened over another replaces it: the slot holds one.
     ui.modal = Some(grants());
     assert!(paint(&mut ui)?.contains("GRANTS"));
     crate::keys::handle_key(
@@ -425,18 +356,10 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
     assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))));
     let painted = paint(&mut ui)?;
     assert!(
-        painted.contains("Search:"),
-        "the replacing modal is not painted"
+        painted.contains("Search:") && !painted.contains("GRANTS"),
+        "the replacement did not take the screen"
     );
-    assert!(
-        !painted.contains("GRANTS"),
-        "the replaced modal stayed painted"
-    );
-    crate::keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    crate::keys::handle_key(esc, &mut ui, &backend)?;
     assert!(ui.modal.is_none());
     let chord = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
     crate::keys::handle_at(chord, &mut ui, &backend, std::time::Duration::ZERO)?;
@@ -447,6 +370,33 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
         wait,
         Some(std::time::Duration::from_millis(600)),
         "an idle loop wakes to expire it"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_focused_question_paints_answers_live() -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+    let mut ui = Ui::new(false);
+    let session = grapt_client::wire::session_id("ses_live_answer")?;
+    ui.forms.update(
+        Some(session.clone()),
+        None,
+        vec![crate::test_support::question("frm_live_answer", &session)?],
+    );
+    assert!(ui.forms.focused);
+    let mut presenter = Presenter::default();
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
+    for ch in "yes".chars() {
+        ui.forms
+            .key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    terminal.draw(|frame| presenter.render(&mut ui, frame, true))?;
+    let screen = crate::test_support::screen(&terminal);
+    assert!(
+        screen.contains("yes"),
+        "the typed answer stayed stale: {screen}"
     );
     Ok(())
 }

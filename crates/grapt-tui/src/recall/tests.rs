@@ -213,13 +213,7 @@ fn long_search_queries_keep_the_cancel_and_edit_hints_visible(
         crate::keys::paste(&"q".repeat(200), &mut ui);
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         for text in [
             "Loaded history no match",
             "Enter edit",

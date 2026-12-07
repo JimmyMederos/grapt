@@ -116,13 +116,7 @@ fn focused_overlay_survives_stream_frames_resize_and_literal_controls() -> Resul
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(text.contains("Question"));
         assert!(!text.contains('\x1b'));
         assert!(text.contains("Ctrl+S") || width < 40);
@@ -175,10 +169,9 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     ui.composer.insert_str("UNSENT prompt");
     ui.forms = board()?;
     ui.forms.paste("saved answer");
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(vec!["COMMAND SNAPSHOT".into()]),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(
+        vec!["COMMAND SNAPSHOT".into()],
+    ));
     let (commands, received) = crate::command_channel();
     let updates = crate::backend::Handoff::default();
     let (wake, _) = mpsc::sync_channel(1);
@@ -189,13 +182,7 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     };
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|c| c.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("COMMAND SNAPSHOT") && !shown.contains("Choose branch"));
     assert!(!keys::paste("hidden edit", &mut ui));
     keys::handle_key(key(KeyCode::Char('x')), &mut ui, &backend)?;
@@ -208,13 +195,7 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
     assert!(ui.modal.is_none() && ui.forms.focused);
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|c| c.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("Choose branch"));
     assert_eq!(keys::draft(&ui), "UNSENT prompt");
     assert!(received.try_recv().is_err());
@@ -240,13 +221,7 @@ fn hidden_branches_and_custom_entry_keep_composer_and_editor_visible_at_short_si
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let screen = crate::test_support::screen(&terminal);
         assert!(screen.contains("CUSTOM EDITOR"));
         assert!(screen.contains("Enter chooses"));
         assert!(!screen.contains("HIDDEN VALUE"));
@@ -271,13 +246,7 @@ fn short_location_questions_keep_the_answer_editor_visible() -> Result {
         ui.forms.paste("ink7");
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(
             text.matches("ink7").count() >= 2,
             "height {height}: answer summary is present but the editable answer is hidden"

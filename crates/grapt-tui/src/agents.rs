@@ -338,13 +338,7 @@ mod tests {
         let mut picker = Picker::new(rows);
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         terminal.draw(|frame| picker.draw(frame, frame.area(), Palette::new(false)))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         assert!(shown.contains("Reviewer"));
         assert!(shown.contains("[claude-user]"));
         assert!(shown.contains("dropped unknown tools: Bash, Grep"));
@@ -356,13 +350,7 @@ mod tests {
         terminal
             .draw(|frame| picker.draw(frame, frame.area(), Palette::new(false)))
             .unwrap_or_else(|error| panic!("picker draw failed: {error}"));
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::test_support::screen(terminal)
     }
 
     #[test]

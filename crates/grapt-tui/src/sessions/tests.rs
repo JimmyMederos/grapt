@@ -33,16 +33,7 @@ use crate::test_support::backend;
 fn open_picker(ui: &Ui) -> Option<&Picker> {
     match &ui.modal {
         Some(ActiveModal::Sessions(picker)) => Some(picker),
-        Some(
-            ActiveModal::Palette(_)
-            | ActiveModal::Settings(_)
-            | ActiveModal::Grants(_)
-            | ActiveModal::Usage(_)
-            | ActiveModal::Command { .. }
-            | ActiveModal::Agents(_)
-            | ActiveModal::Models(_),
-        )
-        | None => None,
+        _ => None,
     }
 }
 
@@ -62,13 +53,7 @@ fn session_selection_stays_visible_after_paging_and_resize(
             picker.key(key, &ui.agents, &ui.session_pins);
         }
         terminal.draw(|frame| ui.draw(frame))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         assert!(shown.contains(expected), "{shown}");
         assert!(shown.contains("Esc close"));
     }
@@ -92,13 +77,7 @@ fn session_selection_stays_visible_after_paging_and_resize(
     let Some(expected) = expected else {
         panic!("paging lost selection")
     };
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains(expected));
     Ok(())
 }
@@ -186,13 +165,7 @@ fn typing_and_pasting_filter_sessions_without_editing_the_message(
     assert!(!crate::keys::paste("ESSION042", &mut ui));
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("Session042") && shown.contains("Search: SESSION042"));
     assert!(!shown.contains("Session043"));
     assert_eq!(crate::draft(&ui), "keep this draft");
@@ -262,13 +235,7 @@ fn ctrl_u_clears_only_the_session_filter_and_preserves_a_valid_selection(
         assert!(picker.selected(&ui.agents, &ui.session_pins).is_some());
         let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         assert!(shown.contains("Session000") && shown.contains("Session002"));
         assert_eq!(crate::draft(&ui), "saved 👩‍💻 draft");
         assert_eq!(ui.composer.cursor(), cursor);

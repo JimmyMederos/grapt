@@ -267,10 +267,7 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
     ui.composer.move_cursor(ratatui_textarea::CursorMove::Back);
     let cursor = ui.composer.cursor();
     ui.transcript.update(true, 0, vec![tool(0)?, tool(1)?]);
-    ui.modal = Some(crate::ui::ActiveModal::Command {
-        pane: crate::command_pane::Pane::new(rows),
-        mcp: None,
-    });
+    ui.modal = Some(crate::test_support::command(rows));
     let mut terminal = Terminal::new(TestBackend::new(100, 28))?;
     terminal.draw(|f| ui.draw(f))?;
     assert!(!keys::handle_key(
