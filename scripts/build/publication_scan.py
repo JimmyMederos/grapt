@@ -143,7 +143,7 @@ DATED_RUN_RECEIPTS = frozenset({
 SEAT_LANE = re.compile(
     r"\b(?i:lane|review)[ \t-]+(?:[A-Z](?:-H[0-9]+)?|"
     r"(?i:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|"
-    r"omicron|rho|sigma|tau|xi))\b"
+    r"xi|omicron|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega))\b"
 )
 LEGACY_COPY = re.compile(r"\b(?:SE[ \t]+(?:Code|compacts|summary)|this[ \t]+slice)\b", re.IGNORECASE)
 LEGACY_SHELL_MARKER = re.compile(r"# (?:End )?SE Code build environment\b")

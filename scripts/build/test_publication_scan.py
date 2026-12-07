@@ -204,6 +204,7 @@ class PublicCopyGateTests(unittest.TestCase):
             ("20990101000000-" + "0123456789abcdef", "fleet-run-id"),
             ("review " + "B", "seat-lane-name"),
             ("lane-" + "sig" + "ma", "seat-lane-name"),
+            ("review-" + "ome" + "ga", "seat-lane-name"),
             ("SE " + "Code", "legacy-product-copy"),
             ("unavailable in " + "this" + " slice", "legacy-product-copy"),
             ("se\t" + "compacts", "legacy-product-copy"),
