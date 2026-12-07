@@ -5,9 +5,14 @@
 //! it never opens a second connection and never holds a database transaction
 //! across an await.
 
-use super::{PermissionError, PermissionProjector, Status};
-use crate::event::{reply_as_str, PermissionReplySource};
-use grapt_store::{AggregateId, AppendInput, EventLog, EventStore, Projector};
+use super::{
+    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector,
+    ProjectionSource, Status,
+};
+use crate::event::{
+    reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
+};
+use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
     AgentId, AuthenticatedClientId, CapabilityId, CasOutcome, DecisionNonce, EventId, EventVersion,
     PermissionId, PermissionReply, PermissionSuspensionReason, ProjectId, RequestId, SessionId,
@@ -28,6 +33,7 @@ pub use snapshot::PermissionHttpSnapshot;
 pub const MAX_HTTP_PERMISSION_ROWS: usize = 128;
 pub const MAX_HTTP_SESSION_APPROVALS: usize = 128;
 pub const MAX_HTTP_PERMISSION_RESOURCES: usize = 128;
+pub const MAX_HTTP_SAVE_RESOURCE_BYTES: usize = MAX_RULE_RESOURCE_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionHttpSource {
@@ -229,13 +235,18 @@ impl PermissionHttpState {
         project: Option<&ProjectId>,
     ) -> Result<Vec<SavedPermissionRule>, PermissionHttpError> {
         let mut query = store.connection().prepare(
-            "SELECT CASE WHEN length(CAST(project_id AS BLOB)) <= 512 THEN project_id END,
-                    CASE WHEN length(CAST(action AS BLOB)) BETWEEN 1 AND 1024 THEN action END,
-                    CASE WHEN length(CAST(resource AS BLOB)) <= 8192 THEN resource END
+            "SELECT CASE WHEN length(CAST(project_id AS BLOB)) BETWEEN 1 AND ?2 THEN project_id END,
+                    CASE WHEN length(CAST(action AS BLOB)) BETWEEN 1 AND ?3 THEN action END,
+                    CASE WHEN length(CAST(resource AS BLOB)) <= ?4 THEN resource END
              FROM permission_http_rule WHERE (?1 IS NULL OR project_id = ?1)
              ORDER BY time_created, project_id, action, resource LIMIT 129",
         )?;
-        let mut rows = query.query([project.map(ProjectId::as_str)])?;
+        let mut rows = query.query(rusqlite::params![
+            project.map(ProjectId::as_str),
+            MAX_RULE_PROJECT_BYTES as i64,
+            ProjectionSource::Historical.max_saved_action_bytes() as i64,
+            MAX_RULE_RESOURCE_BYTES as i64,
+        ])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
             if result.len() == 128 {
@@ -292,12 +303,13 @@ impl PermissionHttpState {
         tx.execute("DELETE FROM permission_http_rule_revocation", [])?;
         tx.execute("DELETE FROM permission_http_rule_origin", [])?;
         tx.execute("DELETE FROM permission_request", [])?;
-        let mut projector = PermissionProjector;
         let mut projection_failure = None;
         let events = source
             .for_each_in_replay_order(|event| {
                 if projection_failure.is_none() {
-                    if let Err(error) = projector.project(&tx, event) {
+                    if let Err(error) =
+                        PermissionProjector::project_event(&tx, event, ProjectionSource::Historical)
+                    {
                         projection_failure = Some(error);
                     }
                 }
@@ -328,6 +340,9 @@ impl PermissionHttpState {
         source: Option<&PermissionHttpSource>,
         created_ms: i64,
     ) -> Result<PermissionCreateEffect, PermissionHttpError> {
+        if let Some(patterns) = save {
+            validate_http_rule_save(project, action, patterns)?;
+        }
         let effect =
             self.evaluate_create(store, session, layers, project, action, resources, save)?;
         if effect == PermissionCreateEffect::Ask {
@@ -493,6 +508,16 @@ impl PermissionHttpState {
         consequences: Option<&[PermissionConsequence]>,
         approver_attached: bool,
     ) -> Result<crate::tool_authority::PendingToolEffect, PermissionHttpError> {
+        if let Some(patterns) = save {
+            validate_http_rule_save(project, action, patterns)?;
+        }
+        if save.is_some_and(|patterns| patterns.iter().any(|pattern| !resources.contains(pattern)))
+        {
+            return Err(PermissionError::InvalidAction {
+                action: "saved tool approval must name an exact requested resource".into(),
+            }
+            .into());
+        }
         let (effect, policy_metadata) = self.evaluate_tool_consequences(
             store,
             session,
@@ -525,6 +550,17 @@ impl PermissionHttpState {
             return Err(PermissionHttpError::ApprovalUnavailable);
         }
         let reservation = authority.reserve(id.clone(), session.clone(), capability)?;
+        let patch_save = if action == "patch" {
+            save.zip(consequences)
+                .map(|(save, items)| consequences::patch_save(save, items))
+        } else {
+            None
+        };
+        let save = if action == "patch" {
+            patch_save.as_deref()
+        } else {
+            save
+        };
         Self::commit_ask(
             store,
             owner,
@@ -816,6 +852,31 @@ impl PermissionHttpState {
         }
         Ok(())
     }
+}
+
+fn validate_http_rule_save(
+    project: &ProjectId,
+    action: &str,
+    patterns: &[String],
+) -> Result<(), PermissionHttpError> {
+    validate_rule_save(project.as_str(), action, patterns, ProjectionSource::Live)
+        .map_err(invalid_rule_save)?;
+    if patterns
+        .iter()
+        .any(|entry| entry.is_empty() || entry.contains('\0'))
+    {
+        return Err(invalid_rule_save(
+            "saved permission resources must contain 1..8192 bytes without NUL",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid_rule_save(reason: &str) -> PermissionHttpError {
+    PermissionError::InvalidAction {
+        action: reason.to_owned(),
+    }
+    .into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

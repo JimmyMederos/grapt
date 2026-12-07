@@ -2,6 +2,40 @@ use super::*;
 use std::{collections::BTreeMap, sync::Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::dogfood::{hooks, mcp, permission_preset, plugins, session_capabilities, subagent};
+
+/// Coordinates and policy admitted for this execution's tool calls.
+pub(in crate::dogfood) struct ToolRunnerContext {
+    pub root: PathBuf,
+    pub session: SessionId,
+    pub message: MessageId,
+    pub agent: AgentId,
+    pub principal: SealedPrincipal,
+    pub project: ProjectId,
+    pub location: String,
+    pub approval_location: grapt_types::LocationRef,
+    pub policy: permission_preset::ResolvedPolicy,
+    pub credential_environment: Vec<String>,
+}
+
+/// Execution-owned adapters shared by provider and plugin dispatch.
+pub(in crate::dogfood) struct ToolRunnerServices {
+    pub permissions: Arc<Mutex<PermissionHttpState>>,
+    pub authority: Arc<ToolPermissionAuthority>,
+    pub gateway: InboxGateway,
+    pub ids: Arc<OsRandomIds>,
+    pub clock: Arc<SystemClock>,
+    pub artifacts: Arc<FilesystemArtifactStore>,
+    pub hub: Arc<DogfoodEventHub>,
+    pub published: Arc<mcp::PublishedTools>,
+    pub mcp: Arc<mcp::McpRegistry>,
+    pub plugins: Arc<plugins::PluginRuntime>,
+    pub session_capabilities: Arc<Mutex<session_capabilities::SessionCapabilities>>,
+    pub child_seam: subagent::ChildSeam,
+    pub worker_registry: Arc<WorkerRegistry>,
+    pub terminals: Arc<TerminalRegistry>,
+}
+
 /// The turn's concurrent calls share a permit for each resolved edit path.
 /// No file contents or approval preview are read until the permit is held.
 #[derive(Default)]
@@ -27,6 +61,67 @@ impl EditQueue {
     }
 }
 
+impl ToolRunner for PermissionToolRunner {
+    fn is_composition(&self, tool: &str) -> bool {
+        tool == EXECUTE_TOOL
+    }
+    fn settle_attempt(&self) -> BoxFuture<'static, bool> {
+        let workers = Arc::clone(&self.workers);
+        Box::pin(async move { workers.settle().await })
+    }
+    fn known_unexecuted(&self, call: &ToolCallId) -> bool {
+        self.unexecuted_approvals.take_if_unexecuted(call)
+    }
+    fn run_with_nested(
+        &self,
+        attempt: Option<grapt_types::PhysicalAttemptId>,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+        nested: Option<grapt_runtime::NestedTools>,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_for_output(attempt, call, tool, input, shadow::Origin::Direct, nested)
+    }
+    fn decision_waits(&self) -> Option<tokio::sync::watch::Receiver<u32>> {
+        Some(self.decision_waits.subscribe())
+    }
+    fn run(
+        &self,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_with_attempt(None, call, tool, input)
+    }
+
+    /// THE ATTEMPT ENTERS THE DISPATCH PATH HERE, and nowhere earlier.
+    ///
+    /// It is owned by the recording side — the durable owner holds the attempt
+    /// currently streaming and looks it up when a terminal arrives — so it has
+    /// never been available to a tool while the tool ran. `attempt_loop` knows
+    /// it at spawn time; this carries it the rest of the way so a nested
+    /// elicitation can record WHICH dispatch raised it.
+    fn run_with_attempt(
+        &self,
+        attempt: Option<grapt_types::PhysicalAttemptId>,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_for_output(attempt, call, tool, input, shadow::Origin::Direct, None)
+    }
+
+    fn run_nested(
+        &self,
+        attempt: Option<grapt_types::PhysicalAttemptId>,
+        call: ToolCallId,
+        tool: String,
+        input: BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        self.run_for_output(attempt, call, tool, input, shadow::Origin::Nested, None)
+    }
+}
+
 impl PermissionToolRunner {
     pub(super) fn early_failure(
         &self,
@@ -47,33 +142,38 @@ impl PermissionToolRunner {
         };
         failed_with_detail(Arc::clone(&self.artifacts), reason, detail)
     }
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::dogfood) fn new(
-        root: PathBuf,
-        session: SessionId,
-        message: MessageId,
-        agent: AgentId,
-        principal: SealedPrincipal,
-        project: ProjectId,
-        permissions: Arc<Mutex<PermissionHttpState>>,
-        authority: Arc<ToolPermissionAuthority>,
-        gateway: InboxGateway,
-        ids: Arc<OsRandomIds>,
-        clock: Arc<SystemClock>,
-        artifacts: Arc<FilesystemArtifactStore>,
-        hub: Arc<DogfoodEventHub>,
-        published: Arc<super::super::mcp::PublishedTools>,
-        mcp: Arc<super::super::mcp::McpRegistry>,
-        plugins: Arc<super::super::plugins::PluginRuntime>,
-        session_capabilities: Arc<Mutex<super::super::session_capabilities::SessionCapabilities>>,
-        location: String,
-        approval_location: grapt_types::LocationRef,
-        child_seam: super::super::subagent::ChildSeam,
-        worker_registry: Arc<WorkerRegistry>,
-        terminals: Arc<TerminalRegistry>,
-        policy: super::super::permission_preset::ResolvedPolicy,
-        credential_environment: Vec<String>,
+        context: ToolRunnerContext,
+        services: ToolRunnerServices,
     ) -> Self {
+        let ToolRunnerContext {
+            root,
+            session,
+            message,
+            agent,
+            principal,
+            project,
+            location,
+            approval_location,
+            policy,
+            credential_environment,
+        } = context;
+        let ToolRunnerServices {
+            permissions,
+            authority,
+            gateway,
+            ids,
+            clock,
+            artifacts,
+            hub,
+            published,
+            mcp,
+            plugins,
+            session_capabilities,
+            child_seam,
+            worker_registry,
+            terminals,
+        } = services;
         Self {
             shadow: Arc::new(shadow::Ledger::disabled()),
             approval_location,
@@ -152,10 +252,7 @@ impl PermissionToolRunner {
         self
     }
 
-    pub(in crate::dogfood) fn with_hooks(
-        mut self,
-        runtime: Arc<super::super::hooks::HookRuntime>,
-    ) -> Self {
+    pub(in crate::dogfood) fn with_hooks(mut self, runtime: Arc<hooks::HookRuntime>) -> Self {
         if !self.ephemeral {
             self.hooks = Some(runtime);
         }

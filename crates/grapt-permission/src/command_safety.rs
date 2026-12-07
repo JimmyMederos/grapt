@@ -18,6 +18,7 @@
 //! replaces tree-sitter, and asking also covers recursive deletes, Git
 //! discards, disks, recursive ownership, outside writes and piped scripts.
 
+mod env_split;
 mod git;
 mod lexer;
 mod prefix;
@@ -229,14 +230,18 @@ impl Analyzer {
         }
         // Redirected writes are consequences beyond an argv prefix. Known
         // prefix restrictions still apply; a prefix alone cannot grant them.
-        if !command.writes.is_empty() {
+        if !command.writes.is_empty() || command.redirected_input || command.uncertain {
             self.incomplete();
         }
-        let danger = self.words(&command.words, command.piped, depth);
+        let danger = self.words(
+            &command.words,
+            command.piped || command.redirected_input,
+            depth,
+        );
         if outside {
             Some(Danger::OutsideWorkspace)
         } else {
-            danger
+            danger.or(command.uncertain.then_some(Danger::Opaque))
         }
     }
 
@@ -276,6 +281,9 @@ impl Analyzer {
         self.check_completeness(&name, args, wrapped);
         let transparent = wrapped.is_some() || is_transparent_wrapper(&name);
         self.record_command_reading(first, words, &name, transparent);
+        if name == "git" {
+            self.record_git_subcommand(first, args);
+        }
         let before = self.reading.as_ref().map(CommandReading::len);
         let result = self.dispatch_command(&name, args, wrapped, piped, depth);
         if matches!(result, Some(Danger::Opaque | Danger::PipedScript))
@@ -289,9 +297,6 @@ impl Analyzer {
     }
 
     fn check_completeness(&mut self, name: &str, args: &[Word], wrapped: Option<Option<&[Word]>>) {
-        if name == "git" && git::arguments(args).is_err() {
-            self.incomplete();
-        }
         // These forms execute script text or control flow whose complete
         // runtime argv this classifier does not promise to enumerate.
         if is_script_or_control_flow(name) {
@@ -319,7 +324,30 @@ impl Analyzer {
             // not an implicit grant for a different literal program name.
             if !transparent || first.text != name {
                 reading.record(words);
+            } else if matches!(name, "env" | "setsid" | "chroot" | "wsl") {
+                reading.restrict(words);
             }
+        }
+    }
+
+    fn record_git_subcommand(&mut self, first: &Word, args: &[Word]) {
+        let Some(reading) = &mut self.reading else {
+            return;
+        };
+        match git::literal_command(args) {
+            Ok(parsed) if !parsed.globals.is_empty() && !parsed.args.is_empty() => {
+                // The invocation and the effective Git subcommand both carry
+                // restrictions. A resource-changing global option needs its
+                // own decision before it can act on a different repository.
+                if !git::prefix_globals_safe(parsed.globals) {
+                    reading.incomplete();
+                }
+                let mut command = vec![first.clone()];
+                command.extend_from_slice(parsed.args);
+                reading.restrict(&command);
+            }
+            Ok(_) => {}
+            Err(_) => reading.incomplete(),
         }
     }
 
@@ -404,6 +432,15 @@ impl Analyzer {
     ) -> Option<Danger> {
         if let Some(rest) = wrapped {
             match rest {
+                Some(rest) if rest.is_empty() && matches!(name, "chroot" | "wsl") => self.opaque(),
+                Some(rest)
+                    if name == "wsl"
+                        && !args[..args.len() - rest.len()]
+                            .iter()
+                            .any(|option| matches!(option.text.as_str(), "-e" | "--exec")) =>
+                {
+                    self.text(&join(rest), depth + 1).or(Some(Danger::Opaque))
+                }
                 Some(rest) => self.words(rest, piped, depth + 1),
                 None => Some(Danger::Opaque),
             }
@@ -418,7 +455,7 @@ impl Analyzer {
     }
 
     /// GNU `env`: assignments and known options, then the command. `-S`
-    /// splits a string into the command, which is read as a script. An
+    /// splits a string into argv and appends the remaining arguments. An
     /// option this does not know might take a value, so it asks.
     fn env(&mut self, args: &[Word], piped: bool, depth: usize) -> Option<Danger> {
         let mut index = 0;
@@ -450,9 +487,16 @@ impl Analyzer {
                     // Signal lists are optional and given only with `=`.
                     "block-signal" | "default-signal" | "ignore-signal" => {}
                     "split-string" => {
-                        let script = value.or_else(|| args.get(index).map(|w| w.text.as_str()));
-                        return script
-                            .map_or(Some(Danger::Opaque), |script| self.text(script, depth + 1));
+                        let (split, trailing) = match value {
+                            Some(value) => (value, &args[index..]),
+                            None => {
+                                let Some((value, trailing)) = args[index..].split_first() else {
+                                    return self.opaque();
+                                };
+                                (value.text.as_str(), trailing)
+                            }
+                        };
+                        return self.env_split(split, trailing, piped, depth);
                     }
                     "unset" | "chdir" => {
                         let value = match value {
@@ -465,8 +509,9 @@ impl Analyzer {
                         let Some(value) = value else {
                             return Some(Danger::Opaque);
                         };
-                        if name == "chdir" && self.outside(value) {
-                            self.outside_cwd = true;
+                        if name == "chdir" {
+                            self.incomplete();
+                            self.outside_cwd |= self.outside(value);
                         }
                     }
                     _ => return Some(Danger::Opaque),
@@ -492,10 +537,11 @@ impl Analyzer {
                             rest
                         };
                         if letter == 'S' {
-                            return self.text(value, depth + 1);
+                            return self.env_split(value, &args[index..], piped, depth);
                         }
-                        if letter == 'C' && self.outside(value) {
-                            self.outside_cwd = true;
+                        if letter == 'C' {
+                            self.incomplete();
+                            self.outside_cwd |= self.outside(value);
                         }
                     }
                     _ => return Some(Danger::Opaque),
@@ -504,6 +550,25 @@ impl Analyzer {
             }
         }
         self.words(&args[index.min(args.len())..], piped, depth + 1)
+    }
+
+    fn env_split(
+        &mut self,
+        split: &str,
+        trailing: &[Word],
+        piped: bool,
+        depth: usize,
+    ) -> Option<Danger> {
+        if depth >= MAX_DEPTH {
+            return self.opaque();
+        }
+        let Some(mut expanded) = env_split::words(split) else {
+            return self.opaque();
+        };
+        expanded.extend_from_slice(trailing);
+        // GNU env processes options in the expanded vector again. Source
+        // argv retains its word boundaries, including quoted trailing args.
+        self.env(&expanded, piped, depth + 1)
     }
 
     /// The one reading of a command run with input it has not seen:

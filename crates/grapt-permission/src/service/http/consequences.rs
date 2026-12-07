@@ -62,10 +62,7 @@ impl PermissionHttpState {
                 let mut stack = layers.to_vec();
                 // Filesystem amendments authorize only that native resource.
                 // The retried command still needs its ordinary authorization.
-                if consequence.action == action
-                    || (!crate::sandbox_amendment(action)
-                        && !crate::sandbox_amendment(&consequence.action))
-                {
+                if shares_approval(action, &consequence.action) {
                     stack.push(crate::preset::Layer::approvals(
                         &consequence.action,
                         &remembered,
@@ -78,7 +75,7 @@ impl PermissionHttpState {
                     project,
                     &consequence.action,
                     std::slice::from_ref(&consequence.resource),
-                    save,
+                    None,
                 )?;
                 match effect {
                     PermissionCreateEffect::Deny => {
@@ -131,6 +128,31 @@ impl PermissionHttpState {
         remembered.extend(saved_rule_patterns(store, project, action)?);
         Ok(remembered)
     }
+}
+
+fn shares_approval(action: &str, consequence: &str) -> bool {
+    if action == "patch" {
+        matches!(consequence, "fs.create" | "fs.modify")
+    } else {
+        consequence == action
+            || (!crate::sandbox_amendment(action) && !crate::sandbox_amendment(consequence))
+    }
+}
+
+pub(super) fn patch_save(save: &[String], consequences: &[PermissionConsequence]) -> Vec<String> {
+    let mut resources = save
+        .iter()
+        .filter(|resource| {
+            consequences
+                .iter()
+                .filter(|item| &item.resource == *resource)
+                .all(|item| shares_approval("patch", &item.action))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    resources.sort();
+    resources.dedup();
+    resources
 }
 
 fn validate_consequences(
@@ -203,6 +225,52 @@ mod tests {
             action: action.to_owned(),
             resource: resource.to_owned(),
         }
+    }
+
+    #[test]
+    fn remembered_patch_edits_cannot_authorize_destructive_consequences() -> TestResult {
+        let mut store = EventStore::open_in_memory()?;
+        PermissionHttpState::initialize(&mut store)?;
+        let session: SessionId = "ses_patch_scope".parse()?;
+        let project = ProjectId::new("prj_patch_scope").ok_or("project")?;
+        let resources = ["/repo/file.txt".to_owned()];
+        let state = PermissionHttpState {
+            session_approvals: vec![(session.clone(), "patch".into(), resources.to_vec())],
+        };
+        for action in [
+            "fs.create",
+            "fs.modify",
+            "fs.overwrite",
+            "fs.delete",
+            "fs.move",
+        ] {
+            let consequences = [item(action, &resources[0])];
+            let effect = state.preview_tool(
+                &store,
+                &session,
+                &[],
+                &project,
+                "patch",
+                &resources,
+                Some(&consequences),
+            )?;
+            let expected = if matches!(action, "fs.create" | "fs.modify") {
+                PermissionCreateEffect::Allow
+            } else {
+                PermissionCreateEffect::Ask
+            };
+            assert_eq!(effect, expected, "{action}");
+            assert_eq!(
+                patch_save(&resources, &consequences).is_empty(),
+                expected == PermissionCreateEffect::Ask
+            );
+        }
+        let mixed = [
+            item("fs.modify", &resources[0]),
+            item("fs.delete", &resources[0]),
+        ];
+        assert!(patch_save(&resources, &mixed).is_empty());
+        Ok(())
     }
 
     #[test]

@@ -206,8 +206,9 @@ fn call_output<'b>(body: &'b serde_json::Value, call: &str) -> Option<&'b str> {
 #[test]
 fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
     let _journey = process_journey_custody();
-    let root = root("bound-session-shell");
-    prepare(&root, 120_000);
+    let base = root("bound-session-shell");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     let path = root.join("grapt.jsonc");
     let mut config: serde_json::Value = serde_json::from_slice(
         &fs::read(&path).unwrap_or_else(|error| panic!("config read: {error}")),
@@ -227,11 +228,11 @@ fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
         ["call_bound_shell", "call_bound_pipe", "call_bound_pty"],
         command,
     ));
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let _approver = approval::Attachment::open(address, "*");
-    let session = stateengine_binding::create_native(address, &root);
-    bind_config(address, &root, &session);
+    let session = stateengine_binding::create_native(address, &layout.workspace);
+    bind_config(address, root, &session);
     json(address,"POST",&format!("/api/session/{session}/prompt"),
         &serde_json::json!({"id":"msg_bound_shell","text":"Check child identity.","delivery":"queue","resume":true}).to_string());
     compaction_continuity::approve_batch(
@@ -257,9 +258,9 @@ fn bound_session_shell_pipe_and_pty_stamp_only_their_own_identity() {
         assert!(!output.contains("launcher-"), "{call}: {output}");
     }
     drop(bodies);
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
 }
 
 /// Requires the actual StateEngine checkout; never substitutes a mock authenticator.

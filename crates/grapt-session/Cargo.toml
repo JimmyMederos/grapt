@@ -29,6 +29,7 @@ serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 # The acceptance-corpus gate validates the fixture manifest against the
 # RATIFIED `fixtures/rust-reconstruction/manifest.schema.json` itself rather
 # than against a second hand-written copy of its rules. That schema constrains

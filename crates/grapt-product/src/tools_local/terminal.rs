@@ -7,6 +7,7 @@ use std::time::Duration;
 pub mod output;
 #[cfg(any(windows, test))]
 pub mod shim_protocol;
+pub(crate) mod state;
 #[cfg(any(windows, test))]
 pub mod stop;
 #[cfg(any(windows, test))]

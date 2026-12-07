@@ -29,6 +29,21 @@ pub(super) fn check(
     writable: &[PathBuf],
     helper: Option<&Path>,
 ) -> Result<(), String> {
+    check_links(paths, writable, helper, false)
+}
+
+/// A symlink beneath a denied tree is hidden with its containing directory.
+/// Only inode aliases of files stored in that tree can expose their contents.
+pub(super) fn check_denied(paths: &[PathBuf]) -> Result<(), String> {
+    check_links(paths, &[], None, true)
+}
+
+fn check_links(
+    paths: &[PathBuf],
+    writable: &[PathBuf],
+    helper: Option<&Path>,
+    denied: bool,
+) -> Result<(), String> {
     let mut pending = paths
         .iter()
         .map(|path| (path.clone(), 0))
@@ -52,7 +67,7 @@ pub(super) fn check(
         if metadata.is_file() && metadata.nlink() != 1 {
             record(&mut linked, &metadata, &path)?;
         }
-        if metadata.is_symlink() {
+        if metadata.is_symlink() && !denied {
             let target = match fs::canonicalize(&path) {
                 Ok(target) => target,
                 Err(error)

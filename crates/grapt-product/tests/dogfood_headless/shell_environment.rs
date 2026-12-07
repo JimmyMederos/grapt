@@ -5,8 +5,9 @@ use super::*;
 fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("launcher-identity-shell");
-    prepare(&root, 120_000);
+    let base = root("launcher-identity-shell");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
     let profile_path = root.join("grapt.jsonc");
     let mut profile: serde_json::Value = serde_json::from_slice(&fs::read(&profile_path)?)?;
     profile["shell_environment_policy"] = serde_json::json!({"include_only":["*"],"set":{
@@ -39,9 +40,9 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
     ]);
     let product_binary = process_fixture::installed_product_binary();
     let output = Command::new(shipped_cli::cli_binary())
-        .current_dir(&root)
+        .current_dir(&layout.workspace)
         .args(["run", "--embedded", "--service"])
-        .arg(&root)
+        .arg(root)
         .arg("--product")
         .arg(product_binary.path())
         .args([
@@ -57,7 +58,7 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
         .env("SC_ENV_INHERIT_CONTROL", "retained")
         .env("GRAPT_TEST_HOME", root.join("home"))
         .env("GRAPT_CONFIG_DIR", root.join("global-config"))
-        .env("GRAPT_TEST_CATALOG_ROOT", &root)
+        .env("GRAPT_TEST_CATALOG_ROOT", &base)
         .env(
             "GRAPT_LIVE_HEADLESS_LOOPBACK",
             format!("http://{}", provider.address),
@@ -89,7 +90,7 @@ fn a_launcher_identity_never_reaches_embedded_shell_pipe_or_pty(
             .ok_or("child tool output missing")?;
         assert!(output.contains("SC_ENV_CLEAN"), "{call}: {output}");
     }
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
     Ok(())
 }
 

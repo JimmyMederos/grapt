@@ -386,11 +386,12 @@ pub(super) fn plugin_environment(
 #[test]
 fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlement() {
     let _journey = process_journey_custody();
-    let root = root("plugin-tool");
-    prepare(&root, 45_000);
-    unattended(&root);
-    prepare_model_inventory(&root, 128_000);
-    prepare_plugin_catalog(&root);
+    let base = root("plugin-tool");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 45_000);
+    let root = layout.service.as_path();
+    unattended(root);
+    prepare_model_inventory(root, 128_000);
+    prepare_plugin_catalog(root);
     // Bind a non-keyword credential to the live catalog, then remove its config
     // reference after launch. Interpolation must still strip the loaded name.
     let profile_path = root.join("grapt.jsonc");
@@ -404,7 +405,7 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         serde_json::to_vec(&profile).unwrap_or_else(|e| panic!("profile encode failed: {e}")),
     )
     .unwrap_or_else(|e| panic!("profile write failed: {e}"));
-    let mut environment = plugin_fixture(&root);
+    let mut environment = plugin_fixture(root);
     environment.push((
         "SC_INTERPOLATION_AUTH".into(),
         "credential-probe-sentinel".into(),
@@ -436,8 +437,8 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         Script::Success,
     ]);
     let bodies = Arc::clone(&provider.bodies);
-    let mut child = process_fixture::spawn_controlled_with(&root, provider.address, &pairs);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn_controlled_with(provider.address, &pairs);
+    let address = await_ready(root, &mut child);
     fs::write(&profile_path, original_profile)
         .unwrap_or_else(|e| panic!("profile reference removal failed: {e}"));
     let _approver = approval::Attachment::open(address, "*");
@@ -464,7 +465,7 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
     // The integration command runs unasked only because the unattended user
     // config grants its own action; a shell grant alone would not cover it.
     assert_initial_plugin_effects(
-        &root,
+        root,
         &provider,
         address,
         &session_id,
@@ -474,7 +475,7 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
 
     assert_transformed_plugin_requests(bodies, session_id);
 
-    let _reload_approver = verify_plugin_replacement(&root, &provider, address);
+    let _reload_approver = verify_plugin_replacement(root, &provider, address);
 
     let result = child
         .wait_with_output()
@@ -490,8 +491,8 @@ fn external_plugin_tool_uses_provider_permission_execution_and_durable_settlemen
         "cleaned"
     );
 
-    assert_plugin_terminals(&root);
-    process_fixture::cleanup(&root);
+    assert_plugin_terminals(root);
+    process_fixture::cleanup(&base);
 }
 
 fn prepare_plugin_catalog(root: &Path) {

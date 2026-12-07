@@ -46,9 +46,10 @@ fn recording_and_an_unavailable_sink_preserve_allow_and_inspect_refusal() {
         ("shadow-inspect", true, false),
         ("shadow-sink-unavailable", false, true),
     ] {
-        let root = root(label);
-        prepare(&root, 200_000);
-        unattended(&root);
+        let base = root(label);
+        let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+        let root = layout.service.as_path();
+        unattended(root);
         if broken_sink {
             fs::create_dir_all(root.join(LOG)).unwrap_or_else(|error| panic!("{error}"));
         }
@@ -60,8 +61,8 @@ fn recording_and_an_unavailable_sink_preserve_allow_and_inspect_refusal() {
             },
             Script::SuccessText("finished"),
         ]);
-        let mut child = spawn(&root, provider.address);
-        let address = await_ready(&root, &mut child);
+        let mut child = layout.spawn(provider.address);
+        let address = await_ready(root, &mut child);
         let session = create(address);
         if inspect {
             let (status, _) = request(
@@ -115,9 +116,7 @@ fn recording_and_an_unavailable_sink_preserve_allow_and_inspect_refusal() {
             } else {
                 "completed"
             };
-            let rows = wait_rows(&root, |rows| {
-                rows.iter().any(|row| row["phase"] == terminal)
-            });
+            let rows = wait_rows(root, |rows| rows.iter().any(|row| row["phase"] == terminal));
             assert_eq!(
                 rows.iter().filter(|row| row["phase"] == "dispatch").count(),
                 1
@@ -132,9 +131,9 @@ fn recording_and_an_unavailable_sink_preserve_allow_and_inspect_refusal() {
                 !inspect
             );
         }
-        child.stop_after_witness(&root);
+        child.stop_after_witness(root);
         drop(child);
-        process_fixture::cleanup(&root);
+        process_fixture::cleanup(&base);
     }
 }
 

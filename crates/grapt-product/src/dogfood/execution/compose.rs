@@ -45,6 +45,29 @@ fn step_policy() -> Result<StepPolicy, String> {
 }
 
 impl LiveLocation {
+    pub(super) fn permission_runner(&self, context: ToolRunnerContext) -> PermissionToolRunner {
+        let published = self.published.get(&context.session);
+        PermissionToolRunner::new(
+            context,
+            ToolRunnerServices {
+                permissions: Arc::clone(&self.permissions),
+                authority: Arc::clone(&self.tool_permissions),
+                gateway: self.access.gateway(),
+                ids: Arc::clone(&self.ids),
+                clock: Arc::clone(&self.clock),
+                artifacts: Arc::clone(&self.tool_artifacts),
+                hub: Arc::clone(&self.hub),
+                published,
+                mcp: Arc::clone(&self.mcp),
+                plugins: Arc::clone(&self.plugins),
+                session_capabilities: Arc::clone(&self.session_capabilities),
+                child_seam: Arc::clone(&self.child_seam),
+                worker_registry: Arc::clone(&self.codemode_workers),
+                terminals: Arc::clone(&self.terminals),
+            },
+        )
+    }
+
     pub(super) fn configure_tools(
         &self,
         runner: PermissionToolRunner,

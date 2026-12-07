@@ -1,13 +1,6 @@
-//! PRODUCT-STARTUP-FSYNC-01: this service creates its schema in ONE durable
-//! commit, and a current schema costs none.
-//!
-//! SQLite increments the database header's file change counter (bytes 24..28)
-//! once per committed write transaction in the explicit rollback-journal fixture,
-//! so the counter counts the commits,
-//! and with them the journal and database syncs, this initialization pays.
-
-use grapt_store::EventStore;
+use grapt_store::{shell_schema, EventStore};
 use std::path::Path;
+use tempfile::{tempdir, TempDir};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -22,60 +15,38 @@ fn change_counter(database: &Path) -> TestResult<u32> {
 
 #[test]
 fn the_shell_schema_is_created_in_one_commit_and_kept_in_none() -> TestResult {
-    let root =
-        std::env::temp_dir().join(format!("grapt-shell-schema-commit-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    let database = root.join("store.db");
+    let root = tempdir()?;
+    let database = root.path().join("store.db");
     let mut store = EventStore::open(&database, "0.1.0")?;
-    // This counter measures rollback-journal commits, not writes retained in WAL.
-    // Production's WAL policy has separate witnesses; keep this schema-atomicity probe explicit.
+    // The SQLite header change counter measures rollback-journal commits.
     store
         .connection()
         .execute_batch("PRAGMA journal_mode = DELETE")?;
     let fresh = change_counter(&database)?;
-    grapt_shell::schema::initialize(&mut store)?;
-    assert_eq!(
-        change_counter(&database)?,
-        fresh + 1,
-        "PSF103 the shell created its schema in more than one durable commit"
-    );
-    grapt_shell::schema::initialize(&mut store)?;
-    assert_eq!(
-        change_counter(&database)?,
-        fresh + 1,
-        "a current shell schema committed again"
-    );
-    drop(store);
-    std::fs::remove_dir_all(&root)?;
+    shell_schema::initialize(&mut store)?;
+    assert_eq!(change_counter(&database)?, fresh + 1, "schema commit");
+    shell_schema::initialize(&mut store)?;
+    assert_eq!(change_counter(&database)?, fresh + 1, "a current schema");
     Ok(())
 }
 
-/// A fresh store with the shell schema, in its own directory.
-fn shell_store(label: &str) -> TestResult<(std::path::PathBuf, EventStore)> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-shell-schema-{label}-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    let mut store = EventStore::open(&root.join("store.db"), "0.1.0")?;
-    grapt_shell::schema::initialize(&mut store)?;
+fn shell_store() -> TestResult<(TempDir, EventStore)> {
+    let root = tempdir()?;
+    let mut store = EventStore::open(&root.path().join("store.db"), "0.1.0")?;
+    shell_schema::initialize(&mut store)?;
     Ok((root, store))
 }
 
 /// Runs `initialize` while another connection holds the write lock, with no
 /// busy wait: it succeeds only if it needed no write lock at all.
 fn initialize_under_a_held_write_lock(
-    root: &std::path::Path,
+    root: &Path,
     store: &mut EventStore,
-) -> TestResult<Result<(), grapt_shell::schema::SchemaError>> {
+) -> TestResult<Result<(), shell_schema::SchemaError>> {
     let writer = rusqlite::Connection::open(root.join("store.db"))?;
     writer.execute_batch("BEGIN IMMEDIATE")?;
     store.connection().busy_timeout(std::time::Duration::ZERO)?;
-    let result = grapt_shell::schema::initialize(store);
+    let result = shell_schema::initialize(store);
     writer.execute_batch("ROLLBACK")?;
     Ok(result)
 }
@@ -84,14 +55,8 @@ fn initialize_under_a_held_write_lock(
 /// read-only and takes no write lock, so it cannot contend with a writer.
 #[test]
 fn a_current_shell_schema_takes_no_write_lock() -> TestResult {
-    let (root, mut store) = shell_store("no-lock")?;
-    let result = initialize_under_a_held_write_lock(&root, &mut store)?;
-    assert!(
-        result.is_ok(),
-        "HYG102 an already-current shell schema took a write lock: {result:?}"
-    );
-    drop(store);
-    std::fs::remove_dir_all(&root)?;
+    let (root, mut store) = shell_store()?;
+    initialize_under_a_held_write_lock(root.path(), &mut store)??;
     Ok(())
 }
 
@@ -99,24 +64,19 @@ fn a_current_shell_schema_takes_no_write_lock() -> TestResult {
 /// `time_started` column: with any one missing, initialize needs the lock.
 #[test]
 fn every_shell_object_is_part_of_the_current_check() -> TestResult {
-    for (index, removal) in [
+    for removal in [
         "DROP TABLE shell_operation",
         "DROP TABLE shell_artifact",
         "DROP TABLE product_shell_binding",
         "ALTER TABLE shell_operation DROP COLUMN time_started",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let (root, mut store) = shell_store(&format!("drift-{index}"))?;
-        rusqlite::Connection::open(root.join("store.db"))?.execute_batch(removal)?;
-        let result = initialize_under_a_held_write_lock(&root, &mut store)?;
+    ] {
+        let (root, mut store) = shell_store()?;
+        rusqlite::Connection::open(root.path().join("store.db"))?.execute_batch(removal)?;
+        let result = initialize_under_a_held_write_lock(root.path(), &mut store)?;
         assert!(
             result.is_err(),
             "the current check missed `{removal}`: initialize took no write lock"
         );
-        drop(store);
-        std::fs::remove_dir_all(&root)?;
     }
     Ok(())
 }
@@ -124,9 +84,9 @@ fn every_shell_object_is_part_of_the_current_check() -> TestResult {
 #[test]
 fn retained_shell_rows_survive_schema_initialization_and_reopen() -> TestResult {
     for legacy in [false, true] {
-        let (root, mut store) = shell_store(&format!("retained-{legacy}"))?;
+        let (root, mut store) = shell_store()?;
         if legacy {
-            rusqlite::Connection::open(root.join("store.db"))?
+            rusqlite::Connection::open(root.path().join("store.db"))?
                 .execute_batch("ALTER TABLE shell_operation DROP COLUMN time_started")?;
         }
         let tx = store.governed_transaction()?;
@@ -142,7 +102,7 @@ fn retained_shell_rows_survive_schema_initialization_and_reopen() -> TestResult 
         )?;
         tx.commit()?.discard();
         let before = retained_rows(store.connection())?;
-        grapt_shell::schema::initialize(&mut store)?;
+        shell_schema::initialize(&mut store)?;
         assert_eq!(retained_rows(store.connection())?, before);
         let started: Option<i64> = store.connection().query_row(
             "SELECT time_started FROM shell_operation",
@@ -151,11 +111,9 @@ fn retained_shell_rows_survive_schema_initialization_and_reopen() -> TestResult 
         )?;
         assert_eq!(started, None);
         drop(store);
-        let mut reopened = EventStore::open(&root.join("store.db"), "0.1.0")?;
-        grapt_shell::schema::initialize(&mut reopened)?;
+        let mut reopened = EventStore::open(&root.path().join("store.db"), "0.1.0")?;
+        shell_schema::initialize(&mut reopened)?;
         assert_eq!(retained_rows(reopened.connection())?, before);
-        drop(reopened);
-        std::fs::remove_dir_all(root)?;
     }
     Ok(())
 }

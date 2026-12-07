@@ -1,7 +1,7 @@
 //! Current-owner selection precedes revision ordering, including after restart.
-use crate::{Action, Kind, Reason, Snapshot, State};
-use grapt_session::execution::{self, self as observations};
-use grapt_session::CommittedPosition;
+use super::{Action, Kind, Reason, Snapshot, State};
+use crate::execution::{self, self as observations};
+use crate::CommittedPosition;
 use grapt_types::{ExecutionId, SessionId};
 use rusqlite::{OptionalExtension, ToSql};
 use serde::{Deserialize, Serialize};
