@@ -104,13 +104,13 @@ pub fn report(
 
 fn request_cache(request: &grapt_session::history::accounting::AccountingRequest) -> Value {
     // Keep the per-item ladder in durable events; exports need only its comparison boundary.
-    let mut record = grapt_event::request_cache::encode(&request.fact);
+    let mut record = grapt_store::event::request_cache::encode(&request.fact);
     if let Some(fp) = record.get_mut("fingerprint").and_then(Value::as_object_mut) {
         fp.remove("prefixes");
     }
     let comparison = request.comparison.as_ref().map(|c| json!({
         "changed_components":c.changed_components,"stable_input_items":c.stable_input_items,
-        "stable_input_hash":c.stable_input_hash.as_ref().map(grapt_event::request_cache::hash_hex),
+        "stable_input_hash":c.stable_input_hash.as_ref().map(grapt_store::event::request_cache::hash_hex),
         "complete":c.complete,"append_only":c.append_only,"identical":c.identical,
     }));
     json!({"admitted_ms":request.admitted_ms,

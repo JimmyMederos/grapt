@@ -27,10 +27,10 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(crate) mod authority;
+pub(in crate::persistence) mod authority;
 mod preflight_types;
 
-pub use crate::migration_contract::{Migration, MigrationError};
+pub use crate::persistence::migration_contract::{Migration, MigrationError};
 
 /// Typed proof that a verified, consistent rollback point exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn validate_and_plan(
 
 /// Read-only migration planning for readiness surfaces: the same validation
 /// and pending computation as the writer, with identities instead of indexes.
-pub(crate) fn plan_read_only(
+pub(in crate::persistence) fn plan_read_only(
     conn: &Connection,
     migrations: &[&dyn Migration],
 ) -> Result<Vec<MigrationId>, MigrationError> {
@@ -350,7 +350,7 @@ fn apply_inner(
     )
 }
 
-pub(crate) fn apply_bound_with_clock(
+pub(in crate::persistence) fn apply_bound_with_clock(
     db_path: &Path,
     backup_dir: &Path,
     engine_version: &str,

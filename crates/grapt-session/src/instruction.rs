@@ -4,7 +4,7 @@
 //! MEASURED LAW (frozen clone, 2026-08-08, 309 blobs): the content-address
 //! law is TWO-WAY and PERFECTLY CLEAN — 283 blobs hash as sha256(raw utf8
 //! value); all 26 structured values hash as sha256 of their CANONICAL
-//! serialization (grapt-event::canonical_string — UTF-16 code-unit key
+//! serialization (grapt_store::event::canonical_string — UTF-16 code-unit key
 //! order, ES number formatting). Zero violations. A generic
 //! json.dumps(sort_keys=True) approximation explains only 8 of the 26 —
 //! only the true canonical bytes reproduce the store, which independently
@@ -41,7 +41,7 @@ pub fn classify_blob(hash: InstructionHash, value: &str) -> BlobAddressing {
         return BlobAddressing::RawUtf8;
     }
     if let Ok(parsed) = serde_json::from_str::<Value>(value) {
-        let canon = grapt_event::canonical_string(&parsed);
+        let canon = grapt_store::event::canonical_string(&parsed);
         let canonical: [u8; 32] = Sha256::digest(canon.as_bytes()).into();
         if canonical == *hash.as_bytes() {
             return BlobAddressing::CanonicalJson;

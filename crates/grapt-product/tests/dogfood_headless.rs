@@ -97,7 +97,7 @@ mod http_request;
 mod polling;
 use polling::wait_calls;
 
-use grapt_artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_store::{
     apply_migrations, AggregateId, EventStore, MigrationOutcome, OsRandomIds, ProductionMigrations,
     SystemClock,

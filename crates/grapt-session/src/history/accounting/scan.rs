@@ -6,7 +6,7 @@ use crate::history::accounting_model::{
 use crate::history::fold::MessageHistory;
 use crate::history::kinds::classify_row;
 use crate::history::model::{CommittedPosition, HistoryRow};
-use grapt_event::session_message;
+use grapt_store::event::session_message;
 use grapt_types::{EventId, PhysicalAttemptId, SessionId};
 use serde_json::Value;
 use std::collections::HashMap;

@@ -11,8 +11,8 @@
 //! live attempt owner cannot do this: reopening a past attempt would bind it
 //! to a second assistant message.
 
-use grapt_event::session_tool_terminal::ToolTerminalFact;
-use grapt_event::AggregateId;
+use grapt_store::event::session_tool_terminal::ToolTerminalFact;
+use grapt_store::event::AggregateId;
 use grapt_store::write::EventStore;
 use grapt_types::{
     PhysicalAttemptId, SessionId, ToolCallId, ToolFailureReason, ToolTerminalOutcome,
@@ -34,7 +34,7 @@ pub fn reconcile_orphaned_nested(
     ids: &dyn EventIds,
     clock: &dyn Clock,
 ) -> Result<(), String> {
-    reconcile_orphaned_nested_with_artifacts::<grapt_artifact::FilesystemArtifactStore>(
+    reconcile_orphaned_nested_with_artifacts::<grapt_store::artifact::FilesystemArtifactStore>(
         store, session, orphans, ids, clock, None,
     )
 }
@@ -42,7 +42,7 @@ pub fn reconcile_orphaned_nested(
 /// Settle crash-orphaned nested tool runs and capture a bounded diagnostic
 /// detail artifact when `artifacts` is provided so every failed terminal names
 /// its cause.
-pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore>(
+pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_store::artifact::ArtifactStore>(
     store: &mut EventStore,
     session: &SessionId,
     orphans: &[(PhysicalAttemptId, ToolCallId)],
@@ -57,7 +57,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
         return Ok(());
     }
     let detail = artifacts.and_then(|artifact_store| {
-        let Some(bound) = grapt_artifact::CaptureBound::new(2048, 2048) else {
+        let Some(bound) = grapt_store::artifact::CaptureBound::new(2048, 2048) else {
             grapt_tools::diagnostics::report(
                 "nested reconciliation diagnostic capture bound invalid".to_owned(),
             );
@@ -68,8 +68,8 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
         match artifact_store.capture(
             std::io::Cursor::new(message.as_slice()),
             bound,
-            grapt_artifact::ArtifactKind::Diagnostic,
-            grapt_artifact::Sensitivity::Ordinary,
+            grapt_store::artifact::ArtifactKind::Diagnostic,
+            grapt_store::artifact::Sensitivity::Ordinary,
         ) {
             Ok(captured) => {
                 let artifact = grapt_types::ToolTerminalArtifact::new(
@@ -121,7 +121,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_artifact::ArtifactStore as _;
+    use grapt_store::artifact::ArtifactStore as _;
 
     #[derive(Debug)]
     struct FixedClock;
@@ -158,7 +158,7 @@ mod tests {
         store
             .elect_writer(&AggregateId::Session(session.clone()))
             .map_err(|e| e.to_string())?;
-        let artifacts = grapt_artifact::FilesystemArtifactStore::open(
+        let artifacts = grapt_store::artifact::FilesystemArtifactStore::open(
             dir.path().join("artifacts"),
             b"reconcile-test-key".to_vec(),
             Box::new(FixedArtifactClock),
@@ -183,7 +183,8 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let fact = grapt_event::session_tool_terminal::decode(&value).map_err(|e| e.to_string())?;
+        let fact =
+            grapt_store::event::session_tool_terminal::decode(&value).map_err(|e| e.to_string())?;
         let ToolTerminalOutcome::Failed {
             reason: ToolFailureReason::EffectUnknown,
             detail: Some(detail),
@@ -194,7 +195,7 @@ mod tests {
                 fact.outcome()
             ));
         };
-        let budget = grapt_artifact::ReadBudget::new(2048).ok_or("read budget")?;
+        let budget = grapt_store::artifact::ReadBudget::new(2048).ok_or("read budget")?;
         let page = artifacts
             .fetch(detail.reference(), 0, budget)
             .map_err(|e| e.to_string())?;

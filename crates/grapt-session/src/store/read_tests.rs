@@ -254,7 +254,7 @@ fn br_foreign_family_cannot_delete_or_supply_lifecycle_rows() -> TestResult {
 #[test]
 fn br_earliest_deletion_keeps_versions_and_corruption_refusal() -> TestResult {
     let session = session()?;
-    let limit = grapt_event::LegacyDataLimit::MEASURED_DEFAULT.max_data_bytes();
+    let limit = grapt_store::event::LegacyDataLimit::MEASURED_DEFAULT.max_data_bytes();
     let oversized = "x".repeat(limit.checked_add(1).ok_or("payload bound overflow")?);
     for (first, payload, second, corrupt) in [
         (

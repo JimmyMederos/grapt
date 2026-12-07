@@ -128,7 +128,7 @@ impl<'a> SessionStore<'a> {
             reason,
         };
         let payload_limit =
-            i64::try_from(grapt_event::LegacyDataLimit::MEASURED_DEFAULT.max_data_bytes())
+            i64::try_from(grapt_store::event::LegacyDataLimit::MEASURED_DEFAULT.max_data_bytes())
                 .map_err(|_| corrupt("durable data bound exceeds SQLite range".into()))?;
         let deletion: Option<(String, Option<String>)> = self
             .conn

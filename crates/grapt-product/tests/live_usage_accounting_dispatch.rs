@@ -1,6 +1,6 @@
 //! Governed compaction and prepublication-failure accounting through the shipped command.
-use grapt_event::compaction_call::{self, CallCoordinates, CallEnd};
-use grapt_event::session_message::UsageObservedFact;
+use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
+use grapt_store::event::session_message::UsageObservedFact;
 use grapt_store::{
     AggregateId, AppendInput, AttemptRecordCeiling, EventStore, ReserveInput, TerminalCoordinates,
 };
@@ -84,7 +84,7 @@ fn record_failed_attempts(root: &std::path::Path, session: &SessionId) -> TestRe
         if index <= 2 {
             record_failed_compaction(&tx, session, writer, &attempt, step, index, name)?;
         }
-        let fact = grapt_event::session_step_failed::StepFailedFact::new(
+        let fact = grapt_store::event::session_step_failed::StepFailedFact::new(
             step,
             StepTerminalReason::ProviderFailure {
                 class: ProviderFailureClass::Transport,
@@ -141,7 +141,7 @@ fn record_failed_compaction(
         );
         facts.push((
             "usage",
-            grapt_event::session_message::encode_observed(&UsageObservedFact::new(
+            grapt_store::event::session_message::encode_observed(&UsageObservedFact::new(
                 attempt.clone(),
                 usage,
             )),

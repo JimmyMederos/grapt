@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use grapt_artifact::{
+use grapt_runtime::BoxFuture;
+use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
-use grapt_runtime::BoxFuture;
 use grapt_types::{ToolFailureReason, ToolTerminalArtifact, ToolTerminalOutcome};
 
 pub(super) const EARLY_FAILURE_DETAIL_BYTES: usize = 2 * 1024;

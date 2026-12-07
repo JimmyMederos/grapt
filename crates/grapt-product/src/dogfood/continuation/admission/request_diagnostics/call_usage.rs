@@ -74,7 +74,7 @@ pub(super) fn cache_read_share(sample: &DispatchSample) -> Option<f64> {
 impl Totals {
     pub(super) fn observe(&mut self, sample: &DispatchSample) {
         self.scope.get_or_insert_with(|| {
-            grapt_event::canonical::canonical_hash_hex(&serde_json::Value::String(
+            grapt_store::event::canonical::canonical_hash_hex(&serde_json::Value::String(
                 sample.attempt.as_str().to_owned(),
             ))
         });

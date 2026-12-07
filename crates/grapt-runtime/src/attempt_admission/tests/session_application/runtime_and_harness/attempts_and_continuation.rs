@@ -203,7 +203,7 @@ fn assert_pre_attempt_failure(db: &std::path::Path, ses: &grapt_types::SessionId
         Ok(value) => value,
         Err(error) => panic!("stored StepFailedV2 data must be JSON: {error}"),
     };
-    let observed = match grapt_event::session_step_observed::decode_failed(&value) {
+    let observed = match grapt_store::event::session_step_observed::decode_failed(&value) {
         Ok(decoded) => decoded,
         Err(error) => panic!("stored StepFailedV2 data must decode: {error}"),
     };

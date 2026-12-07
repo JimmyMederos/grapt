@@ -1,13 +1,13 @@
 //! Global form facts use the ordinary fenced append and projection transaction.
 //! The session-only legacy decoder remains unchanged.
 use crate::decode::DecodeError;
-use grapt_event::EventKind;
+use crate::event::EventKind;
 use grapt_types::{EventId, EventSeq, FormId};
 use serde_json::Value;
 
 pub const MAX_FORM_FACT_BYTES: usize = 256 * 1024;
 
-pub(crate) fn bound_input(value: &Value) -> Result<(), DecodeError> {
+pub(in crate::persistence) fn bound_input(value: &Value) -> Result<(), DecodeError> {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -35,7 +35,7 @@ pub struct DecodedFormFact {
     pub data: Value,
 }
 
-pub(crate) fn decode_form_fact(
+pub(in crate::persistence) fn decode_form_fact(
     id: &str,
     aggregate: &str,
     seq: i64,

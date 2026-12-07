@@ -9,7 +9,7 @@
 //! but that the SUCCESS terminal reaches durability under its own exact kind,
 //! which is the thing that did not exist before this lane.
 
-use grapt_event::session_step_ended::{self, StepEndedFact};
+use grapt_store::event::session_step_ended::{self, StepEndedFact};
 use grapt_store::{AggregateId, Appended, CommittedNotices, EventStore, Projector};
 use grapt_types::{EventId, ProviderCompletionDisposition, SessionId, StepNumber};
 

@@ -1,8 +1,8 @@
 use super::*;
 use crate::commit_fault;
 use crate::dogfood::test_gateway::TestGateway;
-use grapt_event::session_terminal::TerminalFact;
-use grapt_event::session_terminal::TerminalState;
+use grapt_store::event::session_terminal::TerminalFact;
+use grapt_store::event::session_terminal::TerminalState;
 use grapt_types::DeterministicAuthorities;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -18,7 +18,7 @@ fn crash_after_admission() -> TestResult {
     let mut store = grapt_store::EventStore::open(Path::new(&path), "terminal-owner-loss")?;
     let ids = OsRandomIds::seed()?;
     let clock = SystemClock;
-    let fact = grapt_event::session_terminal::TerminalFact::new(
+    let fact = grapt_store::event::session_terminal::TerminalFact::new(
         owner,
         operation("op_retained_owner_loss")?,
         TerminalState::Starting,

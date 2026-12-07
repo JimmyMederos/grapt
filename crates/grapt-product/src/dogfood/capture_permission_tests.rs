@@ -1,6 +1,6 @@
 use super::*;
 
-fn project(kind: grapt_event::EventKind, data: Value) -> Result<Value, String> {
+fn project(kind: grapt_store::event::EventKind, data: Value) -> Result<Value, String> {
     let aggregate = "ses_capture_permission"
         .parse::<grapt_types::SessionId>()
         .map_err(|e| e.to_string())?;
@@ -19,7 +19,7 @@ fn project(kind: grapt_event::EventKind, data: Value) -> Result<Value, String> {
         seq: coordinate.seq,
         created_ms: 1,
         kind,
-        canonical_hash: grapt_event::canonical_hash_hex(&data),
+        canonical_hash: grapt_store::event::canonical_hash_hex(&data),
         data,
     };
     match map_event(coordinate, event).map_err(|e| format!("{e:?}"))? {
@@ -35,7 +35,7 @@ fn capture_replays_the_stored_preview_and_cancellation_with_exact_coordinates() 
 {
     let preview = serde_json::json!({"type":"patch", "format":"apply-patch", "patch":"*** Begin Patch\n*** End Patch", "truncated":false});
     let asked = project(
-        grapt_event::EventKind::PermissionAskedV2,
+        grapt_store::event::EventKind::PermissionAskedV2,
         serde_json::json!({
         "id":"per_capture_permission","sessionID":"ses_capture_permission", "agentID":"agt_preview",
         "projectID":"prj_preview", "action":"patch", "resources":["/repo/file"], "save":null,
@@ -48,7 +48,7 @@ fn capture_replays_the_stored_preview_and_cancellation_with_exact_coordinates() 
     assert_eq!(asked["durable"]["version"], 2);
     for reason in ["interrupted", "approval-unavailable"] {
         let cancelled = project(
-            grapt_event::EventKind::PermissionCancelledV1,
+            grapt_store::event::EventKind::PermissionCancelledV1,
             serde_json::json!({
             "sessionID":"ses_capture_permission", "requestID":"per_capture_permission", "reason":reason}),
         )?;

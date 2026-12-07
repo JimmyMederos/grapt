@@ -4,7 +4,7 @@ use grapt_types::CaptureDisposition;
 use crate::dogfood::tools;
 
 pub(super) fn input(
-    artifacts: &grapt_artifact::FilesystemArtifactStore,
+    artifacts: &grapt_store::artifact::FilesystemArtifactStore,
     user: &grapt_session::inbox::PromotedMessage,
 ) -> Result<grapt_provider::CodexInputItem, String> {
     use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};

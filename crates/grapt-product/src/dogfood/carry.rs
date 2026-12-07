@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use grapt_artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
+use grapt_store::artifact::{CarryDigestBudget, CarryWorkers, FilesystemArtifactStore};
 use grapt_store::CarryEnumerationBounds;
 use grapt_types::ArtifactRef;
 use grapt_types::SessionId;

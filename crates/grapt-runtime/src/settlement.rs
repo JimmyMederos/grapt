@@ -17,12 +17,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use grapt_event::session_step_ended::StepEndedFact;
-use grapt_event::session_step_failed::StepFailedFact;
-use grapt_event::session_step_observed::{CompletionObservedAt, ObservedStep};
-use grapt_event::session_tool_terminal::ToolTerminalFact;
 use grapt_provider::{FinishReason, NormalizedFinish};
 use grapt_session::inbox::InboxGateway;
+use grapt_store::event::session_step_ended::StepEndedFact;
+use grapt_store::event::session_step_failed::StepFailedFact;
+use grapt_store::event::session_step_observed::{CompletionObservedAt, ObservedStep};
+use grapt_store::event::session_tool_terminal::ToolTerminalFact;
 use grapt_store::gateway::WriteFailure;
 use grapt_store::{Appended, FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::{EventId, PhysicalAttemptId, SessionId, StepNumber, ToolCallId};

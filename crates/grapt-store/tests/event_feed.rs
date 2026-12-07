@@ -11,7 +11,7 @@ use std::process;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use grapt_event::{AggregateId, KindError};
+use grapt_store::event::{AggregateId, KindError};
 use grapt_store::{
     AppendInput, Appended, CapturePage, CaptureReadError, CaptureRow, EventStore, FencedWriter,
     MAX_CAPTURE_PAGE_BYTES, MAX_CAPTURE_PAGE_ROWS,

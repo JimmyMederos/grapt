@@ -10,7 +10,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, CaptureError, Sensitivity};
+use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, CaptureError, Sensitivity};
 use grapt_types::{
     CapabilityId, InterruptionSource, ToolCallId, ToolFailureReason, ToolTerminalArtifact,
     ToolTerminalOutcome,
@@ -411,7 +411,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use grapt_artifact::{
+    use grapt_store::artifact::{
         ArtifactMetadata, CaptureError, CapturedArtifact, FetchError, FilesystemArtifactStore,
         ReadBudget, ReadPage, StatError,
     };

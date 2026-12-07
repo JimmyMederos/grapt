@@ -5,7 +5,7 @@
 //! and text that is not UTF-8 is unreadable evidence, never a failed read.
 //! An oversized row keeps only its call identity, as a hint for warnings.
 
-use grapt_event::session_tool_terminal::{StoredTerminal, MAX_STORED_TERMINAL_BYTES};
+use crate::event::session_tool_terminal::{StoredTerminal, MAX_STORED_TERMINAL_BYTES};
 use rusqlite::types::ValueRef;
 
 /// SQL selecting terminal `column` as bytes. Past the bound it yields only

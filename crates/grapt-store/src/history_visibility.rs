@@ -266,10 +266,10 @@ fn duplicate() -> VisibilityError {
 
 fn boundary(
     raw: &str,
-) -> Result<grapt_event::session_revert::RevertCommittedFact, VisibilityError> {
+) -> Result<crate::event::session_revert::RevertCommittedFact, VisibilityError> {
     let value =
         serde_json::from_str(raw).map_err(|error| VisibilityError::Corrupt(error.to_string()))?;
-    grapt_event::session_revert::decode(&value)
+    crate::event::session_revert::decode(&value)
         .map_err(|error| VisibilityError::Corrupt(error.to_string()))
 }
 

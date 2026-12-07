@@ -2,7 +2,7 @@
 //! produce, for cross-crate counterexample fixtures.
 //!
 //! The governed tables are refused on every consumer connection (see
-//! [`crate::governed`]), and the one governed boundary a consumer may open —
+//! [`crate::persistence::governed`]), and the one governed boundary a consumer may open —
 //! [`crate::EventStore::governed_transaction`] paired with
 //! [`crate::EventStore::append_within`] — refuses these rows by construction:
 //! the fixture states are over-bound windows, negative sequences, writerless
@@ -21,8 +21,8 @@
 //! to the reviewed fixture files, so the injection cannot drift into a
 //! production write route.
 
-use crate::governed::{GovernedTable, WriteGate};
-use grapt_event::AggregateId;
+use crate::event::AggregateId;
+use crate::persistence::governed::{GovernedTable, WriteGate};
 use rusqlite::Connection;
 
 /// One store-owned injection transaction over the fixture database.
@@ -52,7 +52,10 @@ pub struct EventRow<'a> {
 
 impl<'store> FixtureRows<'store> {
     /// Opens the injection transaction on the store's own connection.
-    pub(crate) fn begin(conn: &'store Connection, gate: &WriteGate) -> rusqlite::Result<Self> {
+    pub(in crate::persistence) fn begin(
+        conn: &'store Connection,
+        gate: &WriteGate,
+    ) -> rusqlite::Result<Self> {
         conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(Self {
             conn,
@@ -71,8 +74,8 @@ impl<'store> FixtureRows<'store> {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 row.id,
-                crate::election::family_of(row.aggregate),
-                crate::election::identity_of(row.aggregate),
+                crate::persistence::election::family_of(row.aggregate),
+                crate::persistence::election::identity_of(row.aggregate),
                 row.seq,
                 row.created_ms,
                 row.versioned_type,
@@ -92,8 +95,8 @@ impl<'store> FixtureRows<'store> {
             "INSERT OR IGNORE INTO event_sequence (aggregate_family, aggregate_id, seq, owner_id)
              VALUES (?1, ?2, ?3, NULL)",
             rusqlite::params![
-                crate::election::family_of(aggregate),
-                crate::election::identity_of(aggregate),
+                crate::persistence::election::family_of(aggregate),
+                crate::persistence::election::identity_of(aggregate),
                 seq
             ],
         )?;

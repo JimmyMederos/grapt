@@ -1,0 +1,5 @@
+error[E0308]: mismatched types
+  --> tests/probes/event/no_unfenced_append.rs:10:17
+   |
+10 |         writer: EventFencing::LegacyUnfenced,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `FencedWriter`, found `EventFencing`

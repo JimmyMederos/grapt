@@ -113,9 +113,9 @@ fn truncated_before(
                 return Err("recovery predecessor has duplicate openings".into());
             }
             let fact = if kind.ends_with(".2") {
-                grapt_event::session_message::decode_opened_v2(&value)
+                grapt_store::event::session_message::decode_opened_v2(&value)
             } else {
-                grapt_event::session_message::decode_opened(&value)
+                grapt_store::event::session_message::decode_opened(&value)
             }
             .map_err(|error| error.to_string())?;
             if fact.step() != step {
@@ -127,11 +127,11 @@ fn truncated_before(
                 return Err("recovery predecessor has duplicate terminals".into());
             }
             let fact = if kind == "session.step.ended.3" {
-                *grapt_event::session_step_observed::decode_ended(&value)
+                *grapt_store::event::session_step_observed::decode_ended(&value)
                     .map_err(|error| error.to_string())?
                     .fact()
             } else {
-                grapt_event::session_step_ended::decode(&value)
+                grapt_store::event::session_step_ended::decode(&value)
                     .map_err(|error| error.to_string())?
             };
             if fact.step() != step {
@@ -181,7 +181,7 @@ fn issuing_position(
             session.as_str(),
             message.usage_attempt.as_str(),
             i64::try_from(before).map_err(|_| "response position exceeds SQLite range")?,
-            i64::try_from(grapt_event::request_cache::MAX_RECORD_BYTES)
+            i64::try_from(grapt_store::event::request_cache::MAX_RECORD_BYTES)
                 .map_err(|_| "request codec bound")?,
         ))
         .map_err(|error| error.to_string())?;
@@ -195,7 +195,7 @@ fn issuing_position(
         let raw: Option<String> = row.get(1).map_err(|error| error.to_string())?;
         let value = serde_json::from_str(&raw.ok_or("recovery request exceeds codec bound")?)
             .map_err(|error| error.to_string())?;
-        let fact = grapt_event::request_cache::decode(&value)?;
+        let fact = grapt_store::event::request_cache::decode(&value)?;
         if fact.attempt != message.usage_attempt || fact.step != message.step {
             return Err("recovery reservation names another response".into());
         }

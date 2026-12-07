@@ -5,7 +5,7 @@ use super::{
     ServerApplication,
 };
 use grapt_api::u3a::*;
-use grapt_form::{
+use grapt_store::form::{
     catalog::FormState,
     global_catalog::{global_form, GlobalFormRecord},
     FormService,
@@ -117,7 +117,7 @@ pub(crate) async fn reply(
                     let record =
                         record(inbox.store(), &id, &selected).map_err(form::reply_lookup)?;
                     if let Some(error) =
-                        grapt_form::answer::validate_answer(&record.info["fields"], &answer)
+                        grapt_store::form::answer::validate_answer(&record.info["fields"], &answer)
                     {
                         return Err(FormReplyApplicationError::FormInvalidAnswer(
                             form::form_invalid_answer(&id, &error),

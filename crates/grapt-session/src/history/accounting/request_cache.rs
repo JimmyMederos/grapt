@@ -2,7 +2,7 @@
 use crate::history::accounting_model::{
     AccountingRequest, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
 };
-use grapt_event::request_cache;
+use grapt_store::event::request_cache;
 use grapt_types::{PhysicalAttemptId, StepNumber};
 use serde_json::Value;
 use std::collections::HashMap;

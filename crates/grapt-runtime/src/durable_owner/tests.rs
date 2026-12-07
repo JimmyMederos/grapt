@@ -7,10 +7,10 @@
 //! on the owner's own fields would prove the owner agrees with itself.
 
 use super::*;
-use grapt_artifact::FilesystemArtifactStore;
 use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
 use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;
 use grapt_types::usage::{UsageField, UsageProvenance};
@@ -131,13 +131,13 @@ impl CommittedFactSink for CoordinateSink {
     fn content_opened(&mut self, position: &CommittedPosition, fact: &ContentBlockOpenedFact) {
         self.record(
             position,
-            grapt_event::session_message::encode_block_opened(fact),
+            grapt_store::event::session_message::encode_block_opened(fact),
         );
     }
     fn content_captured(&mut self, position: &CommittedPosition, fact: &ContentAppendedFact) {
         self.record(
             position,
-            grapt_event::session_message::encode_appended(fact),
+            grapt_store::event::session_message::encode_appended(fact),
         );
     }
 }
@@ -801,7 +801,7 @@ async fn selected_model_commits_with_opening_before_any_content(
     let store = store();
     let clock = FrozenClock;
     let ids = CountingIds::default();
-    let selection = grapt_event::session_message::AssistantSelection::new(
+    let selection = grapt_store::event::session_message::AssistantSelection::new(
         grapt_types::AgentId::new("agt_selected").ok_or("agent")?,
         grapt_types::ProviderId::new("openai").ok_or("provider")?,
         grapt_types::ModelId::new("selected-model").ok_or("model")?,
@@ -829,7 +829,7 @@ async fn selected_model_commits_with_opening_before_any_content(
     let recorded = rows(&store.handle()).await;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1, "session.assistant-message.opened.2");
-    let fact = grapt_event::session_message::decode_opened_v2(&recorded[0].2)?;
+    let fact = grapt_store::event::session_message::decode_opened_v2(&recorded[0].2)?;
     assert_eq!(fact.selection(), Some(&selection));
     assert!(
         owner.with_selection(selection).is_err(),

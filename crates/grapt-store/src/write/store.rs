@@ -1,7 +1,7 @@
 use super::WriteError;
-use crate::election::WriterOwnerId;
-use crate::governed::WriteGate;
-use grapt_event::AggregateId;
+use crate::event::AggregateId;
+use crate::persistence::election::WriterOwnerId;
+use crate::persistence::governed::WriteGate;
 use grapt_types::{IdAuthority, WriterEpoch};
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -29,8 +29,9 @@ use std::collections::HashMap;
 /// readers cannot reach.
 #[derive(Debug)]
 pub struct EventStore {
-    pub(crate) readers: std::sync::OnceLock<Option<crate::read_pool::ReadPool>>,
-    pub(crate) timing: Option<std::sync::Arc<dyn grapt_types::timing::TimingObserver>>,
+    pub(in crate::persistence) readers: std::sync::OnceLock<Option<crate::read_pool::ReadPool>>,
+    pub(in crate::persistence) timing:
+        Option<std::sync::Arc<dyn grapt_types::timing::TimingObserver>>,
     pub(super) conn: Connection,
     pub(super) owner: WriterOwnerId,
     /// Epochs obtained by an explicit [`EventStore::elect_writer`] call. Append
@@ -38,11 +39,12 @@ pub struct EventStore {
     pub(super) held: HashMap<AggregateId, WriterEpoch>,
     /// This connection's governed-write denial and the only lift for it.
     pub(super) gate: WriteGate,
-    pub(crate) commit_executor: Option<std::sync::Arc<dyn crate::commit_executor::CommitExecutor>>,
+    pub(in crate::persistence) commit_executor:
+        Option<std::sync::Arc<dyn crate::commit_executor::CommitExecutor>>,
     /// The file this writer opened; see [`FileBinding`]. Declared after
     /// `conn`, so the connection closes before the descriptor it relies on.
-    pub(crate) file: FileBinding,
-    pub(crate) read_projection:
+    pub(in crate::persistence) file: FileBinding,
+    pub(in crate::persistence) read_projection:
         Option<std::sync::Arc<dyn crate::commit_projection::CommittedReadProjection>>,
 }
 
@@ -54,7 +56,10 @@ impl EventStore {
     /// both of which the denial refuses. They are the store's own first-contact
     /// statements and complete before any consumer can hold the store, so the
     /// window they run in is not reachable from outside this function.
-    pub(crate) fn guarded(mut conn: Connection, ids: &dyn IdAuthority) -> Result<Self, WriteError> {
+    pub(in crate::persistence) fn guarded(
+        mut conn: Connection,
+        ids: &dyn IdAuthority,
+    ) -> Result<Self, WriteError> {
         let gate = WriteGate::new();
         gate.install(&mut conn)?;
         Ok(Self {
@@ -74,24 +79,27 @@ impl EventStore {
 /// The file a writer opened, held open so independent connections can be
 /// bound to it rather than to whatever its path names later.
 #[derive(Debug)]
-pub(crate) enum FileBinding {
-    Bound(crate::migration_engine::authority::DatabaseFileHandle),
+pub(in crate::persistence) enum FileBinding {
+    Bound(crate::persistence::migration_engine::authority::DatabaseFileHandle),
     /// Why there is no bound file. A store that needs one refuses with this.
     Unbound(&'static str),
 }
 
 impl EventStore {
     /// The file this store holds open, when it holds one.
-    pub(crate) fn bound_file(
+    pub(in crate::persistence) fn bound_file(
         &self,
-    ) -> Option<&crate::migration_engine::authority::DatabaseFileHandle> {
+    ) -> Option<&crate::persistence::migration_engine::authority::DatabaseFileHandle> {
         match &self.file {
             FileBinding::Bound(handle) => Some(handle),
             FileBinding::Unbound(_) => None,
         }
     }
 
-    pub(crate) fn with_read_only<R>(&self, read: impl FnOnce() -> R) -> rusqlite::Result<R> {
+    pub(in crate::persistence) fn with_read_only<R>(
+        &self,
+        read: impl FnOnce() -> R,
+    ) -> rusqlite::Result<R> {
         let mut query_only = QueryOnly::enable(&self.conn)?;
         // SQLite authorizes at prepare time. A cached writer statement must
         // be prepared again under the read scope before it can run here.

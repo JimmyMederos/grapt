@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::session_tool_nested::{self, NestedToolStartedFact};
+use grapt_store::event::session_tool_nested::{self, NestedToolStartedFact};
 use grapt_types::{ToolDefinitionId, ToolSchemaVersion, ToolTerminalArtifact};
 
 impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S> {

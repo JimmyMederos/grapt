@@ -1,10 +1,10 @@
 //! Atomic handoff from the existing mailbox to canonical Session history.
 use super::{refusal, require, require_bound, RemoteMailboxRecord, RemoteMailboxScope};
 use crate::attempt_receipt::AttemptRecordCeiling;
-use crate::governed::GovernedTransaction;
-use crate::write_error::WriteError;
-use crate::write_model::AppendInput;
-use grapt_event::{mail_presented::MailPresented, AggregateId};
+use crate::event::{mail_presented::MailPresented, AggregateId};
+use crate::persistence::governed::GovernedTransaction;
+use crate::persistence::write_error::WriteError;
+use crate::persistence::write_model::AppendInput;
 use grapt_types::{InstructionKey, MailboxMessageId, SessionId};
 
 /// The nonsecret binding snapshot used to prepare the unpolled request.
@@ -56,7 +56,7 @@ impl MailBindingExpectation {
 }
 pub(super) fn verify_reference(
     record: &RemoteMailboxRecord,
-    reference: &grapt_event::mail_presented::PresentedMail,
+    reference: &crate::event::mail_presented::PresentedMail,
 ) -> Result<(), WriteError> {
     if record.ack().source_message() != &reference.source_message
         || record.ack().local_admission() != reference.local_admission
@@ -68,7 +68,7 @@ pub(super) fn verify_reference(
     }
     Ok(())
 }
-pub(crate) fn remote_mailbox_message(
+pub(in crate::persistence) fn remote_mailbox_message(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     id: &MailboxMessageId,
@@ -76,7 +76,7 @@ pub(crate) fn remote_mailbox_message(
     require(conn, expected, id)
 }
 
-pub(crate) fn remote_mail_presentation(
+pub(in crate::persistence) fn remote_mail_presentation(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     presentation: &MailPresented,
@@ -84,7 +84,7 @@ pub(crate) fn remote_mail_presentation(
     replay(conn, expected, presentation)
 }
 
-pub(crate) fn remote_mail_presentations_for_step(
+pub(in crate::persistence) fn remote_mail_presentations_for_step(
     conn: &rusqlite::Connection,
     session: &SessionId,
     step: grapt_types::StepNumber,
@@ -92,7 +92,7 @@ pub(crate) fn remote_mail_presentations_for_step(
     presented_facts(conn, session, step)
 }
 
-pub(crate) fn prepare_and_consume_presentation_within(
+pub(in crate::persistence) fn prepare_and_consume_presentation_within(
     tx: &GovernedTransaction<'_>,
     expected: &RemoteMailboxScope,
     binding: &MailBindingExpectation,
@@ -121,7 +121,7 @@ pub(crate) fn prepare_and_consume_presentation_within(
     }
     let count = presented_count(tx, session, presentation.step)?;
     if count.saturating_add(presentation.messages().len())
-        > grapt_event::mail_presented::MAX_PRESENTED_MAIL
+        > crate::event::mail_presented::MAX_PRESENTED_MAIL
     {
         return Err(refusal(
             "mail capture exceeds the per-Step notification bound",
@@ -215,7 +215,7 @@ fn presented_facts(
                 .map_err(|_| refusal("invalid prior mail capture JSON"))?;
         let prior = MailPresented::decode(&value).map_err(refusal)?;
         count = count.saturating_add(prior.messages().len());
-        if count > grapt_event::mail_presented::MAX_PRESENTED_MAIL {
+        if count > crate::event::mail_presented::MAX_PRESENTED_MAIL {
             return Err(refusal("prior mail captures exceed the per-Step bound"));
         }
         facts.push(prior);

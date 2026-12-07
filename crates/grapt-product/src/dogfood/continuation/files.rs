@@ -29,7 +29,7 @@ pub(in crate::dogfood) fn collect(
         MAX_CONTINUATION_ROWS,
     )? {
         let value = serde_json::from_str(&data).map_err(|_| "nested admission is not JSON")?;
-        let fact = grapt_event::session_tool_nested::decode(&value)
+        let fact = grapt_store::event::session_tool_nested::decode(&value)
             .map_err(|_| "nested admission corrupt")?;
         if fact.parent() == parent {
             let key = (fact.attempt().clone(), fact.call().clone());

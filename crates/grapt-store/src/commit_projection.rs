@@ -8,7 +8,7 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use grapt_event::EventKind;
+use crate::event::EventKind;
 /// The borrowed connection already exposed by the store's query interface.
 /// Naming the callback's argument does not require a new consumer dependency.
 pub use rusqlite::Connection as ProjectionConnection;

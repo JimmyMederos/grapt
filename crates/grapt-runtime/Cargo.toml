@@ -19,8 +19,6 @@ loopback-testkit = []
 
 [dependencies]
 grapt-tools = { path = "../grapt-tools" }
-grapt-artifact = { path = "../grapt-artifact" }
-grapt-event = { path = "../grapt-event" }
 grapt-provider = { path = "../grapt-provider" }
 grapt-session = { path = "../grapt-session" }
 grapt-store = { path = "../grapt-store" }

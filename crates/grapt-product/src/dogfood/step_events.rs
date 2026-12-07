@@ -26,9 +26,9 @@ pub(super) fn opening<S: grapt_session::inbox::ExposedStore>(
     }
     let value = serde_json::from_str(&data).map_err(|error| error.to_string())?;
     let fact = if kind == "session.assistant-message.opened.2" {
-        grapt_event::session_message::decode_opened_v2(&value)
+        grapt_store::event::session_message::decode_opened_v2(&value)
     } else {
-        grapt_event::session_message::decode_opened(&value)
+        grapt_store::event::session_message::decode_opened(&value)
     }
     .map_err(|error| error.to_string())?;
     if let Some(selection) = fact.selection() {

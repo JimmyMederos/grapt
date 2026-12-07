@@ -57,7 +57,7 @@ EXEMPT_IDENTIFIERS = re.compile(
     r"|\bstruct Delta\b|-> Delta\b|^\s*Delta \{$"
     r'|^\s*Alpha => "alpha",$|^\s*Beta => "beta",$')
 # Exact test lines whose value must equal an external frozen fixture we do not own:
-# form-suspend-settle-after-replacement/expected/durable.jsonl (crates/grapt-form/tests/form_service.rs).
+# form-suspend-settle-after-replacement/expected/durable.jsonl (crates/grapt-store/tests/forms/form_service.rs).
 EXEMPT_LINES = frozenset({
     'svc.answer(&ev("evt_r")?, &id, &json!({"name": "Beta"}), 0)?,',
     'svc.answer(&ev("evt_a1")?, &suspend_id, &json!({"name": "Beta"}), 0)?;',

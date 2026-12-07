@@ -6,10 +6,10 @@ use super::{
     RemoteMailboxScope,
 };
 use crate::decode::DecodeError;
-use crate::governed::GovernedTransaction;
-use crate::write_error::WriteError;
-use crate::write_model::FencedWriter;
-use grapt_event::{mail_progress::*, AggregateId};
+use crate::event::{mail_progress::*, AggregateId};
+use crate::persistence::governed::GovernedTransaction;
+use crate::persistence::write_error::WriteError;
+use crate::persistence::write_model::FencedWriter;
 use grapt_types::remote_mail::{ack::DeliveryAdmissionAck, progress::*, *};
 use grapt_types::{EventId, EventSeq, EventVersion};
 use serde_json::Value;
@@ -72,7 +72,7 @@ pub fn stream_id(
     }
     MailStreamId::try_new(format!("mail-{:x}", hash.finalize())).map_err(|e| refusal(e.to_string()))
 }
-pub(crate) fn bound_input(value: &Value) -> Result<(), DecodeError> {
+pub(in crate::persistence) fn bound_input(value: &Value) -> Result<(), DecodeError> {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -89,7 +89,7 @@ pub(crate) fn bound_input(value: &Value) -> Result<(), DecodeError> {
     serde_json::to_writer(Counter(0), value)
         .map_err(|_| DecodeError::MailProgress("payload byte bound".into()))
 }
-pub(crate) fn decode_fact(
+pub(in crate::persistence) fn decode_fact(
     id: &str,
     aggregate: &str,
     seq: i64,
@@ -104,10 +104,10 @@ pub(crate) fn decode_fact(
     let _: EventId = id.parse().map_err(|_| bad("event identity"))?;
     let text = data;
     let data: Value = serde_json::from_str(text).map_err(|_| bad("payload JSON"))?;
-    if grapt_event::canonical_string(&data) != text {
+    if crate::event::canonical_string(&data) != text {
         return Err(bad("noncanonical mail progress"));
     }
-    if id != format!("evt_{}", grapt_event::canonical_hash_hex(&data)) {
+    if id != format!("evt_{}", crate::event::canonical_hash_hex(&data)) {
         return Err(bad(
             "mail progress event identity does not match canonical payload",
         ));
@@ -157,7 +157,7 @@ fn validate_references(
     }
     Ok((recovery, budget.used()))
 }
-pub(crate) enum PreparedMailPage {
+pub(in crate::persistence) enum PreparedMailPage {
     Duplicate(Vec<DeliveryAdmissionAck>),
     Append {
         acks: Vec<DeliveryAdmissionAck>,
@@ -169,7 +169,7 @@ pub(crate) enum PreparedMailPage {
     },
 }
 
-pub(crate) fn validate_mail_progress_context(
+pub(in crate::persistence) fn validate_mail_progress_context(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
     protocol: MailTransportVersion,
@@ -211,7 +211,7 @@ pub(crate) fn validate_mail_progress_context(
     Ok(id)
 }
 
-pub(crate) fn require_v1_mail_context(
+pub(in crate::persistence) fn require_v1_mail_context(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
 ) -> Result<(), WriteError> {
@@ -227,13 +227,13 @@ pub(crate) fn require_v1_mail_context(
     Ok(())
 }
 
-pub(crate) fn prepare_mail_page_within(
+pub(in crate::persistence) fn prepare_mail_page_within(
     tx: &GovernedTransaction<'_>,
     input: RecordMailPage<'_>,
     writer: FencedWriter,
 ) -> Result<PreparedMailPage, WriteError> {
     let aggregate = AggregateId::Mail(stream_id(input.scope, input.protocol)?);
-    crate::election::fence(tx, &aggregate, writer.epoch())?;
+    crate::persistence::election::fence(tx, &aggregate, writer.epoch())?;
     if input.protocol != MailTransportVersion::V2
         || input
             .messages
@@ -300,7 +300,7 @@ pub(crate) fn prepare_mail_page_within(
         }
         return Ok(PreparedMailPage::Duplicate(acks));
     }
-    let event: EventId = format!("evt_{}", grapt_event::canonical_hash_hex(&data))
+    let event: EventId = format!("evt_{}", crate::event::canonical_hash_hex(&data))
         .parse()
         .map_err(|_| refusal("mail progress event identity"))?;
     let version = EventVersion::new(1).ok_or_else(|| refusal("event version"))?;
@@ -314,7 +314,7 @@ pub(crate) fn prepare_mail_page_within(
     })
 }
 
-pub(crate) fn remote_mail_progress_page(
+pub(in crate::persistence) fn remote_mail_progress_page(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
     protocol: MailTransportVersion,
@@ -374,7 +374,7 @@ pub(crate) fn remote_mail_progress_page(
     }))
 }
 
-pub(crate) fn remote_mail_progress_acks(
+pub(in crate::persistence) fn remote_mail_progress_acks(
     conn: &rusqlite::Connection,
     scope: &RemoteMailboxScope,
     fact: &MailPageRecorded,

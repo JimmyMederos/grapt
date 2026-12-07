@@ -35,7 +35,7 @@ impl grapt_store::commit_executor::CommitExecutor for PanicBeforeCommit {
 fn manifest(fixture: &Fixture, call: &ToolCallId) -> TestResult {
     let (parent, call) = (fixture.parent.clone(), call.clone());
     on_writer(&fixture.app, move |held| {
-        let aggregate = grapt_event::AggregateId::Session(parent.clone());
+        let aggregate = grapt_store::event::AggregateId::Session(parent.clone());
         let writer = held.store().fencing_token(&aggregate)?;
         let data = serde_json::json!({"sessionID": parent.as_str(),
         "assistantMessageID": "msg_sender", "callID": call.as_str(), "name": "followup_task"});

@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; Modified by Grapt:
 //! session-owned durable facts and bounded native outcomes.
 use super::*;
-use grapt_event::session_terminal::{TerminalFact, TerminalState};
+use grapt_store::event::session_terminal::{TerminalFact, TerminalState};
 use grapt_types::DeterministicAuthorities;
 
 pub(super) struct History {

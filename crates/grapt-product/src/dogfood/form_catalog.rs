@@ -34,7 +34,9 @@ fn forms_at(
 ) -> Result<Vec<serde_json::Value>, String> {
     let mut data = Vec::new();
     let sessions = grapt_session::SessionStore::over(store);
-    for form in grapt_form::catalog::pending_forms(store).map_err(|error| error.to_string())? {
+    for form in
+        grapt_store::form::catalog::pending_forms(store).map_err(|error| error.to_string())?
+    {
         let owner = sessions
             .record(&form.session)
             .map_err(|error| error.to_string())?;
@@ -42,7 +44,7 @@ fn forms_at(
             data.push(form.info);
         }
     }
-    for form in grapt_form::global_catalog::pending_global_forms(store)
+    for form in grapt_store::form::global_catalog::pending_global_forms(store)
         .map_err(|error| error.to_string())?
     {
         if form.binding.location.canonical_id() == selected.canonical_id() {

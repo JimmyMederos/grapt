@@ -48,9 +48,6 @@ use std::time::Duration;
 use super::sandbox_worktree_notices::SandboxWorktreeNotices;
 use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
-use grapt_artifact::FilesystemArtifactStore;
-#[cfg(test)]
-use grapt_artifact::{ArtifactStore, ReadBudget};
 use grapt_permission::{
     PermissionHttpSource, PermissionHttpState, ToolAuthorizationError, ToolPermissionAuthority,
 };
@@ -60,6 +57,9 @@ use grapt_runtime::{
     GovernedToolRunner, ToolCancellation, ToolExecutionTerminal, ToolRunner,
 };
 use grapt_session::inbox::InboxGateway;
+use grapt_store::artifact::FilesystemArtifactStore;
+#[cfg(test)]
+use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, CapabilityId, ClockAuthority, EffectClass, EgressAuthority, EventId,
@@ -826,7 +826,7 @@ fn prepare_plugin_effect(
     let runtime = plugins
         .runtime_identity()
         .ok_or_else(|| "plugin runtime identity is absent".to_owned())?;
-    let canonical = grapt_event::canonical::canonical_string(&arguments);
+    let canonical = grapt_store::event::canonical::canonical_string(&arguments);
     let program = ProgramIdentity::new(
         PathIdentity::canonical(path_text(&runtime.executable)),
         vec![
@@ -880,7 +880,7 @@ fn prepare_mcp_effect(
     }
     // Canonical rather than as-received, so two spellings of one argument set
     // are one capability and cannot be used to dodge a prior refusal.
-    let canonical = grapt_event::canonical::canonical_string(&arguments);
+    let canonical = grapt_store::event::canonical::canonical_string(&arguments);
 
     // A connection with no recorded program cannot be bound to one, and an
     // approval that binds nothing is not an approval.

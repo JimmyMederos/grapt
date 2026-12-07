@@ -362,12 +362,12 @@ impl Change {
     }
 }
 
-fn kind(outcome: Option<Outcome>) -> grapt_event::EventKind {
+fn kind(outcome: Option<Outcome>) -> grapt_store::event::EventKind {
     match outcome {
-        None => grapt_event::EventKind::SessionExecutionStartedV1,
-        Some(Outcome::Succeeded) => grapt_event::EventKind::SessionExecutionSucceededV1,
-        Some(Outcome::Failed) => grapt_event::EventKind::SessionExecutionFailedV1,
-        Some(Outcome::Interrupted) => grapt_event::EventKind::SessionExecutionInterruptedV1,
+        None => grapt_store::event::EventKind::SessionExecutionStartedV1,
+        Some(Outcome::Succeeded) => grapt_store::event::EventKind::SessionExecutionSucceededV1,
+        Some(Outcome::Failed) => grapt_store::event::EventKind::SessionExecutionFailedV1,
+        Some(Outcome::Interrupted) => grapt_store::event::EventKind::SessionExecutionInterruptedV1,
     }
 }
 

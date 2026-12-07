@@ -26,7 +26,7 @@
 //! its time is the checkpoint's own, so recovery still mints nothing.
 
 use super::*;
-use grapt_event::session_message::{self, checkpoint, ContentAppendedFact};
+use crate::event::session_message::{self, checkpoint, ContentAppendedFact};
 use grapt_types::{
     CaptureDisposition, ContentKind, ContentOrdinal, EventId, NormalizedContentItem,
 };

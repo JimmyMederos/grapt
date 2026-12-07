@@ -18,20 +18,20 @@
 //! same closed decoder as every replay read, so the reconcile-versus-diverge
 //! decision can never settle a row the replay path refuses.
 
-use crate::election::WriterOwnerId;
-use crate::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::election::WriterOwnerId;
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
 use rusqlite::Connection;
 
 #[cfg(test)]
 use crate::decode::DecodedEvent;
 #[cfg(test)]
-use crate::election::{Election, ElectionError, LostWriterState};
+use crate::event::AggregateId;
 #[cfg(test)]
-use crate::governed::WriteGate;
+use crate::persistence::election::{Election, ElectionError, LostWriterState};
+#[cfg(test)]
+use crate::persistence::governed::WriteGate;
 #[cfg(test)]
 use crate::projection::ProjectionId;
-#[cfg(test)]
-use grapt_event::AggregateId;
 #[cfg(test)]
 use grapt_types::{EventId, EventVersion, IdAuthority, WriterEpoch};
 #[cfg(test)]
@@ -42,17 +42,17 @@ mod event_log;
 mod hooks;
 mod mailbox;
 mod open;
-pub(crate) mod owned_open;
+pub(in crate::persistence) mod owned_open;
 mod schema;
 mod store;
 
-pub use crate::write_error::{sqlite_storage_failure, ProjectorError, WriteError};
-pub use crate::write_model::{
+pub use crate::persistence::write_error::{sqlite_storage_failure, ProjectorError, WriteError};
+pub use crate::persistence::write_model::{
     AppendInput, Appended, CaughtUp, FencedWriter, HeldWriters, Projector,
 };
-pub(crate) use open::{ExistingOpenError, FreshBoundary, FreshOpenError};
+pub(in crate::persistence) use open::{ExistingOpenError, FreshBoundary, FreshOpenError};
 pub use store::EventStore;
-pub(crate) use store::FileBinding;
+pub(in crate::persistence) use store::FileBinding;
 
 /// Allocates the next sequence for one aggregate and stores the cursor.
 ///
@@ -64,7 +64,7 @@ pub(crate) use store::FileBinding;
 /// place a sequence can be minted. A campaign-local copy would be a second
 /// allocator, and "no second canonical write route" would then be true only
 /// of the INSERT and not of the cursor it depends on.
-pub(crate) fn allocate_sequence(
+pub(in crate::persistence) fn allocate_sequence(
     tx: &GovernedTransaction<'_>,
     family: &str,
     identity: &str,
@@ -109,7 +109,7 @@ pub(crate) fn allocate_sequence(
 /// aggregate forever. A diagnosis that damages what it inspects is worse than
 /// no diagnosis. R02 makes exactly that substitution, and the witness catches
 /// it by reading the cursor numerically on both sides of the call.
-pub(crate) fn read_sequence_cursor(
+pub(in crate::persistence) fn read_sequence_cursor(
     tx: &GovernedTransaction<'_>,
     family: &str,
     identity: &str,
@@ -444,7 +444,7 @@ impl EventStore {
 /// other consumer write. That is the point: staging hostile durable state is a
 /// governed act, so it takes the store's lift rather than a public escape.
 #[cfg(test)]
-pub(crate) mod hostile_rows {
+pub(in crate::persistence) mod hostile_rows {
     use super::*;
 
     /// One stored event row, staged verbatim.
@@ -453,18 +453,18 @@ pub(crate) mod hostile_rows {
     /// under test: `Some(_)` stages a well-formed fenced row whose CONTENT the
     /// closed decoder refuses, and `None` is the new-v1 write the database
     /// itself must abort.
-    pub(crate) struct ForeignEvent<'a> {
-        pub(crate) aggregate: &'a AggregateId,
-        pub(crate) id: &'a str,
-        pub(crate) seq: i64,
-        pub(crate) created_ms: i64,
-        pub(crate) versioned_type: &'a str,
-        pub(crate) data_text: &'a str,
-        pub(crate) writer_epoch: Option<i64>,
+    pub(in crate::persistence) struct ForeignEvent<'a> {
+        pub(in crate::persistence) aggregate: &'a AggregateId,
+        pub(in crate::persistence) id: &'a str,
+        pub(in crate::persistence) seq: i64,
+        pub(in crate::persistence) created_ms: i64,
+        pub(in crate::persistence) versioned_type: &'a str,
+        pub(in crate::persistence) data_text: &'a str,
+        pub(in crate::persistence) writer_epoch: Option<i64>,
     }
 
     /// Writes one stored event row verbatim, bypassing `append_within`.
-    pub(crate) fn install_event(
+    pub(in crate::persistence) fn install_event(
         conn: &Connection,
         gate: &WriteGate,
         row: ForeignEvent<'_>,
@@ -476,8 +476,8 @@ pub(crate) mod hostile_rows {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 row.id,
-                crate::election::family_of(row.aggregate),
-                crate::election::identity_of(row.aggregate),
+                crate::persistence::election::family_of(row.aggregate),
+                crate::persistence::election::identity_of(row.aggregate),
                 row.seq,
                 row.created_ms,
                 row.versioned_type,
@@ -500,7 +500,7 @@ pub(crate) mod hostile_rows {
     /// is reachable from outside the chokepoint (`F3B1B_RESIDUALS.md` item 2),
     /// so "the writer cannot create this" is not a reason for the reader to
     /// trust it.
-    pub(crate) fn install_watermark(
+    pub(in crate::persistence) fn install_watermark(
         conn: &Connection,
         gate: &WriteGate,
         projection: crate::projection::ProjectionId,
@@ -515,8 +515,8 @@ pub(crate) mod hostile_rows {
              ON CONFLICT(projection, aggregate_family, aggregate_id) DO UPDATE SET seq = excluded.seq",
             rusqlite::params![
                 projection.as_str(),
-                crate::election::family_of(aggregate),
-                crate::election::identity_of(aggregate),
+                crate::persistence::election::family_of(aggregate),
+                crate::persistence::election::identity_of(aggregate),
                 seq
             ],
         )
@@ -528,21 +528,21 @@ pub(crate) mod hostile_rows {
     /// whole point: the store's own write path authors both sides from one
     /// record and therefore cannot produce a disagreement, so the seven
     /// column-versus-bytes refusals have no other route to a witness.
-    pub(crate) struct ForeignAttemptReceipt<'a> {
-        pub(crate) attempt_id: &'a str,
-        pub(crate) session_id: &'a str,
-        pub(crate) step: i64,
-        pub(crate) ordinal: i64,
-        pub(crate) writer_epoch: i64,
-        pub(crate) terminal_event_id: &'a str,
-        pub(crate) terminal_created_ms: i64,
-        pub(crate) reserved_ms: i64,
-        pub(crate) request_sent_ms: Option<i64>,
-        pub(crate) settled_ms: Option<i64>,
-        pub(crate) record_bytes: &'a [u8],
+    pub(in crate::persistence) struct ForeignAttemptReceipt<'a> {
+        pub(in crate::persistence) attempt_id: &'a str,
+        pub(in crate::persistence) session_id: &'a str,
+        pub(in crate::persistence) step: i64,
+        pub(in crate::persistence) ordinal: i64,
+        pub(in crate::persistence) writer_epoch: i64,
+        pub(in crate::persistence) terminal_event_id: &'a str,
+        pub(in crate::persistence) terminal_created_ms: i64,
+        pub(in crate::persistence) reserved_ms: i64,
+        pub(in crate::persistence) request_sent_ms: Option<i64>,
+        pub(in crate::persistence) settled_ms: Option<i64>,
+        pub(in crate::persistence) record_bytes: &'a [u8],
     }
 
-    pub(crate) fn install_attempt_receipt(
+    pub(in crate::persistence) fn install_attempt_receipt(
         conn: &Connection,
         gate: &WriteGate,
         row: ForeignAttemptReceipt<'_>,
@@ -574,7 +574,7 @@ pub(crate) mod hostile_rows {
         )
     }
 
-    pub(crate) fn install_cursor(
+    pub(in crate::persistence) fn install_cursor(
         conn: &Connection,
         gate: &WriteGate,
         aggregate: &AggregateId,
@@ -586,8 +586,8 @@ pub(crate) mod hostile_rows {
             "INSERT INTO event_sequence (aggregate_family, aggregate_id, seq) VALUES (?1, ?2, ?3)
              ON CONFLICT(aggregate_family, aggregate_id) DO UPDATE SET seq = excluded.seq",
             rusqlite::params![
-                crate::election::family_of(aggregate),
-                crate::election::identity_of(aggregate),
+                crate::persistence::election::family_of(aggregate),
+                crate::persistence::election::identity_of(aggregate),
                 seq
             ],
         )

@@ -307,13 +307,13 @@ fn verify_committed_step_failure(
     let (kind, raw) = terminal.ok_or("Step failure notice has no committed failure")?;
     let payload = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
     let reason = if kind == "session.step.failed.3" {
-        grapt_event::session_step_observed::decode_failed(&payload)
+        grapt_store::event::session_step_observed::decode_failed(&payload)
             .map_err(|error| error.to_string())?
             .fact()
             .reason()
             .clone()
     } else {
-        grapt_event::session_step_failed::decode(&payload)
+        grapt_store::event::session_step_failed::decode(&payload)
             .map_err(|error| error.to_string())?
             .reason()
             .clone()

@@ -76,7 +76,7 @@ fn nmv2_auxiliary_supersession_is_charged_before_body_materialization() -> TestR
         [],
         |r| r.get(0),
     )?)?;
-    let receipt = grapt_event::canonical_string(&complete.recorded.data).len();
+    let receipt = crate::event::canonical_string(&complete.recorded.data).len();
     assert!(!complete.recovery[0].actionable);
     // This observes the actual bounded_row body-copy boundary, including the
     // ordinary reader: bypassing the budget cannot hide an auxiliary copy.

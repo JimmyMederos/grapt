@@ -11,8 +11,8 @@ pub(in crate::dogfood) use owner::{RestoreFailure, Workspace};
 
 use super::super::mcp_call::EffectFailure;
 use super::patch;
-use grapt_artifact::FilesystemArtifactStore;
 use grapt_session::inbox::InboxGateway;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{
     ClockAuthority, IdAuthority, MessageId, SessionId, ToolCallId, ToolFailureReason,
 };
@@ -222,7 +222,7 @@ fn capture(
     root: &Path,
     planned: &patch::PlannedSteps,
 ) -> Result<Capture, EffectFailure> {
-    grapt_event::session_patch::PatchReceiptFact::validate_coordinates(
+    grapt_store::event::session_patch::PatchReceiptFact::validate_coordinates(
         context.session,
         context.input,
         context.call,
@@ -281,7 +281,7 @@ fn capture(
             .map_err(|error| error.to_string())?
             .len() as u64)
             .saturating_add(1)
-            > grapt_event::session_patch::MAX_RECEIPT_BYTES
+            > grapt_store::event::session_patch::MAX_RECEIPT_BYTES
         {
             return Err("original file receipt exceeds its byte bound".into());
         }

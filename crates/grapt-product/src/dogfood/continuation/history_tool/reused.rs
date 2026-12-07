@@ -10,8 +10,8 @@
 //! still pairs with its own permission, identity and terminal.
 use std::collections::HashMap;
 
-use grapt_event::session_tool_terminal::{StoredTerminal, ToolTerminalFact};
 use grapt_session::SessionHistoryStore;
+use grapt_store::event::session_tool_terminal::{StoredTerminal, ToolTerminalFact};
 use grapt_store::session_event_queries::{scoped_terminals, Scope, ScopedTerminal};
 use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};

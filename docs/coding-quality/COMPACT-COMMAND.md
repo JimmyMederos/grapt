@@ -22,7 +22,7 @@ The frozen oracle owns the HTTP shape (`packages/protocol/src/groups/session.ts`
 
 ## Existing Rust pieces
 
-- `grapt-event` registers `session.compaction.admitted.1` (manifest only; no writer).
+- `grapt-store::event` registers `session.compaction.admitted.1` (manifest only; no writer).
 - `session_pending.input_type` already distinguishes `user` and `synthetic`.
 - `CompactionTrigger::UserRequested` exists and maps to reason `manual`; nothing
   produces it. `ProductCompactor` skips the no-progress repetition guard for it.

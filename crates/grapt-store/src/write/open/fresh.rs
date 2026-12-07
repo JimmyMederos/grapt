@@ -1,11 +1,11 @@
 //! Atomic current schema, only for the retained exclusive create-new handle.
 use super::*;
-use crate::migration_engine::authority::DatabaseFileHandle;
+use crate::persistence::migration_engine::authority::DatabaseFileHandle;
 use crate::{MigrationError, ProductionMigrations};
 use grapt_types::ClockAuthority;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FreshBoundary {
+pub(in crate::persistence) enum FreshBoundary {
     SqliteOpened,
     MigrationRecorded(usize),
     BeforeCommit,
@@ -13,7 +13,7 @@ pub(crate) enum FreshBoundary {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FreshOpenError {
+pub(in crate::persistence) enum FreshOpenError {
     #[error(transparent)]
     Existing(#[from] ExistingOpenError),
     #[error(transparent)]
@@ -33,7 +33,7 @@ impl EventStore {
     /// handle. Existing files never enter this no-backup transaction. The
     /// store keeps that handle, so no other descriptor for the file is
     /// closed while SQLite holds it.
-    pub(crate) fn open_created_with_authorities(
+    pub(in crate::persistence) fn open_created_with_authorities(
         path: &Path,
         handle: DatabaseFileHandle,
         engine_version: &str,

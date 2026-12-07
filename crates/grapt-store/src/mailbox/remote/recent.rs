@@ -11,7 +11,7 @@ pub struct RemoteMailboxRecentPage {
     pub top: Option<MailboxAdmissionSeq>,
 }
 
-pub(crate) fn read_recent_remote_mailbox_for_binding(
+pub(in crate::persistence) fn read_recent_remote_mailbox_for_binding(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,
@@ -28,7 +28,7 @@ pub(crate) fn read_recent_remote_mailbox_for_binding(
     )
 }
 
-pub(crate) fn read_recent_open_remote_mailbox_for_binding(
+pub(in crate::persistence) fn read_recent_open_remote_mailbox_for_binding(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,
@@ -45,7 +45,7 @@ pub(crate) fn read_recent_open_remote_mailbox_for_binding(
     )
 }
 
-pub(crate) fn read_recent_remote_mailbox_for_binding_rows(
+pub(in crate::persistence) fn read_recent_remote_mailbox_for_binding_rows(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,
@@ -64,7 +64,7 @@ pub(crate) fn read_recent_remote_mailbox_for_binding_rows(
     )
 }
 
-pub(crate) fn read_recent_remote_mailbox_above(
+pub(in crate::persistence) fn read_recent_remote_mailbox_above(
     conn: &rusqlite::Connection,
     expected: &RemoteMailboxScope,
     before: Option<MailboxAdmissionSeq>,

@@ -1,6 +1,6 @@
 use super::*;
-use grapt_event::session_message::AssistantSelection;
 use grapt_provider::BlockOrdinal;
+use grapt_store::event::session_message::AssistantSelection;
 
 async fn signed_exchange(fixture: &Fixture, replay: &str) -> Result<(), String> {
     signed_exchange_at(fixture, replay, 1).await

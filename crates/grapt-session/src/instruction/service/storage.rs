@@ -211,7 +211,7 @@ pub(super) fn instruction_event_data(
 }
 
 fn encode_hash_map(values: &BTreeMap<InstructionKey, InstructionHash>) -> String {
-    grapt_event::canonical_string(&Value::Object(
+    grapt_store::event::canonical_string(&Value::Object(
         values
             .iter()
             .map(|(key, hash)| (key.to_string(), Value::String(hash.to_string())))

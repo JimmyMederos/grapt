@@ -1,6 +1,6 @@
 //! Opening the shared durable artifact store for execution and checkpoints.
 use super::ExecutionRefusal;
-use grapt_artifact::FilesystemArtifactStore;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::SystemClock;
 use std::path::Path;
 

@@ -20,7 +20,7 @@
 //! invites the first exception.
 //!
 //! The manifest is parsed STRUCTURALLY with `toml`, matching the gates in
-//! `grapt-artifact`, `grapt-policy` and `grapt-schema`. A hand-rolled line
+//! `grapt-store::artifact`, `grapt-policy` and `grapt-schema`. A hand-rolled line
 //! scanner in this repository was previously defeated by a trailing comment on
 //! a section header, which made it report a clean manifest for one carrying an
 //! upward dependency. A parser cannot be surprised by whitespace, comment

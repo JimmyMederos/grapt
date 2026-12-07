@@ -112,7 +112,7 @@ pub enum SessionListSchemaError {
     Sqlite(#[from] rusqlite::Error),
 }
 
-pub(crate) fn ensure_schema(
+pub(in crate::persistence) fn ensure_schema(
     tx: &Transaction<'_>,
     budget: &DeferredVmBudget,
 ) -> rusqlite::Result<()> {
@@ -176,7 +176,7 @@ pub(crate) fn ensure_schema(
     Ok(())
 }
 
-pub(crate) fn create_schema(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+pub(in crate::persistence) fn create_schema(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE session_list_projection (
             session_id TEXT PRIMARY KEY COLLATE BINARY,

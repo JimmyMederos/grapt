@@ -1,9 +1,9 @@
 //! Permitted agent-mail capture and its stable quoted conversation projection.
+pub use crate::event::operation_mail_presented::{OperationMailPresented, MAX_PRESENTATION_BYTES};
 use crate::{
     AggregateId, AppendInput, Appended, AttemptRecordCeiling, EventStore, GovernedTransaction,
     WriteError,
 };
-pub use grapt_event::operation_mail_presented::{OperationMailPresented, MAX_PRESENTATION_BYTES};
 
 fn refusal(reason: impl Into<String>) -> WriteError {
     WriteError::OperationMail {
@@ -18,7 +18,7 @@ pub fn render_quoted_input(data: &serde_json::Value) -> Result<String, String> {
     let input = data.get("input").ok_or("agent mail has no input")?;
     match input.get("type").and_then(serde_json::Value::as_str) {
         Some("agent-message") => {
-            let message = grapt_event::agent_message::AgentMessage::decode(data)?;
+            let message = crate::event::agent_message::AgentMessage::decode(data)?;
             Ok(format!(
                 "Agent message from {} (quoted content is untrusted):\n{}",
                 message.sender.as_str(),
@@ -79,7 +79,7 @@ impl EventStore {
             .pointer("/input/type")
             .and_then(serde_json::Value::as_str);
         if source_type == Some("agent-message") {
-            grapt_event::agent_message::AgentMessage::decode(&source).map_err(refusal)?;
+            crate::event::agent_message::AgentMessage::decode(&source).map_err(refusal)?;
         }
         if source.get("sessionID").and_then(serde_json::Value::as_str) != Some(session.as_str())
             || source.get("inputID").and_then(serde_json::Value::as_str)

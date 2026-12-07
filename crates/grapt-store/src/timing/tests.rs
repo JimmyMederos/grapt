@@ -77,7 +77,7 @@ struct Projection;
 #[derive(Debug)]
 struct Prepared;
 impl crate::commit_projection::CommittedReadProjection for Projection {
-    fn affected(&self, _: grapt_event::EventKind) -> bool {
+    fn affected(&self, _: crate::event::EventKind) -> bool {
         true
     }
     fn prepare(

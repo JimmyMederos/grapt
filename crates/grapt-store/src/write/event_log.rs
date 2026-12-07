@@ -3,18 +3,18 @@ use super::{
     FencedWriter, HeldWriters, Projector, ProjectorError, WriteError,
 };
 use crate::decode::{DecodeError, DecodedEvent};
-use crate::election::{Election, LostWriterState};
-use crate::form_fact::{decode_form_fact, DecodedFormFact};
-use crate::governed::{GovernedTable, GovernedTransaction};
+use crate::event::{AggregateId, EventKind};
 use crate::notify::{CommittedNotices, DurableNotice};
+use crate::persistence::election::{Election, LostWriterState};
+use crate::persistence::form_fact::{decode_form_fact, DecodedFormFact};
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_model::StoredRow;
 use crate::projection::{ProjectionId, ProjectionStatus};
-use crate::write_model::StoredRow;
-use grapt_event::{AggregateId, EventKind};
 use grapt_types::EventSeq;
 use serde_json::Value;
 
 #[cfg(test)]
-use crate::governed::WriteGate;
+use crate::persistence::governed::WriteGate;
 
 enum ProjectionFact {
     Session(DecodedEvent),
@@ -119,7 +119,7 @@ impl EventStore {
             "SELECT EXISTS(SELECT 1 FROM event WHERE aggregate_family=?1 AND aggregate_id=?2)
              OR EXISTS(SELECT 1 FROM event_sequence WHERE aggregate_family=?1 AND aggregate_id=?2)
              OR EXISTS(SELECT 1 FROM aggregate_writer WHERE aggregate_family=?1 AND aggregate_id=?2)",
-            rusqlite::params![crate::election::family_of(aggregate), crate::election::identity_of(aggregate)],
+            rusqlite::params![crate::persistence::election::family_of(aggregate), crate::persistence::election::identity_of(aggregate)],
             |row| row.get(0),
         )?)
     }
@@ -140,7 +140,7 @@ impl EventStore {
                 aggregate: aggregate.clone(),
             });
         }
-        let outcome = crate::election::elect(&tx, tx.gate(), aggregate, &self.owner)?;
+        let outcome = crate::persistence::election::elect(&tx, tx.gate(), aggregate, &self.owner)?;
         // Election changes no fact feed. Claims and transfers use the existing
         // writer row; only a committed domain fact publishes an advisory notice.
         tx.commit()?.discard();
@@ -164,7 +164,7 @@ impl EventStore {
         let owner = self.owner.clone();
         let tx = self.governed_transaction()?;
         tx.execute_batch(&format!("SAVEPOINT {witness}"))?;
-        let outcome = crate::election::elect(&tx, tx.gate(), aggregate, &owner)?;
+        let outcome = crate::persistence::election::elect(&tx, tx.gate(), aggregate, &owner)?;
         let epoch = outcome.epoch();
         let worked = work(&tx, FencedWriter { epoch });
         // The witness is gone when the work ended the transaction, whether or
@@ -197,7 +197,7 @@ impl EventStore {
         let this = self.owner.clone();
         let reclaimed = {
             let tx = self.governed_transaction()?;
-            match crate::election::current(&tx, aggregate)? {
+            match crate::persistence::election::current(&tx, aggregate)? {
                 Some((owner, epoch)) if owner == this => {
                     check(&tx).map(|accepted| (epoch, accepted))
                 }
@@ -219,7 +219,7 @@ impl EventStore {
         };
         let elected = {
             let tx = self.governed_transaction()?;
-            crate::election::current(&tx, aggregate)?
+            crate::persistence::election::current(&tx, aggregate)?
         };
         Ok(matches!(elected, Some((owner, epoch)) if owner == self.owner && epoch == held))
     }
@@ -254,7 +254,7 @@ impl EventStore {
     /// test-sealed. Compiling this accessor into a release build would publish a
     /// crate-internal capability with no user.
     #[cfg(test)]
-    pub(crate) fn gate(&self) -> &WriteGate {
+    pub(in crate::persistence) fn gate(&self) -> &WriteGate {
         &self.gate
     }
 
@@ -279,7 +279,7 @@ impl EventStore {
         aggregate: &AggregateId,
         writer: FencedWriter,
     ) -> Result<(), WriteError> {
-        crate::election::fence(tx, aggregate, writer.epoch())?;
+        crate::persistence::election::fence(tx, aggregate, writer.epoch())?;
         Ok(())
     }
 
@@ -379,13 +379,13 @@ impl EventStore {
         &mut self,
         aggregate: &AggregateId,
     ) -> Result<LostWriterState, WriteError> {
-        let family = crate::election::family_of(aggregate);
-        let identity = crate::election::identity_of(aggregate);
+        let family = crate::persistence::election::family_of(aggregate);
+        let identity = crate::persistence::election::identity_of(aggregate);
         let tx = self.governed_transaction()?;
-        let elected = crate::election::current(&tx, aggregate)?;
+        let elected = crate::persistence::election::current(&tx, aggregate)?;
         let cursor = read_sequence_cursor(&tx, family, identity)?;
         let head = crate::projection::head(&tx, aggregate)?;
-        let state = crate::election::classify_lost_writer(elected, cursor, head);
+        let state = crate::persistence::election::classify_lost_writer(elected, cursor, head);
         let notices = tx.commit()?;
         // An inspection names no new fact, so it publishes none.
         notices.discard();
@@ -427,7 +427,7 @@ impl EventStore {
         let lower: i64 = match from {
             None => -1,
             Some(mark) => i64::try_from(mark).map_err(|_| WriteError::SequenceExhausted {
-                aggregate: crate::election::identity_of(aggregate).to_owned(),
+                aggregate: crate::persistence::election::identity_of(aggregate).to_owned(),
             })?,
         };
         // Collected before projecting: the statement borrows the transaction the
@@ -441,8 +441,8 @@ impl EventStore {
             )?;
             let found = stmt.query_map(
                 rusqlite::params![
-                    crate::election::family_of(aggregate),
-                    crate::election::identity_of(aggregate),
+                    crate::persistence::election::family_of(aggregate),
+                    crate::persistence::election::identity_of(aggregate),
                     lower,
                     if matches!(aggregate, AggregateId::Form(_) | AggregateId::Mail(_)) {
                         129_i64
@@ -475,8 +475,8 @@ impl EventStore {
             // be a second, more permissive reading of durable truth.
             let event = decode_fact(
                 &id,
-                crate::election::family_of(aggregate),
-                crate::election::identity_of(aggregate),
+                crate::persistence::election::family_of(aggregate),
+                crate::persistence::election::identity_of(aggregate),
                 seq,
                 created,
                 &versioned_type,
@@ -540,14 +540,14 @@ impl EventStore {
 
     // The mailbox capture owner is the sole new-kind caller. Public generic
     // appends cannot fabricate a fact without the atomic consumption checks.
-    pub(crate) fn append_captured_mail_within(
+    pub(in crate::persistence) fn append_captured_mail_within(
         tx: &GovernedTransaction<'_>,
         input: AppendInput<'_>,
     ) -> Result<Appended, WriteError> {
         Self::append_event_within(tx, input, &mut [])
     }
 
-    pub(crate) fn append_mail_progress_within(
+    pub(in crate::persistence) fn append_mail_progress_within(
         tx: &GovernedTransaction<'_>,
         input: AppendInput<'_>,
     ) -> Result<Appended, WriteError> {
@@ -561,8 +561,8 @@ impl EventStore {
     ) -> Result<Appended, WriteError> {
         tx.attribute_timing(&input.aggregate, input.kind_name);
         let _append = tx.timing_span(grapt_types::timing::TimingStage::Append);
-        let family = crate::election::family_of(&input.aggregate);
-        let identity = crate::election::identity_of(&input.aggregate);
+        let family = crate::persistence::election::family_of(&input.aggregate);
+        let identity = crate::persistence::election::identity_of(&input.aggregate);
         let epoch_db = i64::from(input.writer.epoch.value());
 
         // FENCING FIRST — before the idempotency read, before the sequence
@@ -574,13 +574,13 @@ impl EventStore {
         // behind for a writer that was never allowed to write. The pairing of
         // `a_stale_writer_is_refused_before_any_sequence_is_consumed` with a
         // live append proves the gap is unconsumed rather than just refused.
-        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;
+        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;
         tx.require_event_policy(input.kind_name)?;
 
         let versioned_type = format!("{}.{}", input.kind_name, input.version.value());
         validate_append_payload(&input)?;
-        let data_text = grapt_event::canonical_string(input.data);
-        let incoming_hash = grapt_event::canonical_hash_hex(input.data);
+        let data_text = crate::event::canonical_string(input.data);
+        let incoming_hash = crate::event::canonical_hash_hex(input.data);
 
         if let Some(replay) = Self::reconcile_append(tx, &input, &versioned_type, &incoming_hash)? {
             return Ok(replay);
@@ -650,8 +650,8 @@ impl EventStore {
         versioned_type: &str,
         incoming_hash: &str,
     ) -> Result<Option<Appended>, WriteError> {
-        let family = crate::election::family_of(&input.aggregate);
-        let identity = crate::election::identity_of(&input.aggregate);
+        let family = crate::persistence::election::family_of(&input.aggregate);
+        let identity = crate::persistence::election::identity_of(&input.aggregate);
         let epoch_db = i64::from(input.writer.epoch.value());
         // Idempotent replay-conflict check by event id. Oracle law
         // (bus.ts:255-266): an exact retry compares the FULL identity —
@@ -718,7 +718,7 @@ impl EventStore {
                 && stored_type == versioned_type
                 && created == input.created_ms
                 && stored_epoch == Some(epoch_db)
-                && grapt_event::canonical_hash_hex(stored.data()) == incoming_hash
+                && crate::event::canonical_hash_hex(stored.data()) == incoming_hash
             {
                 return Ok(Some(Appended::Idempotent { seq }));
             }
@@ -733,7 +733,7 @@ impl EventStore {
 
 fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
     if matches!(input.aggregate, AggregateId::Form(_)) {
-        crate::form_fact::bound_input(input.data)?;
+        crate::persistence::form_fact::bound_input(input.data)?;
     }
     if input.kind_name == "session.mail.presented" {
         if input.version.value() != 1 {
@@ -741,7 +741,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported mail presentation version".into(),
             });
         }
-        grapt_event::mail_presented::MailPresented::decode(input.data)
+        crate::event::mail_presented::MailPresented::decode(input.data)
             .map_err(|reason| WriteError::RemoteMailbox { reason })?;
     }
     if matches!(input.aggregate, AggregateId::Mail(_)) {
@@ -753,7 +753,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported operation mail version".into(),
             });
         }
-        grapt_event::operation_mail_presented::OperationMailPresented::decode(input.data)
+        crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
             .map_err(|reason| WriteError::OperationMail { reason })?;
     }
     Ok(())

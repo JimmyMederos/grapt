@@ -21,7 +21,7 @@ mod retained;
 /// On Unix it is built only by [`retained`], so it is the one descriptor this
 /// process keeps for the file.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct DatabaseFileIdentity(same_file::Handle);
+pub(in crate::persistence) struct DatabaseFileIdentity(same_file::Handle);
 
 impl DatabaseFileIdentity {
     /// Whether `path` names this file. On Unix this compares device and inode
@@ -29,7 +29,7 @@ impl DatabaseFileIdentity {
     /// database drops every POSIX lock this process holds on it, SQLite's
     /// included. Windows locks belong to handles, so opening one there is
     /// safe.
-    pub(crate) fn named_by(&self, path: &Path) -> Result<bool, std::io::Error> {
+    pub(in crate::persistence) fn named_by(&self, path: &Path) -> Result<bool, std::io::Error> {
         #[cfg(unix)]
         {
             Ok(self.matches(&std::fs::metadata(path)?))
@@ -51,17 +51,17 @@ impl DatabaseFileIdentity {
 /// opens on the same file, shares one descriptor (see [`retained`]), so
 /// dropping a handle never closes a descriptor another connection relies on.
 #[derive(Debug, Clone)]
-pub(crate) struct DatabaseFileHandle {
+pub(in crate::persistence) struct DatabaseFileHandle {
     file: std::sync::Arc<retained::Generation>,
 }
 
 impl DatabaseFileHandle {
-    pub(crate) fn identity(&self) -> &DatabaseFileIdentity {
+    pub(in crate::persistence) fn identity(&self) -> &DatabaseFileIdentity {
         &self.file.identity
     }
 
     /// Hold `file`, or the descriptor already held for the same file.
-    pub(crate) fn from_file(file: File) -> Result<Self, std::io::Error> {
+    pub(in crate::persistence) fn from_file(file: File) -> Result<Self, std::io::Error> {
         Ok(Self {
             file: retained::adopt(file)?,
         })
@@ -70,7 +70,7 @@ impl DatabaseFileHandle {
     /// Whether the retained handle still has the identity it was opened
     /// with. On Unix this reads it by `fstat` on the retained descriptor; no
     /// descriptor is duplicated or closed (see [`DatabaseFileIdentity::named_by`]).
-    pub(crate) fn revalidate(&self) -> Result<(), std::io::Error> {
+    pub(in crate::persistence) fn revalidate(&self) -> Result<(), std::io::Error> {
         #[cfg(unix)]
         let same = self
             .identity()
@@ -88,7 +88,7 @@ impl DatabaseFileHandle {
         }
     }
 
-    pub(crate) fn open_sqlite(
+    pub(in crate::persistence) fn open_sqlite(
         &self,
         _display_path: &Path,
         flags: rusqlite::OpenFlags,
@@ -136,7 +136,7 @@ impl DatabaseFileHandle {
 /// beside the link, where an open through the real path never finds them.
 /// An absent path stays as given, for initialization; any other failure to
 /// read the path is returned, never mistaken for a path without a link.
-pub(crate) fn real_database_path(path: &Path) -> Result<PathBuf, std::io::Error> {
+pub(in crate::persistence) fn real_database_path(path: &Path) -> Result<PathBuf, std::io::Error> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => std::fs::canonicalize(path),
         Ok(_) => Ok(path.to_path_buf()),
@@ -167,7 +167,9 @@ fn read_options() -> std::fs::OpenOptions {
 
 /// The handle this process holds on the file `path` names, opening the path
 /// only when none is held.
-pub(crate) fn database_file_handle(path: &Path) -> Result<DatabaseFileHandle, std::io::Error> {
+pub(in crate::persistence) fn database_file_handle(
+    path: &Path,
+) -> Result<DatabaseFileHandle, std::io::Error> {
     Ok(DatabaseFileHandle {
         file: retained::open(path, &read_options())?,
     })
@@ -176,7 +178,9 @@ pub(crate) fn database_file_handle(path: &Path) -> Result<DatabaseFileHandle, st
 /// The identity of the file `path` names, read through a handle of its own.
 /// Windows only: there a handle's locks are its own, so closing it is safe.
 #[cfg(not(unix))]
-pub(crate) fn database_file_identity(path: &Path) -> Result<DatabaseFileIdentity, std::io::Error> {
+pub(in crate::persistence) fn database_file_identity(
+    path: &Path,
+) -> Result<DatabaseFileIdentity, std::io::Error> {
     Ok(DatabaseFileIdentity(same_file::Handle::from_file(
         read_options().open(path)?,
     )?))
@@ -187,7 +191,7 @@ pub(crate) fn database_file_identity(path: &Path) -> Result<DatabaseFileIdentity
 /// Linux opens through the retained descriptor's procfs symlink. macOS derives
 /// the retained vnode's path and rejects any vnode/ancestor replacement across
 /// SQLite open, including a substitution restored before the identity check;
-pub(crate) fn validate_bound_path(
+pub(in crate::persistence) fn validate_bound_path(
     path: &Path,
     handle: &DatabaseFileHandle,
 ) -> Result<(), MigrationError> {
@@ -232,7 +236,7 @@ impl<'a> WritableTarget<'a> {
     }
 }
 
-pub(crate) fn apply_authorized_with_clock(
+pub(in crate::persistence) fn apply_authorized_with_clock(
     db_path: &Path,
     engine_version: &str,
     migrations: &[&dyn Migration],
@@ -372,28 +376,28 @@ pub(super) fn validate_authorization(
 }
 
 #[derive(Debug)]
-pub(crate) struct ReadinessObservation {
+pub(in crate::persistence) struct ReadinessObservation {
     pub readiness: StoreReadiness,
     pub handle: Option<DatabaseFileHandle>,
 }
 
-pub(crate) fn preflight_observed(path: &Path) -> ReadinessObservation {
+pub(in crate::persistence) fn preflight_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::WholeDatabase)
 }
 
 /// A whole-database classification that retains no handle; see
 /// [`classify_unheld`].
-pub(crate) fn preflight_unheld(path: &Path) -> StoreReadiness {
+pub(in crate::persistence) fn preflight_unheld(path: &Path) -> StoreReadiness {
     classify_unheld(path, super::preflight::Validation::WholeDatabase)
 }
 
 /// A metadata classification that retains no handle; see [`classify_unheld`].
-pub(crate) fn preflight_metadata_unheld(path: &Path) -> StoreReadiness {
+pub(in crate::persistence) fn preflight_metadata_unheld(path: &Path) -> StoreReadiness {
     classify_unheld(path, super::preflight::Validation::Metadata)
 }
 
 /// A launch-time classification whose page walk is capped by the launch budget.
-pub(crate) fn preflight_bounded_observed(path: &Path) -> ReadinessObservation {
+pub(in crate::persistence) fn preflight_bounded_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::LAUNCH_WALK)
 }
 
@@ -402,14 +406,17 @@ pub(crate) fn preflight_bounded_observed(path: &Path) -> ReadinessObservation {
 /// Only tests call this: it drives the same recovery path with a bound small
 /// enough that a fixture can spend it, which the production budget cannot be
 /// made small enough to do.
-pub(crate) fn preflight_bounded_observation(path: &Path, operations: i64) -> ReadinessObservation {
+pub(in crate::persistence) fn preflight_bounded_observation(
+    path: &Path,
+    operations: i64,
+) -> ReadinessObservation {
     preflight_with_validation(
         path,
         super::preflight::Validation::launch_walk_within(operations),
     )
 }
 
-pub(crate) fn preflight_metadata_observed(path: &Path) -> ReadinessObservation {
+pub(in crate::persistence) fn preflight_metadata_observed(path: &Path) -> ReadinessObservation {
     preflight_with_validation(path, super::preflight::Validation::Metadata)
 }
 
@@ -473,7 +480,7 @@ fn unheld_identity(path: &Path) -> Option<DatabaseFileIdentity> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migration_engine::preflight::{
+    use crate::persistence::migration_engine::preflight::{
         BackupCapacity, BackupDirectory, BackupPermissions, CreateBackupFile, WriteBackupFile,
     };
 

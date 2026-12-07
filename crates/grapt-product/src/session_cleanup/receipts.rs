@@ -76,16 +76,16 @@ fn terminal_step(kind: &str, raw: &str, session: &SessionId) -> Result<Option<St
         return Err("receipt terminal payload identity differs from its aggregate".into());
     }
     let step = match kind {
-        "session.step.ended.2" => grapt_event::session_step_ended::decode(&data)
+        "session.step.ended.2" => grapt_store::event::session_step_ended::decode(&data)
             .map(|fact| fact.step())
             .map_err(|error| error.to_string())?,
-        "session.step.failed.2" => grapt_event::session_step_failed::decode(&data)
+        "session.step.failed.2" => grapt_store::event::session_step_failed::decode(&data)
             .map(|fact| fact.step())
             .map_err(|error| error.to_string())?,
-        "session.step.ended.3" => grapt_event::session_step_observed::decode_ended(&data)
+        "session.step.ended.3" => grapt_store::event::session_step_observed::decode_ended(&data)
             .map(|fact| fact.fact().step())
             .map_err(|error| error.to_string())?,
-        "session.step.failed.3" => grapt_event::session_step_observed::decode_failed(&data)
+        "session.step.failed.3" => grapt_store::event::session_step_observed::decode_failed(&data)
             .map(|fact| fact.fact().step())
             .map_err(|error| error.to_string())?,
         _ => return Ok(None),

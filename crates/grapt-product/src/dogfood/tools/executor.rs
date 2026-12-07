@@ -694,7 +694,7 @@ mod lifecycle_output_tests {
     #[test]
     fn inline_mcp_outputs_use_secret_bearing_keyed_capture_and_fit_with_hook_notes(
     ) -> Result<(), String> {
-        use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+        use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
         let route = crate::dogfood::mcp::McpRoute {
             server: "demo".to_owned(),

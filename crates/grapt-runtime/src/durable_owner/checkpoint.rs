@@ -24,7 +24,7 @@
 //! held and ordered by its own rule.
 
 use super::*;
-use grapt_event::session_message::checkpoint::ContentCheckpointedFact;
+use grapt_store::event::session_message::checkpoint::ContentCheckpointedFact;
 
 /// The least time between two checkpoints of one block.
 pub const CHECKPOINT_INTERVAL_MS: i64 = 1_000;

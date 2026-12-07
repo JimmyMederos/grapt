@@ -9,12 +9,6 @@
     "grapt-api::integration": {
       "total": 33.438
     },
-    "grapt-artifact": {
-      "total": 2.921999999999999
-    },
-    "grapt-artifact::integration": {
-      "total": 1.304
-    },
     "grapt-cli": {
       "total": 28.566
     },
@@ -53,21 +47,6 @@
     },
     "grapt-connections": {
       "total": 0.40300000000000014
-    },
-    "grapt-event": {
-      "total": 0.8150000000000006
-    },
-    "grapt-event::compile_fail": {
-      "total": 29.878
-    },
-    "grapt-event::integration": {
-      "total": 0.205
-    },
-    "grapt-form": {
-      "total": 0.45600000000000007
-    },
-    "grapt-form::integration": {
-      "total": 0.868
     },
     "grapt-image": {
       "total": 25.733
@@ -1239,8 +1218,8 @@
         "dogfood::tools::shell_environment::tests::runtime_session_replaces_launcher_identity_after_every_policy_filter": 0.016,
         "dogfood::tools::shell_environment::tests::the_real_shell_resolves_parent_cargo_and_git_without_secret_variables": 0.025,
         "dogfood::tools::shell_environment::tests::withdrawn_consent_refuses_a_prepared_retry_before_native_startup": 0.012,
-        "dogfood::tools::skill::arguments::tests::strict_schema_can_omit_every_inactive_skill_field": 0.018,
         "dogfood::tools::skill::arguments::tests::argument_shapes_have_actionable_exclusivity_or_blank_omission": 0.01,
+        "dogfood::tools::skill::arguments::tests::strict_schema_can_omit_every_inactive_skill_field": 0.018,
         "dogfood::tools::skill::discovery::tests::every_offered_skill_remains_discoverable_with_its_complete_description": 0.01,
         "dogfood::tools::skill::discovery::tests::landing_search_explains_zero_matches_and_offers_installed_ids": 0.01,
         "dogfood::tools::skill::recovery::tests::missing_skill_suggests_nearest_offered_ids_without_loading_content": 0.008,
@@ -1499,8 +1478,8 @@
         "compaction_config::a_summary_over_the_buffer_still_commits_and_the_turn_continues": 0.95,
         "compaction_config::a_summary_that_calls_a_tool_never_runs_it": 0.597,
         "compaction_config::a_summary_too_large_to_send_warm_is_sent_cold": 0.584,
-        "compaction_config::an_empty_summary_is_refused_and_named": 0.591,
         "compaction_config::a_warm_summary_is_judged_in_calibrated_tokens_not_local_units": 0.606,
+        "compaction_config::an_empty_summary_is_refused_and_named": 0.591,
         "compaction_config::an_ignored_keep_tokens_is_named_once_per_session": 0.437,
         "compaction_config::an_uncalibrated_warm_summary_falls_back_cold_and_says_why": 0.342,
         "compaction_config::an_unreadable_config_source_refuses_the_chain_instead_of_defaulting": 0.156,
@@ -1800,6 +1779,7 @@
         "server_compaction::a_refused_default_provider_compaction_falls_back_and_the_turn_completes": 0.911,
         "server_compaction::a_refused_or_itemless_provider_compaction_falls_back_with_its_reason": 3.015,
         "server_compaction::after_a_restart_an_uncommitted_provider_compaction_is_not_retried": 0.919,
+        "server_compaction::an_empty_se_summary_after_provider_refusal_is_named_truthfully": 0.917,
         "server_compaction::an_explicit_server_side_false_cannot_bypass_openai_compaction": 0.618,
         "server_compaction::ignored_text_beside_a_provider_compaction_is_counted": 0.571,
         "server_compaction::manual_guidance_reaches_provider_compaction_without_entering_the_next_coding_request": 0.725,
@@ -1807,7 +1787,6 @@
         "server_compaction::provider_compaction_is_on_by_default_on_an_openai_route": 0.561,
         "server_compaction::sc_oversize_envelope_classification_survives_transport_chunking": 2.456,
         "server_compaction::successive_provider_compactions_each_retain_past_the_prior_cut": 2.514,
-        "server_compaction::an_empty_se_summary_after_provider_refusal_is_named_truthfully": 0.917,
         "session_cost::api_key_haiku_catalog_cost_reproduces_the_windows_usage_and_reopens": 0.667,
         "session_cost::chatgpt_sol_usage_never_becomes_a_catalog_subscription_charge": 0.423,
         "session_cost::missing_catalog_prices_keep_session_cost_unavailable": 0.379,
@@ -2010,7 +1989,7 @@
       "total": 20.434
     },
     "grapt-store": {
-      "total": 10.912999999999995
+      "total": 15.105999999999995
     },
     "grapt-store::campaign_append": {
       "total": 0.255
@@ -2022,10 +2001,13 @@
       "total": 0.054
     },
     "grapt-store::compile_fail": {
-      "total": 7.857
+      "total": 37.735
+    },
+    "grapt-store::forms": {
+      "total": 0.868
     },
     "grapt-store::integration": {
-      "total": 10.438
+      "total": 11.947000000000001
     },
     "grapt-store::shell_schema": {
       "total": 0.16299999999999998

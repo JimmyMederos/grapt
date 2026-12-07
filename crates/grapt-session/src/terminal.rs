@@ -1,6 +1,6 @@
 //! Durable observations of native processes; tool-call settlements stay unchanged.
 use crate::SessionStore;
-use grapt_event::session_terminal::{self, TerminalFact, TerminalState};
+use grapt_store::event::session_terminal::{self, TerminalFact, TerminalState};
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{DeterministicAuthorities, EventId, EventVersion, OperationId, SessionId};
 use rusqlite::OptionalExtension;
@@ -73,7 +73,7 @@ fn identity(
     {
         return Err("terminal observation identity exceeds its bound".into());
     }
-    let digest = grapt_event::canonical_hash_hex(&serde_json::json!({
+    let digest = grapt_store::event::canonical_hash_hex(&serde_json::json!({
         "sessionID":session.as_str(), "operationID":operation.as_str(), "starting":starting
     }));
     format!("evt_terminal_{digest}")

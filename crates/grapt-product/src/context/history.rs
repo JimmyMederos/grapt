@@ -85,7 +85,7 @@ pub fn page(
     for row in rows.into_iter().take(LIST_ROWS) {
         let value = serde_json::from_str(&row.data)
             .map_err(|error| format!("history call is not JSON: {error}"))?;
-        let fact = grapt_event::session_message::decode_appended(&value)
+        let fact = grapt_store::event::session_message::decode_appended(&value)
             .map_err(|error| format!("history call is corrupt: {error}"))?;
         let grapt_types::ContentKind::Tool { call } = fact.item().kind() else {
             return Err("history list selected non-tool content".to_owned());

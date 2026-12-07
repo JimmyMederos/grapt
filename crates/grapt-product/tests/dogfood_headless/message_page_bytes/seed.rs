@@ -1,8 +1,8 @@
 //! Durable history setup only, while the disposable service is stopped.
 use super::*;
-use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution};
 use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
+use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_types::{PhysicalAttemptId, StepNumber, ToolCallId, ToolTerminalArtifact};
 
 pub(super) async fn outputs(

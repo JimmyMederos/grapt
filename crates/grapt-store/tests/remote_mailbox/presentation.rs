@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::{
+use grapt_store::event::{
     mail_presented::{MailPresented, PresentedMail},
     AggregateId,
 };

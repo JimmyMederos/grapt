@@ -108,7 +108,9 @@ async fn application_forms_validate_location_and_resume_the_originating_request(
             .is_err());
         let pending = app
             .inbox_gateway()
-            .exclusive(|inbox| grapt_form::global_catalog::pending_global_forms(inbox.store()))
+            .exclusive(|inbox| {
+                grapt_store::form::global_catalog::pending_global_forms(inbox.store())
+            })
             .await??;
         assert_eq!(pending.len(), 1);
         let id = pending[0].id.clone();
@@ -196,7 +198,7 @@ async fn assert_reads_unavailable(
 /// change and the one thing a type-level test cannot show.
 #[tokio::test]
 async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent() -> TestResult {
-    use grapt_form::global::CallDispatch;
+    use grapt_store::form::global::CallDispatch;
     let root = Root::new()?;
     let hub = crate::dogfood::event_hub()?;
     let (app, _driver) = crate::dogfood::test_provider::open(
@@ -234,7 +236,9 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
             .is_err());
         let pending = app
             .inbox_gateway()
-            .exclusive(|inbox| grapt_form::global_catalog::pending_global_forms(inbox.store()))
+            .exclusive(|inbox| {
+                grapt_store::form::global_catalog::pending_global_forms(inbox.store())
+            })
             .await??;
         let record = pending.last().ok_or("no pending form")?;
         assert_eq!(
@@ -301,7 +305,7 @@ async fn startup_form_list_and_lookup_preserve_the_same_reply_guard_input() -> T
     let query: ProjectCurrentLocationQueryDto =
         decode(json!({"location":{"directory":directory}}))?;
     let id: FormId = "frm_startup_projection".parse()?;
-    let binding = grapt_form::global::GlobalFormBinding {
+    let binding = grapt_store::form::global::GlobalFormBinding {
         elicitation: McpElicitationId::new("startup-projection").ok_or("elicitation")?,
         connection: McpElicitationId::new("startup-connection").ok_or("connection")?,
         location: LocationRef::new(directory, None)?,

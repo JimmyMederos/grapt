@@ -20,7 +20,7 @@ pub enum LogError {
 /// independently; within an aggregate, `seq` is the replay order.
 #[derive(Debug)]
 pub struct EventLog {
-    pub(crate) conn: RefCell<Connection>,
+    pub(in crate::persistence) conn: RefCell<Connection>,
 }
 
 impl EventLog {
@@ -28,17 +28,19 @@ impl EventLog {
     /// reads the same `-wal` the writer commits to. A link that cannot be
     /// resolved refuses; it is never opened as given.
     pub fn open_read_only(path: &Path) -> Result<Self, LogError> {
-        let real =
-            crate::migration_engine::authority::real_database_path(path).map_err(LogError::Path)?;
+        let real = crate::persistence::migration_engine::authority::real_database_path(path)
+            .map_err(LogError::Path)?;
         let conn = Connection::open_with_flags(real, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        crate::temp_store::keep_in_memory(&conn)?;
+        crate::persistence::temp_store::keep_in_memory(&conn)?;
         Ok(Self {
             conn: RefCell::new(conn),
         })
     }
 
     /// Crate-private immutable access for bounded SQLite read probes.
-    pub(crate) fn read_only_connection(&self) -> rusqlite::Result<Ref<'_, Connection>> {
+    pub(in crate::persistence) fn read_only_connection(
+        &self,
+    ) -> rusqlite::Result<Ref<'_, Connection>> {
         self.conn.try_borrow().map_err(|_| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),

@@ -223,15 +223,15 @@ impl Drop for HostedScratch {
 }
 struct CapturingRecorder {
     inner: RecordingOwner,
-    artifacts: grapt_artifact::FilesystemArtifactStore,
+    artifacts: grapt_store::artifact::FilesystemArtifactStore,
 }
 impl crate::owner::AttemptOwner for CapturingRecorder {
     fn capture_hosted_output(
         &mut self,
         text: &str,
     ) -> Result<grapt_types::ToolTerminalArtifact, crate::owner::OwnerError> {
-        use grapt_artifact::ArtifactStore;
-        let bound = grapt_artifact::CaptureBound::new(
+        use grapt_store::artifact::ArtifactStore;
+        let bound = grapt_store::artifact::CaptureBound::new(
             crate::TOOL_ARTIFACT_MAX_BYTES,
             crate::TOOL_ARTIFACT_BUFFER_BYTES,
         )
@@ -243,8 +243,8 @@ impl crate::owner::AttemptOwner for CapturingRecorder {
             .capture(
                 text.as_bytes(),
                 bound,
-                grapt_artifact::ArtifactKind::CapturedOutput,
-                grapt_artifact::Sensitivity::SecretBearing,
+                grapt_store::artifact::ArtifactKind::CapturedOutput,
+                grapt_store::artifact::Sensitivity::SecretBearing,
             )
             .map_err(|_| crate::owner::OwnerError {
                 reason: "fixture capture failed".into(),
@@ -273,7 +273,7 @@ async fn execute_report(
         "grapt-hosted-ordering-{}-{name}",
         std::process::id()
     )));
-    let artifacts = grapt_artifact::FilesystemArtifactStore::open(
+    let artifacts = grapt_store::artifact::FilesystemArtifactStore::open(
         &scratch.0,
         b"hosted-ordering-fixture".to_vec(),
         Box::new(HostedClock),

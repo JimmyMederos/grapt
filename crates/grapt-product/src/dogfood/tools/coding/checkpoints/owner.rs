@@ -4,7 +4,7 @@ use crate::checkpoint::{
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
 };
 use grapt_api::SealedPrincipal;
-use grapt_artifact::FilesystemArtifactStore;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ impl ApprovedUndo {
         // This is the identity of a native command consent, not a model-tool
         // permission request. Bind the journal's evidence to its sealed actor
         // and the exact settled restore capability.
-        let digest = grapt_event::canonical_hash_hex(&json!({
+        let digest = grapt_store::event::canonical_hash_hex(&json!({
             "subject":principal.receipt().subject().as_str(),
             "policy":principal.receipt().policy().as_str(),
             "directoryGeneration":principal.generation().value(),

@@ -18,7 +18,7 @@ path = "tests/integration/main.rs"
 base64 = { workspace = true }
 bytes = { workspace = true }
 grapt-tools = { path = "../grapt-tools", features = ["web"] }
-grapt-form = { path = "../grapt-form" }
+grapt-store = { path = "../grapt-store", features = ["forms"] }
 grapt-provider = { path = "../grapt-provider" }
 grapt-types = { path = "../grapt-types" }
 reqwest = { workspace = true, features = ["rustls-no-provider", "http2"] }

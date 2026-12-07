@@ -48,7 +48,7 @@
 //! surface (`reconnect-feed`, paused behind this lane) and the R4 API.
 //! F3B2 owns the boundary the fanout must attach to, and hands out nothing else.
 
-use grapt_event::{AggregateId, EventKind};
+use crate::event::{AggregateId, EventKind};
 use grapt_types::{EventId, WriterEpoch};
 
 /// The most notices one governed transaction retains before it starts dropping.
@@ -79,7 +79,7 @@ pub struct DurableNotice {
 
 impl DurableNotice {
     /// Crate-private: a notice is minted by the append path and by nothing else.
-    pub(crate) fn new(
+    pub(in crate::persistence) fn new(
         id: EventId,
         aggregate: AggregateId,
         seq: u64,
@@ -145,7 +145,7 @@ pub trait Notifier {
 
 /// Notices accumulated inside an open transaction. Never leaves this crate.
 #[derive(Debug, Default)]
-pub(crate) struct PendingNotices {
+pub(in crate::persistence) struct PendingNotices {
     notices: Vec<DurableNotice>,
     dropped: u32,
 }
@@ -158,7 +158,7 @@ impl PendingNotices {
     /// a consumer that sees a non-zero drop count re-lists the rest from its own
     /// cursor. Neither end is load-bearing — both are lossy — but a witness has
     /// to pin one, so this one is pinned and stated.
-    pub(crate) fn push(&mut self, notice: DurableNotice) {
+    pub(in crate::persistence) fn push(&mut self, notice: DurableNotice) {
         if self.notices.len() >= MAX_PENDING_NOTICES {
             self.dropped = self.dropped.saturating_add(1);
             return;
@@ -168,7 +168,7 @@ impl PendingNotices {
 
     /// The ONLY conversion into the published carrier. Crate-private, and its
     /// one caller is `GovernedTransaction::commit` after `COMMIT` returned `Ok`.
-    pub(crate) fn into_committed(self) -> CommittedNotices {
+    pub(in crate::persistence) fn into_committed(self) -> CommittedNotices {
         CommittedNotices {
             notices: self.notices,
             dropped: self.dropped,

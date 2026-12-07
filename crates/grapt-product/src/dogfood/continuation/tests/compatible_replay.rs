@@ -1,7 +1,7 @@
 //! Required compatible reasoning is read from its own committed content.
 use super::*;
-use grapt_event::session_message::AssistantSelection;
 use grapt_provider::{BlockOrdinal, CompatibleReasoningReplay, ProtocolFamily};
+use grapt_store::event::session_message::AssistantSelection;
 fn target() -> Result<grapt_types::ResolvedModelTarget, String> {
     crate::dogfood::production::tests::projection_target()
 }

@@ -53,7 +53,7 @@ pub trait ServerRequestHandler: Send {
     fn answer<'a>(
         &'a mut self,
         request: &'a crate::incoming::ServerRequest,
-        dispatch: Option<&'a grapt_form::global::CallDispatch>,
+        dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> crate::host::RequestFuture<'a>;
     fn progress(&self) -> Option<std::sync::Arc<dyn ProgressObserver>> {
         None
@@ -314,7 +314,7 @@ where
         request: OutboundRequest,
         deadline: Duration,
         handler: Option<&mut dyn ServerRequestHandler>,
-        dispatch: Option<&grapt_form::global::CallDispatch>,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
     ) -> Result<Value, ChannelError> {
         let deadline = tokio::time::Instant::now()
             .checked_add(deadline)
@@ -347,7 +347,7 @@ where
         request: &OutboundRequest,
         mut deadline: tokio::time::Instant,
         mut handler: Option<&mut dyn ServerRequestHandler>,
-        dispatch: Option<&grapt_form::global::CallDispatch>,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
     ) -> Result<Value, ChannelError> {
         self.check_startup_live()?;
         if let Some(handler) = handler.as_deref_mut() {
@@ -439,7 +439,7 @@ where
         incoming: &crate::incoming::ServerRequest,
         deadline: &mut tokio::time::Instant,
         handler: &mut Option<&mut dyn ServerRequestHandler>,
-        dispatch: Option<&grapt_form::global::CallDispatch>,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
         progress: Option<&dyn ProgressObserver>,
     ) -> Result<Option<Vec<u8>>, ChannelError> {
         let response = if incoming.method() == "ping" {
@@ -539,7 +539,7 @@ where
         &mut self,
         handler: &mut dyn ServerRequestHandler,
         request: &crate::incoming::ServerRequest,
-        dispatch: Option<&grapt_form::global::CallDispatch>,
+        dispatch: Option<&grapt_store::form::global::CallDispatch>,
         progress: Option<&dyn ProgressObserver>,
     ) -> Result<Option<Result<Value, String>>, ChannelError> {
         let mut waiting = handler.answer(request, dispatch);

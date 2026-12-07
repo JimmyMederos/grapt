@@ -2,7 +2,7 @@
 //! tools binds that attempt to the Step message through its tool terminals.
 
 use super::*;
-use grapt_event::session_tool_terminal::{encode, ToolTerminalFact};
+use grapt_store::event::session_tool_terminal::{encode, ToolTerminalFact};
 use grapt_types::{ToolCallId, ToolTerminalOutcome};
 
 fn call(raw: &str) -> ToolCallId {

@@ -23,7 +23,7 @@ impl SqliteVmBudget {
         self.0.get()
     }
 
-    pub(crate) fn open_verification() -> Self {
+    pub(in crate::persistence) fn open_verification() -> Self {
         match Self::new(MAX_OPEN_VERIFY_VM_STEPS) {
             Some(value) => value,
             None => unreachable!("the open verification budget is positive"),
@@ -56,12 +56,12 @@ impl VmBudgetGuard<'_> {
         Ok(())
     }
 
-    pub(crate) fn begin_immediate(&mut self) -> rusqlite::Result<Transaction<'_>> {
+    pub(in crate::persistence) fn begin_immediate(&mut self) -> rusqlite::Result<Transaction<'_>> {
         self.conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
     }
 
-    pub(crate) fn stamp_and_prepare(
+    pub(in crate::persistence) fn stamp_and_prepare(
         &mut self,
         engine_version: &str,
         prepare: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<u64>,
@@ -70,7 +70,7 @@ impl VmBudgetGuard<'_> {
     }
 
     /// Register before BEGIN; spend the budget only around projection verification.
-    pub(crate) fn suspend(&mut self) -> DeferredVmBudget {
+    pub(in crate::persistence) fn suspend(&mut self) -> DeferredVmBudget {
         self.active
             .store(false, std::sync::atomic::Ordering::SeqCst);
         DeferredVmBudget {
@@ -129,13 +129,13 @@ pub fn install_vm_budget(
 /// Registration stays with the connection owner; only budget activation crosses
 /// the immutable transaction borrow used by schema preparation.
 #[derive(Debug)]
-pub(crate) struct DeferredVmBudget {
+pub(in crate::persistence) struct DeferredVmBudget {
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     exhausted: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DeferredVmBudget {
-    pub(crate) fn enter(&self) -> rusqlite::Result<VmBudgetScope<'_>> {
+    pub(in crate::persistence) fn enter(&self) -> rusqlite::Result<VmBudgetScope<'_>> {
         if self.active.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(rusqlite::Error::InvalidQuery);
         }
@@ -147,7 +147,7 @@ impl DeferredVmBudget {
     }
 }
 
-pub(crate) struct VmBudgetScope<'a>(&'a DeferredVmBudget);
+pub(in crate::persistence) struct VmBudgetScope<'a>(&'a DeferredVmBudget);
 
 impl Drop for VmBudgetScope<'_> {
     fn drop(&mut self) {

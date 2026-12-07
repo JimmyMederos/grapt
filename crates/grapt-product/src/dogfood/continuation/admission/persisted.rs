@@ -21,7 +21,7 @@ impl TargetKey {
             self.credential.as_str(),
             self.policy.as_str(),
         ]);
-        CalibrationTarget::new(grapt_event::canonical::canonical_hash_hex(&fields))
+        CalibrationTarget::new(grapt_store::event::canonical::canonical_hash_hex(&fields))
     }
 }
 

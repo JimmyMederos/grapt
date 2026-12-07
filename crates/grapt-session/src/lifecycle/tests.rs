@@ -514,7 +514,7 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
         1,
         "CPK101 the fork lost the durable terminal outcome"
     );
-    let fact = grapt_event::session_tool_terminal::decode(&terminals[0].1)
+    let fact = grapt_store::event::session_tool_terminal::decode(&terminals[0].1)
         .map_err(|error| format!("CPK101 the copied terminal does not decode: {error}"))?;
     assert_eq!(
         fact.call().as_str(),
@@ -526,7 +526,7 @@ fn a_fork_carries_the_tool_history_its_conversation_claims(
         "CPK101 the copied terminal precedes its identity manifest"
     );
     let parent_terminal = rows_of(&store, &parent, "session.tool.terminal.1")?;
-    let parent_fact = grapt_event::session_tool_terminal::decode(&parent_terminal[0].1)?;
+    let parent_fact = grapt_store::event::session_tool_terminal::decode(&parent_terminal[0].1)?;
     assert_eq!(
         fact.outcome(),
         parent_fact.outcome(),
@@ -607,7 +607,7 @@ fn append_tool_calls(
         "catalog": "catalog-1",
         "input": artifact("04e1022847f0c1afc0762d973b61888455753c7df316c4eb7e11f304c8ce69fa")
     });
-    grapt_event::session_tool_nested::decode(&classification)
+    grapt_store::event::session_tool_nested::decode(&classification)
         .map_err(|error| format!("test nested row is not product-shaped: {error}"))?;
     append_row(
         store,
@@ -705,7 +705,7 @@ fn fork_keeps_nested_calls_nested(
         1,
         "the fork lost or duplicated the nested classification"
     );
-    let fact = grapt_event::session_tool_nested::decode(&classified[0].1)?;
+    let fact = grapt_store::event::session_tool_nested::decode(&classified[0].1)?;
     assert_eq!(
         (fact.parent().as_str(), fact.call().as_str()),
         (top, nested)

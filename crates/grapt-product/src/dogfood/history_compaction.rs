@@ -118,7 +118,7 @@ pub(super) fn compaction_json(
         .as_deref()
         .ok_or("compaction descriptor exceeds its public bound")?;
     let value: serde_json::Value = serde_json::from_str(data).map_err(|error| error.to_string())?;
-    let descriptor = grapt_event::session_compaction::decode(&value)
+    let descriptor = grapt_store::event::session_compaction::decode(&value)
         .map_err(|error| format!("compaction descriptor is unreadable: {error}"))?;
     if descriptor.source_session() != session {
         return Err("compaction descriptor names another Session".to_owned());

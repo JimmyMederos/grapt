@@ -10,7 +10,7 @@ use super::{
     SESSION_LIST_PROJECTION,
 };
 
-pub(crate) fn validate_legacy_source(conn: &Connection) -> Result<(), String> {
+pub(in crate::persistence) fn validate_legacy_source(conn: &Connection) -> Result<(), String> {
     if table_exists(conn, "session_list_projection").map_err(|error| error.to_string())? {
         return verify_schema(conn).map_err(|error| error.to_string());
     }
@@ -70,7 +70,7 @@ pub(crate) fn validate_legacy_source(conn: &Connection) -> Result<(), String> {
     scan_legacy(conn, |_| Ok(())).map(|_| ())
 }
 
-pub(crate) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
+pub(in crate::persistence) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
     if table_exists(tx, "session_list_projection").map_err(|error| error.to_string())? {
         return verify_schema(tx).map_err(|error| error.to_string());
     }

@@ -16,12 +16,6 @@
    ],
    "dev": []
   },
-  "grapt-artifact": {
-   "deps": [
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-cli": {
    "deps": [
     "grapt-api",
@@ -66,19 +60,6 @@
    "deps": [],
    "dev": []
   },
-  "grapt-event": {
-   "deps": [
-    "grapt-types"
-   ],
-   "dev": []
-  },
-  "grapt-form": {
-   "deps": [
-    "grapt-store",
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-image": {
    "deps": [],
    "dev": []
@@ -91,8 +72,8 @@
   },
   "grapt-mcp": {
    "deps": [
-    "grapt-form",
     "grapt-provider",
+    "grapt-store",
     "grapt-tools",
     "grapt-types"
    ],
@@ -140,11 +121,8 @@
   "grapt-product": {
    "deps": [
     "grapt-api",
-    "grapt-artifact",
     "grapt-config",
     "grapt-connections",
-    "grapt-event",
-    "grapt-form",
     "grapt-image",
     "grapt-login",
     "grapt-mcp",
@@ -188,8 +166,6 @@
   },
   "grapt-runtime": {
    "deps": [
-    "grapt-artifact",
-    "grapt-event",
     "grapt-provider",
     "grapt-session",
     "grapt-store",
@@ -218,8 +194,6 @@
   },
   "grapt-session": {
    "deps": [
-    "grapt-artifact",
-    "grapt-event",
     "grapt-store",
     "grapt-types"
    ],
@@ -231,7 +205,6 @@
   },
   "grapt-store": {
    "deps": [
-    "grapt-event",
     "grapt-types"
    ],
    "dev": []

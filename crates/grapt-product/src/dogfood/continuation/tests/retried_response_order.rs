@@ -1,7 +1,7 @@
 //! A retried Step reuses its message opening: the response must still group
 //! with the content that actually supplied it, not with the reused opening.
 use super::*;
-use grapt_event::session_message::{
+use grapt_store::event::session_message::{
     self, AssistantMessageOpenedFact, ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
 };
 use grapt_types::{

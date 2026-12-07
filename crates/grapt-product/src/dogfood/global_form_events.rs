@@ -14,7 +14,7 @@ pub(super) fn publish<S: ExposedStore>(
     event: &EventId,
 ) {
     if let Err(error) = project(inbox, form, event).and_then(|event| {
-        let record = grapt_form::global_catalog::global_form(inbox.store(), form)
+        let record = grapt_store::form::global_catalog::global_form(inbox.store(), form)
             .map_err(|error| error.to_string())?
             .ok_or("global form projection absent during publication")?;
         hub.publish_at(&event, &record.binding.location)
@@ -83,7 +83,7 @@ fn project<S: ExposedStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_form::{global::GlobalFormBinding, FormService};
+    use grapt_store::form::{global::GlobalFormBinding, FormService};
     use grapt_store::{AggregateId, EventStore};
     use grapt_types::{FormSuspensionReason, LocationRef, McpElicitationId};
 
@@ -99,7 +99,7 @@ mod tests {
                 // against a binding that HAS a dispatch, or "the dispatch does
                 // not reach the wire" would hold trivially because there was
                 // never one to leak.
-                call: Some(grapt_form::global::CallDispatch {
+                call: Some(grapt_store::form::global::CallDispatch {
                     call: grapt_types::ToolCallId::new("call_published").ok_or("call identity")?,
                     generation: 5,
                     attempt: Some("pat_published".to_owned()),

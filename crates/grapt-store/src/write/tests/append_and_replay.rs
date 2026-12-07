@@ -159,7 +159,7 @@ fn a_stored_row_the_replay_path_refuses_cannot_settle_as_idempotent() -> TestRes
     let (mut store, aggregate) = elected_store()?;
     let writer = store.fencing_token(&aggregate)?;
     let data = json!({"sessionID":"ses_w0","inputID":"msg_w1"});
-    let data_text = grapt_event::canonical_string(&data);
+    let data_text = crate::event::canonical_string(&data);
     hostile_rows::install_cursor(store.connection(), store.gate(), &aggregate, 0)?;
     hostile_rows::install_event(
         store.connection(),

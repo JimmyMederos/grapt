@@ -11,8 +11,8 @@
 use grapt_types::Secret;
 use rusqlite::{params, OptionalExtension};
 
-use crate::governed::GovernedTransaction;
-use crate::write_error::WriteError;
+use crate::persistence::governed::GovernedTransaction;
+use crate::persistence::write_error::WriteError;
 
 pub const MAX_PLUGIN_COMPATIBILITY_ID_BYTES: usize = 256;
 pub const MAX_INTEGRATION_CREDENTIAL_BYTES: usize = 16 * 1024;
@@ -74,7 +74,9 @@ pub struct IntegrationCredentialRecord {
     pub time_updated: i64,
 }
 
-pub(crate) fn ensure_schema(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     tx.execute_batch(SCHEMA)
 }
 
@@ -104,7 +106,7 @@ const OWNED_CREDENTIAL: &str = "SELECT c.id, c.integration_id, c.label, c.value,
    FROM credential c
    JOIN plugin_credential_owner o ON o.credential_id = c.id";
 
-pub(crate) fn validate_integration_credential_write(
+pub(in crate::persistence) fn validate_integration_credential_write(
     input: &IntegrationCredentialWrite,
 ) -> Result<(), WriteError> {
     bounded(
@@ -143,7 +145,7 @@ pub(crate) fn validate_integration_credential_write(
     Ok(())
 }
 
-pub(crate) fn put_integration_credential_within(
+pub(in crate::persistence) fn put_integration_credential_within(
     tx: &GovernedTransaction<'_>,
     input: IntegrationCredentialWrite,
 ) -> Result<IntegrationCredentialRecord, WriteError> {
@@ -223,7 +225,7 @@ pub(crate) fn put_integration_credential_within(
     })
 }
 
-pub(crate) fn active_integration_credential_for_plugin(
+pub(in crate::persistence) fn active_integration_credential_for_plugin(
     conn: &rusqlite::Connection,
     integration_id: &str,
     plugin_id: &str,
@@ -247,7 +249,7 @@ pub(crate) fn active_integration_credential_for_plugin(
         .optional()?)
 }
 
-pub(crate) fn integration_credential_for_plugin(
+pub(in crate::persistence) fn integration_credential_for_plugin(
     conn: &rusqlite::Connection,
     id: &str,
     plugin_id: &str,
@@ -263,7 +265,7 @@ pub(crate) fn integration_credential_for_plugin(
         .optional()?)
 }
 
-pub(crate) fn validate_delete_integration_credential(
+pub(in crate::persistence) fn validate_delete_integration_credential(
     id: &str,
     plugin_id: &str,
 ) -> Result<(), WriteError> {
@@ -271,7 +273,7 @@ pub(crate) fn validate_delete_integration_credential(
     bounded("plugin id", plugin_id, MAX_PLUGIN_COMPATIBILITY_ID_BYTES)
 }
 
-pub(crate) fn delete_integration_credential_within(
+pub(in crate::persistence) fn delete_integration_credential_within(
     tx: &GovernedTransaction<'_>,
     id: &str,
     plugin_id: &str,
@@ -295,7 +297,7 @@ pub(crate) fn delete_integration_credential_within(
     Ok(true)
 }
 
-pub(crate) fn websearch_provider_selection(
+pub(in crate::persistence) fn websearch_provider_selection(
     conn: &rusqlite::Connection,
 ) -> Result<Option<WebsearchProviderSelection>, WriteError> {
     let read_limit = i64::try_from(MAX_WEBSEARCH_SELECTION_BYTES + 1)
@@ -333,7 +335,9 @@ pub(crate) fn websearch_provider_selection(
     .transpose()
 }
 
-pub(crate) fn encode_websearch_provider_selection(provider_id: &str) -> Result<String, WriteError> {
+pub(in crate::persistence) fn encode_websearch_provider_selection(
+    provider_id: &str,
+) -> Result<String, WriteError> {
     bounded(
         "websearch provider id",
         provider_id,
@@ -344,7 +348,7 @@ pub(crate) fn encode_websearch_provider_selection(provider_id: &str) -> Result<S
     })
 }
 
-pub(crate) fn validate_websearch_timestamp(now_ms: i64) -> Result<(), WriteError> {
+pub(in crate::persistence) fn validate_websearch_timestamp(now_ms: i64) -> Result<(), WriteError> {
     if now_ms < 0 {
         return Err(WriteError::PluginCompatibilityInput {
             detail: "websearch selection timestamp must not precede the epoch".to_owned(),
@@ -353,7 +357,7 @@ pub(crate) fn validate_websearch_timestamp(now_ms: i64) -> Result<(), WriteError
     Ok(())
 }
 
-pub(crate) fn write_websearch_provider_selection_within(
+pub(in crate::persistence) fn write_websearch_provider_selection_within(
     tx: &GovernedTransaction<'_>,
     value: &str,
     now_ms: i64,
@@ -375,7 +379,7 @@ pub(crate) fn write_websearch_provider_selection_within(
     Ok(())
 }
 
-pub(crate) fn clear_websearch_provider_selection_within(
+pub(in crate::persistence) fn clear_websearch_provider_selection_within(
     tx: &GovernedTransaction<'_>,
 ) -> Result<(), WriteError> {
     tx.execute("DELETE FROM kv WHERE key = ?1", [WEBSEARCH_PROVIDER_KEY])?;
@@ -509,7 +513,7 @@ mod tests {
             .args([
                 "--ignored",
                 "--exact",
-                "plugin_compatibility::tests::websearch_disable_crash_child",
+                "persistence::plugin_compatibility::tests::websearch_disable_crash_child",
             ])
             .env("GRAPT_WEBSEARCH_DISABLE_CRASH_DB", &database)
             .spawn()?;

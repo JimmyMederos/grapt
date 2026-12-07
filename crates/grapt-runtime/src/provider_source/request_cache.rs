@@ -1,5 +1,5 @@
 //! The diagnostic snapshot shares the send-permit transaction, never its lossy feed.
-use grapt_event::request_cache::{self, RequestCacheFact};
+use grapt_store::event::request_cache::{self, RequestCacheFact};
 use grapt_store::{AggregateId, AppendInput, EventStore, FencedWriter, GovernedTransaction};
 use grapt_types::{EventId, EventVersion, IdAuthority};
 

@@ -2,7 +2,7 @@
 //! ambiguous results must not disappear behind a successfully closed execution.
 use std::collections::{BTreeMap, BTreeSet};
 
-use grapt_event::{
+use grapt_store::event::{
     session_message, session_tool_identity, session_tool_nested, session_tool_terminal, EventKind,
 };
 use grapt_types::{

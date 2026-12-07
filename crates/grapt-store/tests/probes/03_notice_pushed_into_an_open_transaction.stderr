@@ -4,10 +4,10 @@ error[E0624]: method `push_notice` is private
 18 |     tx.push_notice(loop {});
    |        ^^^^^^^^^^^ private method
    |
-  ::: src/governed.rs
+  ::: src/./governed.rs
    |
-   |     pub(crate) fn push_notice(&self, notice: DurableNotice) {
-   |     ------------------------------------------------------- private method defined here
+   |     pub(in crate::persistence) fn push_notice(&self, notice: DurableNotice) {
+   |     ----------------------------------------------------------------------- private method defined here
 
 warning: unreachable call
   --> tests/probes/03_notice_pushed_into_an_open_transaction.rs:18:8

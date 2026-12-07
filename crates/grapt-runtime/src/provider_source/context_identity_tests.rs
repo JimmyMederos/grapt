@@ -70,7 +70,7 @@ async fn assert_context_admission(mode: &str) -> Result<(), Box<dyn std::error::
         .collect::<Result<Vec<_>, _>>()?;
     if mode == "matching" {
         assert_eq!(rows.len(), 1);
-        let (observed, attempt, step) = grapt_event::request_context::decode(&rows[0])?;
+        let (observed, attempt, step) = grapt_store::event::request_context::decode(&rows[0])?;
         assert_eq!(observed, context);
         assert_eq!(step, harness.step);
         assert!(matches!(report.result, StepResult::Ended { .. }));

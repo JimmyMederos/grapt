@@ -593,8 +593,6 @@
             "-p",
             "grapt-runtime",
             "-p",
-            "grapt-event",
-            "-p",
             "grapt-store",
             "--check"
           ],
@@ -613,8 +611,6 @@
             "-p",
             "grapt-runtime",
             "-p",
-            "grapt-event",
-            "-p",
             "grapt-store",
             "--all-targets",
             "--",
@@ -629,8 +625,6 @@
             "cargo",
             "+1.97.1",
             "test",
-            "-p",
-            "grapt-event",
             "-p",
             "grapt-store",
             "--lib",
@@ -697,7 +691,7 @@
             "+1.97.1",
             "test",
             "-p",
-            "grapt-event",
+            "grapt-store",
             "--test",
             "integration",
             "fixture_root::"
@@ -765,7 +759,7 @@
           "id": "event-mutations",
           "argv": [
             "python3",
-            "crates/grapt-event/mutations/run.py"
+            "crates/grapt-store/mutations/event/run.py"
           ],
           "timeout_ms": 14400000
         },
@@ -916,7 +910,7 @@
           "id": "event-mutations",
           "argv": [
             "python3",
-            "crates/grapt-event/mutations/run.py"
+            "crates/grapt-store/mutations/event/run.py"
           ],
           "timeout_ms": 14400000
         }
@@ -1140,7 +1134,9 @@
             "test",
             "--no-fail-fast",
             "-p",
-            "grapt-form",
+            "grapt-store",
+            "--features",
+            "grapt-store/forms",
             "-p",
             "grapt-api",
             "-p",
@@ -1154,7 +1150,7 @@
           "id": "daily-use-form-mutation-preflight",
           "argv": [
             "python3",
-            "crates/grapt-form/mutations/duf/run.py",
+            "crates/grapt-store/mutations/form/duf/run.py",
             "--prefix",
             "DUF",
             "--preflight-only"
@@ -1165,7 +1161,7 @@
           "id": "daily-use-form-mutations",
           "argv": [
             "python3",
-            "crates/grapt-form/mutations/duf/run.py",
+            "crates/grapt-store/mutations/form/duf/run.py",
             "--prefix",
             "DUF"
           ],
@@ -1441,12 +1437,15 @@
             "+1.97.1",
             "test",
             "-p",
-            "grapt-form",
+            "grapt-store",
+            "--features",
+            "forms",
             "--test",
-            "global_forms",
+            "forms",
             "--no-fail-fast",
             "-j",
-            "8"
+            "8",
+            "global_forms::"
           ],
           "timeout_ms": 600000
         },

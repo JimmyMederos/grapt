@@ -18,7 +18,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     let args: SendMessageArguments = decode_input(input)?;
     if args.target.as_str().len() > 512
         || args.message.as_str().trim().is_empty()
-        || args.message.as_str().len() > grapt_event::agent_message::MAX_TEXT_BYTES
+        || args.message.as_str().len() > grapt_store::event::agent_message::MAX_TEXT_BYTES
     {
         return Err(
             "agent target must fit within 512 bytes and message must contain text within 64 KiB"

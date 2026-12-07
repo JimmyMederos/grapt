@@ -91,10 +91,10 @@
 //! caller from its own injected authority. A0 owns the classification law and
 //! this module never re-derives it.
 
-use crate::governed::{GovernedTable, GovernedTransaction};
-use crate::write_error::WriteError;
-use crate::write_model::FencedWriter;
-use grapt_event::AggregateId;
+use crate::event::AggregateId;
+use crate::persistence::governed::{GovernedTable, GovernedTransaction};
+use crate::persistence::write_error::WriteError;
+use crate::persistence::write_model::FencedWriter;
 use grapt_types::{
     MarkerOutcome, PhysicalAttemptId, RequestSentMarker, SessionId, Timestamp, WriterEpoch,
 };
@@ -110,7 +110,7 @@ use std::num::NonZeroU32;
 mod lifecycle;
 mod record;
 
-pub(crate) use lifecycle::{
+pub(in crate::persistence) use lifecycle::{
     next_recovery_row, read_one, reclaim_within, settle_ordinary_terminal_within,
     settle_process_loss_within,
 };
@@ -124,7 +124,7 @@ pub use record::{
     ReserveInput, TerminalCoordinates,
 };
 
-pub(crate) fn next_recovery_session(
+pub(in crate::persistence) fn next_recovery_session(
     conn: &rusqlite::Connection,
     after: Option<&SessionId>,
 ) -> Result<Option<SessionId>, WriteError> {
@@ -156,7 +156,9 @@ pub(crate) fn next_recovery_session(
         })
 }
 
-pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_schema(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     // No FOREIGN KEY, by ruling — see the module doc. `attempt_id` is the
     // primary key because exact-retry identity IS attempt identity. TABLE ONLY
     // here: the unsettled index is created by [`ensure_index`] AFTER the open
@@ -196,7 +198,7 @@ pub(crate) fn ensure_schema(conn: &rusqlite::Transaction<'_>) -> Result<(), rusq
 /// Every identity and terminal coordinate travels with it, so a quarantined row
 /// can still be named and audited, plus the closed reason and the epoch that
 /// detected it.
-pub(crate) fn ensure_quarantine_schema(
+pub(in crate::persistence) fn ensure_quarantine_schema(
     conn: &rusqlite::Transaction<'_>,
 ) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
@@ -242,7 +244,9 @@ pub(crate) fn ensure_quarantine_schema(
 /// narrower than the old shape rather than wider — it still admits no query the
 /// bounded enumeration does not already perform, because a caller must name a
 /// session it owns to use it at all.
-pub(crate) fn ensure_index(conn: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_index(
+    conn: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS attempt_receipt_recovery
             ON attempt_receipt (session_id, attempt_id);",
@@ -415,7 +419,7 @@ fn fence_against_election(
     writer: FencedWriter,
 ) -> Result<(), WriteError> {
     let aggregate = AggregateId::Session(session.clone());
-    crate::election::fence(tx, &aggregate, writer.epoch())?;
+    crate::persistence::election::fence(tx, &aggregate, writer.epoch())?;
     Ok(())
 }
 
@@ -465,7 +469,7 @@ fn require_row(
 ///
 /// Exact retry reconciles ONLY byte-identical canonical data. A different record
 /// under the same attempt id refuses typed and writes nothing.
-pub(crate) fn reserve_within(
+pub(in crate::persistence) fn reserve_within(
     tx: &GovernedTransaction<'_>,
     input: &ReserveInput<'_>,
 ) -> Result<AttemptReceiptReserved, WriteError> {
@@ -554,7 +558,7 @@ pub(crate) fn reserve_within(
 /// Synchronous, fenced, and carrying no size decision of its own — both markers
 /// are fixed width, so this re-encodes a record of exactly the length reserve
 /// already admitted. See the module doc.
-pub(crate) fn record_send_permit_within(
+pub(in crate::persistence) fn record_send_permit_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
     writer: FencedWriter,
@@ -672,7 +676,7 @@ const QUARANTINE_CARRIED: &str = "attempt_id, session_id, step, ordinal, writer_
 /// Neither state returns idempotent success without comparing something. That
 /// is not a refinement — an earlier revision compared NOTHING once the source
 /// was absent, so a different-reason retry passed.
-pub(crate) fn quarantine_within(
+pub(in crate::persistence) fn quarantine_within(
     tx: &GovernedTransaction<'_>,
     attempt: &PhysicalAttemptId,
     current: FencedWriter,

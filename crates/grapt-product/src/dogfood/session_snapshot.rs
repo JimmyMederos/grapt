@@ -127,7 +127,7 @@ fn pending_forms(
     store: &grapt_store::EventStore,
     session: &SessionId,
 ) -> Result<SessionFormListResponseDto, String> {
-    let forms = grapt_form::catalog::pending_forms_for(store, Some(session))
+    let forms = grapt_store::form::catalog::pending_forms_for(store, Some(session))
         .map_err(|error| error.to_string())?;
     decode(json!({"data": forms.into_iter().map(|form| form.info).collect::<Vec<_>>()}))
 }

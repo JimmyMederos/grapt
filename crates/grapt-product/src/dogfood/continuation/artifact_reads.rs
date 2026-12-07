@@ -31,7 +31,7 @@ pub(super) fn fetch_bytes(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<Result<Vec<u8>, grapt_artifact::FetchError>, String> {
+) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, String> {
     fetch_bytes_bounded(
         artifacts,
         reference,
@@ -47,7 +47,7 @@ pub(super) fn fetch_bytes_bounded(
     disposition: CaptureDisposition,
     label: &str,
     max_bytes: usize,
-) -> Result<Result<Vec<u8>, grapt_artifact::FetchError>, String> {
+) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, String> {
     if !disposition.is_complete() {
         return Err(format!("{label} artifact is truncated"));
     }

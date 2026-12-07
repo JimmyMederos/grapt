@@ -6,10 +6,10 @@
 //! make exact retries idempotent and changed-payload reuse divergent through
 //! the accepted append chokepoint.
 
-use crate::governed::GovernedTransaction;
+use crate::event::session_tool_terminal::{self, ToolTerminalFact};
+use crate::event::AggregateId;
+use crate::persistence::governed::GovernedTransaction;
 use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
-use grapt_event::session_tool_terminal::{self, ToolTerminalFact};
-use grapt_event::AggregateId;
 use grapt_types::{EventId, EventVersion, SessionId};
 
 const TOOL_TERMINAL: &str = "session.tool.terminal";

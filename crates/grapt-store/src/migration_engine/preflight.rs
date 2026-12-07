@@ -114,7 +114,7 @@ enum WalkBudget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Validation {
+pub(in crate::persistence) enum Validation {
     /// Metadata and compatibility only; historical pages are checked on read.
     Metadata,
     /// Walk the whole database, but stop after `operations` VM steps.
@@ -125,7 +125,7 @@ pub(crate) enum Validation {
 
 impl Validation {
     /// The launch bound: enough for an ordinary store, short of a real audit.
-    pub(crate) const LAUNCH_WALK: Self = Self::BoundedWalk {
+    pub(in crate::persistence) const LAUNCH_WALK: Self = Self::BoundedWalk {
         operations: QUICK_CHECK_OPERATION_BUDGET,
     };
 
@@ -160,7 +160,10 @@ impl Validation {
     }
 }
 
-pub(crate) fn preflight_unfenced(path: &Path, validation: Validation) -> StoreReadiness {
+pub(in crate::persistence) fn preflight_unfenced(
+    path: &Path,
+    validation: Validation,
+) -> StoreReadiness {
     let real = match super::authority::real_database_path(path) {
         Ok(real) => real,
         Err(error) => return StoreReadiness::Unreadable(Unreadable::Metadata(error)),

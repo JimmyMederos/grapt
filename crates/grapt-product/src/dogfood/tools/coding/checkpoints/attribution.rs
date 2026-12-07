@@ -4,7 +4,7 @@
 // Modified by Grapt: retain the earliest before-image and exact latest
 // postcondition, refuse gaps, and leave conversation history unchanged.
 use super::manifest::{self, FileState, Manifest};
-use grapt_artifact::FilesystemArtifactStore;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{MessageId, WorkspaceCheckpointId};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

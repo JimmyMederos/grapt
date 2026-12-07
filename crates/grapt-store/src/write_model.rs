@@ -1,8 +1,8 @@
 use crate::decode::DecodedEvent;
+use crate::event::AggregateId;
 use crate::notify::CommittedNotices;
+use crate::persistence::write_error::{ProjectorError, WriteError};
 use crate::projection::ProjectionId;
-use crate::write_error::{ProjectorError, WriteError};
-use grapt_event::AggregateId;
 use grapt_types::{EventId, EventVersion, WriterEpoch};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ pub trait Projector {
     fn project_form(
         &mut self,
         _tx: &rusqlite::Transaction<'_>,
-        _event: &crate::form_fact::DecodedFormFact,
+        _event: &crate::persistence::form_fact::DecodedFormFact,
     ) -> Result<(), ProjectorError> {
         Err("this projector does not own global form facts".into())
     }
@@ -34,7 +34,7 @@ pub trait Projector {
 /// inside this crate is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FencedWriter {
-    pub(crate) epoch: WriterEpoch,
+    pub(in crate::persistence) epoch: WriterEpoch,
 }
 
 impl FencedWriter {
@@ -56,7 +56,7 @@ impl FencedWriter {
 /// run while a transaction from the same store is alive. A snapshot taken just
 /// before the transaction is the live set for that transaction's whole life.
 #[derive(Debug, Clone, Default)]
-pub struct HeldWriters(pub(crate) HashMap<AggregateId, WriterEpoch>);
+pub struct HeldWriters(pub(in crate::persistence) HashMap<AggregateId, WriterEpoch>);
 
 impl HeldWriters {
     /// The token for an aggregate this store was elected for, or the typed
@@ -65,8 +65,8 @@ impl HeldWriters {
         match self.0.get(aggregate) {
             Some(&epoch) => Ok(FencedWriter { epoch }),
             None => Err(WriteError::NotElected {
-                family: crate::election::family_of(aggregate),
-                aggregate: crate::election::identity_of(aggregate).to_owned(),
+                family: crate::persistence::election::family_of(aggregate),
+                aggregate: crate::persistence::election::identity_of(aggregate).to_owned(),
             }),
         }
     }
@@ -93,7 +93,7 @@ pub struct AppendInput<'a> {
 /// The stored columns the idempotency pre-check compares an incoming append
 /// against. `writer_epoch` is optional because a NULL there is exactly
 /// `EventFencing::LegacyUnfenced` — an imported v1 row, never a new write.
-pub(crate) type StoredRow = (String, String, i64, i64, String, String, Option<i64>);
+pub(in crate::persistence) type StoredRow = (String, String, i64, i64, String, String, Option<i64>);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Appended {

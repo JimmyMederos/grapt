@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 async fn active_call_progress_preserves_metadata_and_is_correlated_throttled_and_live_only(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
-    grapt_form::FormService::initialize(&mut store)?;
+    grapt_store::form::FormService::initialize(&mut store)?;
     let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let producer = FormProducer {
         gateway: inbox.gateway(),

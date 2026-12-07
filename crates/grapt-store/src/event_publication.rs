@@ -154,7 +154,7 @@ pub fn tool_position(
             crate::stored_terminal::classify_optional(row, 3).map_err(|e| e.to_string())?;
         if matches!(
             terminal,
-            Some(grapt_event::session_tool_terminal::StoredTerminal::Unreadable { .. })
+            Some(crate::event::session_tool_terminal::StoredTerminal::Unreadable { .. })
         ) {
             continue;
         }

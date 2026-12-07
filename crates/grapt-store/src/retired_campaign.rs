@@ -5,7 +5,9 @@
 //! verifies these tables so every database keeps one shape. The statements are
 //! frozen: changing one is a schema migration, not a cleanup.
 
-pub(crate) fn ensure_phase_table(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_phase_table(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS campaign_phase (
             campaign_id TEXT PRIMARY KEY,
@@ -14,7 +16,7 @@ pub(crate) fn ensure_phase_table(tx: &rusqlite::Transaction<'_>) -> Result<(), r
     )
 }
 
-pub(crate) fn ensure_plan_artifact_table(
+pub(in crate::persistence) fn ensure_plan_artifact_table(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
@@ -31,7 +33,7 @@ pub(crate) fn ensure_plan_artifact_table(
     )
 }
 
-pub(crate) fn ensure_plan_read_table(
+pub(in crate::persistence) fn ensure_plan_read_table(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
@@ -47,7 +49,9 @@ pub(crate) fn ensure_plan_read_table(
 /// Runs only after the open path has verified the retained tables' columns:
 /// on a wrong-shaped namesake an index would otherwise be refused first, and
 /// the failure would name the index instead of the missing column.
-pub(crate) fn ensure_indexes(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_indexes(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS plan_read_receipt_campaign
             ON plan_read_receipt (campaign_id, receipt_id);",

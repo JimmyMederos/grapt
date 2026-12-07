@@ -50,7 +50,7 @@ fn open_message(store: &mut EventStore) -> TestResult {
     let writer = token(store)?;
     let tx = store.governed_transaction()?;
     let step = StepNumber::new(STEP).ok_or("step")?;
-    let fact = grapt_event::session_message::AssistantMessageOpenedFact::new(
+    let fact = crate::event::session_message::AssistantMessageOpenedFact::new(
         attempt_id(ATTEMPT),
         step,
         parsed(MESSAGE),
@@ -70,10 +70,10 @@ fn open_message(store: &mut EventStore) -> TestResult {
 
 /// One attempt's open text block and its newest checkpoint.
 fn stream_text(store: &mut EventStore, attempt: &str, tag: &str, artifact: &str) -> TestResult {
-    use grapt_event::session_message::{checkpoint::ContentCheckpointedFact, ContentBlockKind};
+    use crate::event::session_message::{checkpoint::ContentCheckpointedFact, ContentBlockKind};
     let writer = token(store)?;
     let tx = store.governed_transaction()?;
-    let opened = grapt_event::session_message::ContentBlockOpenedFact::new(
+    let opened = crate::event::session_message::ContentBlockOpenedFact::new(
         attempt_id(attempt),
         parsed(MESSAGE),
         0,
@@ -112,7 +112,7 @@ fn promoted(store: &EventStore) -> Result<Vec<String>, Box<dyn std::error::Error
     let mut artifacts = Vec::new();
     for data in rows {
         let value = serde_json::from_str(&data?)?;
-        let fact = grapt_event::session_message::decode_appended(&value)
+        let fact = crate::event::session_message::decode_appended(&value)
             .map_err(|error| format!("{error:?}"))?;
         artifacts.push(fact.item().payload().id().as_str().to_owned());
     }

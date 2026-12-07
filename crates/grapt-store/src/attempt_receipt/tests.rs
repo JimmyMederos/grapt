@@ -7,7 +7,7 @@ mod send_permit_contradiction;
 mod shared_terminal;
 
 use super::*;
-use crate::election::ElectionError;
+use crate::persistence::election::ElectionError;
 use crate::write::hostile_rows::{self, ForeignAttemptReceipt};
 use crate::EventStore;
 
@@ -189,7 +189,7 @@ fn append_l4b2_ended_terminal(
         Some(step) => step,
         None => panic!("the fixture step number is valid"),
     };
-    let fact = grapt_event::session_step_ended::StepEndedFact::new(
+    let fact = crate::event::session_step_ended::StepEndedFact::new(
         step,
         grapt_types::ProviderCompletionDisposition::AssertedComplete,
     );
@@ -214,7 +214,7 @@ fn append_failed_terminal(
         Some(step) => step,
         None => panic!("the fixture step number is valid"),
     };
-    let fact = grapt_event::session_step_failed::StepFailedFact::new(
+    let fact = crate::event::session_step_failed::StepFailedFact::new(
         step,
         grapt_types::StepTerminalReason::ProviderFailure {
             class: grapt_types::ProviderFailureClass::Transport,

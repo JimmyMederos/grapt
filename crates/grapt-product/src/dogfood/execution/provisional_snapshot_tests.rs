@@ -1,7 +1,9 @@
 //! Snapshot membership follows the real live producer's held-block lifetimes.
 use super::*;
 use grapt_api::{ProvisionalKind, ProvisionalText};
-use grapt_event::session_message::{ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact};
+use grapt_store::event::session_message::{
+    ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
+};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
     NormalizedContentItem,

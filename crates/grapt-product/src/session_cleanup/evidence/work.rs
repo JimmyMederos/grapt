@@ -2,11 +2,11 @@
 //! shapes remain retention evidence; a terminal execution alone is not proof.
 use std::collections::BTreeMap;
 
-use grapt_event::EventKind;
-use grapt_form::FormEvent;
 use grapt_permission::{PermissionEvent, PermissionFold};
 use grapt_session::inbox::{InboxEvent, InboxFold};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
+use grapt_store::event::EventKind;
+use grapt_store::form::FormEvent;
 use grapt_types::{
     BlockerState, CancelledBy, ExternalEffectState, FormAnswer, FormBlockerState, FormId,
     SessionId, StepTerminalReason,
@@ -118,10 +118,10 @@ impl WorkEvidence {
                     .map_err(|error| error.to_string())?;
             }
             EventKind::SessionRequestCacheV1 => {
-                grapt_event::request_cache::decode(data)?;
+                grapt_store::event::request_cache::decode(data)?;
             }
             EventKind::SessionRequestContextV1 => {
-                grapt_event::request_context::decode(data)?;
+                grapt_store::event::request_context::decode(data)?;
             }
             EventKind::SessionConfigBoundV1 | EventKind::SessionInstructionsUpdatedV2 => {
                 validate_session_context(kind, session, data)?;
@@ -152,19 +152,19 @@ impl WorkEvidence {
         // history fold can legitimately read terminals without messages.
         let reason = match kind {
             EventKind::SessionStepFailedV2 => Some(
-                grapt_event::session_step_failed::decode(data)
+                grapt_store::event::session_step_failed::decode(data)
                     .map_err(|error| error.to_string())?
                     .reason()
                     .clone(),
             ),
             EventKind::SessionStepFailedV3 => {
-                let observed = grapt_event::session_step_observed::decode_failed(data)
+                let observed = grapt_store::event::session_step_observed::decode_failed(data)
                     .map_err(|error| error.to_string())?;
                 self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
                 Some(observed.fact().reason().clone())
             }
             EventKind::SessionStepEndedV3 => {
-                let observed = grapt_event::session_step_observed::decode_ended(data)
+                let observed = grapt_store::event::session_step_observed::decode_ended(data)
                     .map_err(|error| error.to_string())?;
                 self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
                 None
@@ -220,7 +220,7 @@ impl WorkEvidence {
                 *state = BlockerState::Suspended(reason);
             }
             FormEvent::Answered { form, answer, .. } => {
-                let answer = FormAnswer::new(grapt_event::canonical_string(&answer))
+                let answer = FormAnswer::new(grapt_store::event::canonical_string(&answer))
                     .ok_or("invalid form answer")?;
                 self.settle_form(form, BlockerState::Settled(answer))?;
             }

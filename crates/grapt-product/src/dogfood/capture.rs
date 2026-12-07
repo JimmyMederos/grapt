@@ -438,9 +438,9 @@ fn step_started(
     event: &DecodedEvent,
 ) -> Result<Option<DogfoodEvent>, CapturePageError> {
     let fact = if kind == "session.assistant-message.opened.2" {
-        grapt_event::session_message::decode_opened_v2(&event.data)
+        grapt_store::event::session_message::decode_opened_v2(&event.data)
     } else {
-        grapt_event::session_message::decode_opened(&event.data)
+        grapt_store::event::session_message::decode_opened(&event.data)
     }
     .map_err(|error| corrupt_row(&event.id, error.to_string()))?;
     let Some(selection) = fact.selection() else {

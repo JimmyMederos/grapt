@@ -189,7 +189,7 @@ fn the_durable_row_is_the_v2_fact_and_round_trips_to_an_equal_descriptor() -> Te
     );
 
     let stored: Value = serde_json::from_str(&data_text)?;
-    let decoded = grapt_event::session_compaction::decode(&stored)
+    let decoded = grapt_store::event::session_compaction::decode(&stored)
         .map_err(|e| format!("the stored payload must decode: {e}"))?;
     assert_eq!(
         decoded.id().as_str(),

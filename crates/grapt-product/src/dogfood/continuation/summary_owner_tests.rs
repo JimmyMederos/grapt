@@ -151,7 +151,7 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         .map_err(|e| e.reason)?;
     let raw = stored_event_data(&continuation, "session.compaction.call.usage.1")?;
     let ended = stored_event_data(&continuation, "session.compaction.call.ended.1")?;
-    let fact = grapt_event::session_message::decode_observed(
+    let fact = grapt_store::event::session_message::decode_observed(
         &serde_json::from_str(&raw).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;

@@ -1,5 +1,5 @@
 //! The store's durable-row decode, now a thin adapter over the accepted closed
-//! decoder in `grapt_event::legacy`.
+//! decoder in `crate::event::legacy`.
 //!
 //! ## What changed and why
 //!
@@ -21,20 +21,20 @@
 //! store-owned `EventKind` is DELETED rather than aliased: two public types with
 //! one name in one workspace is a collision a reader cannot see.
 //!
-//! `grapt-store` already depended on `grapt-event`, so this is a deletion
+//! The event codec already owns this vocabulary, so this is a deletion
 //! rather than a new dependency edge.
 //!
 //! ## Posture
 //!
 //! Every current store caller wants the REPLAY posture — an unknown kind is a
 //! typed rejection, not a skip — so [`decode_row`] delegates to
-//! [`grapt_event::decode_for_replay`]. The read posture (`decode_for_read`,
+//! [`crate::event::decode_for_replay`]. The read posture (`decode_for_read`,
 //! which classifies an unknown kind as a cursor-advancing skip) is deliberately
 //! NOT wired into the walk here: quarantine and the read/replay split at the
 //! store layer are F3B scope, and changing the walk's behaviour now would be a
 //! semantic change outside this increment.
 
-use grapt_event::{LegacyDataLimit, LegacyDecodeError};
+use crate::event::{LegacyDataLimit, LegacyDecodeError};
 use grapt_types::{EventId, EventSeq, EventVersion, SessionId};
 use serde_json::Value;
 
@@ -70,7 +70,7 @@ impl DecodeError {
 
 /// One decoded durable event with its derived identity hash.
 ///
-/// `kind` is the accepted CLOSED [`grapt_event::EventKind`]. There is no
+/// `kind` is the accepted CLOSED [`crate::event::EventKind`]. There is no
 /// store-owned kind type any more.
 #[derive(Debug, Clone)]
 pub struct DecodedEvent {
@@ -78,7 +78,7 @@ pub struct DecodedEvent {
     pub aggregate_id: SessionId,
     pub seq: EventSeq,
     pub created_ms: i64,
-    pub kind: grapt_event::EventKind,
+    pub kind: crate::event::EventKind,
     pub data: Value,
     pub canonical_hash: String,
 }
@@ -107,7 +107,7 @@ pub fn decode_row(
     data_raw: &str,
 ) -> Result<DecodedEvent, DecodeError> {
     if kind_raw == "session.mail.presented.1"
-        && data_raw.len() > grapt_event::mail_presented::MAX_PRESENTATION_BYTES
+        && data_raw.len() > crate::event::mail_presented::MAX_PRESENTATION_BYTES
     {
         return Err(DecodeError::MailPresented(
             "presentation exceeds its bounded codec".into(),
@@ -120,7 +120,7 @@ pub fn decode_row(
             "operation mail presentation exceeds its codec bound".into(),
         ));
     }
-    let record = grapt_event::decode_for_replay(
+    let record = crate::event::decode_for_replay(
         id,
         aggregate_id,
         seq,
@@ -129,11 +129,11 @@ pub fn decode_row(
         data_raw,
         STORE_DATA_LIMIT,
     )?;
-    if record.kind() == grapt_event::EventKind::SessionMailPresentedV1 {
-        grapt_event::mail_presented::MailPresented::decode(record.data())
+    if record.kind() == crate::event::EventKind::SessionMailPresentedV1 {
+        crate::event::mail_presented::MailPresented::decode(record.data())
             .map_err(DecodeError::MailPresented)?;
     }
-    if record.kind() == grapt_event::EventKind::SessionOperationMailPresentedV1 {
+    if record.kind() == crate::event::EventKind::SessionOperationMailPresentedV1 {
         crate::operation_mail::OperationMailPresented::decode(record.data())
             .map_err(DecodeError::MailPresented)?;
     }

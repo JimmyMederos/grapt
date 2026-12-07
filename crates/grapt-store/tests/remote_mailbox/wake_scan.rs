@@ -1,6 +1,6 @@
 //! The native wake scan reads open work only, and verifies only what it claims.
 use super::*;
-use grapt_event::AggregateId;
+use grapt_store::event::AggregateId;
 use grapt_store::MailBindingExpectation;
 use grapt_types::{InstructionKey, SessionId};
 

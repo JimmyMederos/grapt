@@ -61,10 +61,10 @@
 
 use std::sync::Arc;
 
-use grapt_artifact::ArtifactStore;
 use grapt_provider::NormalizedFinish;
 use grapt_session::inbox::{InboxError, InboxGateway, LentInbox, PromoteScope};
 use grapt_session::{SessionStore, SessionStoreError};
+use grapt_store::artifact::ArtifactStore;
 use grapt_store::gateway::GatewayError;
 use grapt_store::FencedWriter;
 use grapt_types::{

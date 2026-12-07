@@ -4,10 +4,10 @@
 //! A live MCP wait owns a durable global form; reopening never owns the wait.
 mod progress;
 use grapt_api::DogfoodEventHub;
-use grapt_form::{
+use grapt_session::inbox::InboxGateway;
+use grapt_store::form::{
     catalog::FormState, global::GlobalFormBinding, global_catalog::global_form, FormService,
 };
-use grapt_session::inbox::InboxGateway;
 use grapt_store::{AggregateId, OsRandomIds, SystemClock};
 use grapt_types::{
     ClockAuthority, EventId, FormId, FormSuspensionReason, IdAuthority, LocationRef,
@@ -29,8 +29,9 @@ pub(super) fn recover(
     clock: &dyn ClockAuthority,
 ) -> Result<Vec<String>, String> {
     let mut warnings = super::tools::ask::recover(store, ids, clock)?;
-    let (records, skipped) = grapt_form::global_catalog::pending_global_forms_for_recovery(store)
-        .map_err(|error| error.to_string())?;
+    let (records, skipped) =
+        grapt_store::form::global_catalog::pending_global_forms_for_recovery(store)
+            .map_err(|error| error.to_string())?;
     warnings.extend(skipped.iter().map(ToString::to_string));
     for record in records {
         match suspend_lost(store, ids, clock, &record) {
@@ -48,7 +49,7 @@ fn suspend_lost(
     store: &mut grapt_store::EventStore,
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
-    record: &grapt_form::global_catalog::GlobalFormRecord,
+    record: &grapt_store::form::global_catalog::GlobalFormRecord,
 ) -> Result<(), Unsettled> {
     store
         .elect_writer(&AggregateId::Form(record.id.clone()))
@@ -164,7 +165,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
     fn answer<'a>(
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
-        dispatch: Option<&'a grapt_form::global::CallDispatch>,
+        dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let url = if request.params()["mode"] == "url" {
@@ -182,7 +183,7 @@ impl super::mcp::channel::ServerRequestHandler for LiveForms {
             };
             let mut fields = match &url {
                 Some(url) => url.fields(),
-                None => grapt_form::elicitation::fields(request.params())?,
+                None => grapt_store::form::elicitation::fields(request.params())?,
             };
             let message = request.params()["message"]
                 .as_str()
@@ -419,7 +420,7 @@ impl Unsettled {
         }
     }
 
-    pub(in crate::dogfood) fn form(error: &grapt_form::FormError) -> Self {
+    pub(in crate::dogfood) fn form(error: &grapt_store::form::FormError) -> Self {
         if error.is_storage_failure() {
             Self::Storage(error.to_string())
         } else {

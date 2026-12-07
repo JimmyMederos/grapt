@@ -8,7 +8,7 @@ use super::{
     CopiedRow, SessionLifecycleError, MAX_FORK_DATA_BYTES, MAX_FORK_ROWS, MAX_FORK_ROW_BYTES,
 };
 use crate::history::{HistoryRow, MessageHistory};
-use grapt_event::{session_message, session_tool_identity};
+use grapt_store::event::{session_message, session_tool_identity};
 use grapt_store::EventStore;
 use grapt_types::{EventSeq, SessionId, ToolCallId};
 use serde_json::Value;
@@ -183,7 +183,7 @@ pub(super) fn require_settled(
                 if row.version.value() != 1 {
                     return Err(corrupt("unsupported fork tool terminal"));
                 }
-                let fact = grapt_event::session_tool_terminal::decode(&row.data)
+                let fact = grapt_store::event::session_tool_terminal::decode(&row.data)
                     .map_err(|error| corrupt(error.to_string()))?;
                 if !terminals.insert(fact.call().clone()) {
                     return Err(corrupt("fork tool terminal is repeated"));

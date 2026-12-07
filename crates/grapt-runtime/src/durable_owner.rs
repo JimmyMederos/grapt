@@ -51,18 +51,18 @@
 
 use std::sync::Arc;
 
-use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
-use grapt_event::session_message::{
-    AssistantMessageOpenedFact, ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
-    UsageObservedFact,
-};
-use grapt_event::session_step_ended::StepEndedFact;
-use grapt_event::session_step_failed::StepFailedFact;
-use grapt_event::session_tool_terminal::ToolTerminalFact;
-use grapt_event::AggregateId;
 use grapt_provider::{AttemptFragment, NormalizedFinish, TokenUsage};
 use grapt_session::inbox::InboxGateway;
 use grapt_session::CommittedPosition;
+use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+use grapt_store::event::session_message::{
+    AssistantMessageOpenedFact, ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
+    UsageObservedFact,
+};
+use grapt_store::event::session_step_ended::StepEndedFact;
+use grapt_store::event::session_step_failed::StepFailedFact;
+use grapt_store::event::session_tool_terminal::ToolTerminalFact;
+use grapt_store::event::AggregateId;
 use grapt_store::gateway::{Durability, WriteFailure};
 use grapt_store::{EventStore, FencedWriter, GovernedTransaction, WriteError};
 use grapt_types::{
@@ -187,7 +187,7 @@ impl HeldReasoning {
 #[derive(Debug)]
 pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink> {
     timing: Option<Arc<dyn grapt_types::timing::TimingObserver>>,
-    selection: Option<grapt_event::session_message::AssistantSelection>,
+    selection: Option<grapt_store::event::session_message::AssistantSelection>,
     gateway: InboxGateway,
     writer: FencedWriter,
     artifacts: A,
@@ -516,7 +516,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
 
     pub fn with_selection(
         mut self,
-        selection: grapt_event::session_message::AssistantSelection,
+        selection: grapt_store::event::session_message::AssistantSelection,
     ) -> Result<Self, OwnerError> {
         if self.message().is_some() || self.streaming_attempt().is_some() {
             return Err(OwnerError {

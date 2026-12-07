@@ -16,7 +16,7 @@
 //! the caller's per-Session work runs before any of them is retired; if that
 //! work fails, the Session's receipts stay for the next start to find again.
 
-use grapt_event::AggregateId;
+use grapt_store::event::AggregateId;
 use grapt_store::{
     AttemptRecordCeiling, AttemptSettlement, EventStore, RecoveryRow, RecoveryStep, WriteError,
 };

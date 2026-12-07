@@ -168,7 +168,7 @@ async fn a_cached_writer_token_is_not_ownership_after_a_takeover() -> TestResult
 
     // Another instance takes the Session over: epoch 1 stays cached here.
     let mut second = grapt_store::EventStore::open(&path, "second")?;
-    second.elect_writer(&grapt_event::AggregateId::Session(session.clone()))?;
+    second.elect_writer(&grapt_store::event::AggregateId::Session(session.clone()))?;
     assert!(
         !access.holds_writer(&session).await?,
         "a fenced cached token was taken as ownership"

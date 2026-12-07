@@ -3,8 +3,8 @@ use super::{
     attribution::{AppliedPatch, UndoSelection},
     manifest, FileContext,
 };
-use grapt_artifact::FilesystemArtifactStore;
-use grapt_event::session_patch::{self, PatchReceiptFact};
+use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::event::session_patch::{self, PatchReceiptFact};
 use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, MessageId, SessionId, ToolTerminalArtifact};
 use std::collections::BTreeSet;

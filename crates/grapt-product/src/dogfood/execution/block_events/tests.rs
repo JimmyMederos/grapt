@@ -1,6 +1,8 @@
 use super::*;
-use grapt_event::session_message::{ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact};
 use grapt_session::CommittedPosition;
+use grapt_store::event::session_message::{
+    ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
+};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
     NormalizedContentItem,

@@ -1,7 +1,7 @@
 //! A frozen local-mail claim, committed with its canonical Session input.
 use super::presentation::{verify_reference, MailBindingExpectation};
 use super::*;
-use grapt_event::mail_presented::PresentedMail;
+use crate::event::mail_presented::PresentedMail;
 use grapt_types::SessionId;
 
 /// One bounded scan. Overflow stays in the mailbox, never in a second queue.
@@ -111,7 +111,7 @@ impl RemoteMailWakeClaim {
     }
 }
 
-pub(crate) fn prepare_remote_mail_wake(
+pub(in crate::persistence) fn prepare_remote_mail_wake(
     conn: &rusqlite::Connection,
     session: &SessionId,
     scope: &RemoteMailboxScope,
@@ -152,7 +152,7 @@ pub(crate) fn prepare_remote_mail_wake(
     })
 }
 
-pub(crate) fn prepare_recent_remote_mail_wake(
+pub(in crate::persistence) fn prepare_recent_remote_mail_wake(
     conn: &rusqlite::Connection,
     session: &SessionId,
     scope: &RemoteMailboxScope,

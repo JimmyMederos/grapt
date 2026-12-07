@@ -6,6 +6,15 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Durable event store for the Grapt Rust reconstruction: read-only audit and replay over real TS-era databases first, write path second."
 
+[features]
+# Only form validation needs URL and ECMAScript regular-expression engines.
+forms = ["dep:url", "dep:regress"]
+
+[[test]]
+name = "forms"
+path = "tests/forms/main.rs"
+required-features = ["forms"]
+
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"
@@ -30,7 +39,6 @@ path = "tests/shell_schema.rs"
 [dependencies]
 sha2 = { workspace = true }
 grapt-types = { path = "../grapt-types" }
-grapt-event = { path = "../grapt-event" }
 # `hooks` is what exposes `sqlite3_set_authorizer`. It is the enforcement the
 # governed-write chokepoint is built on, without adding another crate.
 rusqlite = { workspace = true, features = ["bundled", "backup", "hooks"] }
@@ -61,8 +69,12 @@ same-file = { workspace = true }
 # No timer: a full queue refuses at once.
 tokio = { workspace = true, default-features = true, features = ["rt", "rt-multi-thread", "sync"] }
 
+# Form patterns use JavaScript RegExp semantics without the Unicode flag.
+regress = { version = "0.10", features = ["utf16"], optional = true }
+url = { workspace = true, optional = true }
+
 [dev-dependencies]
-# Compile-fail probes only, matching the pattern grapt-types/-event/-schema/
+# Compile-fail probes only, matching the pattern grapt-types/-schema/
 # -permission/-provider already use.
 trybuild = { workspace = true }
 tempfile = { workspace = true }

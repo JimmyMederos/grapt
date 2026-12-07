@@ -1,5 +1,5 @@
 //! Scoped read transactions on the existing read-only event-log owner.
-use crate::governed::WriteGate;
+use crate::persistence::governed::WriteGate;
 use crate::EventLog;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, Statement};
@@ -131,7 +131,7 @@ impl<'a> ReadSnapshot<'a> {
 
     /// A snapshot on a pooled store's open read transaction. Its write gate
     /// is reinstalled when the snapshot ends, on every path.
-    pub(crate) fn pooled(
+    pub(in crate::persistence) fn pooled(
         connection: &'a mut Connection,
         gate: &'a WriteGate,
     ) -> Result<Self, String> {

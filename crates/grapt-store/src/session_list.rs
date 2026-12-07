@@ -37,10 +37,10 @@ mod budget;
 mod migration;
 mod schema;
 
-pub(crate) use budget::DeferredVmBudget;
+pub(in crate::persistence) use budget::DeferredVmBudget;
 pub use budget::{install_vm_budget, SqliteVmBudget, VmBudgetGuard};
-pub(crate) use migration::{import_legacy, validate_legacy_source};
-pub(crate) use schema::ensure_schema;
+pub(in crate::persistence) use migration::{import_legacy, validate_legacy_source};
+pub(in crate::persistence) use schema::ensure_schema;
 pub use schema::{
     verify_projection_rows, verify_schema, verify_schema_shape, SessionListSchemaError,
 };

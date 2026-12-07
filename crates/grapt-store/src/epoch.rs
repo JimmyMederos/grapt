@@ -200,7 +200,7 @@ fn schema_version(tx: &rusqlite::Transaction<'_>) -> Result<i64, rusqlite::Error
 
 /// Stamp inside an existing transaction (shared with the migration path so
 /// its first transaction can atomically stamp + create journal + migrate).
-pub(crate) fn stamp_within(
+pub(in crate::persistence) fn stamp_within(
     tx: &rusqlite::Transaction<'_>,
     engine_version: &str,
 ) -> Result<(), rusqlite::Error> {

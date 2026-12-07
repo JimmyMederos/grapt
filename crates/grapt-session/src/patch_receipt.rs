@@ -1,6 +1,6 @@
 //! Original patch receipts are canonical facts, independent of plugin output.
 use crate::SessionStore;
-use grapt_event::session_patch::{self, PatchReceiptFact};
+use grapt_store::event::session_patch::{self, PatchReceiptFact};
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{DeterministicAuthorities, EventId, EventVersion};
 

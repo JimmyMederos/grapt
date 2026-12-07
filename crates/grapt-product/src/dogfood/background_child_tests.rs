@@ -258,10 +258,10 @@ fn dropping_a_wait_during_sqlite_write_admission_leaves_no_durable_mail() -> Tes
 
 #[test]
 fn dropping_a_wait_during_commit_preparation_rolls_back_mail() -> TestResult {
-    use grapt_event::EventKind;
     use grapt_store::commit_projection::{
         CommittedReadProjection, PreparedReadProjection, ProjectionConnection,
     };
+    use grapt_store::event::EventKind;
 
     #[derive(Debug, Default)]
     struct DeliveryProjection {
@@ -482,7 +482,7 @@ fn another_parent_cannot_cancel_an_admitted_child() -> TestResult {
 
 #[test]
 fn successful_background_work_can_complete_without_a_text_answer() -> TestResult {
-    use grapt_event::{
+    use grapt_store::event::{
         session_message::AssistantMessageOpenedFact, session_step_ended::StepEndedFact,
     };
     use grapt_types::{

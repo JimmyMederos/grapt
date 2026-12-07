@@ -56,7 +56,7 @@ impl MigrationQuarantine {
     }
 
     /// The refusal text an open reports, naming the debt and the rollback point.
-    pub(crate) fn describe(&self) -> String {
+    pub(in crate::persistence) fn describe(&self) -> String {
         let pending = self
             .pending
             .iter()
@@ -90,7 +90,9 @@ const TABLE: &str = "rust_migration_run";
 /// Creates the marker table. Called from the SAME first transaction that
 /// creates the journal, so a database can never carry a journal without the
 /// place its interruption would be recorded.
-pub(crate) fn ensure_table(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn ensure_table(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS rust_migration_run (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -105,7 +107,7 @@ pub(crate) fn ensure_table(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlit
 ///
 /// `INSERT OR REPLACE` because a RESUME legitimately finds the crashed run's
 /// marker already there and owes a smaller remainder than it did.
-pub(crate) fn enter(
+pub(in crate::persistence) fn enter(
     tx: &rusqlite::Transaction<'_>,
     pending: &[MigrationId],
     backup: &BackupId,
@@ -130,7 +132,7 @@ pub(crate) fn enter(
 /// it covers settle together: there is no instant in which every migration is
 /// recorded but the database still reads as quarantined, and none in which the
 /// marker is gone while work remains.
-pub(crate) fn leave(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+pub(in crate::persistence) fn leave(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
     tx.execute("DELETE FROM rust_migration_run", [])?;
     Ok(())
 }

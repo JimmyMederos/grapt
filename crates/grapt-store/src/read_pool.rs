@@ -1,5 +1,5 @@
 //! Bounded independent WAL snapshots for finite synchronous projections.
-use crate::migration_engine::authority::DatabaseFileHandle;
+use crate::persistence::migration_engine::authority::DatabaseFileHandle;
 use crate::{EventStore, WriteError};
 use rusqlite::{ErrorCode, OpenFlags};
 use std::path::PathBuf;
@@ -146,7 +146,7 @@ impl EventStore {
 
 impl ReadPool {
     /// Whether the path still names the file this pool is bound to.
-    pub(crate) fn validate(&self) -> Result<(), ReadPoolError> {
+    pub(in crate::persistence) fn validate(&self) -> Result<(), ReadPoolError> {
         self.inner.file.revalidate()?;
         if !self.inner.file.identity().named_by(&self.inner.path)? {
             return Err(ReadPoolError::Replaced);
@@ -155,7 +155,7 @@ impl ReadPool {
     }
 
     /// The path the pool was bound through; see [`Self::validate`].
-    pub(crate) fn path(&self) -> &std::path::Path {
+    pub(in crate::persistence) fn path(&self) -> &std::path::Path {
         &self.inner.path
     }
 
@@ -224,7 +224,7 @@ impl ReadPool {
     /// after the open and that SQLite's resolved name does too. SQLite opens
     /// by name, so a rename that races the open and is undone before the
     /// checks is not detected; any replacement still in place is refused.
-    pub(crate) fn open_bound(
+    pub(in crate::persistence) fn open_bound(
         &self,
         flags: OpenFlags,
     ) -> Result<rusqlite::Connection, ReadPoolError> {
@@ -249,7 +249,7 @@ impl ReadPool {
         let connection = self.open_bound(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(busy)?;
         connection.pragma_update(None, "query_only", true)?;
-        crate::temp_store::keep_in_memory(&connection)?;
+        crate::persistence::temp_store::keep_in_memory(&connection)?;
         let journal: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if journal != "wal" {
@@ -266,7 +266,10 @@ impl ReadPool {
 }
 
 impl ReadLease {
-    pub(crate) fn hold_admission(mut self, permit: Arc<OwnedSemaphorePermit>) -> Self {
+    pub(in crate::persistence) fn hold_admission(
+        mut self,
+        permit: Arc<OwnedSemaphorePermit>,
+    ) -> Self {
         self.reservation.admission = Some(permit);
         self
     }

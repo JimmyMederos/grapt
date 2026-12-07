@@ -491,8 +491,8 @@ fn the_store_key_is_family_scoped() -> TestResult {
             .ok_or("mail stream id")?,
     );
     assert_eq!(
-        crate::election::identity_of(&collide),
-        crate::election::identity_of(&aggregate),
+        crate::persistence::election::identity_of(&collide),
+        crate::persistence::election::identity_of(&aggregate),
         "the two identities must collide or this proves nothing"
     );
     // A cursor already stands at 41 for the colliding MAIL key.
