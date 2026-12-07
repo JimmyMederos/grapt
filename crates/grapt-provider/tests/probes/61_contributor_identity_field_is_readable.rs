@@ -9,7 +9,7 @@
 // is authority information a reader legitimately needs — so this probe names the
 // value field specifically. A probe that failed on `name` too would be witnessing
 // "the struct is opaque", which is not the law and is not true.
-fn leak(exposure: &grapt_policy::EnvExposure) -> &grapt_policy::ContributionId {
+fn leak(exposure: &grapt_config::policy::EnvExposure) -> &grapt_config::policy::ContributionId {
     &exposure.value
 }
 

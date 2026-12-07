@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use grapt_policy::VerifiedPrefixComparison;
+use grapt_config::policy::VerifiedPrefixComparison;
 use grapt_types::{MoneyUsd, PolicyVersion, PrefixReceiptError, ReconciledUsage, UsageProvenance};
 use serde::Serialize;
 use thiserror::Error;
@@ -456,7 +456,9 @@ mod tests {
     mod atomic;
 
     use super::*;
-    use grapt_policy::{PrefixIdentityAuthority, PreparedPrefixPart, Secret};
+    use grapt_config::policy::{
+        PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+    };
     use grapt_types::{
         reconcile_usage, AdapterVersion, AttemptUsage, ContextEpoch, ContributionId,
         PrefixIdentityBounds, PrefixKeyRealm, PrefixKeyVersion, ProtocolVersion,
@@ -489,15 +491,14 @@ mod tests {
                 bytes: b"beta",
             },
         ];
-        let receipt = owner.mint(
-            namespace.clone(),
-            ContextEpoch::new(1),
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &original,
-        )?;
+        let baseline = PrefixCoordinates {
+            namespace: &namespace,
+            context_epoch: ContextEpoch::new(1),
+            adapter: &adapter,
+            protocol: &protocol,
+            policy: &policy,
+        };
+        let receipt = owner.mint(baseline, bounds, &original)?;
         let changed = [
             PreparedPrefixPart {
                 contribution: &first,
@@ -506,9 +507,9 @@ mod tests {
             original[1],
         ];
         let reversed = [original[1], original[0]];
-        let mut offered_adapter = adapter;
-        let mut offered_protocol = protocol;
-        let mut offered_policy = policy;
+        let mut offered_adapter = adapter.clone();
+        let mut offered_protocol = protocol.clone();
+        let mut offered_policy = policy.clone();
         let mut offered_parts = &original;
         let replacement;
         let comparer = match kind {
@@ -543,15 +544,13 @@ mod tests {
             }
             other => return Err(format!("unknown comparison fixture {other}").into()),
         };
-        Ok(comparer.compare_committed_prefix(
-            &receipt,
-            &namespace,
-            ContextEpoch::new(1),
-            &offered_adapter,
-            &offered_protocol,
-            &offered_policy,
-            offered_parts,
-        )?)
+        let offered = PrefixCoordinates {
+            adapter: &offered_adapter,
+            protocol: &offered_protocol,
+            policy: &offered_policy,
+            ..baseline
+        };
+        Ok(comparer.compare_committed_prefix(&receipt, offered, offered_parts)?)
     }
 
     fn usage(

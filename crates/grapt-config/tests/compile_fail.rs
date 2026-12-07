@@ -14,3 +14,9 @@ fn config_probes_are_rejected_by_the_compiler() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/probes/*.rs");
 }
+
+#[test]
+fn prefix_comparison_authority_cannot_be_forged() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/policy_probes/*.rs");
+}

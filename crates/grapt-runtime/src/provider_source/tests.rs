@@ -108,7 +108,7 @@ fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot
     if builder.model(target).is_err() {
         panic!("a registry-issued target must enter its own authority");
     }
-    match builder.build() {
+    match builder.build(Vec::new()) {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

@@ -18,7 +18,7 @@ use crate::request::{
     OpenAiResponsesRequest, ThinkingConfig, ToolChoice, ToolDefinition,
 };
 use crate::route::ProviderEndpoint;
-use grapt_policy::{PhysicalAttemptAuthoritySnapshot, ToolVisibility};
+use grapt_config::policy::{PhysicalAttemptAuthoritySnapshot, ToolVisibility};
 use grapt_types::{
     AccountId, BaseModelId, CapabilityId, CredentialVersion, EffectClass, EgressAuthority,
     FilesystemAuthority, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId,
@@ -119,7 +119,7 @@ fn authority_over(
             panic!("test tool visibility must be admissible");
         }
     }
-    match builder.build() {
+    match builder.build(Vec::new()) {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

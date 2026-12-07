@@ -25,7 +25,7 @@
 //! (the document ledger, the invalid-contributor state, the retained source
 //! census and the completeness boundary), [`mod@resolve`] (ordered contribution
 //! and provenance), and [`layer`] (the bridge that mints
-//! `grapt_policy::ConfigLayer`).
+//! `crate::policy::ConfigLayer`).
 //!
 //! With U1b2a landed this crate can say WHICH documents contribute, in what
 //! order, from where, and whether the configuration is complete — which is what
@@ -67,6 +67,7 @@ pub mod document;
 pub mod jsonc;
 pub mod layer;
 pub mod ledger;
+pub mod policy;
 pub mod reload;
 pub mod resolve;
 pub mod source;

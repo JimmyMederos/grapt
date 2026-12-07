@@ -59,7 +59,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use grapt_policy::PhysicalAttemptAuthoritySnapshot;
+use grapt_config::policy::PhysicalAttemptAuthoritySnapshot;
 use grapt_provider::fragment::AttemptFragment;
 use grapt_provider::{
     AnthropicMessagesRequest, AttemptOpener, CodexDeadlines, CodexLimits, CredentialPlacement,
@@ -143,7 +143,7 @@ fn authority(vendor: &str, model_name: &str) -> PhysicalAttemptAuthoritySnapshot
     if builder.model(target).is_err() {
         panic!("a registry-issued target must enter its own authority");
     }
-    match builder.build() {
+    match builder.build(Vec::new()) {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("smoke authority: {error:?}"),
     }

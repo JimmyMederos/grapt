@@ -24,7 +24,7 @@ deterministic-testkit = []
 [dependencies]
 grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
-grapt-policy = { path = "../grapt-policy" }
+grapt-config = { path = "../grapt-config" }
 thiserror = "2"
 # Transport for the ChatGPT/Codex route. `default-features = false` removes
 # `default-tls` (native-tls/OpenSSL/SChannel), `charset` (encoding_rs + mime)

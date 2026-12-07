@@ -37,13 +37,13 @@
       "total": 1.742
     },
     "grapt-config": {
-      "total": 0.027000000000000003
+      "total": 0.433
     },
     "grapt-config::compile_fail": {
-      "total": 67.327
+      "total": 68.157
     },
     "grapt-config::integration": {
-      "total": 1.3310000000000004
+      "total": 1.813
     },
     "grapt-connections": {
       "total": 0.40300000000000014
@@ -95,15 +95,6 @@
     },
     "grapt-plugin::integration": {
       "total": 176.259
-    },
-    "grapt-policy": {
-      "total": 0.4060000000000001
-    },
-    "grapt-policy::compile_fail": {
-      "total": 0.83
-    },
-    "grapt-policy::integration": {
-      "total": 0.48200000000000004
     },
     "grapt-product": {
       "tests": {

@@ -1102,40 +1102,40 @@
     },
     {
       "id": "PCU08",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
-      "file": "crates/grapt-policy/src/prefix_identity.rs",
-      "old": "        if adapter != receipt.adapter() {",
-      "new": "        if false && adapter != receipt.adapter() {",
+      "test": "policy::prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
+      "file": "crates/grapt-config/src/policy/prefix_identity.rs",
+      "old": "        if coordinates.adapter != receipt.adapter() {",
+      "new": "        if false && coordinates.adapter != receipt.adapter() {",
       "red": "an adapter-version change reached content comparison instead of exact invalidation"
     },
     {
       "id": "PCU09",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
-      "file": "crates/grapt-policy/src/prefix_identity.rs",
+      "test": "policy::prefix_identity::tests::order_content_and_each_version_invalidate_with_the_exact_reason",
+      "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "            if before.contribution() != after.contribution()\n                && receipt",
       "new": "            if false\n                && receipt",
       "red": "a contribution reorder was mislabeled as content change"
     },
     {
       "id": "PCU10",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "prefix_identity::tests::key_rotation_is_a_resurrection_counterexample",
+      "test": "policy::prefix_identity::tests::key_rotation_is_a_resurrection_counterexample",
       "edits": [
         {
-          "file": "crates/grapt-policy/src/prefix_identity.rs",
+          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
           "old": "        hmac_sha256(self.key.expose(), &bytes) // component identity key",
           "new": "        hmac_sha256(b\"fixed-component-key\", &bytes) // component identity key"
         },
         {
-          "file": "crates/grapt-policy/src/prefix_identity.rs",
+          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
           "old": "        hmac_sha256(self.key.expose(), &bytes) // whole prefix identity key",
           "new": "        hmac_sha256(b\"fixed-whole-key\", &bytes) // whole prefix identity key"
         }
@@ -1144,18 +1144,18 @@
     },
     {
       "id": "PCU11",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "compile_fail",
       "test": "prefix_comparison_authority_cannot_be_forged",
       "edits": [
         {
-          "file": "crates/grapt-policy/src/prefix_identity.rs",
+          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
           "old": "pub struct VerifiedPrefixComparison {\n    committed: CommittedPrefixId,\n    outcome: VerifiedPrefixOutcome,\n}",
           "new": "pub struct VerifiedPrefixComparison {\n    pub committed: CommittedPrefixId,\n    pub outcome: VerifiedPrefixOutcome,\n}"
         },
         {
-          "file": "crates/grapt-policy/src/prefix_identity.rs",
+          "file": "crates/grapt-config/src/policy/prefix_identity.rs",
           "old": "enum VerifiedPrefixOutcome {",
           "new": "pub enum VerifiedPrefixOutcome {"
         }
@@ -1164,11 +1164,11 @@
     },
     {
       "id": "PCU12",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "lib",
-      "test": "prefix_identity::tests::altered_receipt_components_cannot_ride_a_genuine_id_into_reuse",
-      "file": "crates/grapt-policy/src/prefix_identity.rs",
+      "test": "policy::prefix_identity::tests::altered_receipt_components_cannot_ride_a_genuine_id_into_reuse",
+      "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "        if &offered == receipt {",
       "new": "        if offered.id() == receipt.id() {",
       "red": "altered receipt components rode a genuine whole-prefix id into reuse"
@@ -1241,11 +1241,11 @@
     },
     {
       "id": "PCU19",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "features": [],
       "test_target": "integration",
       "test": "prefix_identity_bounds::authenticated_bounds_",
-      "file": "crates/grapt-policy/src/prefix_identity.rs",
+      "file": "crates/grapt-config/src/policy/prefix_identity.rs",
       "old": "        let mut bytes = self.coordinate_bytes(domain, coordinates);\n        field(&mut bytes, &bounds.max_components().to_be_bytes());\n        field(&mut bytes, &bounds.max_component_bytes().to_be_bytes());\n        field(&mut bytes, &bounds.max_total_bytes().to_be_bytes());\n        bytes",
       "new": "        let _bounds = bounds; // MUTATED: restore unauthenticated public bounds.\n        self.coordinate_bytes(domain, coordinates)",
       "reds": [

@@ -37,13 +37,15 @@ use crate::support;
 
 use grapt_config::{
     ConfigBounds, ConfigFileName, ConfigSession, ConfigSourcePath, DeterministicSourceReader,
-    DiscoveryPlan, Generation, IncompleteLedger, LedgerRefusal, MaxPathBytes, ReloadRefusal,
-    SourceBounds,
+    DiscoveryPlan, Generation, IncompleteLedger, LedgerRefusal, MaxPathBytes, RefusedReload,
+    ReloadRefusal, SourceBounds,
 };
 use support::custom_bounds;
 use support::source_support::{abs, custom_source_bounds, file_name, identity, try_source_bounds};
 
 const CONFIG: &str = "config.jsonc";
+const FIRST: &[u8] = br#"{"a": 1}"#;
+const SECOND: &[u8] = br#"{"a": 2}"#;
 
 fn plan() -> DiscoveryPlan {
     DiscoveryPlan::new(identity(&["project", "child"]), None, file_name(CONFIG))
@@ -76,9 +78,8 @@ fn tree(content: &[u8]) -> DeterministicSourceReader {
     DeterministicSourceReader::new().with_file(&child_path(), content.to_vec())
 }
 
-/// A session over `tree(content)`, with a document cap of 64.
-fn session(reader: &DeterministicSourceReader) -> ConfigSession {
-    session_with(reader, 64)
+fn initial_session() -> ConfigSession {
+    session_with(&tree(FIRST), 64)
 }
 
 fn session_with(reader: &DeterministicSourceReader, documents: usize) -> ConfigSession {
@@ -116,6 +117,16 @@ fn reload(session: &mut ConfigSession, reader: &DeterministicSourceReader) -> Ge
     }
 }
 
+fn refused_reload(
+    session: &mut ConfigSession,
+    reader: &DeterministicSourceReader,
+) -> RefusedReload {
+    match session.reload(reader) {
+        Ok(generation) => panic!("the refused test reload advanced to generation {generation}"),
+        Err(refusal) => refusal,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The first load
 // ---------------------------------------------------------------------------
@@ -127,9 +138,7 @@ fn reload(session: &mut ConfigSession, reader: &DeterministicSourceReader) -> Ge
 /// green.
 #[test]
 fn the_first_complete_load_holds_the_first_generation() {
-    let reader = tree(br#"{"a": 1}"#);
-
-    let session = session(&reader);
+    let session = initial_session();
 
     assert_eq!(
         session.generation().value(),
@@ -139,7 +148,7 @@ fn the_first_complete_load_holds_the_first_generation() {
     );
     assert_eq!(
         held_bytes(&session),
-        vec![br#"{"a": 1}"#.to_vec()],
+        vec![FIRST.to_vec()],
         "the session holds what the first load found"
     );
 }
@@ -176,7 +185,7 @@ fn a_first_load_that_is_incomplete_never_becomes_a_session() {
 /// a cover for an untested branch.
 #[test]
 fn a_first_load_that_cannot_walk_its_plan_never_becomes_a_session() {
-    let reader = tree(br#"{"a": 1}"#);
+    let reader = tree(FIRST);
 
     // A path allowance large enough to hold the start directory and too small
     // to hold the file path built from it.
@@ -221,23 +230,11 @@ fn a_first_load_that_cannot_walk_its_plan_never_becomes_a_session() {
 /// precisely the failure a consumer that steps generations cannot recover from.
 #[test]
 fn a_complete_reload_advances_the_generation_exactly_once() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
+    let mut session = initial_session();
     let before = session.generation().value();
-
-    let second = tree(br#"{"a": 2}"#);
-    let returned = reload(&mut session, &second);
-
-    assert_eq!(
-        session.generation().value(),
-        before + 1,
-        "exactly one advance for one complete load — not two, and not none"
-    );
-    assert_eq!(
-        returned,
-        session.generation(),
-        "the generation handed back is the one the session now holds"
-    );
+    let returned = reload(&mut session, &tree(SECOND));
+    assert_eq!(session.generation().value(), before + 1);
+    assert_eq!(returned, session.generation());
 }
 
 /// Repeated complete reloads advance once EACH, and never repeat a number.
@@ -247,8 +244,7 @@ fn a_complete_reload_advances_the_generation_exactly_once() {
 /// then stalls. Four loads, four numbers, all distinct and consecutive.
 #[test]
 fn every_complete_reload_advances_once_and_no_generation_repeats() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
+    let mut session = initial_session();
 
     let mut seen = vec![session.generation().value()];
     for step in 2..=4u64 {
@@ -273,23 +269,10 @@ fn every_complete_reload_advances_once_and_no_generation_repeats() {
 /// and re-derives from exactly the bytes it already had.
 #[test]
 fn a_complete_reload_installs_the_newly_loaded_configuration() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-    assert_eq!(
-        held_bytes(&session),
-        vec![br#"{"a": 1}"#.to_vec()],
-        "precondition: the session holds the first tree"
-    );
-
-    let second = tree(br#"{"a": 2}"#);
-    reload(&mut session, &second);
-
-    assert_eq!(
-        held_bytes(&session),
-        vec![br#"{"a": 2}"#.to_vec()],
-        "the configuration in force is the one the advancing load read, not the \
-         one it replaced"
-    );
+    let mut session = initial_session();
+    assert_eq!(held_bytes(&session), [FIRST.to_vec()]);
+    reload(&mut session, &tree(SECOND));
+    assert_eq!(held_bytes(&session), [SECOND.to_vec()]);
 }
 
 /// A complete reload of an UNCHANGED tree still advances.
@@ -301,17 +284,9 @@ fn a_complete_reload_installs_the_newly_loaded_configuration() {
 /// a caller can compare, because two different loads could share one.
 #[test]
 fn a_complete_reload_of_an_unchanged_tree_still_advances() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-
-    let identical = tree(br#"{"a": 1}"#);
-    reload(&mut session, &identical);
-
-    assert_eq!(
-        session.generation().value(),
-        2,
-        "the generation numbers the load, not the difference"
-    );
+    let mut session = initial_session();
+    reload(&mut session, &tree(FIRST));
+    assert_eq!(session.generation().value(), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,25 +296,14 @@ fn a_complete_reload_of_an_unchanged_tree_still_advances() {
 /// A reload refused for an INCOMPLETE ledger leaves the generation where it was.
 #[test]
 fn a_refused_reload_leaves_the_generation_unchanged() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
+    let mut session = initial_session();
     let before = session.generation();
-
-    let broken = tree(b"{");
-    let refusal = match session.reload(&broken) {
-        Ok(generation) => panic!("an undecodable tree advanced to generation {generation}"),
-        Err(refusal) => refusal,
-    };
-
+    let refusal = refused_reload(&mut session, &tree(b"{"));
     assert!(
         matches!(refusal.cause(), ReloadRefusal::Incomplete(_)),
-        "precondition: this reload was refused for incompleteness: {refusal}"
+        "{refusal}"
     );
-    assert_eq!(
-        session.generation(),
-        before,
-        "a refusal is not a version: the counter did not move"
-    );
+    assert_eq!(session.generation(), before);
 }
 
 /// A reload refused for an incomplete ledger leaves the CONFIGURATION in force.
@@ -350,26 +314,10 @@ fn a_refused_reload_leaves_the_generation_unchanged() {
 /// assertion about the return value and fails this one.
 #[test]
 fn a_refused_reload_leaves_the_previous_configuration_in_force() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-    let before = held_bytes(&session);
-
-    let broken = tree(b"{");
-    if let Ok(generation) = session.reload(&broken) {
-        panic!("an undecodable tree advanced to generation {generation}");
-    }
-
-    assert_eq!(
-        held_bytes(&session),
-        before,
-        "the configuration the program runs under is the last one that loaded \
-         completely"
-    );
-    assert_eq!(
-        held_bytes(&session),
-        vec![br#"{"a": 1}"#.to_vec()],
-        "and it is the FIRST tree specifically, not merely something unchanged"
-    );
+    let mut session = initial_session();
+    assert_eq!(held_bytes(&session), [FIRST.to_vec()]);
+    refused_reload(&mut session, &tree(b"{"));
+    assert_eq!(held_bytes(&session), [FIRST.to_vec()]);
 }
 
 /// A reload refused for an OBSTRUCTED slot changes nothing either.
@@ -380,17 +328,13 @@ fn a_refused_reload_leaves_the_previous_configuration_in_force() {
 /// would pass the undecodable witness and fail this one.
 #[test]
 fn a_reload_refused_for_an_obstructed_slot_changes_nothing() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
+    let mut session = initial_session();
     let before = held_bytes(&session);
     let generation = session.generation();
 
     let obstructed = DeterministicSourceReader::new()
         .with_unreadable_file(&child_path(), std::io::ErrorKind::PermissionDenied);
-    let refusal = match session.reload(&obstructed) {
-        Ok(advanced) => panic!("an unreadable slot advanced to generation {advanced}"),
-        Err(refusal) => refusal,
-    };
+    let refusal = refused_reload(&mut session, &obstructed);
 
     assert!(
         matches!(
@@ -400,11 +344,7 @@ fn a_reload_refused_for_an_obstructed_slot_changes_nothing() {
         "a slot that could not be read refuses as obstructed: {refusal}"
     );
     assert_eq!(session.generation(), generation, "the counter did not move");
-    assert_eq!(
-        held_bytes(&session),
-        before,
-        "the configuration did not move"
-    );
+    assert_eq!(held_bytes(&session), before);
 }
 
 /// A reload refused at ADMISSION — over the document bound — changes nothing.
@@ -414,18 +354,14 @@ fn a_reload_refused_for_an_obstructed_slot_changes_nothing() {
 /// reloads into a tree holding two documents.
 #[test]
 fn a_reload_refused_over_the_document_bound_changes_nothing() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session_with(&first, 1);
+    let mut session = session_with(&tree(FIRST), 1);
     let before = held_bytes(&session);
     let generation = session.generation();
 
     let crowded = DeterministicSourceReader::new()
         .with_file(&child_path(), br#"{"a": 2}"#.to_vec())
         .with_file(&parent_path(), br#"{"b": 3}"#.to_vec());
-    let refusal = match session.reload(&crowded) {
-        Ok(advanced) => panic!("a tree over the document bound advanced to {advanced}"),
-        Err(refusal) => refusal,
-    };
+    let refusal = refused_reload(&mut session, &crowded);
 
     assert!(
         matches!(
@@ -435,11 +371,7 @@ fn a_reload_refused_over_the_document_bound_changes_nothing() {
         "a census over the cap refuses at admission: {refusal}"
     );
     assert_eq!(session.generation(), generation, "the counter did not move");
-    assert_eq!(
-        held_bytes(&session),
-        before,
-        "the configuration did not move"
-    );
+    assert_eq!(held_bytes(&session), before);
 }
 
 /// A refusal REPORTS the generation still in force.
@@ -451,28 +383,11 @@ fn a_reload_refused_over_the_document_bound_changes_nothing() {
 /// never drift apart silently.
 #[test]
 fn a_refusal_reports_the_generation_still_in_force() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-    let second = tree(br#"{"a": 2}"#);
-    reload(&mut session, &second);
-
-    let broken = tree(b"{");
-    let refusal = match session.reload(&broken) {
-        Ok(generation) => panic!("an undecodable tree advanced to generation {generation}"),
-        Err(refusal) => refusal,
-    };
-
-    assert_eq!(
-        refusal.held(),
-        session.generation(),
-        "the refusal names the generation the session still holds"
-    );
-    assert_eq!(
-        refusal.held().value(),
-        2,
-        "and that is the second generation specifically — the one the last \
-         complete load produced, never the third the refused load would have"
-    );
+    let mut session = initial_session();
+    reload(&mut session, &tree(SECOND));
+    let refusal = refused_reload(&mut session, &tree(b"{"));
+    assert_eq!(refusal.held(), session.generation());
+    assert_eq!(refusal.held().value(), 2);
 }
 
 /// A refused reload does not poison the session: the next complete reload
@@ -483,28 +398,10 @@ fn a_refusal_reports_the_generation_still_in_force() {
 /// generation after a refusal-then-success is the second, not the third.
 #[test]
 fn a_session_that_refused_a_reload_advances_normally_afterwards() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-
-    let broken = tree(b"{");
-    if let Ok(generation) = session.reload(&broken) {
-        panic!("an undecodable tree advanced to generation {generation}");
-    }
-
-    let good = tree(br#"{"a": 2}"#);
-    let advanced = reload(&mut session, &good);
-
-    assert_eq!(
-        advanced.value(),
-        2,
-        "the refused attempt consumed no number: the next complete load is the \
-         second generation, not the third"
-    );
-    assert_eq!(
-        held_bytes(&session),
-        vec![br#"{"a": 2}"#.to_vec()],
-        "and it installed the tree it read"
-    );
+    let mut session = initial_session();
+    refused_reload(&mut session, &tree(b"{"));
+    assert_eq!(reload(&mut session, &tree(SECOND)).value(), 2);
+    assert_eq!(held_bytes(&session), [SECOND.to_vec()]);
 }
 
 // ---------------------------------------------------------------------------
@@ -518,18 +415,10 @@ fn a_session_that_refused_a_reload_advances_normally_afterwards() {
 /// comparing them would mean nothing.
 #[test]
 fn a_session_reloads_under_the_plan_it_was_built_with() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
+    let mut session = initial_session();
     let expected = plan();
-
-    let second = tree(br#"{"a": 2}"#);
-    reload(&mut session, &second);
-
-    assert_eq!(
-        session.plan(),
-        &expected,
-        "the plan a session reloads under is the one it was constructed with"
-    );
+    reload(&mut session, &tree(SECOND));
+    assert_eq!(session.plan(), &expected);
 }
 
 /// A tree that holds NO configuration document is a complete answer, and it
@@ -540,19 +429,8 @@ fn a_session_reloads_under_the_plan_it_was_built_with() {
 /// would be unable to represent an unconfigured machine at all.
 #[test]
 fn reloading_into_a_tree_with_no_documents_is_complete_and_advances() {
-    let first = tree(br#"{"a": 1}"#);
-    let mut session = session(&first);
-
-    let empty = DeterministicSourceReader::new();
-    reload(&mut session, &empty);
-
-    assert_eq!(
-        session.generation().value(),
-        2,
-        "an empty answer is an answer, and it is numbered"
-    );
-    assert!(
-        held_bytes(&session).is_empty(),
-        "the configuration in force carries no contributors"
-    );
+    let mut session = initial_session();
+    reload(&mut session, &DeterministicSourceReader::new());
+    assert_eq!(session.generation().value(), 2);
+    assert!(held_bytes(&session).is_empty());
 }

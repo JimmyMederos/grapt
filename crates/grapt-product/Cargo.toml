@@ -96,7 +96,6 @@ grapt-config = { path = "../grapt-config" }
 grapt-mcp = { path = "../grapt-mcp" }
 grapt-platform = { path = "../grapt-platform" }
 grapt-plugin = { path = "../grapt-plugin" }
-grapt-policy = { path = "../grapt-policy" }
 grapt-release = { path = "../grapt-release" }
 grapt-permission = { path = "../grapt-permission" }
 grapt-provider = { path = "../grapt-provider" }

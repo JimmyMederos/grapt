@@ -38,7 +38,7 @@
 //!    50 and 50b: they witnessed that two accessors were gone, which was true and
 //!    did not amount to the law they were credited with.
 //! 5. **The receipt it fused was endpoint-only anyway** — see the deferral note in
-//!    `grapt_policy::contributor`.
+//!    `grapt_config::policy::contributor`.
 //!
 //! Probes `10`, `50` and `50b` went with the type. Nothing replaced any of it.
 //! What stays in this crate is the provider-family request DTOs in
@@ -134,7 +134,7 @@
 
 use core::fmt;
 
-use grapt_policy::{PhysicalAttemptAuthoritySnapshot, ToolName};
+use grapt_config::policy::{PhysicalAttemptAuthoritySnapshot, ToolName};
 use grapt_types::{
     AccountId, CatalogGeneration, CredentialVersion, ModelRef, ModelRouteId, PhysicalAttemptId,
     ResolvedModelTarget,

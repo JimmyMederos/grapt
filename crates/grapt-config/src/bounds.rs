@@ -84,7 +84,7 @@ bound!(
     256,
     "How many configuration documents one ledger may carry. It also bounds the",
     "rank space, which is what keeps rank assignment injective and therefore",
-    "keeps `grapt_policy::SnapshotBuilder` free of a `PrecedenceConflict`.",
+    "keeps `crate::policy::SnapshotBuilder` free of a `PrecedenceConflict`.",
 );
 
 bound!(

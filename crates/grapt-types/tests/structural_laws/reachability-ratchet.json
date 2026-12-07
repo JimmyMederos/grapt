@@ -536,13 +536,6 @@
       "impl CommandEnvironment for Command": 1,
       "trait CommandEnvironment": 1
     },
-    "crates/grapt-policy/src/graph.rs": {
-      "impl EffectiveGraphReceipt::fn digest_hex": 1,
-      "impl SnapshotBuilder::fn config_layer": 1
-    },
-    "crates/grapt-policy/src/prefix_identity.rs": {
-      "impl VerifiedPrefixComparison::fn invalidation": 1
-    },
     "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
       "fn main": 1
     },

@@ -149,7 +149,7 @@ fn a_slot_rank_does_not_move_when_a_neighbouring_document_appears() {
 
 /// Distinct slots take distinct ranks, and the ranks ascend with the census.
 ///
-/// Injectivity is what keeps `grapt_policy::SnapshotBuilder` free of a
+/// Injectivity is what keeps `grapt_config::policy::SnapshotBuilder` free of a
 /// `PrecedenceConflict`; ascent is what makes the census order and the rank
 /// order the same statement rather than two that must be kept in step.
 #[test]

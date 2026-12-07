@@ -1,12 +1,12 @@
 error[E0624]: method `mint` is private
-  --> tests/probes/58_contribution_authority_public_mint.rs:12:50
+  --> tests/probes/58_contribution_authority_public_mint.rs:12:58
    |
-12 |       let _ = grapt_policy::ContributionAuthority::mint;
-   |                                                    ^^^^ private method
+12 |       let _ = grapt_config::policy::ContributionAuthority::mint;
+   |                                                            ^^^^ private method
    |
-  ::: $WORKSPACE/crates/grapt-policy/src/authority.rs
+  ::: $WORKSPACE/crates/grapt-config/src/policy/authority.rs
    |
-   | /     pub(crate) fn mint(
+   | /     pub(super) fn mint(
    | |         &self,
    | |         class: ContributionClass,
    | |         coordinate: &str,

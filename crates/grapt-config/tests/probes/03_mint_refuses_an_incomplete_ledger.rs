@@ -5,7 +5,7 @@
 //! compile and the test turns red. See `02` for why each law is its own file.
 
 use grapt_config::{admit, mint_layers, ConfigBounds};
-use grapt_policy::ContributionAuthority;
+use grapt_config::policy::ContributionAuthority;
 
 fn minting_from_a_raw_ledger_is_rejected(
     census: &grapt_config::SourceCensus,

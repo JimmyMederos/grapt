@@ -1,7 +1,7 @@
 use super::*;
 pub(super) use crate::normalize::StreamValidator;
 pub(super) use crate::request::{InputMessage, MessageRole, ToolChoice, ToolDefinition};
-pub(super) use grapt_policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
+pub(super) use grapt_config::policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
 pub(super) use grapt_types::{
     BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
     ModelRef, ModelRegistry, PolicyVersion, ProviderId, ResolvedModelTarget, RoutingRequest,
@@ -178,7 +178,7 @@ pub(super) fn authority(visible: &[(&str, bool)]) -> PhysicalAttemptAuthoritySna
             panic!("test tool visibility must be admissible");
         }
     }
-    match builder.build() {
+    match builder.build(Vec::new()) {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

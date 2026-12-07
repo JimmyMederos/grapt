@@ -21,7 +21,7 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "deterministic-testkit"))]
 use std::sync::Mutex;
 
-use grapt_policy::PhysicalAttemptAuthoritySnapshot;
+use grapt_config::policy::PhysicalAttemptAuthoritySnapshot;
 // The opener no longer holds raw credential material: it holds the injected
 // capability, and `AccountId`/`CredentialVersion`/`Secret` moved there with it.
 use grapt_types::{ModelRouteId, PhysicalAttemptId};

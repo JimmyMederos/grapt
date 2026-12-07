@@ -53,7 +53,7 @@
 //! # What is still absent
 //!
 //! Ordered contribution and provenance sit on top of this ledger and live in
-//! [`mod@crate::resolve`]; the `grapt_policy::ConfigLayer` bridge lives in
+//! [`mod@crate::resolve`]; the `crate::policy::ConfigLayer` bridge lives in
 //! [`crate::layer`]. Neither MERGES: folding contributors into one domain value
 //! is out of this crate's contract and belongs to the later policy/domain fold.
 

@@ -1,10 +1,4 @@
-//! The bridge that mints `grapt_policy::ConfigLayer` values.
-//!
-//! This is the seam U1a and U1b1 both named and deliberately did not build: the
-//! point where source custody stops describing documents and starts feeding the
-//! effective-authority graph. It is the only place in this crate that depends
-//! on `grapt-policy`, and the dependency-direction gate's allowance for that
-//! crate exists for exactly this module.
+//! Mint ordered configuration provenance for the effective-authority graph.
 //!
 //! # The three laws this module exists to hold
 //!
@@ -34,12 +28,12 @@
 //!
 //! # Why the authority is injected
 //!
-//! `grapt_policy::ContributionAuthority` is passed in and never constructed
+//! `crate::policy::ContributionAuthority` is passed in and never constructed
 //! here. An authority this crate minted for itself would be a per-process key,
 //! and a per-process key makes every identity unstable across restarts — the
-//! precise failure `grapt-policy` refuses in its own ruling.
+//! precise failure the policy module guards against.
 
-use grapt_policy::{ConfigLayer, ConfigSource, ContributionAuthority, Secret};
+use crate::policy::{ConfigLayer, ConfigSource, ContributionAuthority, Secret};
 
 use crate::ledger::CompleteLedger;
 use crate::source::SourceSlot;

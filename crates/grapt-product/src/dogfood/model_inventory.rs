@@ -460,7 +460,7 @@ mod tests {
             let target = targets.issue_selected(&provider, &model, None)?;
             let mut authority = PhysicalAttemptAuthoritySnapshot::builder();
             authority.model(target)?;
-            let authority = authority.build()?;
+            let authority = authority.build(Vec::new())?;
             let request = ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
                 reasoning_replay: Default::default(),
                 prompt_cache: grapt_provider::CompatiblePromptCache::Off,

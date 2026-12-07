@@ -1,11 +1,11 @@
-//! Effective-authority foundation (`grapt-policy`).
+//! Effective authority for a physical attempt.
 //!
 //! Root correction #4: config, credential, model/provider, plugin/MCP,
 //! environment, and tool visibility produce ONE immutable, receipted graph per
-//! physical attempt. This crate owns:
+//! physical attempt. The policy module owns:
 //!
 //! - a versioned, domain-separated, length-delimited canonical encoding
-//!   (crate-private) whose adversary is hash collision, not oracle byte-parity;
+//!   (private to the policy module) whose adversary is hash collision, not oracle byte-parity;
 //! - a [`Secret`] type that yields NEITHER material nor a fingerprint. This
 //!   line used to promise "only a fingerprint, never material", which had
 //!   become exactly backwards: `fingerprint()` was a public raw SHA-256 of the
@@ -14,20 +14,16 @@
 //! - an injected, owner-held [`ContributionAuthority`] (see [`authority`]) that
 //!   mints opaque [`ContributionId`]s for the two secret-bearing contributor
 //!   classes. It replaces the public unkeyed digests those classes used to
-//!   carry, which were the same offline oracle one level down: `Digest` no
-//!   longer leaves this crate at all;
+//!   carry, which were the same offline oracle one level down: `Digest` stays
+//!   inside the policy module;
 //! - the typed [`contributor`]s (model, config provenance, credential
 //!   record/version, plugin/MCP generations, permission decisions,
 //!   capability-scoped tool visibility, keyed environment exposure);
 //! - an immutable [`PhysicalAttemptAuthoritySnapshot`] and its content-addressed
 //!   [`EffectiveGraphReceipt`], keyed by the existing
-//!   [`grapt_types::EffectiveGraphId`]. The receipt exposes the WHOLE identity
-//!   and digest and nothing beneath them.
+//!   [`grapt_types::EffectiveGraphId`]. The receipt exposes the graph identity.
 //!
-//! It is a foundation crate: it depends only on `grapt-types` (and, when it
-//! exists, `grapt-schema`) — never upward on store/event/provider/runtime. The
-//! receipt is built to be sufficient for a later `AttemptSource` integration; no
-//! runtime wiring lives here.
+//! Policy uses the foundational types for authority and receipt identities.
 
 pub mod authority;
 pub mod contributor;
@@ -45,7 +41,8 @@ pub use graph::{
     EffectiveGraphReceipt, PhysicalAttemptAuthoritySnapshot, PolicyError, SnapshotBuilder,
 };
 pub use prefix_identity::{
-    PrefixIdentityAuthority, PrefixIdentityError, PreparedPrefixPart, VerifiedPrefixComparison,
+    PrefixCoordinates, PrefixIdentityAuthority, PrefixIdentityError, PreparedPrefixPart,
+    VerifiedPrefixComparison,
 };
 pub use secret::Secret;
 

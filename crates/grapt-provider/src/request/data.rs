@@ -1,7 +1,7 @@
 //! Closed request data shared by the provider encoders.
 use super::cache::PromptCacheKey;
 use crate::protocol::{AnthropicInstructionMode, ProtocolFamily};
-use grapt_policy::ToolName;
+use grapt_config::policy::ToolName;
 use grapt_types::{ModelRef, SessionId, ToolCallId};
 
 /// Maximum UTF-8 bytes accepted in one Codex function-call argument or

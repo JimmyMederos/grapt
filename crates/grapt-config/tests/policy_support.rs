@@ -35,12 +35,7 @@
 //! `model_node` lowers provider, model and variant, so two issuances of one
 //! coordinate hash equally and the receipt witnesses stay meaningful.
 
-// Shared by two test binaries; each uses a subset, and an unused helper in one
-// of them is not a defect. Scoped to this support module so no witness file
-// silently inherits it.
-#![allow(dead_code)]
-
-use grapt_policy::{
+use grapt_config::policy::{
     AuthorityRealm, ConfigLayer, ConfigSource, ContributionAuthority, CredentialFingerprint,
     EnvExposure, EnvVarName, KeyVersion, PermissionDecision, PermissionScope,
     PhysicalAttemptAuthoritySnapshot, PolicyError, Secret, ServiceActivation, ServiceKind,
@@ -56,10 +51,7 @@ pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 // ---- helpers (test-only; panic on a malformed literal, never unwrap/expect) -
 
 pub fn provider(s: &str) -> ProviderId {
-    match ProviderId::new(s) {
-        Some(v) => v,
-        None => panic!("provider id {s:?}"),
-    }
+    ProviderId::new(s).unwrap_or_else(|| panic!("provider id {s:?}"))
 }
 
 /// The model coordinates one graph is built over.
@@ -71,6 +63,24 @@ pub struct ModelCoordinates {
     pub provider: String,
     pub model: String,
     pub variant: Option<String>,
+}
+
+impl ModelCoordinates {
+    fn ids(
+        &self,
+    ) -> (
+        ProviderId,
+        grapt_types::ModelId,
+        Option<grapt_types::ModelVariantId>,
+    ) {
+        let model = grapt_types::ModelId::new(&self.model)
+            .unwrap_or_else(|| panic!("invalid test model {:?}", self.model));
+        let variant = self.variant.as_deref().map(|name| {
+            grapt_types::ModelVariantId::new(name)
+                .unwrap_or_else(|| panic!("invalid test variant {name:?}"))
+        });
+        (provider(&self.provider), model, variant)
+    }
 }
 
 pub fn coordinates(prov: &str, model: &str, variant: Option<&str>) -> ModelCoordinates {
@@ -88,26 +98,11 @@ pub fn coordinates(prov: &str, model: &str, variant: Option<&str>) -> ModelCoord
 /// provider, which is all these witnesses need and which no witness here asks a
 /// question about.
 pub fn registry(coords: &ModelCoordinates) -> ModelRegistry {
-    let provider = provider(&coords.provider);
-    let model = match grapt_types::ModelId::new(&coords.model) {
-        Some(v) => v,
-        None => panic!("model id"),
-    };
-    let variant = coords
-        .variant
-        .as_deref()
-        .map(|v| match grapt_types::ModelVariantId::new(v) {
-            Some(x) => x,
-            None => panic!("variant id"),
-        });
-    let base_model = match grapt_types::BaseModelId::new(&coords.model) {
-        Some(x) => x,
-        None => panic!("base model id"),
-    };
-    let family = match grapt_types::ModelFamilyId::new(&coords.provider) {
-        Some(x) => x,
-        None => panic!("model family id"),
-    };
+    let (provider, model, variant) = coords.ids();
+    let base_model =
+        grapt_types::BaseModelId::new(&coords.model).unwrap_or_else(|| panic!("base model id"));
+    let family = grapt_types::ModelFamilyId::new(&coords.provider)
+        .unwrap_or_else(|| panic!("model family id"));
     let record = grapt_types::ModelCatalogRecord::new(provider, model, base_model, family, variant);
     let catalog = match grapt_types::ModelCatalogVersion::new("test-catalog")
         .and_then(|version| grapt_types::ModelCatalog::load(version, vec![record]))
@@ -120,22 +115,12 @@ pub fn registry(coords: &ModelCoordinates) -> ModelRegistry {
 
 pub fn routing_request() -> RoutingRequest {
     RoutingRequest {
-        route: match grapt_types::ModelRouteId::new("rt_1") {
-            Some(v) => v,
-            None => panic!("route id"),
-        },
-        account: match grapt_types::AccountId::new("acct_1") {
-            Some(v) => v,
-            None => panic!("account id"),
-        },
-        credential_version: match grapt_types::CredentialVersion::new("1") {
-            Some(v) => v,
-            None => panic!("credential version"),
-        },
-        policy: match grapt_types::PolicyVersion::new("pol_1") {
-            Some(v) => v,
-            None => panic!("policy version"),
-        },
+        route: grapt_types::ModelRouteId::new("rt_1").unwrap_or_else(|| panic!("route id")),
+        account: grapt_types::AccountId::new("acct_1").unwrap_or_else(|| panic!("account id")),
+        credential_version: grapt_types::CredentialVersion::new("1")
+            .unwrap_or_else(|| panic!("credential version")),
+        policy: grapt_types::PolicyVersion::new("pol_1")
+            .unwrap_or_else(|| panic!("policy version")),
     }
 }
 
@@ -143,22 +128,9 @@ pub fn routing_request() -> RoutingRequest {
 ///
 /// This is the line the release condition is about.
 pub fn issue(reg: &ModelRegistry, coords: &ModelCoordinates) -> grapt_types::ResolvedModelTarget {
-    let provider = provider(&coords.provider);
-    let model = match grapt_types::ModelId::new(&coords.model) {
-        Some(v) => v,
-        None => panic!("model id"),
-    };
-    let variant = coords
-        .variant
-        .as_deref()
-        .map(|v| match grapt_types::ModelVariantId::new(v) {
-            Some(x) => x,
-            None => panic!("variant id"),
-        });
-    match reg.issue(&provider, &model, variant.as_ref(), routing_request()) {
-        Ok(target) => target,
-        Err(refusal) => panic!("registry refused a row it declares: {refusal:?}"),
-    }
+    let (provider, model, variant) = coords.ids();
+    reg.issue(&provider, &model, variant.as_ref(), routing_request())
+        .unwrap_or_else(|refusal| panic!("registry refused a row it declares: {refusal:?}"))
 }
 
 pub fn derived_capability(s: &str) -> Option<CapabilityId> {
@@ -187,39 +159,25 @@ pub fn fallback_authority() -> &'static AuthoritySource {
     // exact policy version; a bare `Fallback` marker no longer exists.
     static FALLBACK: std::sync::OnceLock<AuthoritySource> = std::sync::OnceLock::new();
     FALLBACK.get_or_init(|| AuthoritySource::DefaultPolicy {
-        policy: match grapt_types::PolicyVersion::new("default") {
-            Some(policy) => policy,
-            None => unreachable!("non-empty policy version"),
-        },
+        policy: grapt_types::PolicyVersion::new("default")
+            .unwrap_or_else(|| unreachable!("non-empty policy version")),
     })
 }
 
 pub fn capability(s: &str) -> CapabilityId {
-    match derived_capability(s) {
-        Some(v) => v,
-        None => panic!("capability id {s:?}"),
-    }
+    derived_capability(s).unwrap_or_else(|| panic!("capability id {s:?}"))
 }
 
 pub fn slot(s: &str) -> ServiceSlotId {
-    match ServiceSlotId::new(s) {
-        Some(v) => v,
-        None => panic!("slot id"),
-    }
+    ServiceSlotId::new(s).unwrap_or_else(|| panic!("slot id"))
 }
 
 pub fn tool_name(s: &str) -> ToolName {
-    match ToolName::new(s) {
-        Some(v) => v,
-        None => panic!("tool name"),
-    }
+    ToolName::new(s).unwrap_or_else(|| panic!("tool name"))
 }
 
 pub fn env_name(s: &str) -> EnvVarName {
-    match EnvVarName::new(s) {
-        Some(v) => v,
-        None => panic!("env name"),
-    }
+    EnvVarName::new(s).unwrap_or_else(|| panic!("env name"))
 }
 
 pub fn layer(s: &str) -> AuthoritySource {
@@ -240,14 +198,10 @@ pub fn layer(s: &str) -> AuthoritySource {
 pub fn authority() -> &'static ContributionAuthority {
     static AUTHORITY: std::sync::OnceLock<ContributionAuthority> = std::sync::OnceLock::new();
     AUTHORITY.get_or_init(|| {
-        let realm = match AuthorityRealm::new("grapt-pending") {
-            Some(v) => v,
-            None => unreachable!("non-empty realm"),
-        };
-        let version = match KeyVersion::new("v1") {
-            Some(v) => v,
-            None => unreachable!("non-empty key version"),
-        };
+        let realm =
+            AuthorityRealm::new("grapt-pending").unwrap_or_else(|| unreachable!("non-empty realm"));
+        let version =
+            KeyVersion::new("v1").unwrap_or_else(|| unreachable!("non-empty key version"));
         ContributionAuthority::new(realm, version, Secret::new(b"owner-held-key".to_vec()))
     })
 }
@@ -261,17 +215,12 @@ pub fn env_exposure(name: &str, value: &[u8]) -> EnvExposure {
 }
 
 pub fn session(s: &str) -> SessionId {
-    match s.parse() {
-        Ok(v) => v,
-        Err(e) => panic!("session id {s:?}: {e}"),
-    }
+    s.parse()
+        .unwrap_or_else(|e| panic!("session id {s:?}: {e}"))
 }
 
 pub fn project(s: &str) -> ProjectId {
-    match ProjectId::new(s) {
-        Some(v) => v,
-        None => panic!("project id {s:?}"),
-    }
+    ProjectId::new(s).unwrap_or_else(|| panic!("project id {s:?}"))
 }
 
 /// A cloneable bundle of contributors. Tests clone it, tweak one class, and
@@ -287,6 +236,16 @@ pub struct Parts {
     pub environment: Vec<EnvExposure>,
 }
 
+pub fn credential(provider_name: &str, record: &str, version: &str) -> CredentialFingerprint {
+    CredentialFingerprint {
+        provider: provider(provider_name),
+        record: grapt_types::CredentialRecordId::new(record)
+            .unwrap_or_else(|| panic!("invalid test credential record {record:?}")),
+        version: grapt_types::CredentialVersion::new(version)
+            .unwrap_or_else(|| panic!("invalid test credential version {version:?}")),
+    }
+}
+
 pub fn baseline() -> Parts {
     Parts {
         model: coordinates("anthropic", "claude-fable-5", Some("2026")),
@@ -294,17 +253,7 @@ pub fn baseline() -> Parts {
             config_layer(0, ConfigSource::Default, b"default-config"),
             config_layer(10, ConfigSource::ProjectFile, b"project-config"),
         ],
-        credentials: vec![CredentialFingerprint {
-            provider: provider("anthropic"),
-            record: match grapt_types::CredentialRecordId::new("cred-1") {
-                Some(v) => v,
-                None => panic!("credential record id"),
-            },
-            version: match grapt_types::CredentialVersion::new("1") {
-                Some(v) => v,
-                None => panic!("credential version"),
-            },
-        }],
+        credentials: vec![credential("anthropic", "cred-1", "1")],
         services: vec![ServiceActivation {
             kind: ServiceKind::Plugin,
             slot: slot("plugin.git"),
@@ -329,9 +278,6 @@ impl Parts {
         let registry = registry(&self.model);
         let mut b = SnapshotBuilder::new();
         b.model(issue(&registry, &self.model))?;
-        for layer in &self.config {
-            b.config_layer(layer.clone())?;
-        }
         for cred in &self.credentials {
             b.credential(cred.clone())?;
         }
@@ -347,17 +293,10 @@ impl Parts {
         for env in &self.environment {
             b.environment(env.clone())?;
         }
-        b.build()
+        b.build(self.config.clone())
     }
 
     pub fn receipt_id(&self) -> Result<String, Box<dyn std::error::Error>> {
         Ok(self.snapshot()?.receipt()?.id().as_str().to_owned())
     }
-}
-
-pub fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
 }

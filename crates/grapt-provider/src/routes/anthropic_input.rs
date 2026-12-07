@@ -223,7 +223,7 @@ impl<'a> MessageProjection<'a> {
     fn call(
         &mut self,
         call: &'a grapt_types::ToolCallId,
-        tool: &grapt_policy::ToolName,
+        tool: &grapt_config::policy::ToolName,
         arguments: Value,
     ) -> Result<(&'static str, Value), &'static str> {
         if self.results_started && !self.pending.is_empty() {

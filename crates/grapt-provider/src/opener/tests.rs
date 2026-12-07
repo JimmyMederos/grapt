@@ -19,7 +19,7 @@ use crate::deterministic::ScriptBuilder;
 use crate::fragment::{FinishReason, TokenUsage};
 use crate::normalize::StreamValidator;
 use crate::request::ChatGptCodexRequest;
-use grapt_policy::PhysicalAttemptAuthoritySnapshot;
+use grapt_config::policy::PhysicalAttemptAuthoritySnapshot;
 use grapt_types::usage::UsageField;
 use grapt_types::{
     AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,
@@ -95,7 +95,7 @@ fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot
     if builder.model(target).is_err() {
         panic!("a registry-issued target must enter its own authority");
     }
-    match builder.build() {
+    match builder.build(Vec::new()) {
         Ok(snapshot) => snapshot,
         Err(error) => panic!("test authority must build: {error:?}"),
     }

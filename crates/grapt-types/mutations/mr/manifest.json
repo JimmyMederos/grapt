@@ -1,5 +1,5 @@
 {
-  "purpose": "L2 MODEL-REGISTRY-ISSUANCE. Every row attacks one of the three catalog properties this lane owns: S1 a monotonic CatalogGeneration compared at issue AND at use, S2 a typed stale refusal that is a THIRD case distinct from unavailable and incapable, S3 a CatalogReissuanceReceipt proving same coordinates, same base model, same family and a new generation. The lane mints NO new provenance value: R-b as restated rules that the mechanism is the Arc-identity snapshot L1 already landed, so no row attacks a provenance mint, because there is none to attack. MR12 is the FOREIGN witness required by R-g and the AUTH precedent: it mutates grapt-types and dies against a grapt-policy test, which proves the staleness law is carried across the crate boundary rather than merely described inside the crate that states it.",
+  "purpose": "L2 MODEL-REGISTRY-ISSUANCE. Every row attacks one of the three catalog properties this lane owns: S1 a monotonic CatalogGeneration compared at issue AND at use, S2 a typed stale refusal that is a THIRD case distinct from unavailable and incapable, S3 a CatalogReissuanceReceipt proving same coordinates, same base model, same family and a new generation. The lane mints NO new provenance value: R-b as restated rules that the mechanism is the Arc-identity snapshot L1 already landed, so no row attacks a provenance mint, because there is none to attack. MR12 is the FOREIGN witness required by R-g and the AUTH precedent: it mutates grapt-types and dies against a grapt-config policy test, which proves the staleness law is carried across the crate boundary rather than merely described inside the crate that states it.",
   "run": "python crates/grapt-types/mutations/run.py --prefix MR",
   "isolation": "Every mutation is applied in its own disposable worktree at the exact committed candidate. The calling worktree remains unchanged. The engine, the isolation, the anchor preflight, the NO TEST RAN and compile-kill refusals, the duplicate-evidence check and the checked cleanup are the shared runner, not a second copy.",
   "scope_note": "This manifest owns five files: model/issuance.rs carries seven rows, model/catalog.rs one, model/reference.rs one, subagent.rs two, and model/target.rs one for the foreign row. No row pins model.rs: after L1R that file is a facade of re-exports, and a mutation there would either not compile or not be a law. One law deliberately receives NO row, and the omission is recorded here rather than left as a gap. That the generation is excluded from the EffectiveGraph receipt preimage cannot be attacked by a compiling mutant, because contributor.rs lowers a ModelRef and never sees a generation at all, so a mutant that fed one in would not compile and the harness correctly refuses a mutant that does not compile. It is witnessed positively instead, by the capability-form witness and by the two-release receipt equality in the restored graph_receipt.rs.",
@@ -117,14 +117,14 @@
     },
     {
       "id": "MR12",
-      "package": "grapt-policy",
+      "package": "grapt-config",
       "test_target": "integration",
       "file": "crates/grapt-types/src/model/target.rs",
       "test": "graph_contributors::a_superseded_issuance_cannot_enter_an_authority_graph",
       "law": "FOREIGN WITNESS. Use-time staleness is carried into the authority graph, not merely stated in the crate that defines it (S1 and S2)",
       "old": "        self.model.snapshot().is_current()",
       "new": "        true",
-      "red": "Mutating grapt-types makes every target claim to be current, so the grapt-policy SnapshotBuilder admits a superseded issuance and the expected StaleModelIssuance refusal never arrives. It dies in ANOTHER crate, which is what proves the law is carried across the boundary rather than described inside it."
+      "red": "Mutating grapt-types makes every target claim to be current, so the grapt-config policy SnapshotBuilder admits a superseded issuance and the expected StaleModelIssuance refusal never arrives. It dies in ANOTHER crate, which is what proves the law is carried across the boundary rather than described inside it."
     }
   ],
   "tombstones": []

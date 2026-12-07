@@ -5,7 +5,7 @@
 //! one question completely — *which slots exist, in what order, and what was
 //! found at each* — and answers no other. The ledger that admits these
 //! documents, the ordered contribution that reads them, the provenance each
-//! contribution carries, and the bridge that mints `grapt_policy::ConfigLayer`
+//! contribution carries, and the bridge that mints `crate::policy::ConfigLayer`
 //! are **U1b2a** and are absent here rather than missing; holding a
 //! configuration across loads is **U1b2b** and is absent again. Neither MERGES
 //! those documents: a config-owned merge is out of U1b's contract
@@ -334,7 +334,7 @@ impl SourceSlot {
     /// therefore total rather than reachable, and [`discover`] REFUSES on it
     /// instead of substituting a rank — substituting one is how two slots come
     /// to share a number, which is exactly the `PrecedenceConflict` that
-    /// `grapt_policy::SnapshotBuilder` must never be handed.
+    /// `crate::policy::SnapshotBuilder` must never be handed.
     pub fn rank(self) -> Option<SourceRank> {
         match self {
             SourceSlot::Global => Some(SourceRank(0)),

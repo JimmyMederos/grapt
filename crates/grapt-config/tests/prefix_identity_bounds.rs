@@ -1,4 +1,6 @@
-use grapt_policy::{PrefixIdentityAuthority, PreparedPrefixPart, Secret};
+use grapt_config::policy::{
+    PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+};
 use grapt_types::{
     AdapterVersion, ContextEpoch, ContextPrefixReceipt, ContextPrefixReceiptParts, ContributionId,
     PolicyVersion, PrefixIdentityBounds, PrefixInvalidation, PrefixKeyRealm, PrefixKeyVersion,
@@ -39,31 +41,29 @@ impl PublicHarness {
         }]
     }
 
+    fn coordinates(&self) -> PrefixCoordinates<'_> {
+        PrefixCoordinates {
+            namespace: &self.namespace,
+            context_epoch: ContextEpoch::FIRST,
+            adapter: &self.adapter,
+            protocol: &self.protocol,
+            policy: &self.policy,
+        }
+    }
+
     fn mint(&self, bounds: PrefixIdentityBounds) -> TestResult<ContextPrefixReceipt> {
-        Ok(self.authority.mint(
-            self.namespace.clone(),
-            ContextEpoch::FIRST,
-            self.adapter.clone(),
-            self.protocol.clone(),
-            self.policy.clone(),
-            bounds,
-            &self.parts(),
-        )?)
+        Ok(self
+            .authority
+            .mint(self.coordinates(), bounds, &self.parts())?)
     }
 
     fn compare(
         &self,
         receipt: &ContextPrefixReceipt,
-    ) -> TestResult<grapt_policy::VerifiedPrefixComparison> {
-        Ok(self.authority.compare_committed_prefix(
-            receipt,
-            &self.namespace,
-            ContextEpoch::FIRST,
-            &self.adapter,
-            &self.protocol,
-            &self.policy,
-            &self.parts(),
-        )?)
+    ) -> TestResult<grapt_config::policy::VerifiedPrefixComparison> {
+        Ok(self
+            .authority
+            .compare_committed_prefix(receipt, self.coordinates(), &self.parts())?)
     }
 }
 

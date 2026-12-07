@@ -45,13 +45,13 @@
 //! It is not a credential model. Where a value is credential-backed, the graph
 //! names [`grapt_types::CredentialRecordId`] and
 //! [`grapt_types::CredentialVersion`] through
-//! [`CredentialFingerprint`](crate::CredentialFingerprint) and no keyed identity
+//! [`CredentialFingerprint`](crate::policy::CredentialFingerprint) and no keyed identity
 //! is involved. The keyed identity is for content whose exact VALUE must remain
 //! rotation-observable and which has no record/version of its own: environment
 //! values and config-layer content.
 
-use crate::encoding::contribution_mint;
-use crate::secret::Secret;
+use crate::policy::encoding::contribution_mint;
+use crate::policy::secret::Secret;
 
 /// The identity space a set of contributions belongs to.
 ///
@@ -106,13 +106,13 @@ impl KeyVersion {
 /// variable named `5` and a config layer at rank `5` cannot mint one identity
 /// from the same content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ContributionClass {
+pub(super) enum ContributionClass {
     EnvValue,
     ConfigContent,
 }
 
 impl ContributionClass {
-    pub(crate) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             ContributionClass::EnvValue => "env-value",
             ContributionClass::ConfigContent => "config-content",
@@ -147,7 +147,7 @@ pub struct ContributionId([u8; 32]);
 
 impl ContributionId {
     /// The raw bytes, for the canonical encoder only.
-    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+    pub(super) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -207,7 +207,7 @@ impl ContributionAuthority {
     /// compare with a contributor they hold. Every public route into this
     /// function goes through a contributor constructor that keeps its result
     /// private.
-    pub(crate) fn mint(
+    pub(super) fn mint(
         &self,
         class: ContributionClass,
         coordinate: &str,
@@ -242,32 +242,25 @@ mod tests {
     use super::*;
 
     fn authority(realm: &str, version: &str, key: &[u8]) -> ContributionAuthority {
-        let realm = match AuthorityRealm::new(realm) {
-            Some(v) => v,
-            None => panic!("realm"),
-        };
-        let version = match KeyVersion::new(version) {
-            Some(v) => v,
-            None => panic!("version"),
-        };
-        ContributionAuthority::new(realm, version, Secret::new(key.to_vec()))
+        ContributionAuthority::new(
+            AuthorityRealm::new(realm).unwrap_or_else(|| panic!("invalid test realm")),
+            KeyVersion::new(version).unwrap_or_else(|| panic!("invalid test version")),
+            Secret::new(key.to_vec()),
+        )
+    }
+
+    fn token_id(authority: &ContributionAuthority, value: &[u8]) -> ContributionId {
+        authority.mint(
+            ContributionClass::EnvValue,
+            "TOKEN",
+            &Secret::new(value.to_vec()),
+        )
     }
 
     #[test]
     fn one_authority_mints_one_identity_for_one_value() {
         let a = authority("grapt", "v1", b"k");
-        assert_eq!(
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_eq!(token_id(&a, b"x"), token_id(&a, b"x"));
     }
 
     #[test]
@@ -275,18 +268,7 @@ mod tests {
         // This is the signal blanking the field would have destroyed: the graph
         // must still observe that an environment value changed.
         let a = authority("grapt", "v1", b"k");
-        assert_ne!(
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"old".to_vec())
-            ),
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"new".to_vec())
-            )
-        );
+        assert_ne!(token_id(&a, b"old"), token_id(&a, b"new"));
     }
 
     #[test]
@@ -295,36 +277,14 @@ mod tests {
         // only the labels could pass with the key ignored entirely.
         let one = authority("grapt", "v1", b"key-one");
         let two = authority("grapt", "v1", b"key-two");
-        assert_ne!(
-            one.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            two.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_ne!(token_id(&one, b"x"), token_id(&two, b"x"));
     }
 
     #[test]
     fn a_declared_version_bump_rotates_the_identity_space() {
         let one = authority("grapt", "v1", b"k");
         let two = authority("grapt", "v2", b"k");
-        assert_ne!(
-            one.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            two.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_ne!(token_id(&one, b"x"), token_id(&two, b"x"));
     }
 
     #[test]

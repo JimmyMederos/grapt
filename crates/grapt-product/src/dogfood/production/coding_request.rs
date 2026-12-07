@@ -4,7 +4,7 @@ use super::*;
 mod provider_request;
 
 struct PreparedRequest {
-    authority: grapt_policy::SnapshotBuilder,
+    authority: grapt_config::policy::SnapshotBuilder,
     request: ProviderRequest,
     context: Option<grapt_types::RequestContextIdentity>,
     operation_mail: Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
@@ -18,7 +18,7 @@ impl PreparedRequest {
         Ok(PlannedAttempt {
             authority: self
                 .authority
-                .build()
+                .build(Vec::new())
                 .map_err(|error| PlanRefusal::new(error.to_string(), None))?,
             request: self.request,
             context: self.context,
@@ -571,7 +571,7 @@ fn within_capacity(
 fn tool_authority(
     tools: &[grapt_provider::ToolDefinition],
     web_search: bool,
-) -> Result<grapt_policy::SnapshotBuilder, PlanRefusal> {
+) -> Result<grapt_config::policy::SnapshotBuilder, PlanRefusal> {
     let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
     for visibility in tool_visibilities(tools).map_err(|detail| PlanRefusal::new(detail, None))? {
         builder

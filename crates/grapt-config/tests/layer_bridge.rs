@@ -14,7 +14,7 @@
 
 use crate::support;
 
-use grapt_policy::{
+use grapt_config::policy::{
     AuthorityRealm, ConfigLayer, ConfigSource, ContributionAuthority, KeyVersion, Secret,
 };
 

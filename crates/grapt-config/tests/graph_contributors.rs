@@ -2,11 +2,11 @@
 //! foundation.
 //!
 //! Released from `tests/pending/` by L2 MODEL-REGISTRY-ISSUANCE, through the
-//! real issuance path — see `support/mod.rs`.
+//! real issuance path — see `policy_support.rs`.
 
-use crate::support;
+use crate::policy_support as support;
 
-use grapt_policy::{
+use grapt_config::policy::{
     ConfigSource, CustomSourceName, PermissionDecision, PermissionScope, PolicyError,
     ServiceActivation, ServiceKind, SnapshotBuilder, ToolVisibility,
 };
@@ -246,7 +246,7 @@ fn a_superseded_issuance_cannot_enter_an_authority_graph() -> TestResult {
     // target already minted from it for the life of the process.
     //
     // This is also L2's FOREIGN witness for the `MR` family: the row that removes
-    // the check in `grapt-types` dies against this `grapt-policy` test, which
+    // the check in `grapt-types` dies against this `grapt_config::policy` test, which
     // is what proves the law is carried across the crate boundary rather than
     // merely described inside the crate that states it.
     let coords = coordinates("anthropic", "claude-opus-5", None);

@@ -147,7 +147,7 @@ async fn poll(
 ) -> TestResult<Result<FinishReason, grapt_provider::ProviderFailureClass>> {
     let mut builder = grapt_provider::PhysicalAttemptAuthoritySnapshot::builder();
     builder.model(held.target)?;
-    let authority = builder.build()?;
+    let authority = builder.build(Vec::new())?;
     let request =
         grapt_provider::ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
             model: authority.model().model_ref().clone(),

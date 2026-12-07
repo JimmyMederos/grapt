@@ -40,7 +40,7 @@
     },
     {
       "id": "IGL04",
-      "law": "Distinct slots take distinct ranks and the ranks ascend with the census; a collision is the PrecedenceConflict grapt_policy must never be handed",
+      "law": "Distinct slots take distinct ranks and the ranks ascend with the census; a collision is the PrecedenceConflict grapt_config::policy must never be handed",
       "package": "grapt-config",
       "file": "crates/grapt-config/src/source.rs",
       "test": "discovery_order::every_slot_takes_a_distinct_rank_and_ranks_ascend_with_the_census",

@@ -6,16 +6,16 @@
 //! [`ConfigLayer`] — carry a keyed [`ContributionId`] minted by an injected
 //! [`ContributionAuthority`]. They used to carry a public unkeyed `Digest`,
 //! which was an offline equality oracle over exactly the material it was meant
-//! to protect; see [`crate::authority`].
+//! to protect; see [`crate::policy::authority`].
 //!
 //! Every contributor exposes a `conflict_key`: the identity under which the
 //! builder deduplicates. Two contributors of the same class with equal
 //! `conflict_key` but non-equal value are a typed conflict, never a silent
 //! last-writer-wins.
 
-use crate::authority::{ContributionAuthority, ContributionClass, ContributionId};
-use crate::encoding::Node;
-use crate::secret::Secret;
+use crate::policy::authority::{ContributionAuthority, ContributionClass, ContributionId};
+use crate::policy::encoding::Node;
+use crate::policy::secret::Secret;
 use grapt_types::{
     AuthoritySource, CapabilityId, ProjectId, ProviderId, ServiceGeneration, ServiceSlotId,
     SessionId,
@@ -89,7 +89,7 @@ impl CustomSourceName {
 ///
 /// This note used to say "the canonical bytes are public, so anything encoded
 /// here is world-readable". They are no longer public — see
-/// [`EffectiveGraphReceipt`](crate::EffectiveGraphReceipt) — and the rule is
+/// [`EffectiveGraphReceipt`](crate::policy::EffectiveGraphReceipt) — and the rule is
 /// unchanged, because withholding the bytes was never what made an encoded
 /// coordinate safe. The whole-graph digest is still public and still
 /// deterministic, so any coordinate with a small enough value space can be
@@ -128,7 +128,7 @@ impl CustomSourceName {
 /// observed on the authority side, because a target resolved under the new release
 /// is not the same issuance and cannot enter or share a graph resolved under the
 /// old one.
-pub(crate) fn model_node(model: &grapt_types::ModelRef) -> Node {
+pub(super) fn model_node(model: &grapt_types::ModelRef) -> Node {
     Node::Map(vec![
         (
             "provider".into(),
@@ -187,7 +187,7 @@ impl ConfigSource {
 /// published unkeyed digest of it is an offline guessing oracle for any value
 /// whose space is small enough to enumerate, which is most of them. Master §8.4
 /// forbids that, and the ruling applies it to `ConfigLayer` and not only to
-/// [`EnvExposure`]. See [`crate::authority`].
+/// [`EnvExposure`]. See [`crate::policy::authority`].
 ///
 /// The fields are private because the constructor is the whole seal: a public
 /// `content` field would let a caller move an identity minted for one layer
@@ -223,11 +223,11 @@ impl ConfigLayer {
         }
     }
 
-    pub(crate) fn rank(&self) -> u64 {
+    pub(super) fn rank(&self) -> u64 {
         self.rank
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             ("rank".into(), Node::U64(self.rank)),
             ("source".into(), self.source.to_node()),
@@ -253,11 +253,11 @@ pub struct CredentialFingerprint {
 }
 
 impl CredentialFingerprint {
-    pub(crate) fn conflict_key(&self) -> String {
+    pub(super) fn conflict_key(&self) -> String {
         self.provider.as_str().to_owned()
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             (
                 "provider".into(),
@@ -301,11 +301,11 @@ pub struct ServiceActivation {
 }
 
 impl ServiceActivation {
-    pub(crate) fn conflict_key(&self) -> String {
+    pub(super) fn conflict_key(&self) -> String {
         format!("{}:{}", self.kind.label(), self.slot.as_str())
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             ("kind".into(), Node::Str(self.kind.label().to_owned())),
             ("slot".into(), Node::Str(self.slot.as_str().to_owned())),
@@ -357,11 +357,11 @@ pub struct PermissionDecision {
 }
 
 impl PermissionDecision {
-    pub(crate) fn conflict_key(&self) -> String {
+    pub(super) fn conflict_key(&self) -> String {
         self.capability.as_str().to_owned()
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             (
                 "capability".into(),
@@ -382,11 +382,11 @@ pub struct ToolVisibility {
 }
 
 impl ToolVisibility {
-    pub(crate) fn conflict_key(&self) -> String {
+    pub(super) fn conflict_key(&self) -> String {
         self.tool.as_str().to_owned()
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             ("tool".into(), Node::Str(self.tool.as_str().to_owned())),
             (
@@ -435,11 +435,11 @@ impl EnvExposure {
         &self.name
     }
 
-    pub(crate) fn conflict_key(&self) -> String {
+    pub(super) fn conflict_key(&self) -> String {
         self.name.as_str().to_owned()
     }
 
-    pub(crate) fn to_node(&self) -> Node {
+    pub(super) fn to_node(&self) -> Node {
         Node::Map(vec![
             ("name".into(), Node::Str(self.name.as_str().to_owned())),
             ("value".into(), Node::Bytes(self.value.as_bytes().to_vec())),
@@ -498,8 +498,8 @@ mod tests {
     //! and no test-only feature added.
 
     use super::*;
-    use crate::authority::{AuthorityRealm, KeyVersion};
-    use crate::encoding::canonical_bytes;
+    use crate::policy::authority::{AuthorityRealm, KeyVersion};
+    use crate::policy::encoding::canonical_bytes;
 
     const SENTINEL: &[u8] = b"SENTINEL_TOKEN_do_not_leak_9d3f";
 

@@ -22,11 +22,18 @@ fn decode(body: &str) -> Result<grapt_config::Spanned<ConfigValue>, grapt_config
     jsonc::decode(body.as_bytes(), bounds())
 }
 
+fn parsed(body: &str) -> grapt_config::Spanned<ConfigValue> {
+    decode(body).unwrap_or_else(|error| panic!("fixture failed to decode: {error}"))
+}
+
+fn parse_error(body: &str) -> grapt_config::JsoncError {
+    decode(body)
+        .err()
+        .unwrap_or_else(|| panic!("expected {body:?} to be refused"))
+}
+
 fn refusal(body: &str) -> JsoncErrorKind {
-    match decode(body) {
-        Ok(_) => panic!("expected {body:?} to be refused"),
-        Err(error) => error.kind().clone(),
-    }
+    parse_error(body).kind().clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -36,10 +43,7 @@ fn refusal(body: &str) -> JsoncErrorKind {
 #[test]
 fn line_and_block_comments_are_accepted_anywhere_trivia_is_legal() {
     let body = "// lead\r{ /* mid */ \"a\" : 1 // tail\n , \"b\": 2 // end\r\n}\n/* after */";
-    let value = match decode(body) {
-        Ok(value) => value,
-        Err(error) => panic!("comments must be accepted: {error}"),
-    };
+    let value = parsed(body);
     assert!(value.value().defines("a"));
     assert!(value.value().defines("b"));
 }
@@ -63,10 +67,7 @@ fn one_trailing_comma_is_accepted_in_an_object_and_in_an_array() {
 #[test]
 fn every_json_escape_decodes_including_a_surrogate_pair() {
     let body = r#"{"s":"q\" b\\ s\/ \b\f\n\r\t uA pair😀"}"#;
-    let value = match decode(body) {
-        Ok(value) => value,
-        Err(error) => panic!("escapes must decode: {error}"),
-    };
+    let value = parsed(body);
     let Some(entry) = value.value().get("s") else {
         panic!("key `s` missing");
     };
@@ -78,10 +79,7 @@ fn every_json_escape_decodes_including_a_surrogate_pair() {
 
 #[test]
 fn an_explicit_null_is_a_present_value_and_not_an_absence() {
-    let value = match decode("{\"a\": null}") {
-        Ok(value) => value,
-        Err(error) => panic!("null must decode: {error}"),
-    };
+    let value = parsed("{\"a\": null}");
     assert!(
         value.value().defines("a"),
         "an explicitly nulled key is PRESENT; master's presence categories make missing and explicit null distinct states"
@@ -95,10 +93,7 @@ fn an_explicit_null_is_a_present_value_and_not_an_absence() {
 
 #[test]
 fn object_key_order_is_the_document_order() {
-    let value = match decode("{\"z\":1,\"a\":2,\"m\":3}") {
-        Ok(value) => value,
-        Err(error) => panic!("decode: {error}"),
-    };
+    let value = parsed("{\"z\":1,\"a\":2,\"m\":3}");
     let Some(entries) = value.value().as_object() else {
         panic!("root is {}", value.value().kind());
     };
@@ -112,10 +107,7 @@ fn object_key_order_is_the_document_order() {
 
 #[test]
 fn a_number_keeps_its_exact_literal_and_offers_no_lossy_accessor_by_accident() {
-    let value = match decode("{\"big\": 9007199254740993, \"real\": 1.5e-3}") {
-        Ok(value) => value,
-        Err(error) => panic!("decode: {error}"),
-    };
+    let value = parsed("{\"big\": 9007199254740993, \"real\": 1.5e-3}");
     let Some(big) = value.value().get("big").and_then(|v| v.value().as_number()) else {
         panic!("`big` is not a number");
     };
@@ -143,10 +135,7 @@ fn a_number_keeps_its_exact_literal_and_offers_no_lossy_accessor_by_accident() {
 #[test]
 fn a_span_names_the_exact_bytes_a_value_occupied() {
     let body = "{\n  \"model\": \"opus\"\n}";
-    let value = match decode(body) {
-        Ok(value) => value,
-        Err(error) => panic!("decode: {error}"),
-    };
+    let value = parsed(body);
     let Some(entry) = value.value().get("model") else {
         panic!("key `model` missing");
     };
@@ -191,59 +180,44 @@ fn trailing_content_after_the_root_value_is_refused() {
 
 #[test]
 fn malformed_documents_are_refused_with_the_reason_that_is_actually_true() {
-    type Predicate = fn(&JsoncErrorKind) -> bool;
-    let cases: Vec<(&str, Predicate)> = vec![
-        ("", |k| matches!(k, JsoncErrorKind::Empty)),
-        ("// only a comment", |k| matches!(k, JsoncErrorKind::Empty)),
-        ("{", |k| matches!(k, JsoncErrorKind::UnexpectedEnd)),
-        ("{\"a\"}", |k| matches!(k, JsoncErrorKind::Expected { .. })),
-        ("{\"a\":}", |k| matches!(k, JsoncErrorKind::Expected { .. })),
-        ("{'a':1}", |k| matches!(k, JsoncErrorKind::Expected { .. })),
-        ("{\"a\":1", |k| matches!(k, JsoncErrorKind::UnexpectedEnd)),
-        ("/* unterminated", |k| {
-            matches!(k, JsoncErrorKind::UnterminatedComment)
-        }),
-        ("{\"a\": \"unterminated}", |k| {
-            matches!(k, JsoncErrorKind::UnterminatedString)
-        }),
-        (r#"{"a":"\q"}"#, |k| {
-            matches!(k, JsoncErrorKind::InvalidEscape { .. })
-        }),
-        (r#"{"a":"\uZZZZ"}"#, |k| {
-            matches!(k, JsoncErrorKind::InvalidUnicodeEscape)
-        }),
-        (r#"{"a":"\uD83D"}"#, |k| {
-            matches!(k, JsoncErrorKind::LoneSurrogate)
-        }),
-        (r#"{"a":"\uDE00"}"#, |k| {
-            matches!(k, JsoncErrorKind::LoneSurrogate)
-        }),
-        ("{\"a\":\"raw\ttab\"}", |k| {
-            matches!(k, JsoncErrorKind::UnescapedControl { .. })
-        }),
-        ("{\"a\":01}", |k| {
-            matches!(k, JsoncErrorKind::InvalidNumber { .. })
-        }),
-        ("{\"a\":1.}", |k| {
-            matches!(k, JsoncErrorKind::InvalidNumber { .. })
-        }),
-        ("{\"a\":1e}", |k| {
-            matches!(k, JsoncErrorKind::InvalidNumber { .. })
-        }),
-        ("{\"a\":+1}", |k| {
-            matches!(k, JsoncErrorKind::Expected { .. })
-        }),
-        ("{\"a\":1 / 2}", |k| {
-            matches!(k, JsoncErrorKind::Expected { .. })
-        }),
-    ];
-    for (body, predicate) in cases {
-        let kind = refusal(body);
-        assert!(
-            predicate(&kind),
-            "{body:?} was refused for the wrong reason: {kind:?}"
-        );
+    macro_rules! refuses {
+        ($kind:pat, $($body:literal),+ $(,)?) => {
+            $(let kind = refusal($body);
+            assert!(matches!(kind, $kind), "{:?} was refused for the wrong reason: {kind:?}", $body);)+
+        };
     }
+    refuses!(JsoncErrorKind::Empty, "", "// only a comment");
+    refuses!(JsoncErrorKind::UnexpectedEnd, "{", "{\"a\":1");
+    refuses!(
+        JsoncErrorKind::Expected { .. },
+        "{\"a\"}",
+        "{\"a\":}",
+        "{'a':1}",
+        "{\"a\":+1}",
+        "{\"a\":1 / 2}"
+    );
+    refuses!(JsoncErrorKind::UnterminatedComment, "/* unterminated");
+    refuses!(
+        JsoncErrorKind::UnterminatedString,
+        "{\"a\": \"unterminated}"
+    );
+    refuses!(JsoncErrorKind::InvalidEscape { .. }, r#"{"a":"\q"}"#);
+    refuses!(JsoncErrorKind::InvalidUnicodeEscape, r#"{"a":"\uZZZZ"}"#);
+    refuses!(
+        JsoncErrorKind::LoneSurrogate,
+        r#"{"a":"\uD83D"}"#,
+        r#"{"a":"\uDE00"}"#
+    );
+    refuses!(
+        JsoncErrorKind::UnescapedControl { .. },
+        "{\"a\":\"raw\ttab\"}"
+    );
+    refuses!(
+        JsoncErrorKind::InvalidNumber { .. },
+        "{\"a\":01}",
+        "{\"a\":1.}",
+        "{\"a\":1e}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -317,10 +291,7 @@ fn a_failure_names_the_path_it_happened_at_not_only_what_happened() {
 
 #[test]
 fn the_root_path_renders_as_a_bare_root() {
-    match decode("[") {
-        Ok(_) => panic!("expected a refusal"),
-        Err(error) => assert_eq!(error.path().render(), "$"),
-    }
+    assert_eq!(parse_error("[").path().render(), "$");
 }
 
 // ---------------------------------------------------------------------------
