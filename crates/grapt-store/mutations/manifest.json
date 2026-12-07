@@ -8,7 +8,7 @@
       "id": "S01",
       "law": "The store decodes through the accepted CLOSED vocabulary, so an unmodelled durable name cannot pass",
       "file": "crates/grapt-store/src/decode.rs",
-      "test": "decode::tests::the_open_name_shapes_the_old_parse_admitted_are_now_refused",
+      "test": "persistence::decode::tests::the_open_name_shapes_the_old_parse_admitted_are_now_refused",
       "old": "    let record = crate::event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        kind_raw,\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;",
       "new": "    let record = crate::event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        if kind_raw.starts_with(\"session.\") || kind_raw.starts_with(\"permission.\") || kind_raw.starts_with(\"form.\") { kind_raw } else { \"session.tool.success.1\" },\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;"
     },
@@ -16,7 +16,7 @@
       "id": "S02",
       "law": "A known durable name at an unknown version is refused, never resolved to a nearby version",
       "file": "crates/grapt-store/src/decode.rs",
-      "test": "decode::tests::a_known_name_at_an_unknown_version_is_refused_not_resolved",
+      "test": "persistence::decode::tests::a_known_name_at_an_unknown_version_is_refused_not_resolved",
       "old": "        kind_raw,\n        data_raw,\n        STORE_DATA_LIMIT,",
       "new": "        &kind_raw.rsplit_once('.').map(|(n, _)| format!(\"{n}.1\")).unwrap_or_else(|| kind_raw.to_owned()),\n        data_raw,\n        STORE_DATA_LIMIT,"
     },
@@ -24,7 +24,7 @@
       "id": "S03",
       "law": "The measured pre-parse byte bound is applied by the store, not merely available",
       "file": "crates/grapt-store/src/decode.rs",
-      "test": "decode::tests::the_store_applies_the_measured_byte_bound",
+      "test": "persistence::decode::tests::the_store_applies_the_measured_byte_bound",
       "old": "        data_raw,\n        STORE_DATA_LIMIT,\n    )?;",
       "new": "        data_raw,\n        LegacyDataLimit::new(usize::MAX).unwrap_or(STORE_DATA_LIMIT),\n    )?;"
     },
@@ -32,7 +32,7 @@
       "id": "S04",
       "law": "A legal durable kind still decodes — the tightening did not cost a real row",
       "file": "crates/grapt-store/src/decode.rs",
-      "test": "decode::tests::a_real_durable_kind_still_decodes",
+      "test": "persistence::decode::tests::a_real_durable_kind_still_decodes",
       "old": "        kind: record.kind(),",
       "new": "        kind: crate::event::EventKind::SessionCreatedV1,"
     },
@@ -40,7 +40,7 @@
       "id": "S05",
       "law": "A negative durable sequence is a typed refusal, never coerced",
       "file": "crates/grapt-store/src/decode.rs",
-      "test": "decode::tests::a_negative_sequence_is_refused",
+      "test": "persistence::decode::tests::a_negative_sequence_is_refused",
       "old": "        seq,\n        created_ms,\n        kind_raw,",
       "new": "        seq.max(0),\n        created_ms,\n        kind_raw,"
     },
@@ -58,7 +58,7 @@
       "law": "A stale writer is refused at append: the fence is consulted, not merely available",
       "file": "crates/grapt-store/src/write/event_log.rs",
       "test": "write::tests::a_stale_writer_is_refused_before_any_sequence_is_consumed",
-      "old": "        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
       "new": "        let _ = input.writer.epoch();"
     },
     {
@@ -66,14 +66,14 @@
       "law": "The fence decides BEFORE the stored row is read, so a writer with no authority over the aggregate is told it is stale rather than handed a diagnostic about that row",
       "file": "crates/grapt-store/src/write/event_log.rs",
       "test": "write::tests::a_stale_writer_is_refused_before_the_stored_row_is_read",
-      "old": "        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
-      "new": "        {\n            let probe: Option<(String, i64, i64, String, String)> = tx\n                .query_row(\n                    \"SELECT aggregate_id, seq, created, type, data FROM event WHERE id = ?1\",\n                    [input.id.as_str()],\n                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),\n                )\n                .ok();\n            if let Some((agg, seq, created, stored_type, stored_data)) = probe {\n                decode_row(\n                    input.id.as_str(),\n                    agg.as_str(),\n                    seq,\n                    created,\n                    &stored_type,\n                    &stored_data,\n                )?;\n            }\n        }\n        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;"
+      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "new": "        {\n            let probe: Option<(String, i64, i64, String, String)> = tx\n                .query_row(\n                    \"SELECT aggregate_id, seq, created, type, data FROM event WHERE id = ?1\",\n                    [input.id.as_str()],\n                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),\n                )\n                .ok();\n            if let Some((agg, seq, created, stored_type, stored_data)) = probe {\n                decode_row(\n                    input.id.as_str(),\n                    agg.as_str(),\n                    seq,\n                    created,\n                    &stored_type,\n                    &stored_data,\n                )?;\n            }\n        }\n        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;"
     },
     {
       "id": "B03",
       "law": "The epoch comparison is EXACT equality, so a fabricated future epoch is refused too",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::a_fabricated_future_epoch_is_refused_too",
+      "test": "persistence::election::tests::a_fabricated_future_epoch_is_refused_too",
       "old": "    if submitted != elected {",
       "new": "    if submitted < elected {"
     },
@@ -81,7 +81,7 @@
       "id": "B04",
       "law": "The epoch comparison refuses a LOST owner, not only a fabricated one",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::a_stale_owner_is_fenced_after_transfer",
+      "test": "persistence::election::tests::a_stale_owner_is_fenced_after_transfer",
       "old": "    if submitted != elected {",
       "new": "    if submitted > elected {"
     },
@@ -89,7 +89,7 @@
       "id": "B05",
       "law": "An aggregate with no election refuses every epoch; an unknown writer is never defaulted to the submitted one",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::an_unelected_aggregate_refuses_every_epoch",
+      "test": "persistence::election::tests::an_unelected_aggregate_refuses_every_epoch",
       "old": "    let Some((_, elected)) = current(tx, aggregate)? else {\n        return Err(ElectionError::UnknownWriter {\n            family: family_of(aggregate),\n            aggregate: identity_of(aggregate).to_owned(),\n        });\n    };",
       "new": "    let elected = match current(tx, aggregate)? {\n        Some((_, elected)) => elected,\n        None => submitted,\n    };"
     },
@@ -97,7 +97,7 @@
       "id": "B06",
       "law": "Ownership transfer advances the epoch by exactly one",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::ownership_transfer_advances_the_epoch_by_exactly_one",
+      "test": "persistence::election::tests::ownership_transfer_advances_the_epoch_by_exactly_one",
       "old": "            let epoch = previous\n                .next()\n                .ok_or_else(|| ElectionError::EpochExhausted {",
       "new": "            let epoch = Some(previous)\n                .ok_or_else(|| ElectionError::EpochExhausted {"
     },
@@ -105,7 +105,7 @@
       "id": "B07",
       "law": "Re-election by the incumbent RETAINS the epoch; advancing there would fence the incumbent's own in-flight writes",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::re_election_by_the_incumbent_does_not_advance_the_epoch",
+      "test": "persistence::election::tests::re_election_by_the_incumbent_does_not_advance_the_epoch",
       "old": "        Some((incumbent, epoch)) if &incumbent == owner => Election::Retained { epoch },",
       "new": "        Some((incumbent, epoch)) if &incumbent == owner => Election::Transferred {\n            epoch: epoch.next().unwrap_or(epoch),\n            previous: epoch,\n        },"
     },
@@ -163,15 +163,15 @@
       "law": "Append never elects on a caller's behalf; a writer that took ownership on its way past the fence could never be stale",
       "file": "crates/grapt-store/src/write/event_log.rs",
       "test": "write::tests::an_unelected_aggregate_refuses_a_fabricated_token",
-      "old": "        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
-      "new": "        if crate::election::current(tx, &input.aggregate)?.is_none() {\n            crate::election::elect(tx, tx.gate(), &input.aggregate, &crate::election::WriterOwnerId::mint(&crate::ids::OsRandomIds::seed()?))?;\n        }\n        crate::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "old": "        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
+      "new": "        if crate::persistence::election::current(tx, &input.aggregate)?.is_none() {\n            crate::persistence::election::elect(tx, tx.gate(), &input.aggregate, &crate::persistence::election::WriterOwnerId::mint(&crate::ids::OsRandomIds::seed()?))?;\n        }\n        crate::persistence::election::fence(tx, &input.aggregate, input.writer.epoch)?;",
       "repin_note": "Re-pinned by F3B4a: `WriterOwnerId::mint` now takes an injected IdAuthority, so the previous zero-argument call no longer compiled and this entry scored a COMPILE KILL instead of firing its witness. Re-pinned rather than deleted — a mutation that stops compiling silently retires the law it was attributing."
     },
     {
       "id": "B16",
       "law": "A stored epoch outside the valid range is a typed refusal, never coerced to a usable value",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::a_corrupt_stored_epoch_refuses_rather_than_coercing",
+      "test": "persistence::election::tests::a_corrupt_stored_epoch_refuses_rather_than_coercing",
       "old": "    u32::try_from(stored)\n        .ok()\n        .and_then(WriterEpoch::new)",
       "new": "    u32::try_from(stored)\n        .ok()\n        .and_then(|value| WriterEpoch::new(value).or(Some(WriterEpoch::FIRST)))"
     },
@@ -188,7 +188,7 @@
       "id": "B18",
       "law": "The ELECTION row is keyed by family AND identity, so a campaign whose identity string collides with a session's reads no elected epoch of its own aggregate's neighbour",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::the_election_row_is_family_scoped",
+      "test": "persistence::election::tests::the_election_row_is_family_scoped",
       "mutation_note": "B12 removes the family predicate from the sequence CURSOR's read; this removes it from the ELECTION row's read. One law, two carriers: with the cursor's predicate intact B12's witness stays green while a campaign's FIRST election silently becomes a transfer off a same-named session's row, so each carrier needs its own witness.",
       "old": "            \"SELECT owner_id, epoch FROM aggregate_writer\n             WHERE aggregate_family = ?1 AND aggregate_id = ?2\",",
       "new": "            \"SELECT owner_id, epoch FROM aggregate_writer\n             WHERE aggregate_id = ?2\","
@@ -283,7 +283,7 @@
       "id": "C10",
       "law": "A lift opens ONE named table, not governed writes in general",
       "file": "crates/grapt-store/src/governed.rs",
-      "test": "governed::tests::a_lift_names_one_table_and_leaves_the_others_denied",
+      "test": "persistence::governed::tests::a_lift_names_one_table_and_leaves_the_others_denied",
       "old": "        Some(lifted) if lifted == governed => Authorization::Allow,\n        _ => Authorization::Deny,",
       "new": "        Some(_) => Authorization::Allow,\n        _ => Authorization::Deny,"
     },
@@ -300,7 +300,7 @@
       "id": "C12",
       "law": "The lift is released by an RAII guard, so the ERROR path releases it too - the path a hand-rolled raise/lower pair skips",
       "file": "crates/grapt-store/src/governed.rs",
-      "test": "governed::tests::the_lift_is_lowered_when_the_statement_fails",
+      "test": "persistence::governed::tests::the_lift_is_lowered_when_the_statement_fails",
       "mutation_note": "The hand-rolled pair is the realistic regression, and it is the ONLY shape that separates this from C11: an earlier attempt kept the guard and dropped it after a successful statement, which left this witness GREEN because Rust drops a local on the `?` path anyway. C11 removes the guard's Drop body and reddens the SUCCESS-path witness; this removes the guard from the error path and leaves C11's witness green.",
       "old": "        let _lift = self.lift(table);\n        conn.execute(sql, params)",
       "new": "        self.0.store(table.code(), Ordering::SeqCst);\n        let affected = conn.execute(sql, params)?;\n        self.0.store(DENIED, Ordering::SeqCst);\n        Ok(affected)"
@@ -309,16 +309,16 @@
       "id": "C14",
       "law": "The gate is per store instance, so a second gate cannot lift the installed denial",
       "file": "crates/grapt-store/src/governed.rs",
-      "test": "governed::tests::a_second_gate_cannot_lift_the_installed_denial",
-      "mutation_note": "A process-global gate is the realistic simplification. It reads as harmless because the type is still crate-private, but it makes ANY gate able to raise the one the authorizer captured.",
-      "old": "    pub(crate) fn new() -> Self {\n        WriteGate(Arc::new(AtomicU8::new(DENIED)))\n    }",
-      "new": "    pub(crate) fn new() -> Self {\n        static SHARED: std::sync::OnceLock<Arc<AtomicU8>> = std::sync::OnceLock::new();\n        WriteGate(Arc::clone(SHARED.get_or_init(|| Arc::new(AtomicU8::new(DENIED)))))\n    }"
+      "test": "persistence::governed::tests::a_second_gate_cannot_lift_the_installed_denial",
+      "mutation_note": "A process-global gate is the realistic simplification. It reads as harmless because the type is still private to persistence, but it makes ANY gate able to raise the one the authorizer captured.",
+      "old": "    pub(in crate::persistence) fn new() -> Self {\n        WriteGate(Arc::new(AtomicU8::new(DENIED)))\n    }",
+      "new": "    pub(in crate::persistence) fn new() -> Self {\n        static SHARED: std::sync::OnceLock<Arc<AtomicU8>> = std::sync::OnceLock::new();\n        WriteGate(Arc::clone(SHARED.get_or_init(|| Arc::new(AtomicU8::new(DENIED)))))\n    }"
     },
     {
       "id": "C15",
       "law": "An unrecognised gate value lifts nothing - the denial fails closed",
       "file": "crates/grapt-store/src/governed.rs",
-      "test": "governed::tests::an_unrecognised_gate_value_denies",
+      "test": "persistence::governed::tests::an_unrecognised_gate_value_denies",
       "old": "    fn from_code(code: u8) -> Option<Self> {\n        GovernedTable::ALL\n            .into_iter()\n            .find(|table| table.code() == code)\n    }",
       "new": "    fn from_code(code: u8) -> Option<Self> {\n        GovernedTable::ALL\n            .into_iter()\n            .find(|table| table.code() == code)\n            .or(Some(GovernedTable::Event))\n    }"
     },
@@ -401,7 +401,7 @@
       "id": "P02",
       "law": "The watermark key is scoped by PROJECTION: one projection's position is never read as another's",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::the_watermark_is_scoped_by_projection",
+      "test": "persistence::projection::tests::the_watermark_is_scoped_by_projection",
       "old": "WHERE projection = ?1 AND aggregate_family = ?2 AND aggregate_id = ?3",
       "new": "WHERE (projection = ?1 OR 1 = 1) AND aggregate_family = ?2 AND aggregate_id = ?3"
     },
@@ -409,7 +409,7 @@
       "id": "P03",
       "law": "The watermark key is scoped by aggregate IDENTITY: one aggregate's position is never read as a sibling's",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::the_watermark_is_scoped_by_aggregate_identity",
+      "test": "persistence::projection::tests::the_watermark_is_scoped_by_aggregate_identity",
       "old": "AND aggregate_id = ?3",
       "new": "AND (aggregate_id = ?3 OR 1 = 1)"
     },
@@ -417,7 +417,7 @@
       "id": "P04",
       "law": "The watermark key is scoped by aggregate FAMILY: a campaign whose identity string equals a session's is a different aggregate",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::the_watermark_is_scoped_by_aggregate_family",
+      "test": "persistence::projection::tests::the_watermark_is_scoped_by_aggregate_family",
       "old": "aggregate_family = ?2 AND",
       "new": "(aggregate_family = ?2 OR 1 = 1) AND"
     },
@@ -425,7 +425,7 @@
       "id": "P05",
       "law": "An advance must be strictly forward, so a duplicate projection of one sequence is refused rather than silently repeated",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::an_advance_must_be_strictly_greater_than_the_stored_position",
+      "test": "persistence::projection::tests::an_advance_must_be_strictly_greater_than_the_stored_position",
       "old": "        if seq <= stored {",
       "new": "        if false {"
     },
@@ -433,7 +433,7 @@
       "id": "P06",
       "law": "A projection with no identity cannot key a watermark; every unnamed projection would otherwise share one row",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::an_unnamed_projection_cannot_key_a_watermark",
+      "test": "persistence::projection::tests::an_unnamed_projection_cannot_key_a_watermark",
       "old": "    if projection.as_str().trim().is_empty() {",
       "new": "    if false {"
     },
@@ -441,7 +441,7 @@
       "id": "P07",
       "law": "A watermark over an aggregate with NO durable facts leads its input and is refused",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::a_watermark_past_the_durable_head_refuses_rather_than_reading_as_lag",
+      "test": "persistence::projection::tests::a_watermark_past_the_durable_head_refuses_rather_than_reading_as_lag",
       "old": "            None => true,\n            Some(head) => mark > head,",
       "new": "            None => false,\n            Some(head) => mark > head,"
     },
@@ -449,7 +449,7 @@
       "id": "P08",
       "law": "A projection level with its head is caught up, not leading: the lead check is strict",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::a_caught_up_watermark_is_not_mistaken_for_a_leading_one",
+      "test": "persistence::projection::tests::a_caught_up_watermark_is_not_mistaken_for_a_leading_one",
       "old": "            Some(head) => mark > head,",
       "new": "            Some(head) => mark >= head,"
     },
@@ -457,7 +457,7 @@
       "id": "P09",
       "law": "A negative stored watermark is corruption and refuses, never coerced into a position",
       "file": "crates/grapt-store/src/projection.rs",
-      "test": "projection::tests::a_corrupt_stored_position_refuses_rather_than_coercing",
+      "test": "persistence::projection::tests::a_corrupt_stored_position_refuses_rather_than_coercing",
       "old": "            |r| r.get::<_, i64>(0),",
       "new": "            |r| r.get::<_, i64>(0).map(|value| value.max(0)),"
     },
@@ -599,7 +599,7 @@
       "id": "N05",
       "law": "A cache watermark PAST the aggregate's durable head is refused on read; the store cannot write that state, so the read is where it is policed",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_cache_watermark_past_the_durable_head_is_refused",
+      "test": "persistence::compaction::tests::a_cache_watermark_past_the_durable_head_is_refused",
       "old": "            Some(head_value) => mark > head_value,",
       "new": "            Some(head_value) => {\n                let _ = head_value;\n                false\n            }"
     },
@@ -607,7 +607,7 @@
       "id": "N06",
       "law": "The lead boundary is STRICTLY greater: a watermark equal to the head is caught up, not a lead",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_cache_watermark_equal_to_the_durable_head_is_not_a_lead",
+      "test": "persistence::compaction::tests::a_cache_watermark_equal_to_the_durable_head_is_not_a_lead",
       "old": "            Some(head_value) => mark > head_value,",
       "new": "            Some(head_value) => mark >= head_value,"
     },
@@ -615,7 +615,7 @@
       "id": "N07",
       "law": "Any watermark over an aggregate with NO events is a lead, not a lag with an absent head",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_watermark_over_an_empty_aggregate_is_a_lead",
+      "test": "persistence::compaction::tests::a_watermark_over_an_empty_aggregate_is_a_lead",
       "old": "            None => true,",
       "new": "            None => false,"
     },
@@ -623,7 +623,7 @@
       "id": "N08",
       "law": "A corrupt cached compaction id is REFUSED, never coerced into absence a caller would read as no window",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_cache_row_with_an_empty_compaction_id_is_refused",
+      "test": "persistence::compaction::tests::a_cache_row_with_an_empty_compaction_id_is_refused",
       "old": "    let compaction = CompactionId::new(&compaction_raw)\n        .ok_or_else(|| corrupt(\"the cached compaction id is empty\".to_owned()))?;",
       "new": "    let Some(compaction) = CompactionId::new(&compaction_raw) else {\n        return Ok(None);\n    };"
     },
@@ -631,7 +631,7 @@
       "id": "N09",
       "law": "A negative cached epoch is refused rather than wrapped into an enormous epoch that compares as newer than every real one",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_cache_row_with_a_negative_epoch_is_refused",
+      "test": "persistence::compaction::tests::a_cache_row_with_a_negative_epoch_is_refused",
       "old": "    let epoch = u64::try_from(epoch_db)\n        .map_err(|_| corrupt(format!(\"the cached target epoch {epoch_db} is negative\")))?;",
       "new": "    let epoch = epoch_db as u64;"
     },
@@ -639,7 +639,7 @@
       "id": "N10",
       "law": "A stored v2 row whose payload is not a descriptor REFUSES the fold; skipping it would rebuild the cache from whichever rows happened to parse",
       "file": "crates/grapt-store/src/compaction.rs",
-      "test": "compaction::tests::a_corrupt_stored_payload_refuses_the_fold",
+      "test": "persistence::compaction::tests::a_corrupt_stored_payload_refuses_the_fold",
       "old": "            let descriptor = session_compaction::decode(&value)\n                .map_err(|source| CompactionError::CorruptPayload { seq, source })?;",
       "new": "            let Ok(descriptor) = session_compaction::decode(&value) else {\n                continue;\n            };"
     },
@@ -683,7 +683,7 @@
       "id": "W01",
       "law": "The writer-owner instance token is drawn from OS randomness, so it is unique over TIME and not merely among concurrently live processes",
       "file": "crates/grapt-store/src/ids.rs",
-      "test": "ids::tests::two_independently_seeded_adapters_do_not_share_an_instance_token",
+      "test": "persistence::ids::tests::two_independently_seeded_adapters_do_not_share_an_instance_token",
       "old": "        #[allow(clippy::disallowed_methods)]\n        getrandom::fill(&mut bytes)?;",
       "new": "        #[allow(clippy::disallowed_methods)]\n        getrandom::fill(&mut bytes)?;\n        bytes = [0u8; 16];",
       "observed_red": "assertion `left != right` failed: two seeded adapters share an instance token, so a restarted process could reproduce a dead instance's writer identity -- left and right both \"00000000000000000000000000000000\"",
@@ -693,7 +693,7 @@
       "id": "W02",
       "law": "A restarted process at a reused pid is an ownership TRANSFER with an epoch advance, never a Retained re-election by the incumbent",
       "file": "crates/grapt-store/src/election.rs",
-      "test": "election::tests::a_restarted_process_at_a_reused_pid_transfers_ownership_instead_of_retaining_it",
+      "test": "persistence::election::tests::a_restarted_process_at_a_reused_pid_transfers_ownership_instead_of_retaining_it",
       "old": "        Some((incumbent, epoch)) if &incumbent == owner => Election::Retained { epoch },",
       "new": "        Some((incumbent, epoch))\n            if incumbent\n                .as_str()\n                .split('-')\n                .take(2)\n                .eq(owner.as_str().split('-').take(2)) =>\n        {\n            Election::Retained { epoch }\n        }",
       "observed_red": "assertion `left == right` failed: the restarted process RETAINED the dead owner's epoch instead of transferring; every write the lost owner still holds is unfenced -- left: Retained { epoch: WriterEpoch(1) }, right: Transferred { epoch: WriterEpoch(2), previous: WriterEpoch(1) }"
@@ -703,8 +703,8 @@
       "law": "WriterOwnerId::mint CONSUMES the injected IdAuthority token; the identity is not re-derived from a process-global counter",
       "file": "crates/grapt-store/src/election.rs",
       "test": "write::tests::both_store_seams_carry_the_injected_identity_token_into_the_owner",
-      "old": "    pub(crate) fn mint(ids: &dyn IdAuthority) -> Self {\n        WriterOwnerId(format!(\n            \"store-{}-{}\",\n            std::process::id(),\n            ids.mint().as_str()\n        ))\n    }",
-      "new": "    pub(crate) fn mint(_ids: &dyn IdAuthority) -> Self {\n        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n        let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n        WriterOwnerId(format!(\"store-{}-{ordinal}\", std::process::id()))\n    }",
+      "old": "    pub(in crate::persistence) fn mint(ids: &dyn IdAuthority) -> Self {\n        WriterOwnerId(format!(\n            \"store-{}-{}\",\n            std::process::id(),\n            ids.mint().as_str()\n        ))\n    }",
+      "new": "    pub(in crate::persistence) fn mint(_ids: &dyn IdAuthority) -> Self {\n        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);\n        let ordinal = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);\n        WriterOwnerId(format!(\"store-{}-{ordinal}\", std::process::id()))\n    }",
       "observed_red": "open_with_ids did not consume the injected token: owner store-44320-0 carries no witness-token-alpha",
       "quiet_resurrection_note": "This is the mutant review found surviving F3B4a R1. It is QUIET: W01 still passes because it exercises OsRandomIds directly, and W02 still passes because two owners minted in one process still differ by the restored ordinal, so the election still Transfers. Both of those greens are CORRECT for their own laws — neither claims the link. Only a witness driving the store's public injection seams and naming the injected token can fail here, which is why W03 targets both open_with_ids and open_in_memory_with_ids rather than adding another assertion to W01/W02."
     },
@@ -712,7 +712,7 @@
       "id": "W04",
       "law": "The production IdAuthority suffix stays inside the typed durable-identity alphabet consumed by EventId, MessageId and SessionId",
       "file": "crates/grapt-store/src/ids.rs",
-      "test": "ids::tests::production_tokens_are_valid_typed_identity_suffixes",
+      "test": "persistence::ids::tests::production_tokens_are_valid_typed_identity_suffixes",
       "old": "        IdToken::new(format!(\"{}x{ordinal}\", self.instance)).unwrap_or_else(|| self.seeded.clone())",
       "new": "        IdToken::new(format!(\"{}-{ordinal}\", self.instance)).unwrap_or_else(|| self.seeded.clone())",
       "observed_red": "production IdToken suffix was rejected by EventId"
@@ -791,8 +791,8 @@
       "file": "crates/grapt-store/src/migrations.rs",
       "test": "production_migration::migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "integration",
-      "old": "pub(crate) const LEGACY_FAMILY: &str = \"session\";",
-      "new": "pub(crate) const LEGACY_FAMILY: &str = \"legacy\";",
+      "old": "pub(in crate::persistence) const LEGACY_FAMILY: &str = \"session\";",
+      "new": "pub(in crate::persistence) const LEGACY_FAMILY: &str = \"legacy\";",
       "attribution_note": "The literal is a single named constant precisely so ONE edit changes both copy statements together. Spelling it twice would make a wrong value fail as a foreign-key mismatch between the two rebuilt tables - a loud refusal for the wrong reason, instead of the silent misfiling this law is about."
     },
     {
@@ -859,7 +859,7 @@
       "id": "M09",
       "law": "A migration that commits while work remains leaves the quarantine marker behind, in its own transaction",
       "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
+      "test": "persistence::migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
       "old": "            crate::quarantine::enter(&tx, &remaining, &backup.id, clock.now().as_millis())?;",
       "new": "            let _ = &remaining;",
       "attribution_note": "Without the marker a half-migrated database is indistinguishable from a current one: its shape is whatever the completed migrations left, which verify_columns and the target-shape probe can be satisfied by."
@@ -868,7 +868,7 @@
       "id": "M10",
       "law": "A run that completes clears the marker, in the same transaction as its last migration",
       "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration_engine::tests::a_completed_run_leaves_no_marker_and_the_database_opens",
+      "test": "persistence::migration_engine::tests::a_completed_run_leaves_no_marker_and_the_database_opens",
       "old": "            crate::quarantine::leave(&tx)?;",
       "new": "            // M10: the completed run never clears its own marker.",
       "attribution_note": "The inverse of M09 and a real failure direction rather than symmetry: a marker that is never cleared quarantines a database that is actually current, which refuses every subsequent open. M09 and M10 red different tests with different assertions, which is the test this project applies before claiming two attributions."
@@ -877,7 +877,7 @@
       "id": "M11",
       "law": "EventStore::open REFUSES a quarantined database, before the stamp/schema transaction",
       "file": "crates/grapt-store/src/write/open.rs",
-      "test": "migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
+      "test": "persistence::migration_engine::tests::a_cut_between_migrations_quarantines_the_database_and_the_next_open_refuses",
       "old": "        Self::refuse_a_quarantined_database(&conn)?;",
       "new": "        // M11: an interrupted migration no longer refuses the open.",
       "attribution_note": "M09 removes the evidence; this removes the check that reads it. Under M09 the same test reds on the marker assertion; under M11 the marker assertion passes and it reds on the open, so the two records name different assertions."
@@ -1319,7 +1319,7 @@
       "id": "SC19",
       "law": "an altered backup is integrity-verified before its receipt can authorize migration",
       "file": "crates/grapt-store/src/migration_engine.rs",
-      "test": "migration_engine::tests::sc19_altered_backup_is_refused_by_verification",
+      "test": "persistence::migration_engine::tests::sc19_altered_backup_is_refused_by_verification",
       "old": "    let ok: String = backup.query_row(\"PRAGMA integrity_check\", [], |row| row.get(0))?;\n    if ok != \"ok\" {\n        return Err(MigrationError::BackupIntegrity(ok));\n    }\n    drop(backup);",
       "new": "    drop(backup);"
     },
@@ -1439,7 +1439,7 @@
       "id": "SC27",
       "law": "a bounded import verifies its projected row count AND domain digest against the read-only preflight before committing, so a partial import is an honest atomic failure rather than a successful migration over missing data",
       "file": "crates/grapt-store/src/session_list/migration.rs",
-      "test": "session_list::tests::a_short_projection_fails_the_import_postcondition",
+      "test": "persistence::session_list::tests::a_short_projection_fails_the_import_postcondition",
       "old": "    if projected_rows != expected_rows || projected_digest != expected_digest {",
       "new": "    if projected_rows != expected_rows && projected_digest != expected_digest {",
       "attribution_note": "The conjunction mutant reds BOTH halves independently: the short-projection witness has an equal digest and unequal count, the content-divergent witness has an equal count and unequal digest. Neither half can carry the other's record.",
