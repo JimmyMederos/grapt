@@ -93,7 +93,7 @@ pub(super) fn write(root: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<(), Wor
     // NotStarted; the operation boundary only adds its own context.
     copy_files(&root, files).map_err(|error| match error {
         WorktreeError::NotStarted(message) => WorktreeError::MayHaveChanged(message),
-        changed => changed,
+        changed @ WorktreeError::MayHaveChanged(_) => changed,
     })
 }
 
