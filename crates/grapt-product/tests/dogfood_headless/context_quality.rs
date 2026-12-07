@@ -58,11 +58,15 @@ pub(super) fn configure_anthropic(root: &Path, context_window: u64) {
 }
 
 pub(super) fn select_anthropic(address: SocketAddr, session: &str) {
+    select_anthropic_model(address, session, "claude-live");
+}
+
+pub(super) fn select_anthropic_model(address: SocketAddr, session: &str, model: &str) {
     let (status, response) = request(
         address,
         "POST",
         &format!("/api/session/{session}/model"),
-        r#"{"model":{"providerID":"anthropic","id":"claude-live"}}"#,
+        &serde_json::json!({"model":{"providerID":"anthropic","id":model}}).to_string(),
     );
     assert_eq!(
         status,
@@ -128,6 +132,17 @@ pub(super) fn anthropic_read(call: &str, path: &str, usage: serde_json::Value) -
         ],
         "tool_use",
         usage,
+    ))
+}
+
+pub(super) fn anthropic_thinking(thinking: &str, signature: &str) -> Script {
+    Script::Raw(anthropic_stream(
+        &[
+            serde_json::json!({"type":"thinking","thinking":thinking,"signature":signature}),
+            serde_json::json!({"type":"text","text":"done"}),
+        ],
+        "end_turn",
+        serde_json::json!({"input_tokens":20}),
     ))
 }
 

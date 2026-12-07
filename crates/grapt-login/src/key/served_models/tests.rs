@@ -56,6 +56,7 @@ async fn answer(
 
 fn verified(listing: &str, base: &str) -> Result<VerifiedKey, Box<dyn std::error::Error>> {
     Ok(VerifiedKey {
+        metadata_placement: None,
         base: base.to_owned(),
         secret: VaultSecret::api_key("local".to_owned().into())?,
         binding: DestinationBinding::key(ApiDestination::parse(base)?),

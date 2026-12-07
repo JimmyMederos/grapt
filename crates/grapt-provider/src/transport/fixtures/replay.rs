@@ -2,6 +2,61 @@
 use super::*;
 use crate::{CodexInputItem, CodexToolText, ProviderReplay, ProviderRequest, ToolName};
 
+fn gemini_fixture_base(fixture: &Fixture, family: ProtocolFamily) -> String {
+    if family == ProtocolFamily::VertexGemini {
+        format!(
+            "{}/v1/projects/project-a/locations/global/publishers/google",
+            fixture.base
+        )
+    } else {
+        fixture.base.clone()
+    }
+}
+
+#[tokio::test]
+async fn gemini_and_vertex_input_refusals_carry_context_overflow(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
+        let fixture = serve(400, &[], vec![
+            br#"{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The input token count (140000) exceeds the maximum number of tokens allowed (128000)."}} "#.to_vec(),
+        ]).await;
+        let native = crate::GoogleGeminiRequest {
+            model: model("google", "gemini-fixture"),
+            messages: vec![user("Hello").into()],
+            max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+        };
+        let request = if family == ProtocolFamily::VertexGemini {
+            ProviderRequest::VertexGemini(native)
+        } else {
+            ProviderRequest::GoogleGemini(native)
+        };
+        let refused = drain(
+            adapter(1)
+                .open(input(
+                    "gemini-overflow",
+                    &gemini_fixture_base(&fixture, family),
+                    family,
+                    request,
+                ))
+                .await?,
+        )
+        .await;
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [AttemptFragment::ProviderFailure {
+                    classification: Some(crate::FailureClassification::ContextOverflow),
+                    ..
+                }]
+            ),
+            "{family:?}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -12,14 +67,7 @@ async fn gemini_keeps_signed_text_separate_from_adjacent_unsigned_parts(
     );
     for family in [ProtocolFamily::GoogleGemini, ProtocolFamily::VertexGemini] {
         let fixture = serve(200, &[], vec![sse(&[&frame])]).await;
-        let base = if family == ProtocolFamily::VertexGemini {
-            format!(
-                "{}/v1/projects/project-a/locations/global/publishers/google",
-                fixture.base
-            )
-        } else {
-            fixture.base.clone()
-        };
+        let base = gemini_fixture_base(&fixture, family);
         let provider = adapter(1);
         let selected = model(
             if family == ProtocolFamily::VertexGemini {
@@ -186,5 +234,76 @@ async fn pc_signed_tool_followup_posts_exact_signature_and_call_result_order(
     );
     assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
     assert!(!raw.contains("binding"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn gemini_tolerates_proto_defaults_and_keeps_signature_and_call_arguments(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let frame = json!({
+        "error":null,
+        "promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"},
+        "candidates":[{"content":{"parts":[
+            {"text":null,"thought":true,"thoughtSignature":"fixture-only-signature"},
+            {"text":"ready","thoughtSignature":null},
+            {"functionCall":{"id":null,"name":"lookup","args":{"query":"fixture"},"newField":true}}
+        ]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]
+    })
+    .to_string();
+    let terminal = r#"{"candidates":[{"content":{"parts":null},"finishReason":"STOP"}]}"#;
+    let fixture = serve(200, &[], vec![sse(&[&frame, terminal])]).await;
+    let family = ProtocolFamily::GoogleGemini;
+    let model = model("google", "gemma-fixture");
+    let request = crate::GoogleGeminiRequest {
+        model,
+        messages: vec![
+            crate::InputMessage {
+                role: crate::MessageRole::System,
+                content: "instruction".into(),
+            }
+            .into(),
+            user("hello").into(),
+            user("continue").into(),
+        ],
+        max_tokens: None,
+        tools: vec![crate::ToolDefinition {
+            name: "lookup".into(),
+            description: None,
+            input_schema: r#"{"type":"object"}"#.into(),
+            input_format: Default::default(),
+        }],
+        tool_choice: Some(crate::ToolChoice::Auto),
+    };
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "gemini-defaults",
+                &fixture.base,
+                family,
+                ProviderRequest::GoogleGemini(request),
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(finish_of(&fragments), Some(FinishReason::ToolCalls));
+    assert_eq!(text_of(&fragments), "ready");
+    assert!(fragments.iter().any(
+        |frag| matches!(frag, AttemptFragment::ToolCalled { input, .. }
+        if input == r#"{"query":"fixture"}"#)
+    ));
+    assert!(fragments.iter().any(
+        |frag| matches!(frag, AttemptFragment::TextClosed { state, .. }
+        if state.capture_bytes().is_some_and(|bytes| bytes.windows(b"fixture-only-signature".len())
+            .any(|window| window == b"fixture-only-signature")))
+    ));
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "body lock")?)?;
+    assert_eq!(
+        body["contents"],
+        json!([{"role":"user","parts":[
+            {"text":"instruction"},{"text":"hello"},{"text":"continue"}
+        ]}])
+    );
     Ok(())
 }

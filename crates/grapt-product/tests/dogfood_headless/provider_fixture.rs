@@ -57,6 +57,7 @@ pub(super) enum Script {
     },
     /// Exact HTTP body chunks for transport-boundary witnesses.
     RawChunks(Vec<Vec<u8>>),
+    TimedChunks(Vec<(Duration, Vec<u8>)>),
     /// A 200 with extra response headers, as a route that hands back routing
     /// state (Codex's x-codex-turn-state) does.
     RawWithHeaders {
@@ -396,6 +397,10 @@ impl ProviderRequestLoop {
             }
             Some(Script::Raw(body)) => respond(&mut stream, 200, &body),
             Some(Script::RawChunks(chunks)) => chunked_provider::respond(&mut stream, &chunks),
+            Some(Script::TimedChunks(chunks)) => chunked_provider::respond_timed(
+                &mut stream,
+                chunks.iter().map(|(delay, chunk)| (*delay, chunk.as_slice())),
+            ),
             Some(Script::RawWithHeaders { headers, body }) => {
                 respond_with_headers(&mut stream, &headers, &body)
             }

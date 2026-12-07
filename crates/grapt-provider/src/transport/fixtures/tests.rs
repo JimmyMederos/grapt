@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::fragment::{FinishReason, ProviderFailureClass};
+use crate::ProviderRequest;
 
 #[path = "renewal.rs"]
 mod renewal;
@@ -26,6 +27,31 @@ mod routing_headers;
 mod cohere;
 #[path = "usage_exhaustion.rs"]
 mod usage_exhaustion;
+
+fn anthropic_input(fixture: &Fixture, attempt: &str) -> AttemptInput {
+    input(
+        attempt,
+        &fixture.base,
+        ProtocolFamily::AnthropicMessages,
+        anthropic_request(),
+    )
+}
+
+fn compatible_input(fixture: &Fixture, attempt: &str) -> AttemptInput {
+    input(
+        attempt,
+        &fixture.base,
+        ProtocolFamily::OpenAiCompatible,
+        compat_request(),
+    )
+}
+
+async fn open_fixture(adapter: &ProviderAdapter, attempt: AttemptInput) -> ProviderOpen {
+    adapter
+        .open(attempt)
+        .await
+        .unwrap_or_else(|error| panic!("open: {error}"))
+}
 
 fn failure_of(fragments: &[AttemptFragment]) -> Option<ProviderFailureClass> {
     fragments.iter().find_map(|fragment| match fragment {
@@ -55,18 +81,7 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
     .await;
 
     let adapter = adapter(4);
-    let open = match adapter
-        .open(input(
-            "att_anthropic",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_anthropic")).await;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "Hi");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
@@ -93,113 +108,94 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
 }
 
 #[tokio::test]
-async fn a_compatible_endpoint_streams_and_carries_a_bearer_token() {
+async fn a_compatible_endpoint_streams_and_carries_a_bearer_token(
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = serve(
         200,
         &[],
         vec![sse(&[
-            r#"{"choices":[{"delta":{"content":"Grok"}}]}"#,
+            r#"{"error":null,"choices":[{"delta":{"content":"Grok"}}]}"#,
             r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
             r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#,
         ])],
     )
     .await;
-
-    let adapter = adapter(4);
-    let open = match adapter
+    let ProviderRequest::OpenAiCompatible(mut request) = compat_request() else {
+        return Err("compatible request missing".into());
+    };
+    request.tool_choice = Some(crate::ToolChoice::Auto);
+    let open = adapter(4)
         .open(input(
             "att_compat",
             &fixture.base,
             ProtocolFamily::OpenAiCompatible,
-            compat_request(),
+            ProviderRequest::OpenAiCompatible(request),
         ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+        .await?;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "Grok");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
-
-    // The whole point of the retained-finish design, witnessed over a socket:
-    // the usage chunk arrives AFTER the finish chunk, and the terminal still
-    // carries it.
-    let usage = fragments.iter().find_map(|fragment| match fragment {
-        AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
-        _ => None,
-    });
-    let usage = match usage {
-        Some(usage) => usage,
-        None => panic!("the terminal must carry the trailing usage"),
-    };
+    let usage = fragments
+        .iter()
+        .find_map(|fragment| match fragment {
+            AttemptFragment::ProviderTerminal { usage, .. } => usage.as_ref(),
+            _ => None,
+        })
+        .ok_or("the terminal did not carry trailing usage")?;
     assert_eq!(usage.total().value(), Some(4));
 
-    let head = match fixture.head.lock() {
-        Ok(head) => head.clone(),
-        Err(_) => panic!("fixture head lock"),
-    };
+    let head = fixture.head.lock().map_err(|_| "fixture head lock")?;
     assert!(head.contains("authorization: bearer token-value-never-printed"));
     assert!(
         head.contains("post /chat/completions"),
         "wrong path: {head}"
     );
-    assert!(
-        !head.contains("anthropic-version"),
-        "a compatible endpoint must not receive Anthropic's version header: {head}"
-    );
-
-    // `stream_options.include_usage` must actually be on the wire, or the
-    // trailing usage chunk this test depends on would never be sent by a real
-    // server.
-    let body = match fixture.body.lock() {
-        Ok(body) => body.clone(),
-        Err(_) => panic!("fixture body lock"),
-    };
-    assert!(body.contains("include_usage"), "body was: {body}");
+    assert!(!head.contains("anthropic-version"), "{head}");
+    let body: serde_json::Value =
+        serde_json::from_str(&fixture.body.lock().map_err(|_| "fixture body lock")?)?;
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    assert!(body.get("tools").is_none());
+    assert!(body.get("tool_choice").is_none());
+    Ok(())
 }
 
 #[tokio::test]
-async fn the_openai_responses_route_streams_and_posts_to_responses() {
-    let fixture = serve(
-        200,
-        &[],
-        vec![sse(&[
-            r#"{"type":"response.output_text.delta","delta":"ok"}"#,
-            r#"{"type":"response.completed","response":{}}"#,
-        ])],
-    )
-    .await;
-
-    let adapter = adapter(4);
-    let open = match adapter
+async fn the_openai_responses_route_streams_and_posts_to_responses(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let terminal = serde_json::json!({
+        "type":"response.completed",
+        "response":{"output":[{"type":"message","content":[{"type":"output_text","text":"p".repeat(350 * 1024)}]}]},
+    }).to_string();
+    let wire = sse(&[
+        r#"{"type":"response.output_text.delta","delta":"ok"}"#,
+        &terminal,
+    ]);
+    let fixture = serve(200, &[], wire.chunks(8191).map(<[u8]>::to_vec).collect()).await;
+    let open = adapter(4)
         .open(input(
             "att_responses",
             &fixture.base,
             ProtocolFamily::OpenAiResponses,
             responses_request(),
         ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+        .await?;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "ok");
+    assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
 
-    let head = match fixture.head.lock() {
-        Ok(head) => head.clone(),
-        Err(_) => panic!("fixture head lock"),
-    };
+    // The public Responses route must keep ChatGPT account and routing headers private.
+    let head = fixture.head.lock().map_err(|_| "fixture head lock")?;
     assert!(head.contains("post /responses"), "wrong path: {head}");
-    // The public Responses route sends NO ChatGPT-backend headers: those are
-    // the Codex arm's, and sending an account id to api.openai.com would be
-    // leaking an account identifier to a service that never asked for it.
-    assert!(!head.contains("chatgpt-account-id"), "{head}");
-    assert!(!head.contains("originator"), "{head}");
-    assert!(!head.contains("thread-id"), "{head}");
-    assert!(!head.contains("x-client-request-id"), "{head}");
-    assert!(!head.contains("\r\nversion:"), "{head}");
+    for header in [
+        "chatgpt-account-id",
+        "originator",
+        "thread-id",
+        "x-client-request-id",
+        "\r\nversion:",
+    ] {
+        assert!(!head.contains(header), "{head}");
+    }
+    Ok(())
 }
 
 /// The actual HTTP header follows the session cache-affinity wire shape in
@@ -283,18 +279,7 @@ async fn a_character_split_across_transport_chunks_survives() {
 
     let fixture = serve(200, &[], vec![first.to_vec(), second.to_vec()]).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_split",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_split")).await;
     let fragments = drain(open).await;
     assert_eq!(
         text_of(&fragments),
@@ -313,18 +298,7 @@ async fn crlf_framed_events_are_decoded_over_the_wire() {
 
     let fixture = serve(200, &[], vec![payload.into_bytes()]).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_crlf",
-            &fixture.base,
-            ProtocolFamily::OpenAiCompatible,
-            compat_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, compatible_input(&fixture, "att_crlf")).await;
     let fragments = drain(open).await;
     assert_eq!(text_of(&fragments), "crlf");
     assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
@@ -338,18 +312,7 @@ async fn crlf_framed_events_are_decoded_over_the_wire() {
 async fn a_429_carries_its_retry_after_and_stays_retryable() {
     let fixture = serve(429, &[("retry-after", "17")], Vec::new()).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_429",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_429")).await;
     let fragments = drain(open).await;
     match failure_of(&fragments) {
         Some(ProviderFailureClass::RateLimit { retry_after }) => {
@@ -370,18 +333,7 @@ async fn a_429_carries_its_retry_after_and_stays_retryable() {
 async fn a_401_is_terminal_and_no_stream_is_opened() {
     let fixture = serve(401, &[], Vec::new()).await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_401",
-            &fixture.base,
-            ProtocolFamily::OpenAiCompatible,
-            compat_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, compatible_input(&fixture, "att_401")).await;
     let fragments = drain(open).await;
     let class = match failure_of(&fragments) {
         Some(class) => class,
@@ -406,18 +358,7 @@ async fn an_error_body_reaches_the_failure_only_after_masking() {
     )
     .await;
     let adapter = adapter(2);
-    let open = match adapter
-        .open(input(
-            "att_body",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_body")).await;
     let fragments = drain(open).await;
     let message = fragments.iter().find_map(|fragment| match fragment {
         AttemptFragment::ProviderFailure { message, .. } => Some(message.clone()),
@@ -457,18 +398,7 @@ async fn a_refusal_keeps_only_the_vendors_machine_words() {
     .await;
     let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(Clock));
     let adapter = adapter(2).with_dispatch(observer);
-    let open = match adapter
-        .open(input(
-            "att_refused",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_refused")).await;
     let fragments = drain(open).await;
     let refusal = match samples.try_next_refusal() {
         Ok(refusal) => refusal,
@@ -510,18 +440,7 @@ async fn dropping_a_live_stream_releases_its_slot() {
     .await;
 
     let adapter = adapter(1);
-    let open = match adapter
-        .open(input(
-            "att_cancel",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await
-    {
-        Ok(open) => open,
-        Err(error) => panic!("open: {error}"),
-    };
+    let open = open_fixture(&adapter, anthropic_input(&fixture, "att_cancel")).await;
     let mut stream = match open {
         ProviderOpen::Streaming(stream) => stream,
         ProviderOpen::Failed(fragment) | ProviderOpen::FailedWithDetail { fragment, .. } => {
@@ -541,12 +460,7 @@ async fn dropping_a_live_stream_releases_its_slot() {
 
     // And the capacity is genuinely reusable afterwards.
     let reopened = adapter
-        .open(input(
-            "att_cancel_2",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
+        .open(anthropic_input(&fixture, "att_cancel_2"))
         .await;
     assert!(reopened.is_ok(), "the freed slot must be reusable");
 }
@@ -557,26 +471,12 @@ async fn one_attempt_id_cannot_open_two_concurrent_streams() {
     // exactly one provider stream call.
     let fixture = serve(200, &[], vec![sse(&[r#"{"type":"ping"}"#])]).await;
     let adapter = adapter(4);
-    let first = adapter
-        .open(input(
-            "att_dup",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await;
+    let first = adapter.open(anthropic_input(&fixture, "att_dup")).await;
     let _held = match first {
         Ok(ProviderOpen::Streaming(stream)) => stream,
         other => panic!("expected a live stream: {other:?}"),
     };
-    let second = adapter
-        .open(input(
-            "att_dup",
-            &fixture.base,
-            ProtocolFamily::AnthropicMessages,
-            anthropic_request(),
-        ))
-        .await;
+    let second = adapter.open(anthropic_input(&fixture, "att_dup")).await;
     assert!(
         second.is_err(),
         "a second concurrent stream under one attempt id must be refused"
@@ -618,12 +518,7 @@ async fn scc_http_overflow_code_reaches_the_live_adapter_and_large_errors_refuse
         let fixture = serve(400, &[], vec![body.into_bytes()]).await;
         let adapter = adapter(2);
         let open = adapter
-            .open(input(
-                "att_scc_http",
-                &fixture.base,
-                ProtocolFamily::OpenAiCompatible,
-                compat_request(),
-            ))
+            .open(compatible_input(&fixture, "att_scc_http"))
             .await
             .unwrap_or_else(|error| panic!("fixture open failed: {error}"));
         let fragments = drain(open).await;
@@ -683,12 +578,7 @@ async fn default_failure_text_masks_every_basic_scheme_case() {
         let fixture = serve(403, &[], vec![body.into_bytes()]).await;
         let adapter = adapter(2);
         let opened = adapter
-            .open(input(
-                "att_basic_case",
-                &fixture.base,
-                ProtocolFamily::AnthropicMessages,
-                anthropic_request(),
-            ))
+            .open(anthropic_input(&fixture, "att_basic_case"))
             .await
             .unwrap_or_else(|error| panic!("open: {error}"));
         let fragments = drain(opened).await;
@@ -710,4 +600,76 @@ async fn default_failure_text_masks_every_basic_scheme_case() {
             "encoded credentials reached the default failure text for {scheme}"
         );
     }
+}
+
+#[tokio::test]
+async fn compatible_wire_classifies_numeric_failures_for_retry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for code in [429, 502, 503] {
+        let error = serde_json::json!({"error":{"code":code}}).to_string();
+        let fixture = serve(200, &[], vec![sse(&[&error])]).await;
+        let fragments = drain(
+            adapter(1)
+                .open(compatible_input(&fixture, "compat-numeric"))
+                .await?,
+        )
+        .await;
+        assert!(
+            matches!(fragments.last(), Some(AttemptFragment::ProviderFailure { class, .. })
+            if (code == 429 && matches!(class, ProviderFailureClass::RateLimit { .. }))
+                || (code != 429 && matches!(class, ProviderFailureClass::ProviderInternal { .. })))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn compatible_indexless_deltas_dispatch_only_on_a_complete_finish(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use FinishReason::{ContentFilter, Error, Length, Stop, ToolCalls, Unknown};
+    for (reason, expected_finish) in [
+        ("length", Length),
+        ("content_filter", ContentFilter),
+        ("provider_timeout", Unknown),
+        ("abort", Error),
+        ("tool_calls", ToolCalls),
+        ("function_call", ToolCalls),
+        ("stop", Stop),
+        ("eos", Stop),
+        ("end_turn", Stop),
+    ] {
+        let first = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_fixture","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
+        let last =
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"fixture\"}"}}]}}]}"#;
+        let second = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"name":"lookup","arguments":"{\"query\":"}}]}}]}"#;
+        let repeated = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_followup","function":{"arguments":"\"other\"}"}}]}}]}"#;
+        let finish = serde_json::json!({"choices":[{"finish_reason":reason}]}).to_string();
+        let chunks = [first, last, second, repeated, &finish].map(|frame| sse(&[frame]));
+        let fixture = serve(200, &[], Vec::from(chunks)).await;
+        let fragments = drain(
+            adapter(1)
+                .open(compatible_input(&fixture, "compat-indexless"))
+                .await?,
+        )
+        .await;
+        let called: Vec<_> = fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                AttemptFragment::ToolCalled { call, input, .. } => {
+                    Some((call.as_str(), input.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finish_of(&fragments), Some(expected_finish), "{reason}");
+        let expected_calls: &[(&str, &str)] = match expected_finish {
+            Stop | ToolCalls => &[
+                ("call_fixture", r#"{"query":"fixture"}"#),
+                ("call_followup", r#"{"query":"other"}"#),
+            ],
+            Length | ContentFilter | Unknown | Error => &[],
+        };
+        assert_eq!(called, expected_calls, "{reason}");
+    }
+    Ok(())
 }

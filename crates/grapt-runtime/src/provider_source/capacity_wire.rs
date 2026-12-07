@@ -204,3 +204,156 @@ async fn comments_and_unknown_provider_frames_cannot_extend_capacity_wait() {
 async fn sustained_saturation_settles_without_sending_a_second_wire_request() {
     exercise(false, true).await;
 }
+
+struct AlreadyStaged(Option<crate::AttemptPreparation<ProviderStreamReader>>);
+
+impl AttemptSource for AlreadyStaged {
+    type Reader = ProviderStreamReader;
+
+    fn prepare(
+        &mut self,
+        _step: StepNumber,
+        _ordinal: u32,
+        _generation: crate::HistoryGeneration,
+    ) -> crate::AttemptPreparation<Self::Reader> {
+        self.0
+            .take()
+            .unwrap_or_else(|| panic!("the Step requested a second staging"))
+    }
+}
+
+#[tokio::test]
+async fn a_staged_step_keeps_its_idle_budget_after_an_account_cooldown(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = grapt_provider::LoopbackBase::parse(&format!("http://{}", listener.local_addr()?))?;
+    let server = tokio::spawn(serve_cooldown(listener));
+
+    let capacity = std::num::NonZeroUsize::new(1).ok_or("zero capacity")?;
+    let opener = Arc::new(
+        AttemptOpener::loopback_testkit(
+            grapt_provider::ProtocolFamily::ChatGptCodex,
+            CodexDeadlines::new(Duration::from_secs(2), Duration::from_secs(2))?,
+            grapt_provider::CodexLimits::new(capacity),
+            base,
+            route(),
+            credential(),
+        )?
+        .with_child_capacity(capacity),
+    );
+    let mut harness = harness(
+        "ses_cooldown_wire",
+        Arc::clone(&opener),
+        Box::new(RegistryPlan {
+            registry: ModelRegistry::install(catalog("wire-cooldown")),
+        }),
+    );
+    let staged = harness
+        .source
+        .admit(harness.step, 1, crate::HistoryGeneration::new(0))
+        .await;
+    let child_slot = opener
+        .reserve_child_capacity_observed(capacity, |_, _| {})
+        .await?;
+    let authority = authority_of(issue(&ModelRegistry::install(catalog(
+        "wire-cooldown-child",
+    ))));
+    let request = ProviderRequest::ChatGptCodex(request_for(&authority));
+    let (_custody, mut waiting) = opener
+        .open_reserved(
+            attempt("pat_cooldown_trigger"),
+            authority,
+            request,
+            child_slot,
+        )?
+        .into_parts();
+    assert!(matches!(
+        waiting.next_fragment().await,
+        Some(grapt_provider::AttemptFragment::AttemptOpened)
+    ));
+    assert!(matches!(
+        waiting.next_fragment().await,
+        Some(grapt_provider::AttemptFragment::ProviderFailure {
+            class: ProviderFailureClass::RateLimit { .. },
+            ..
+        })
+    ));
+    drop(waiting);
+
+    let idle = Duration::from_millis(500);
+    let policy = StepPolicy::new(
+        PolicyVersion::new("cooldown-wire").ok_or("policy version")?,
+        1,
+        Duration::from_millis(1),
+        0,
+        idle,
+    )?;
+    let (_interrupt, cancel) = step_interrupt();
+    let owner = harness.take_owner();
+    let began = tokio::time::Instant::now();
+    let (_, report) = StepDriver::run(
+        harness.step,
+        policy,
+        &mut AlreadyStaged(Some(staged)),
+        &mut NoCompaction,
+        Arc::new(NoTools),
+        owner,
+        cancel,
+    )
+    .await;
+    assert_eq!(
+        report.result,
+        StepResult::Ended {
+            finish: FinishReason::Stop
+        }
+    );
+    assert!(
+        began.elapsed() > idle,
+        "cooldown did not outlast the idle allowance"
+    );
+    server.await?.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn serve_cooldown(
+    listener: tokio::net::TcpListener,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+
+    let terminal = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    for (status, headers, body) in [
+        (
+            "429 Too Many Requests",
+            "Retry-After: 2\r\nContent-Type: application/json\r\n",
+            r#"{"error":{"type":"rate_limit_exceeded"}}"#,
+        ),
+        ("200 OK", "Content-Type: text/event-stream\r\n", terminal),
+    ] {
+        let (mut socket, _) =
+            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await??;
+        let mut head = String::new();
+        let mut reader = tokio::io::BufReader::new(&mut socket);
+        while !head.ends_with("\r\n\r\n") && head.len() < 8192 {
+            if reader.read_line(&mut head).await? == 0 {
+                return Err("incomplete provider request".into());
+            }
+        }
+        let length = head
+            .lines()
+            .find_map(|header| {
+                let (name, value) = header.split_once(':')?;
+                (name.eq_ignore_ascii_case("content-length"))
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .filter(|&length| length < 8192)
+            .ok_or("provider request length missing")?;
+        reader.read_exact(&mut vec![0; length]).await?;
+        let response = format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await?;
+    }
+    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+}

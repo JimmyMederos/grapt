@@ -16,35 +16,24 @@ struct Refreshed {
 }
 
 impl ModelInventory {
-    /// Add the refreshed catalog's usable records that `public` lacks, for the
-    /// providers only provider-listing accounts use. A ChatGPT account's
-    /// catalog provider is left as it is, so its listing reads exactly what
-    /// first-run validation reads.
-    pub(super) fn merge_refreshed(root: &Path, public: &mut Value, accounts: &[InventoryAccount]) {
+    /// Return refreshed records for connected provider-listing accounts.
+    pub(super) fn refreshed_listings(
+        root: &Path,
+        public: &Value,
+        accounts: &[InventoryAccount],
+    ) -> BTreeMap<String, serde_json::Map<String, Value>> {
         let Ok(Some(mut refreshed)) = Self::refreshed(root, public) else {
-            return;
+            return BTreeMap::new();
         };
-        let codex: BTreeSet<&ProviderId> = accounts
+        let listing_providers: BTreeSet<&str> = accounts
             .iter()
-            .filter(|account| account.shape == DiscoveryShape::Codex)
-            .map(|account| &account.catalog_provider)
+            .filter(|account| account.shape != DiscoveryShape::Codex)
+            .map(|account| account.catalog_provider.as_str())
             .collect();
-        for account in accounts {
-            let provider = account.catalog_provider.as_str();
-            if codex.contains(&account.catalog_provider) {
-                continue;
-            }
-            let (Some(added), Some(models)) = (
-                refreshed.added.remove(provider),
-                public
-                    .get_mut(provider)
-                    .and_then(|row| row.get_mut("models"))
-                    .and_then(Value::as_object_mut),
-            ) else {
-                continue;
-            };
-            models.extend(added);
-        }
+        refreshed
+            .added
+            .retain(|provider, _| listing_providers.contains(provider.as_str()));
+        refreshed.added
     }
 
     /// Why the profile's refreshed catalog adds less than it holds, for the
@@ -155,12 +144,11 @@ mod tests {
             shape: DiscoveryShape::ProviderList,
         }];
         let profile = json!({"p":{"id":"p","models":{"kept":{"id":"kept","limit":{"context":1}}}}});
-        let mut public = profile.clone();
-        ModelInventory::merge_refreshed(&root, &mut public, &accounts);
-        let models = &public["p"]["models"];
-        assert_eq!(models["kept"]["limit"]["context"], 1);
+        let added = ModelInventory::refreshed_listings(&root, &profile, &accounts);
+        let models = added.get("p").ok_or("missing refreshed provider")?;
+        assert!(!models.contains_key("kept"));
         assert_eq!(models["good"]["limit"]["context"], 5);
-        assert!(models["bad"].is_null());
+        assert!(!models.contains_key("bad"));
         std::fs::write(
             root.join("model-catalog.json"),
             serde_json::to_vec(&profile)?,
@@ -172,9 +160,7 @@ mod tests {
             root.join(grapt_connections::catalog::refresh::CACHE_FILE),
             b"{}",
         )?;
-        let mut public = profile.clone();
-        ModelInventory::merge_refreshed(&root, &mut public, &accounts);
-        assert_eq!(public, profile);
+        assert!(ModelInventory::refreshed_listings(&root, &profile, &accounts).is_empty());
         let notices = ModelInventory::refreshed_catalog_notices(&root);
         assert!(notices.len() == 1 && notices[0].contains("unused"));
         std::fs::remove_dir_all(&root)?;

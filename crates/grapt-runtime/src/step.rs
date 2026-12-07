@@ -664,6 +664,28 @@ pub fn step_interrupt() -> (StepInterruptHandle, Cancellation) {
     )
 }
 
+/// The provider phase has a fixed ceiling even if the stream keeps sending heartbeats.
+pub(crate) const MAX_PROVIDER_ATTEMPT_DURATION: Duration = Duration::from_secs(15 * 60);
+
+/// Cooldown consumes no provider idle budget. Heartbeats and the end of a
+/// cooldown both establish a new deadline without generating durable output.
+pub(crate) fn provider_activity() -> (
+    grapt_provider::ProviderActivityObserver,
+    watch::Receiver<Option<tokio::time::Instant>>,
+) {
+    use grapt_provider::ProviderActivity;
+    let (sender, receiver) = watch::channel(Some(tokio::time::Instant::now()));
+    let observer = Arc::new(move |activity| {
+        sender.send_replace(match activity {
+            ProviderActivity::WaitingForCooldown => None,
+            ProviderActivity::CooldownFinished | ProviderActivity::Heartbeat => {
+                Some(tokio::time::Instant::now())
+            }
+        });
+    });
+    (observer, receiver)
+}
+
 /// Wraps the caller's owner and signals AFTER each successful commit, so the
 /// stall watchdog measures silence since the last durable fact rather than
 /// since the loop happened to sample.
@@ -672,6 +694,17 @@ pub(crate) struct ProgressOwner<O> {
     pub(crate) progress: Arc<Notify>,
     pub(crate) commits: Arc<AtomicU64>,
     pub(crate) provider_finished: Arc<AtomicBool>,
+}
+
+impl<O> ProgressOwner<O> {
+    pub(crate) fn new(inner: O) -> Self {
+        Self {
+            inner,
+            progress: Arc::new(Notify::new()),
+            commits: Arc::new(AtomicU64::new(0)),
+            provider_finished: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {

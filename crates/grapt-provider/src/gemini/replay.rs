@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 const STATE_ENVELOPE_BYTES: usize = 1024;
 /// A serialized part, signature included, must fit retained adapter state.
 /// Signatures are opaque and sized by the provider, so no tighter cap applies.
-pub(crate) const MAX_PART_BYTES: usize = AdapterState::MAX_BYTES - STATE_ENVELOPE_BYTES;
+pub(crate) const MAX_PART_BYTES: usize = 256 * 1024 - STATE_ENVELOPE_BYTES;
 
 pub(crate) fn part(value: &Value) -> Result<Value, &'static str> {
     let object = value
@@ -31,14 +31,16 @@ pub(crate) fn part(value: &Value) -> Result<Value, &'static str> {
         {
             return Err("Gemini replay function call is malformed");
         }
-    } else if !(object.len() == 1 && object.contains_key("thoughtSignature"))
-        && (!value["text"].is_string()
-            || object
-                .keys()
-                .any(|key| !matches!(key.as_str(), "text" | "thought" | "thoughtSignature"))
-            || object
-                .get("thought")
-                .is_some_and(|value| !value.is_boolean()))
+    } else if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "text" | "thought" | "thoughtSignature"))
+        || object
+            .get("thought")
+            .is_some_and(|value| !value.is_boolean())
+        || match value.get("text") {
+            Some(text) => !text.is_string(),
+            None => !object.contains_key("thoughtSignature"),
+        }
     {
         return Err("Gemini replay text part is malformed");
     }

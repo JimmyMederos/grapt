@@ -137,7 +137,7 @@ pub use normalize::{
 };
 pub use opener::{
     AttemptCapacity, AttemptOpenRefusal, AttemptOpener, AttemptReader, OpenedAttempt,
-    OpenerCredential, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
+    OpenerCredential, ProviderActivity, ProviderActivityObserver, MAX_PHYSICAL_ATTEMPT_ID_BYTES,
 };
 pub use request::{
     prefix_digest, AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,
@@ -178,6 +178,7 @@ pub use transport::dispatch::{
     DISPATCH_SAMPLE_CAPACITY, DISPATCH_USAGE_CAPACITY,
 };
 pub use transport::error_text::{MaskedTerminalFrame, ProviderErrorDetail, ProviderErrorText};
+pub use transport::sse::MAX_FRAME_BYTES as MAX_PROVIDER_SSE_FRAME_BYTES;
 pub use transport::stream::ProviderStream;
 pub use transport::terminal_detail::TERMINAL_DETAIL_BYTES;
 pub use usage::{
@@ -192,3 +193,6 @@ pub use effort::{supports_anthropic_effort_updates, EffortMode, EffortPolicy, Re
 
 mod cohere;
 mod vertex_anthropic;
+
+// Continuation reads replay through the same bounded text carrier as tool output.
+const _: () = assert!(AdapterState::MAX_BYTES <= MAX_CODEX_TOOL_TEXT_BYTES);

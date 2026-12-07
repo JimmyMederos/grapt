@@ -26,6 +26,7 @@ pub async fn verify_vertex(
         .map_err(|_| KeyError::Refused)?;
     let secret = VaultSecret::vertex(key.0, token).map_err(|_| KeyError::Invalid)?;
     let verified = VerifiedKey {
+        metadata_placement: None,
         cloudflare: None,
         base: base.to_owned(),
         secret,
@@ -53,6 +54,7 @@ pub async fn verify_vertex_adc(
     let binding =
         DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
     let verified = VerifiedKey {
+        metadata_placement: None,
         cloudflare: None,
         base: base.to_owned(),
         secret: VaultSecret::vertex_adc(),

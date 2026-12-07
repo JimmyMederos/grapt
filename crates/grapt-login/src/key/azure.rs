@@ -41,6 +41,7 @@ pub async fn verify(
         return Err(KeyError::Listing);
     }
     let verified = VerifiedKey {
+        metadata_placement: None,
         watsonx_project: None,
         base: api_base.to_owned(),
         secret,

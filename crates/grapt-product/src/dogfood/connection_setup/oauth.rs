@@ -251,9 +251,18 @@ impl ConnectionSetup {
             attempt.fail(CHATGPT_FAILURE);
             return;
         };
-        let Ok(permit) = Arc::clone(&self.operations).try_acquire_owned() else {
-            attempt.fail(CHATGPT_FAILURE);
-            return;
+        let permit = match tokio::time::timeout(
+            super::key::OBTAINED_KEY_PERMIT_WAIT,
+            Arc::clone(&self.operations).acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return attempt.fail("connection owner stopped during ChatGPT sign-in"),
+            Err(_) => {
+                return attempt
+                    .fail("other connection changes did not finish in time; retry ChatGPT sign-in")
+            }
         };
         if !attempt.begin_commit(grapt_store::SystemClock.now().as_millis()) {
             return;
