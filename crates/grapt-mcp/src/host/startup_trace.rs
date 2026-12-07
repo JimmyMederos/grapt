@@ -34,7 +34,7 @@ impl StartupTrace {
     pub fn mark(&self, stage: &'static str) {
         // Only the public server label and existing launch generation are logged.
         // Command, environment, wire bytes and tool arguments stay private.
-        grapt_diagnostics::report(self.line(stage, self.started.elapsed()));
+        grapt_tools::diagnostics::report(self.line(stage, self.started.elapsed()));
     }
 
     pub(crate) fn wrote_initialize(&mut self) {

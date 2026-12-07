@@ -10,9 +10,6 @@
     "grapt-client": {
       "test lines per 1000 production lines": 1181
     },
-    "grapt-codemode": {
-      "test lines per 1000 production lines": 1716
-    },
     "grapt-config": {
       "test lines per 1000 production lines": 1143
     },

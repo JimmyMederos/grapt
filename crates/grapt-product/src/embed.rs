@@ -112,7 +112,7 @@ impl std::fmt::Debug for EmbeddedHost {
 /// registered, published and serving. This blocks, so call it outside any
 /// async runtime. The process log must already go to a file.
 pub fn start(mode: EmbedMode, ready_allowance: Duration) -> Result<EmbeddedHost, EmbedError> {
-    if !grapt_diagnostics::file_installed() {
+    if !grapt_tools::diagnostics::file_installed() {
         return Err(EmbedError::Log);
     }
     let composition = match mode {

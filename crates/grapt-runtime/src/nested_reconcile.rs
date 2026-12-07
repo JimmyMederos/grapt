@@ -58,7 +58,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
     }
     let detail = artifacts.and_then(|artifact_store| {
         let Some(bound) = grapt_artifact::CaptureBound::new(2048, 2048) else {
-            grapt_diagnostics::report(
+            grapt_tools::diagnostics::report(
                 "nested reconciliation diagnostic capture bound invalid".to_owned(),
             );
             return None;
@@ -77,7 +77,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
                     captured.disposition(),
                 );
                 if artifact.is_none() {
-                    grapt_diagnostics::report(format!(
+                    grapt_tools::diagnostics::report(format!(
                         "nested reconciliation diagnostic artifact disposition mismatch for session {}",
                         session.as_str()
                     ));
@@ -85,7 +85,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_artifact::ArtifactStore
                 artifact
             }
             Err(error) => {
-                grapt_diagnostics::report(format!(
+                grapt_tools::diagnostics::report(format!(
                     "nested reconciliation diagnostic artifact capture failed for session {}: {error}",
                     session.as_str()
                 ));

@@ -47,12 +47,6 @@
     "grapt-client"
    ]
   },
-  "grapt-codemode": {
-   "deps": [
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-config": {
    "deps": [
     "grapt-policy"
@@ -69,10 +63,6 @@
    "dev": []
   },
   "grapt-connections-catalog": {
-   "deps": [],
-   "dev": []
-  },
-  "grapt-diagnostics": {
    "deps": [],
    "dev": []
   },
@@ -116,11 +106,10 @@
   },
   "grapt-mcp": {
    "deps": [
-    "grapt-diagnostics",
     "grapt-form",
     "grapt-provider",
-    "grapt-types",
-    "grapt-web"
+    "grapt-tools",
+    "grapt-types"
    ],
    "dev": []
   },
@@ -144,11 +133,10 @@
   },
   "grapt-plugin": {
    "deps": [
-    "grapt-diagnostics",
     "grapt-plugin-prompt",
     "grapt-sandbox",
-    "grapt-types",
-    "grapt-web"
+    "grapt-tools",
+    "grapt-types"
    ],
    "dev": [
     "grapt-plugin"
@@ -168,10 +156,8 @@
    "deps": [
     "grapt-api",
     "grapt-artifact",
-    "grapt-codemode",
     "grapt-config",
     "grapt-connections",
-    "grapt-diagnostics",
     "grapt-event",
     "grapt-form",
     "grapt-image",
@@ -193,8 +179,8 @@
     "grapt-stateengine-ipc",
     "grapt-store",
     "grapt-subagent",
+    "grapt-tools",
     "grapt-types",
-    "grapt-web",
     "grapt-worktree"
    ],
    "dev": [
@@ -204,8 +190,8 @@
   },
   "grapt-provider": {
    "deps": [
-    "grapt-diagnostics",
     "grapt-policy",
+    "grapt-tools",
     "grapt-types"
    ],
    "dev": []
@@ -221,12 +207,12 @@
   "grapt-runtime": {
    "deps": [
     "grapt-artifact",
-    "grapt-diagnostics",
     "grapt-event",
     "grapt-inbox",
     "grapt-provider",
     "grapt-session",
     "grapt-store",
+    "grapt-tools",
     "grapt-types"
    ],
    "dev": []
@@ -288,6 +274,12 @@
    ],
    "dev": []
   },
+  "grapt-tools": {
+   "deps": [
+    "grapt-types"
+   ],
+   "dev": []
+  },
   "grapt-tui": {
    "deps": [
     "grapt-api",
@@ -306,10 +298,6 @@
    "dev": []
   },
   "grapt-types": {
-   "deps": [],
-   "dev": []
-  },
-  "grapt-web": {
    "deps": [],
    "dev": []
   },

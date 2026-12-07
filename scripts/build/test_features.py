@@ -13,6 +13,7 @@ FEATURES = {
     "grapt-release": ("frozen-fixture",),
     "grapt-runtime": ("loopback-testkit",),
     "grapt-service": ("frozen-fixture",),
+    "grapt-tools": ("codemode", "web"),
 }
 
 

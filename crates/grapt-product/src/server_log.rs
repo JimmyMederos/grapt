@@ -30,7 +30,7 @@ pub(crate) fn error(message: impl Display) {
 fn emit(level: &str, message: impl Display) {
     let unix_ms = SystemClock.now().as_millis();
     let record = format!("{}\n", format_line(unix_ms, level, message));
-    let _result = grapt_diagnostics::write_record(record.as_bytes());
+    let _result = grapt_tools::diagnostics::write_record(record.as_bytes());
 }
 
 /// Record `message` as an error in this process's server log, such as a
@@ -44,7 +44,7 @@ pub fn log_error(message: impl Display) {
 /// with nothing changed, once any record is written or a process log writer
 /// is opened.
 pub fn install_log_file(file: File) -> io::Result<()> {
-    grapt_diagnostics::install_file(file)
+    grapt_tools::diagnostics::install_file(file)
 }
 
 /// Format a single structured `server.log` line with RFC 3339 UTC millisecond timestamp and level.

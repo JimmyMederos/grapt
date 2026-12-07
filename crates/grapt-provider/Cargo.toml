@@ -22,7 +22,7 @@ deterministic-testkit = []
 # `tests/allowed_external_dependencies.rs` is the machine gate over this exact set; adding
 # a name here without amending that gate's ruled list turns it red.
 [dependencies]
-grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
 grapt-policy = { path = "../grapt-policy" }
 thiserror = "2"

@@ -1,5 +1,5 @@
 use super::*;
-use grapt_codemode::{CatalogTool, ExecuteRequest};
+use grapt_tools::codemode::{self, CatalogTool, ExecuteRequest};
 use grapt_types::{ToolDefinitionId, ToolSchemaVersion};
 mod worker;
 pub(in crate::dogfood) use worker::WorkerRegistry;
@@ -45,7 +45,7 @@ struct Source(String);
 impl<'de> Deserialize<'de> for Source {
     fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
         let code = String::deserialize(decoder)?;
-        if code.len() > grapt_codemode::SOURCE_BYTES {
+        if code.len() > codemode::SOURCE_BYTES {
             return Err(D::Error::custom("JavaScript source exceeds 64 KiB UTF-8"));
         }
         Ok(Self(code))
@@ -54,7 +54,7 @@ impl<'de> Deserialize<'de> for Source {
 
 impl ProviderFieldSchema for Source {
     fn provider_schema() -> serde_json::Value {
-        serde_json::json!({"type":"string","maxLength":grapt_codemode::SOURCE_BYTES,
+        serde_json::json!({"type":"string","maxLength":codemode::SOURCE_BYTES,
             "description":"JavaScript source; at most 64 KiB UTF-8."})
     }
 }
@@ -337,12 +337,12 @@ mod tests {
         let description = "\0".repeat(512);
         let mut schema = serde_json::json!({"type":"object", "description":""});
         let per_schema = super::super::super::mcp::MAX_PUBLISHED_SCHEMA_BYTES
-            / grapt_codemode::CATALOG_TOOLS
+            / codemode::CATALOG_TOOLS
             - description.len();
         let padding = per_schema - schema.to_string().len();
         schema["description"] = serde_json::json!("x".repeat(padding));
         let mut carried = 0;
-        for index in 0..grapt_codemode::CATALOG_TOOLS {
+        for index in 0..codemode::CATALOG_TOOLS {
             let name = format!("fixture_tool_{index}");
             let mut definition = sample.definitions[0].clone();
             definition.name = name.clone();
@@ -359,16 +359,16 @@ mod tests {
             carried,
             super::super::super::mcp::MAX_PUBLISHED_SCHEMA_BYTES
         );
-        let request = catalog(&published, "\0".repeat(grapt_codemode::SOURCE_BYTES))?;
+        let request = catalog(&published, "\0".repeat(codemode::SOURCE_BYTES))?;
         let mut bytes = Vec::new();
-        grapt_codemode::write_frame(&mut bytes, &request)?;
+        codemode::write_frame(&mut bytes, &request)?;
         assert!(
             bytes.len() > 256 * 1024,
             "old catalog boundary not exercised"
         );
-        assert!(bytes.len() <= grapt_codemode::FRAME_BYTES + 4);
-        let decoded: ExecuteRequest = grapt_codemode::read_frame(&mut std::io::Cursor::new(bytes))?;
-        assert_eq!(decoded.tools.len(), grapt_codemode::CATALOG_TOOLS);
+        assert!(bytes.len() <= codemode::FRAME_BYTES + 4);
+        let decoded: ExecuteRequest = codemode::read_frame(&mut std::io::Cursor::new(bytes))?;
+        assert_eq!(decoded.tools.len(), codemode::CATALOG_TOOLS);
         assert_eq!(decoded.tools[255].description, description);
         assert_eq!(decoded.tools[255].input_schema, schema);
         Ok(())

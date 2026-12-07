@@ -17,11 +17,10 @@ path = "tests/integration/main.rs"
 [dependencies]
 base64 = { workspace = true }
 bytes = { workspace = true }
-grapt-diagnostics = { path = "../grapt-diagnostics" }
+grapt-tools = { path = "../grapt-tools", features = ["web"] }
 grapt-form = { path = "../grapt-form" }
 grapt-provider = { path = "../grapt-provider" }
 grapt-types = { path = "../grapt-types" }
-grapt-web = { path = "../grapt-web" }
 reqwest = { workspace = true, features = ["rustls-no-provider", "http2"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { workspace = true }

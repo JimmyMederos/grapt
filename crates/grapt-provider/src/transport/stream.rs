@@ -363,7 +363,7 @@ impl ProviderStream {
         let heartbeat = self.route.decode(payload, &mut sink);
         if !warned {
             if let Some(warning) = self.usage_warning {
-                grapt_diagnostics::report(format!(
+                grapt_tools::diagnostics::report(format!(
                     "provider usage warning: {} is {}; response preserved",
                     warning.field_word(),
                     warning.issue.word()

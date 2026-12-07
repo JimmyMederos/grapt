@@ -304,6 +304,8 @@ class ExecutionTests(unittest.TestCase):
             'grapt-release/frozen-fixture',
             'grapt-runtime/loopback-testkit',
             'grapt-service/frozen-fixture',
+            'grapt-tools/codemode',
+            'grapt-tools/web',
         })
         self.assertLess(command.index('--features'), command.index('--'))
         self.assertIn('--no-fail-fast', command)
@@ -386,7 +388,7 @@ class ExecutionTests(unittest.TestCase):
         self.assertNotIn('--all-features', lint)
         self.assertEqual(lint[3:5], ['-p', 'grapt-types'])
 
-    def test_declared_testkit_and_fixture_features_are_in_gate_policy(self):
+    def test_declared_acceptance_features_are_in_gate_policy(self):
         import tomllib
         root = Path(__file__).resolve().parents[2]
         declared = {}
@@ -394,6 +396,8 @@ class ExecutionTests(unittest.TestCase):
             document = tomllib.loads(manifest.read_text())
             features = {feature for feature in document.get('features', {})
                         if feature.endswith(('testkit', 'fixture'))}
+            for target in document.get('test', []):
+                features.update(target.get('required-features', []))
             if features:
                 declared[document['package']['name']] = features
         self.assertEqual(declared, {name: set(features)

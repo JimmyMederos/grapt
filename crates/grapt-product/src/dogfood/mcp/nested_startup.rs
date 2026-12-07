@@ -24,7 +24,7 @@ impl NestedStartups {
     ) -> Result<impl Future<Output = T>, HttpError> {
         let mut calls = self.calls.lock().map_err(|_| HttpError::State)?;
         calls.retain(|call| call.has_changed().is_ok());
-        if calls.len() >= grapt_codemode::IN_FLIGHT {
+        if calls.len() >= grapt_tools::codemode::IN_FLIGHT {
             return Err(HttpError::RuntimeOrBudget);
         }
         let (owner, observer) = watch::channel(None);

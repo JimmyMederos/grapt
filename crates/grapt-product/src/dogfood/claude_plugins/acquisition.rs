@@ -65,7 +65,7 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     {
         return Err("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment".into());
     }
-    grapt_web::validate_public_host(&url, false).map_err(|_| PRIVATE_HOST)?;
+    grapt_tools::web::validate_public_host(&url, false).map_err(|_| PRIVATE_HOST)?;
     if let Some(revision) = &source.git_ref {
         if revision.is_empty()
             || revision.len() > 4096
@@ -100,7 +100,7 @@ async fn public_resolution(
     source: &GitSource,
     curl: Option<(u32, u32)>,
 ) -> Result<Vec<String>, String> {
-    let url = grapt_web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
+    let url = grapt_tools::web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
     let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
     let pins = resolve_pins(url.host(), url.port(), &addresses, curl);
     if pins.is_empty() {

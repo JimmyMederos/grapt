@@ -1,4 +1,5 @@
 use super::*;
+use grapt_tools::codemode;
 
 pub(super) struct EffectFailure {
     pub reason: ToolFailureReason,
@@ -36,38 +37,32 @@ fn refusal(
     };
     let cause = match &error {
         McpCallRefusal::ProducerVersionChanged { recovered: true } => {
-            grapt_codemode::HostFailure::ProducerReconnected
+            codemode::HostFailure::ProducerReconnected
         }
         McpCallRefusal::ProducerVersionChanged { recovered: false } => {
-            grapt_codemode::HostFailure::ProducerReconnectFailed
+            codemode::HostFailure::ProducerReconnectFailed
         }
-        McpCallRefusal::ProducerReadRetryRefused => {
-            grapt_codemode::HostFailure::ProducerReadRetryRefused
-        }
+        McpCallRefusal::ProducerReadRetryRefused => codemode::HostFailure::ProducerReadRetryRefused,
         McpCallRefusal::ProducerWriteRetryRefused => {
-            grapt_codemode::HostFailure::ProducerWriteRetryRefused
+            codemode::HostFailure::ProducerWriteRetryRefused
         }
-        McpCallRefusal::ConnectionReplaced { .. } => {
-            grapt_codemode::HostFailure::ConnectionReplaced
-        }
+        McpCallRefusal::ConnectionReplaced { .. } => codemode::HostFailure::ConnectionReplaced,
         McpCallRefusal::NoSuchServer(_)
         | McpCallRefusal::NoSuchLocation(_)
-        | McpCallRefusal::NotConnected(_) => grapt_codemode::HostFailure::McpUnavailable,
+        | McpCallRefusal::NotConnected(_) => codemode::HostFailure::McpUnavailable,
         McpCallRefusal::TimedOut | McpCallRefusal::Disconnected(_) => {
-            grapt_codemode::HostFailure::ResultUnknown
+            codemode::HostFailure::ResultUnknown
         }
         McpCallRefusal::Protocol(detail) => {
             match super::mcp_failure::server_refusal(bound_stateengine, detail) {
-                grapt_codemode::HostFailure::McpToolRefused => {
-                    grapt_codemode::HostFailure::McpProtocol
-                }
+                codemode::HostFailure::McpToolRefused => codemode::HostFailure::McpProtocol,
                 cause => cause,
             }
         }
         McpCallRefusal::Busy { .. } | McpCallRefusal::CredentialStorageUnavailable => {
-            grapt_codemode::HostFailure::Capacity
+            codemode::HostFailure::Capacity
         }
-        McpCallRefusal::Session(_) => grapt_codemode::HostFailure::McpToolRefused,
+        McpCallRefusal::Session(_) => codemode::HostFailure::McpToolRefused,
     };
     let detail = match error {
         McpCallRefusal::ProducerVersionChanged { recovered: true } =>
@@ -186,7 +181,7 @@ pub(super) async fn run_mcp(
         .map_err(|detail| EffectFailure {
             reason: ToolFailureReason::EffectFailed,
             detail: super::mcp_failure::capture(
-                grapt_codemode::HostFailure::InvalidPlacement,
+                codemode::HostFailure::InvalidPlacement,
                 &detail,
                 machine.is_some(),
             ),
@@ -353,7 +348,7 @@ fn terminal_output(
 fn validate_output(schema: Option<&str>, value: Option<&serde_json::Value>) -> Result<(), String> {
     if let Some(schema) = schema {
         let value = value.ok_or("MCP declared output is absent")?;
-        let encoded = grapt_codemode::bounded_json(value, grapt_codemode::ARGUMENT_BYTES)
+        let encoded = codemode::bounded_json(value, codemode::ARGUMENT_BYTES)
             .map_err(|_| "MCP declared output exceeds its bound")?;
         super::schema::validate(schema, &encoded)
             .map_err(|_| "MCP output does not satisfy its declared schema")?;
@@ -431,9 +426,9 @@ fn machine_result(
         );
     }
     let value = machine_value(outcome);
-    grapt_codemode::bounded_json(
+    codemode::bounded_json(
         &serde_json::json!({"value":value,"artifacts":files}),
-        grapt_codemode::ARGUMENT_BYTES,
+        codemode::ARGUMENT_BYTES,
     )
     .map_err(|_| "MCP machine output exceeds its bound".into())
 }
@@ -556,9 +551,9 @@ mod tests {
         assert!(!retried.detail.contains("not repeated"));
         let cause = super::super::mcp_failure::nested(&retried.detail)
             .unwrap_or_else(|| panic!("read retry cause absent"));
-        assert_eq!(cause, grapt_codemode::HostFailure::ProducerReadRetryRefused);
+        assert_eq!(cause, codemode::HostFailure::ProducerReadRetryRefused);
         let captured = super::super::codemode_failure::capture(
-            grapt_codemode::GuestFailure::GuestError,
+            codemode::GuestFailure::GuestError,
             Some(cause),
             Some("PRIVATE"),
         );
@@ -571,12 +566,12 @@ mod tests {
         for (failure, cause, phrase) in [
             (
                 recovered,
-                grapt_codemode::HostFailure::ProducerReconnected,
+                codemode::HostFailure::ProducerReconnected,
                 "child reconnected",
             ),
             (
                 failed,
-                grapt_codemode::HostFailure::ProducerReconnectFailed,
+                codemode::HostFailure::ProducerReconnectFailed,
                 "could not reconnect",
             ),
         ] {
@@ -585,7 +580,7 @@ mod tests {
                 Some(cause)
             );
             let captured = super::super::codemode_failure::capture(
-                grapt_codemode::GuestFailure::GuestError,
+                codemode::GuestFailure::GuestError,
                 Some(cause),
                 Some("PRIVATE"),
             );

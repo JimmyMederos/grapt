@@ -47,7 +47,7 @@ pub fn dispatch_helper(args: &[OsString]) -> Option<i32> {
     }
     // Started with a cleared environment over private pipes: no service,
     // config or credential startup may occur, nor any installation guard.
-    if args == [grapt_codemode::WORKER_ARGUMENT] {
+    if args == [grapt_tools::codemode::WORKER_ARGUMENT] {
         return Some(codemode_worker());
     }
     None
@@ -63,7 +63,7 @@ fn sandbox_failed(result: Result<(), grapt_sandbox::SandboxError>) -> i32 {
 }
 
 fn codemode_worker() -> i32 {
-    match grapt_codemode::run_worker(&mut io::stdin().lock(), &mut io::stdout().lock()) {
+    match grapt_tools::codemode::run_worker(&mut io::stdin().lock(), &mut io::stdout().lock()) {
         Ok(()) => 0,
         Err(_) => {
             crate::server_log::error("CodeMode worker protocol failed");

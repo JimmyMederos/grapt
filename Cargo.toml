@@ -1,13 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/grapt-diagnostics",
     "crates/grapt-login",
     "crates/grapt-connections",
     "crates/grapt-connections-catalog",
     "crates/grapt-image",
     "crates/grapt-types",
-    "crates/grapt-codemode",
     "crates/grapt-schema",
     "crates/grapt-artifact",
     "crates/grapt-event",
@@ -23,7 +21,7 @@ members = [
     "crates/grapt-sandbox",
     "crates/grapt-session",
     "crates/grapt-mcp",
-    "crates/grapt-web",
+    "crates/grapt-tools",
     "crates/grapt-provider",
     "crates/grapt-runtime",
     "crates/grapt-instruction",
