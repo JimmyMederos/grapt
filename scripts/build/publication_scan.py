@@ -460,9 +460,13 @@ WINDOWS_PATH_EXAMPLES = {
     "third-party/windows-spawn-0.1.0/src/transaction.rs": {'c:\\path with spaces\\'},
 }
 
-# Exact drive tokens in pre-existing operator examples and held automation.
+# Exact drive tokens in captured fixture data, operator examples and held automation.
 # Hash the spelling so the policy does not republish those paths.
 WINDOWS_PATH_DIGESTS = {
+    "crates/grapt-api/tests/j01_real_model_catalog.json": {
+        "3834d600c9d8ba9994ef3b998195aecf11476fc853b715d2e8caaaf91ab07627",
+        "49968e7463f474b83326a2bc3e6abeb8644b01102e7527dbc2992ba87934a275",
+    },
     "crates/grapt-api/tests/model_list_capacity.rs": {
         "3834d600c9d8ba9994ef3b998195aecf11476fc853b715d2e8caaaf91ab07627",
         "49968e7463f474b83326a2bc3e6abeb8644b01102e7527dbc2992ba87934a275",
