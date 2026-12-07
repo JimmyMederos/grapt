@@ -1,4 +1,4 @@
-use std::{env, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 use serde_json::{json, Value};
 
@@ -27,7 +27,7 @@ fn admit(edge: &Value, types: &Path) -> bool {
     }
     let name = edge["name"].as_str().unwrap_or_default();
     if edge["kind"] == "dev" {
-        return matches!(name, "serde_json" | "tempfile" | "tokio");
+        return matches!(name, "serde_json" | "tempfile" | "tokio" | "toml");
     }
     if !edge["kind"].is_null() || edge["optional"] != true {
         return false;
@@ -59,7 +59,7 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
             "--format-version=1",
             "--offline",
             "--locked",
-            "--all-features",
+            "--no-deps",
         ])
         .output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -70,15 +70,12 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
         .iter()
         .find(|row| row["name"] == "grapt-tools")
         .ok_or("tools missing")?;
-    let edges = tools["dependencies"]
-        .as_array()
-        .ok_or("dependencies missing")?;
-    for edge in edges {
+    let dependencies = &tools["dependencies"];
+    for edge in dependencies.as_array().ok_or("dependencies missing")? {
         assert!(
-            edge["rename"].is_null(),
-            "noncanonical dependency name: {edge}"
+            edge["rename"].is_null() && admit(edge, &types),
+            "unadmitted dependency: {edge}"
         );
-        assert!(admit(edge, &types), "unadmitted dependency: {edge}");
     }
     // Cargo requires every dep: entry to resolve to a declared dependency.
     let deps = |names: &[&str]| {
@@ -89,11 +86,14 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
     };
     let expected = json!({"codemode":deps(CODEMODE), "web":deps(WEB)});
     assert_eq!(tools["features"], expected);
+    let lock = fs::read_to_string(member.join("../../Cargo.lock"))?.parse::<toml::Table>()?;
+    let locked = lock.get("package").and_then(toml::Value::as_array);
     for name in ["rquickjs", "rquickjs-core", "rquickjs-sys"] {
-        let versions: Vec<_> = packages
+        let versions: Vec<_> = locked
+            .ok_or("lock packages missing")?
             .iter()
-            .filter(|p| p["name"] == name)
-            .map(|p| p["version"].as_str())
+            .filter(|p| p.get("name").and_then(toml::Value::as_str) == Some(name))
+            .map(|p| p.get("version").and_then(toml::Value::as_str))
             .collect();
         assert_eq!(versions, [Some("0.13.0")], "runtime family pin {name}");
     }
