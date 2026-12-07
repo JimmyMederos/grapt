@@ -43,7 +43,7 @@ pub(super) enum ListProjectionError {
 
 use super::request::NonNegativeMs;
 use grapt_store::session_list::SESSION_LIST_PROJECTION;
-use grapt_store::{DecodedEvent, ProjectionId, Projector};
+use grapt_store::{DecodedEvent, ProjectionId, Projector, ProjectorError};
 use grapt_types::{LocationRef, ProjectId, SessionId, WorkspaceId};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -86,9 +86,35 @@ impl Projector for SessionListProjector {
         &mut self,
         tx: &rusqlite::Transaction<'_>,
         event: &DecodedEvent,
-    ) -> Result<(), grapt_store::ProjectorError> {
-        Self::project_event(tx, event)
-            .map_err(|error| grapt_store::ProjectorError::Refused(error.to_string()))
+    ) -> Result<(), ProjectorError> {
+        Self::project_event(tx, event).map_err(ListProjectionError::into_projector_error)
+    }
+}
+
+impl ListProjectionError {
+    fn into_projector_error(self) -> ProjectorError {
+        match &self {
+            Self::Sqlite { source, .. } | Self::ReadParent(source)
+                if grapt_store::sqlite_storage_failure(source) =>
+            {
+                ProjectorError::storage_with_context(self)
+            }
+            Self::Sqlite { .. }
+            | Self::ReadParent(_)
+            | Self::SessionId(_)
+            | Self::CreateParentId(_)
+            | Self::ForkParentId(_)
+            | Self::MissingString(_)
+            | Self::InvalidString(_)
+            | Self::Negative(_)
+            | Self::Empty(_)
+            | Self::Deletion(_)
+            | Self::Location(_)
+            | Self::InvalidField(_)
+            | Self::WrongIdentity(_)
+            | Self::RowCount { .. }
+            | Self::AbsentParent(_) => ProjectorError::Fact(Box::new(self)),
+        }
     }
 }
 

@@ -10,6 +10,8 @@ pub enum ExecutionError {
     #[error("{0}")]
     MalformedStoredJson(#[source] rusqlite::Error),
     #[error("{0}")]
+    InvalidStoredField(#[source] rusqlite::Error),
+    #[error("{0}")]
     Write(#[from] grapt_store::WriteError),
     #[error("{0}")]
     Session(#[from] crate::SessionStoreError),
@@ -452,12 +454,12 @@ fn read_ordered(
         if observations.len() == 2 {
             return Err(ExecutionError::MultipleTerminals);
         }
-        let id: String = row.get(0)?;
+        let id = bounded_text(row, 0)?;
         let seq: i64 = row.get(1)?;
         let seq = u64::try_from(seq)?;
         let created_ms: i64 = row.get(2)?;
         let event_kind: String = row.get(3)?;
-        let raw: String = row.get(4)?;
+        let raw = bounded_text(row, 4)?;
         let data: Data = serde_json::from_str(&raw)?;
         let outcome = match event_kind.as_str() {
             "session.execution.started.1" => None,
@@ -501,6 +503,15 @@ fn read_ordered(
     Ok(observations)
 }
 
+fn bounded_text(row: &rusqlite::Row<'_>, index: usize) -> Result<String, ExecutionError> {
+    row.get(index).map_err(|source| match source {
+        rusqlite::Error::InvalidColumnType(_, _, rusqlite::types::Type::Null) => {
+            ExecutionError::InvalidStoredField(source)
+        }
+        source => source.into(),
+    })
+}
+
 /// Bounded durable failures for transcript readers, including executions that
 /// failed before an assistant message existed. Every row reuses the lifecycle
 /// validator; malformed or resurrected observations cannot disappear as empty.
@@ -542,7 +553,7 @@ fn failures_at(
         if failures.len() == limit {
             return Err(ExecutionError::FailureHistoryBound);
         }
-        let raw: String = row.get(0)?;
+        let raw = bounded_text(row, 0)?;
         let data: Data = serde_json::from_str(&raw)?;
         if data.session != session.as_str() {
             return Err(ExecutionError::WrongSession);

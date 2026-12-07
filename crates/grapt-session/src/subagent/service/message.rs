@@ -8,6 +8,8 @@ use grapt_store::{AggregateId, AppendInput, Appended, GovernedTransaction, HeldW
 use grapt_types::{EventVersion, ToolExecution};
 use rusqlite::OptionalExtension;
 
+const MAX_STORED_MAIL_BYTES: i64 = 397_312;
+
 #[derive(Debug)]
 pub struct AgentMessageRequest<'a> {
     pub sender: &'a SessionId,
@@ -121,9 +123,7 @@ pub(super) fn validate_request(request: &AgentMessageRequest<'_>) -> Result<(), 
         || request.call.as_str().len() > 512
         || request.created_ms < 0
     {
-        return Err(refused(
-            "agent message exceeds its text, identity or time bounds",
-        ));
+        return Err(SubagentError::InvalidAgentMessage);
     }
     Ok(())
 }
@@ -195,9 +195,9 @@ pub(super) fn admit_message_within(
     AgentMessage::decode(&data).map_err(refused)?;
     let existing: Option<(Option<String>, Option<String>, i64)> = tx.query_row(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
-                CASE WHEN length(CAST(data AS BLOB))<=397312 THEN data END, seq
+                CASE WHEN length(CAST(data AS BLOB))<=?2 THEN data END, seq
              FROM event WHERE id=?1 AND aggregate_family='session' AND type='session.input.admitted.1'",
-        [event.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+        rusqlite::params![event.as_str(), MAX_STORED_MAIL_BYTES], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
     if let Some((target, raw, seq)) = existing {
         let prior: serde_json::Value = serde_json::from_str(
             &raw.ok_or_else(|| refused("prior agent message exceeds its bound"))?,
@@ -214,12 +214,19 @@ pub(super) fn admit_message_within(
         let seq = u64::try_from(seq).map_err(|_| refused("negative mail sequence"))?;
         return Ok(AgentMessageReceipt { input, seq });
     }
-    let (count, bytes): (i64, i64) = tx.query_row(
+    let usage = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(length(CAST(e.data AS BLOB))),0) FROM event e
              WHERE e.aggregate_family='session' AND e.aggregate_id=?1 AND e.type='session.input.admitted.1'
              AND json_extract(e.data,'$.input.type')='agent-message'
              AND NOT EXISTS(SELECT 1 FROM event c WHERE c.id='evt_agent_mail_' || json_extract(e.data,'$.inputID'))",
-        [request.target.as_str()], |row| Ok((row.get(0)?,row.get(1)?)))?;
+        [request.target.as_str()], |row| Ok((row.get::<_, i64>(0)?,row.get::<_, i64>(1)?)));
+    let (count, bytes) = match usage {
+        Ok(usage) => usage,
+        Err(source) if crate::stored_json::is_malformed(&source) => {
+            return Err(target_mail_json_error(tx, request.target, source)?);
+        }
+        Err(source) => return Err(source.into()),
+    };
     let encoded = serde_json::to_vec(&data).map_err(|source| SubagentError::AgentMessageJson {
         context: "",
         source,
@@ -230,7 +237,7 @@ pub(super) fn admit_message_within(
             .and_then(|bytes| bytes.checked_add(encoded.len()))
             .is_none_or(|bytes| bytes > 1024 * 1024)
     {
-        return Err(refused("the recipient's agent mailbox is full"));
+        return Err(SubagentError::AgentMailboxFull);
     }
     let appended = EventStore::append_within(
         tx,
@@ -250,4 +257,29 @@ pub(super) fn admit_message_within(
         Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
     };
     Ok(AgentMessageReceipt { input, seq })
+}
+
+// SQLite detects malformed JSON in the aggregate query before returning a row.
+// Read one bounded witness from the same transaction to keep the parser cause.
+fn target_mail_json_error(
+    tx: &GovernedTransaction<'_>,
+    target: &SessionId,
+    sqlite: rusqlite::Error,
+) -> Result<SubagentError, rusqlite::Error> {
+    let data: Option<Option<Vec<u8>>> = tx
+        .query_row(
+            "SELECT CASE WHEN length(CAST(data AS BLOB))<=?2 THEN CAST(data AS BLOB) END
+             FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+               AND type='session.input.admitted.1' AND json_error_position(data)>0
+             ORDER BY seq LIMIT 1",
+            rusqlite::params![target.as_str(), MAX_STORED_MAIL_BYTES],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(Some(data)) = data {
+        if let Err(source) = serde_json::from_slice::<serde_json::Value>(&data) {
+            return Ok(SubagentError::TargetMailJson(source));
+        }
+    }
+    Ok(SubagentError::TargetMailSqliteJson(sqlite))
 }

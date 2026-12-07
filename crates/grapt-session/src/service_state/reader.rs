@@ -121,12 +121,14 @@ fn current(
             ))
         })
         .optional()
-        .map_err(|source| {
-            if crate::stored_json::is_malformed(&source) {
-                ServiceStateError::MalformedStoredJson(source)
-            } else {
-                ServiceStateError::Read(source)
+        .map_err(|source| match source {
+            rusqlite::Error::InvalidColumnType(0 | 4 | 5 | 9, _, rusqlite::types::Type::Null) => {
+                ServiceStateError::InvalidCurrentField(source)
             }
+            source if crate::stored_json::is_malformed(&source) => {
+                ServiceStateError::MalformedStoredJson(source)
+            }
+            source => ServiceStateError::Read(source),
         })?;
     raw.map(|(owner, observation)| Ok((decode_row(owner)?, decode_row(observation)?)))
         .transpose()
@@ -147,7 +149,12 @@ fn unstarted(
                 row.get(4)?,
             ))
         })
-        .map_err(ServiceStateError::SourceUnavailable)?;
+        .map_err(|source| match source {
+            rusqlite::Error::InvalidColumnType(0 | 4, _, rusqlite::types::Type::Null) => {
+                ServiceStateError::InvalidUnstartedField(source)
+            }
+            source => ServiceStateError::SourceUnavailable(source),
+        })?;
     let row = decode_row(raw)?;
     if row.kind != "session.created.1" {
         return Err(ServiceStateError::MissingEvidence(

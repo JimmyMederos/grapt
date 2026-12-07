@@ -119,17 +119,17 @@ fn malformed_v1_deletion_refuses_store_and_projector() -> Result<(), Box<dyn std
             1,
             data.clone(),
         )?;
-        assert!(
-            matches!(
-                SessionStore::over(&store).exists(&session),
-                Err(SessionStoreError::Corrupt { .. })
-            ),
-            "malformed v1 did not refuse existence"
-        );
+        let Err(error @ SessionStoreError::CorruptDeletion { .. }) =
+            SessionStore::over(&store).exists(&session)
+        else {
+            return Err("malformed v1 did not refuse existence".into());
+        };
+        assert!(std::error::Error::source(&error)
+            .is_some_and(|source| source.is::<crate::store::DeletionError>()));
         assert!(
             matches!(
                 SessionStore::over(&store).record(&session),
-                Err(SessionStoreError::Corrupt { .. })
+                Err(SessionStoreError::CorruptDeletion { .. })
             ),
             "malformed v1 did not refuse record"
         );

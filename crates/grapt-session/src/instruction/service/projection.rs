@@ -4,7 +4,7 @@ use super::history::{
 };
 use super::InstructionError;
 use crate::instruction::{InstructionDeltaError, InstructionFold};
-use grapt_store::{DecodedEvent, ProjectionId, Projector};
+use grapt_store::{DecodedEvent, ProjectionId, Projector, ProjectorError};
 use grapt_types::{
     EventSeq, ForkBoundary, InstructionHash, InstructionKey, MessageId, ProjectId, SessionId,
     WorkspaceId,
@@ -25,9 +25,12 @@ impl Projector for InstructionProjector {
         &mut self,
         tx: &Transaction<'_>,
         event: &DecodedEvent,
-    ) -> Result<(), grapt_store::ProjectorError> {
+    ) -> Result<(), ProjectorError> {
         project_event(tx, event).map_err(|error| match error {
             InstructionError::Sqlite(error) => error.into(),
+            InstructionError::Store(ref source) if source.is_storage_failure() => {
+                ProjectorError::storage_with_context(error)
+            }
             error @ (InstructionError::EntryBound { .. }
             | InstructionError::Corruption { .. }
             | InstructionError::CacheJson { .. }
@@ -46,7 +49,7 @@ impl Projector for InstructionProjector {
             | InstructionError::ForkBoundary(_)
             | InstructionError::ForkLineage(_)
             | InstructionError::Store(_)
-            | InstructionError::Decode(_)) => error.to_string().into(),
+            | InstructionError::Decode(_)) => ProjectorError::Fact(Box::new(error)),
         })
     }
 }

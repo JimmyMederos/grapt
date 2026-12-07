@@ -1,6 +1,6 @@
 //! The legacy deletion carries a complete SessionInfo, unlike v2's sessionID.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DeletionError {
+pub enum DeletionError {
     #[error("session.deleted.1 sessionID: {0}")]
     SessionId(#[source] grapt_types::IdError),
     #[error("session.deleted.1 info location: {0}")]

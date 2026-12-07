@@ -30,7 +30,10 @@ impl SessionStore<'_> {
             let boundary = fork_boundary::read(&mut statement, &mut boundary_statement, &current)
                 .map_err(|error| match error {
                 ReadError::Store(source) => store(source),
-                ReadError::Corrupt(reason) => corrupt(reason.to_string()),
+                ReadError::Corrupt(source) => SessionStoreError::CorruptFork {
+                    session: session.to_string(),
+                    source,
+                },
             })?;
             let Some(boundary) = boundary else {
                 return Ok(current);
@@ -55,6 +58,31 @@ mod tests {
         )?;
         Ok(())
     }
+    #[test]
+    fn malformed_fork_keeps_the_boundary_and_json_causes() -> TestResult {
+        use std::error::Error;
+
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE event(aggregate_family TEXT,aggregate_id TEXT,seq INTEGER,type TEXT,data TEXT);
+             INSERT INTO event VALUES ('session','ses_fork',0,'session.forked.2','{broken');",
+        )?;
+        let Err(error @ SessionStoreError::CorruptFork { .. }) =
+            SessionStore::new(&conn).history_fork_origin(&"ses_fork".parse()?)
+        else {
+            return Err("malformed fork did not return its boundary error".into());
+        };
+        let cause = error.source().ok_or("missing fork error")?;
+        assert!(cause.is::<ForkDataError>());
+        let json = cause.source().ok_or("missing JSON parser error")?;
+        assert!(json.is::<serde_json::Error>());
+        assert_eq!(
+            error.to_string(),
+            format!("session ses_fork seed is corrupt: history fork JSON: {json}")
+        );
+        Ok(())
+    }
+
     #[test]
     fn history_origin_is_stable_for_nested_forks_and_distinct_for_fresh_children() -> TestResult {
         let conn = Connection::open_in_memory()?;

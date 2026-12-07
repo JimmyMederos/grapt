@@ -89,6 +89,68 @@ fn count(store: &EventStore) -> Result<i64, Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn malformed_target_mail_has_the_original_parser_cause() -> TestResult {
+    use std::error::Error;
+
+    let mut store = mail_family()?;
+    manifest(&mut store, "call_before_damage", "ses_sender")?;
+    send(&mut store, "call_before_damage", "ses_mail_parent", "first")?;
+    manifest(&mut store, "call_after_damage", "ses_sender")?;
+    let tx = store.governed_transaction()?;
+    tx.execute(
+        "UPDATE event SET data='{broken' WHERE type='session.input.admitted.1'",
+        [],
+    )?;
+    tx.commit()?.discard();
+
+    let Err(error @ crate::subagent::SubagentError::TargetMailJson(_)) =
+        send(&mut store, "call_after_damage", "ses_mail_parent", "second")
+    else {
+        return Err("malformed target mail did not return a parser error".into());
+    };
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<serde_json::Error>())
+        .ok_or("missing JSON parser error")?;
+    assert_eq!((source.line(), source.column()), (1, 2));
+    assert_eq!(error.to_string(), "sqlite: malformed JSON");
+    Ok(())
+}
+
+#[test]
+fn invalid_request_and_full_mailbox_are_distinct_refusals() -> TestResult {
+    use crate::subagent::SubagentError;
+
+    let mut store = mail_family()?;
+    let Err(error @ SubagentError::InvalidAgentMessage) =
+        send(&mut store, "call_invalid", "ses_mail_parent", " ")
+    else {
+        return Err("invalid mail did not return a validation error".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "agent message: agent message exceeds its text, identity or time bounds"
+    );
+    for index in 0..64 {
+        let call = format!("call_mail_{index}");
+        manifest(&mut store, &call, "ses_sender")?;
+        send(&mut store, &call, "ses_mail_parent", "first")?;
+    }
+    manifest(&mut store, "call_full", "ses_sender")?;
+    let Err(error @ SubagentError::AgentMailboxFull) =
+        send(&mut store, "call_full", "ses_mail_parent", "overflow")
+    else {
+        return Err("full mailbox did not return a capacity refusal".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "agent message: the recipient's agent mailbox is full"
+    );
+    assert_eq!(count(&store)?, 64);
+    Ok(())
+}
+
+#[test]
 fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> TestResult {
     let mut store = mail_family()?;
     manifest(&mut store, "call_hello", "ses_sender")?;

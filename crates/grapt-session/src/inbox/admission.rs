@@ -273,8 +273,30 @@ impl Projector for InboxProjector {
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
-        project_event(tx, event)
-            .map_err(|error| grapt_store::ProjectorError::Refused(error.to_string()))
+        use grapt_store::{sqlite_storage_failure, ProjectorError};
+
+        project_event(tx, event).map_err(|error| match &error {
+            InboxProjectionError::Sqlite(source)
+            | InboxProjectionError::PendingRow { source, .. }
+            | InboxProjectionError::Compaction(InboxError::Sqlite(source))
+                if sqlite_storage_failure(source) =>
+            {
+                ProjectorError::storage_with_context(error)
+            }
+            InboxProjectionError::Sqlite(_)
+            | InboxProjectionError::PendingRow { .. }
+            | InboxProjectionError::Compaction(_)
+            | InboxProjectionError::Event(_)
+            | InboxProjectionError::StorageRange { .. }
+            | InboxProjectionError::MissingText { .. }
+            | InboxProjectionError::Metadata(_)
+            | InboxProjectionError::SyntheticMetadata { .. }
+            | InboxProjectionError::PendingMetadata { .. }
+            | InboxProjectionError::PendingVocabulary { .. }
+            | InboxProjectionError::DuplicateCompaction { .. } => {
+                ProjectorError::Fact(Box::new(error))
+            }
+        })
     }
 }
 

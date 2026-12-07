@@ -29,6 +29,10 @@ pub enum ServiceStateError {
     Read(#[source] rusqlite::Error),
     #[error("session status unreadable: {0}")]
     MalformedStoredJson(#[source] rusqlite::Error),
+    #[error("session status unreadable: {0}")]
+    InvalidCurrentField(#[source] rusqlite::Error),
+    #[error("session status source is unavailable: {0}")]
+    InvalidUnstartedField(#[source] rusqlite::Error),
     #[error("session status source is unavailable: {0}")]
     SourceUnavailable(#[source] rusqlite::Error),
     #[error("{0}")]

@@ -21,6 +21,9 @@
 
 mod fork;
 
+pub use crate::deletion::DeletionError;
+pub use crate::fork_boundary::ForkDataError;
+
 use grapt_store::EventStore;
 use grapt_types::{LocationRef, LocationRefError, SessionId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension};
@@ -85,6 +88,21 @@ pub enum SessionStoreError {
     Unknown { session: String },
     #[error("session {session} seed is corrupt: {reason}")]
     Corrupt { session: String, reason: String },
+    #[error("session {session} seed is corrupt: {source}")]
+    CorruptFork {
+        session: String,
+        source: ForkDataError,
+    },
+    #[error("session {session} seed is corrupt: session.deleted.1 JSON: {source}")]
+    CorruptDeletionJson {
+        session: String,
+        source: serde_json::Error,
+    },
+    #[error("session {session} seed is corrupt: {source}")]
+    CorruptDeletion {
+        session: String,
+        source: DeletionError,
+    },
 }
 
 /// A borrowed, synchronous read view over one store connection.
@@ -149,11 +167,19 @@ impl<'a> SessionStore<'a> {
             let raw = raw.ok_or_else(|| {
                 corrupt("session.deleted.1 payload exceeds the durable data bound".into())
             })?;
-            let data = serde_json::from_str(&raw)
-                .map_err(|error| corrupt(format!("session.deleted.1 JSON: {error}")))?;
-            if crate::deletion::decode_v1(&data).map_err(|error| corrupt(error.to_string()))?
-                != *session
-            {
+            let data = serde_json::from_str(&raw).map_err(|source| {
+                SessionStoreError::CorruptDeletionJson {
+                    session: session.to_string(),
+                    source,
+                }
+            })?;
+            let deleted = crate::deletion::decode_v1(&data).map_err(|source| {
+                SessionStoreError::CorruptDeletion {
+                    session: session.to_string(),
+                    source,
+                }
+            })?;
+            if deleted != *session {
                 return Err(corrupt(
                     "session.deleted.1 sessionID differs from aggregate".into(),
                 ));

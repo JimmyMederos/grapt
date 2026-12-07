@@ -47,7 +47,34 @@ pub fn reconcile_mail_on(
     let result = reconcile_mail(&mut writer, parent, limits);
     match result {
         Err(SubagentError::MailReconciliationCancelled) => Ok(None),
-        result => result.map(Some),
+        Ok(work) => Ok(Some(work)),
+        Err(
+            error @ (SubagentError::Followup { .. }
+            | SubagentError::AgentMessage { .. }
+            | SubagentError::InvalidAgentMessage
+            | SubagentError::AgentMailboxFull
+            | SubagentError::TargetMailJson(_)
+            | SubagentError::TargetMailSqliteJson(_)
+            | SubagentError::AgentMessageJson { .. }
+            | SubagentError::AgentMessageWrite(_)
+            | SubagentError::AgentMessageManifest(_)
+            | SubagentError::AgentMessageIdentity { .. }
+            | SubagentError::FollowupJson { .. }
+            | SubagentError::FollowupInboxEvent(_)
+            | SubagentError::MailPresentation(_)
+            | SubagentError::Sqlite(_)
+            | SubagentError::Inbox(_)
+            | SubagentError::Corruption { .. }
+            | SubagentError::CorruptOperationId { .. }
+            | SubagentError::MisroutedClaim { .. }
+            | SubagentError::WrongRouteForDelivery { .. }
+            | SubagentError::ClaimParentMismatch { .. }
+            | SubagentError::StaleGeneration { .. }
+            | SubagentError::MissingDeliveryArtifact { .. }
+            | SubagentError::GenerationOutOfRange { .. }
+            | SubagentError::ArtifactLengthOutOfRange { .. }
+            | SubagentError::AmbiguousChild { .. }),
+        ) => Err(error),
     }
 }
 
