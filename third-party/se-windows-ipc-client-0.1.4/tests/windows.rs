@@ -275,6 +275,27 @@ fn an_ancestor_junction_owned_by_this_user_is_followed() -> Check {
 }
 
 #[test]
+fn a_chained_junction_resolves_to_the_verified_directory() -> Check {
+    let state = StateHome::new("")?;
+    let links = StateHome::new("")?;
+    let parent = state.0.parent().ok_or("fixture has no parent")?;
+    let leaf = state.0.file_name().ok_or("fixture has no name")?;
+    let inner = links.0.join("inner");
+    let outer = links.0.join("outer");
+    junction(&inner, parent)?;
+    junction(&outer, &inner)?;
+
+    let opened = PrivateStateDir::open(&outer.join(leaf));
+    std::fs::remove_dir(&outer)?;
+    std::fs::remove_dir(&inner)?;
+    assert_eq!(
+        &opened?.read_leaf_bounded("token", 64)?[..],
+        b"synthetic-secret"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_ancestor_junction_others_may_rewrite_is_not_followed() -> Check {
     let home = StateHome::new("")?;
     let sid = user_sid()?;

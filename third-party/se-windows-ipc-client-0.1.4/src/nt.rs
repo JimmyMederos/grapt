@@ -47,8 +47,7 @@ pub(crate) enum Relative {
     /// An ancestor directory, queried only and never blocking other openers.
     /// `follow` resolves a link or junction instead of opening it.
     Ancestor { follow: bool },
-    /// A link or junction ancestor itself, opened without write or delete
-    /// sharing so it cannot be retargeted or replaced during the follow.
+    /// A link or junction held against replacement and retargeting during follow.
     PinnedLink,
     /// The state directory itself, held so its name cannot be renamed away.
     Directory,
@@ -88,10 +87,8 @@ pub(crate) fn open_relative(
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_DIRECTORY_FILE | if follow { 0 } else { FILE_OPEN_REPARSE_POINT },
         ),
-        // The pin withholds write and delete sharing. NT enforces a share mode
-        // only for a handle with a data, execute or delete right (`IoCheckShareAccess`),
-        // so it also requests `FILE_LIST_DIRECTORY`. Attributes alone would
-        // deny nothing. An ancestor walk shares everything and needs no pin.
+        // NT enforces share restrictions only with data, execute or delete
+        // access. Request FILE_LIST_DIRECTORY to exclude writes and deletes.
         Relative::PinnedLink => (
             FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
             FILE_SHARE_READ,
@@ -212,10 +209,10 @@ pub(crate) unsafe fn maps_image(process: HANDLE, file: &File) -> Result<bool, Er
     }
 }
 
-/// The pin excludes new delete handles and refuses to open alongside a writer.
+/// Use a plain directory to check Windows sharing without modifying a link.
 #[cfg(test)]
 #[test]
-fn pinned_link_excludes_writers_and_delete_handles()
+fn pinned_link_denies_write_and_delete_access()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -231,31 +228,16 @@ fn pinned_link_excludes_writers_and_delete_handles()
     let leaf = format!("se-pinned-link-{}", std::process::id());
     let path = std::env::temp_dir().join(&leaf);
     std::fs::create_dir(&path)?;
+    // `_pin` lives to the closure's end; the removal after it proves release.
     let denied = (|| -> std::result::Result<_, Box<dyn std::error::Error>> {
         let parent = open(&std::env::temp_dir(), GENERIC_READ)?;
         let mut name: Vec<u16> = leaf.encode_utf16().collect();
-        let writer = open(&path, FILE_WRITE_DATA)?;
-        let pin_with_writer = open_relative(&parent, &mut name, Relative::PinnedLink, "pin");
-        drop(writer);
-        let writer_conflict = pin_with_writer.err().and_then(|error| error.raw_os_error());
         let _pin = open_relative(&parent, &mut name, Relative::PinnedLink, "pin")?;
-        let delete_conflict = open(&path, DELETE)
-            .err()
-            .and_then(|error| error.raw_os_error());
-        Ok((writer_conflict, delete_conflict))
+        Ok([DELETE, FILE_WRITE_DATA]
+            .map(|access| open(&path, access).err().and_then(|e| e.raw_os_error())))
     })();
     std::fs::remove_dir(&path)?;
     let sharing = windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32;
-    let (writer_conflict, delete_conflict) = denied?;
-    assert_eq!(
-        writer_conflict,
-        Some(sharing),
-        "the link pin allowed a writer"
-    );
-    assert_eq!(
-        delete_conflict,
-        Some(sharing),
-        "the link pin allowed DELETE"
-    );
+    assert_eq!(denied?, [Some(sharing); 2]);
     Ok(())
 }
