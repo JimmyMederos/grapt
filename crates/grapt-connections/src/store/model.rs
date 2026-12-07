@@ -182,9 +182,29 @@ struct Record {
     oauth_file: Option<String>,
 }
 
+/// The diagnostic for a document that is not a connections document, while
+/// serde's typed failure stays reachable through [`std::error::Error::source`].
+#[derive(Debug)]
+struct InvalidDocument {
+    cause: serde_json::Error,
+}
+
+impl std::fmt::Display for InvalidDocument {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("invalid connections document")
+    }
+}
+
+impl std::error::Error for InvalidDocument {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
+
 pub(super) fn decode(bytes: &[u8]) -> io::Result<Connections> {
-    let document: Document =
-        serde_json::from_slice(bytes).map_err(|_| invalid("invalid connections document"))?;
+    let document: Document = serde_json::from_slice(bytes).map_err(|error| {
+        io::Error::new(io::ErrorKind::InvalidData, InvalidDocument { cause: error })
+    })?;
     if document.schema != SCHEMA {
         return Err(invalid("unsupported connections schema"));
     }

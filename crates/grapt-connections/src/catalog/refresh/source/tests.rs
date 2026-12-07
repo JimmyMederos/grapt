@@ -127,3 +127,21 @@ async fn a_truncated_body_is_a_fetch_failure_keeping_its_cause() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_malformed_validator_refuses_locally_instead_of_fetching() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let answer = Source::loopback(port, 1024)?
+        .fetch(Some("damaged\nvalidator"))
+        .await;
+    assert!(
+        matches!(answer, Err(ref error)
+            if error.message() == "models.dev could not be reached"
+                && std::error::Error::source(error).is_some()
+                && !matches!(error, crate::catalog::CatalogError::Fetch(..))),
+        "a malformed validator must refuse locally, keeping its typed cause, got {answer:?}"
+    );
+    Ok(())
+}

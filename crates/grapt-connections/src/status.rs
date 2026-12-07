@@ -261,7 +261,7 @@ fn describe(
 /// failure. Every variant is named so a new one forces this decision.
 fn sign_in_failure(error: SignInError) -> StatusError {
     let damaged = match &error {
-        SignInError::Damaged(_) => true,
+        SignInError::Damaged(..) => true,
         SignInError::Request(_)
         | SignInError::Refused { .. }
         | SignInError::Malformed(_)
@@ -270,7 +270,8 @@ fn sign_in_failure(error: SignInError) -> StatusError {
         | SignInError::ProfileChanged
         | SignInError::Expired(_)
         | SignInError::Unfinished
-        | SignInError::Store(_) => false,
+        | SignInError::Store(_)
+        | SignInError::Unreadable { .. } => false,
     };
     let message = error.to_string();
     if damaged {

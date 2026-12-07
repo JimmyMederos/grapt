@@ -172,7 +172,12 @@ impl Cached {
             fetched_ms: self.fetched_ms,
             catalog: &self.catalog,
         })
-        .map_err(|_| CatalogError::Encode("model catalog cache cannot be encoded".into()))?;
+        .map_err(|error| {
+            CatalogError::Encode(
+                "model catalog cache cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })?;
         if bytes.len() > BYTE_CAP {
             return Err(CatalogError::Refused(
                 "model catalog cache exceeds its byte bound".into(),

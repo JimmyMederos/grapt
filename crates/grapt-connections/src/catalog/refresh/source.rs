@@ -39,8 +39,11 @@ impl Source {
             .https_only(true)
             .use_preconfigured_tls(tls()?)
             .build()
-            .map_err(|_| {
-                CatalogError::Client("the model catalog client is unavailable".to_owned())
+            .map_err(|error| {
+                CatalogError::Client(
+                    "the model catalog client is unavailable".to_owned(),
+                    Arc::new(error),
+                )
             })?;
         Ok(Self {
             url: SOURCE.into(),
@@ -58,8 +61,11 @@ impl Source {
             .redirect(reqwest::redirect::Policy::none())
             .use_preconfigured_tls(tls()?)
             .build()
-            .map_err(|_| {
-                CatalogError::Client("the loopback catalog client is unavailable".to_owned())
+            .map_err(|error| {
+                CatalogError::Client(
+                    "the loopback catalog client is unavailable".to_owned(),
+                    Arc::new(error),
+                )
             })?;
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/api.json"),
@@ -78,7 +84,12 @@ impl Source {
             request = request.header("if-none-match", tag);
         }
         let mut response = request.send().await.map_err(|error| {
-            CatalogError::Fetch("models.dev could not be reached".into(), Arc::new(error))
+            let cause = Arc::new(error);
+            if cause.is_builder() {
+                CatalogError::Invalid("models.dev could not be reached".into(), cause)
+            } else {
+                CatalogError::Fetch("models.dev could not be reached".into(), cause)
+            }
         })?;
         match response.status().as_u16() {
             304 => return Ok(Answer::Unchanged),
@@ -111,8 +122,12 @@ impl Source {
 
 /// Platform-verified TLS on the process's own crypto provider.
 fn tls() -> Result<rustls::ClientConfig, CatalogError> {
-    let unavailable =
-        |_| CatalogError::Client("the model catalog client is unavailable".to_owned());
+    let unavailable = |error| {
+        CatalogError::Client(
+            "the model catalog client is unavailable".to_owned(),
+            Arc::new(error),
+        )
+    };
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

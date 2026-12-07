@@ -103,9 +103,18 @@ pub enum SignInError {
     Unfinished,
     #[error("profile sign-in state {0}")]
     Store(String),
-    /// The stored state was read, but its contents are damaged.
+    /// A sign-in file could not be read; the io failure is kept as the cause.
+    #[error("profile sign-in state {file} is unreadable: {kind:?}")]
+    Unreadable {
+        file: String,
+        kind: std::io::ErrorKind,
+        #[source]
+        cause: std::io::Error,
+    },
+    /// The stored state was read, but its contents are damaged. Where serde
+    /// produced the damage, its failure is kept as the cause.
     #[error("profile sign-in state {0} is damaged")]
-    Damaged(&'static str),
+    Damaged(&'static str, #[source] Option<serde_json::Error>),
 }
 
 /// A device code waiting for a person to approve it in a browser.
@@ -463,8 +472,9 @@ fn encode(tokens: &Tokens) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> Result<Tokens, SignInError> {
-    let damaged = || SignInError::Damaged(STATE_FILE);
-    let state: Value = serde_json::from_slice(bytes).map_err(|_| damaged())?;
+    let damaged = || SignInError::Damaged(STATE_FILE, None);
+    let state: Value = serde_json::from_slice(bytes)
+        .map_err(|error| SignInError::Damaged(STATE_FILE, Some(error)))?;
     if state.get("schema").and_then(Value::as_str) != Some("secode.chatgpt-oauth.v2") {
         return Err(damaged());
     }
@@ -734,7 +744,11 @@ fn read_bounded(path: &Path, cap: usize) -> Result<Option<Vec<u8>>, SignInError>
                  try again, or sign in again to replace it"
             ))
         } else {
-            SignInError::Store(format!("{name} is unreadable: {:?}", error.kind()))
+            SignInError::Unreadable {
+                file: name.clone(),
+                kind: error.kind(),
+                cause: error,
+            }
         }
     };
     let irregular = || SignInError::Store(format!("{name} is not a regular file"));

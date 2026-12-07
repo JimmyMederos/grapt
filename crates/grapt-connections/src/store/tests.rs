@@ -21,6 +21,19 @@ impl Drop for Profile {
     }
 }
 
+/// Walks the source chain the way a diagnostician would: a typed cause must
+/// be reachable through it, not merely carried beside the message.
+fn keeps_cause<T: std::error::Error + 'static>(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(error);
+    while let Some(current_error) = current {
+        if current_error.downcast_ref::<T>().is_some() {
+            return true;
+        }
+        current = current_error.source();
+    }
+    false
+}
+
 fn legacy(family: &str, credential: Option<&str>) -> Vec<u8> {
     let mut provider = serde_json::json!({
         "id":"openai", "model":"retained-model", "base_model":"retained-model",
@@ -638,7 +651,7 @@ fn status_observes_live_environment_without_projecting_values_or_creating_a_key(
         Err(error) => {
             assert!(matches!(&error, crate::status::StatusError::Parse(_, _)));
             assert_eq!(error.message(), "invalid connections document");
-            assert!(std::error::Error::source(&error).is_some());
+            assert!(keeps_cause::<serde_json::Error>(&error));
         }
         Ok(_) => panic!("corrupt metadata must be refused"),
     }
@@ -660,9 +673,38 @@ fn status_reports_damaged_sign_in_state_as_parse() -> Result<(), Box<dyn std::er
                 error.message(),
                 "profile sign-in state chatgpt.oauth.json is damaged"
             );
-            assert!(std::error::Error::source(&error).is_some());
+            assert!(keeps_cause::<serde_json::Error>(&error));
         }
         Ok(_) => panic!("damaged sign-in state must be refused"),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn status_reports_unreadable_sign_in_state_as_io_keeping_its_cause(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::Timestamp;
+    use std::os::unix::fs::PermissionsExt;
+    let profile = Profile::new("status-unreadable-sign-in")?;
+    let mut store = Store::open(&profile.0)?;
+    store.migrate(&legacy("chatgpt-codex", None))?;
+    drop(store);
+    profile_security::replace_private_file(&profile.0, "chatgpt.oauth.json", b"{}")?;
+    let state = profile.0.join("chatgpt.oauth.json");
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o0))?;
+    let outcome = crate::status::read(&profile.0, Timestamp::from_millis(1), |_| None);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600))?;
+    match outcome {
+        Err(error) => {
+            assert!(matches!(&error, crate::status::StatusError::Io(_, _)));
+            assert_eq!(
+                error.message(),
+                "profile sign-in state chatgpt.oauth.json is unreadable: PermissionDenied"
+            );
+            assert!(keeps_cause::<std::io::Error>(&error));
+        }
+        Ok(_) => panic!("unreadable sign-in state must be refused"),
     }
     Ok(())
 }

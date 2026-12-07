@@ -50,8 +50,12 @@ impl KeyProvider {
                 "the selected Cloudflare provider has no supported text model".into(),
             ));
         }
-        let listing = serde_json::to_vec(&serde_json::json!({"data":rows}))
-            .map_err(|_| CatalogError::Encode("Cloudflare model list cannot be encoded".into()))?;
+        let listing = serde_json::to_vec(&serde_json::json!({"data":rows})).map_err(|error| {
+            CatalogError::Encode(
+                "Cloudflare model list cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })?;
         validate_listing(&listing)?;
         Ok(listing)
     }

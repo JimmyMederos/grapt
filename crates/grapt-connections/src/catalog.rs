@@ -480,8 +480,12 @@ impl KeyProvider {
                 .collect();
             row["supported_reasoning_levels"] = efforts.into();
         }
-        serde_json::to_vec(&serde_json::json!({"data":[row]}))
-            .map_err(|_| CatalogError::Encode("Azure deployment listing cannot be encoded".into()))
+        serde_json::to_vec(&serde_json::json!({"data":[row]})).map_err(|error| {
+            CatalogError::Encode(
+                "Azure deployment listing cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })
     }
 
     // A mixed gateway's model overrides may name a different protocol/base.
@@ -514,8 +518,12 @@ impl KeyProvider {
                         self.id == "custom" || self.messages_model(id) == messages
                     }) && capable(models, row)
                 });
-            return serde_json::to_vec(&listing)
-                .map_err(|_| CatalogError::Encode("provider model list cannot be encoded".into()));
+            return serde_json::to_vec(&listing).map_err(|error| {
+                CatalogError::Encode(
+                    "provider model list cannot be encoded".into(),
+                    Arc::new(error),
+                )
+            });
         }
         let mut listing: Value = serde_json::from_slice(bytes).map_err(|error| {
             CatalogError::Parse(
@@ -561,8 +569,12 @@ impl KeyProvider {
                                 && base.trim_end_matches('/') == format!("{}/v2", self.base))
                     })
             });
-        serde_json::to_vec(&listing)
-            .map_err(|_| CatalogError::Encode("provider model list cannot be encoded".into()))
+        serde_json::to_vec(&listing).map_err(|error| {
+            CatalogError::Encode(
+                "provider model list cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })
     }
 
     pub fn bedrock_listing(self, model: &str) -> Result<Vec<u8>, CatalogError> {
@@ -588,8 +600,12 @@ impl KeyProvider {
                 "select a Bedrock model with known context and output limits".into(),
             ));
         }
-        serde_json::to_vec(&serde_json::json!({"data":[{"id":model}]}))
-            .map_err(|_| CatalogError::Encode("Bedrock model listing cannot be encoded".into()))
+        serde_json::to_vec(&serde_json::json!({"data":[{"id":model}]})).map_err(|error| {
+            CatalogError::Encode(
+                "Bedrock model listing cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })
     }
 
     /// Admit one known native model for this Vertex publisher.
@@ -626,7 +642,9 @@ impl KeyProvider {
         }
         let listing =
             serde_json::to_vec(&serde_json::json!({"data":[{"id":model,"max_model_len":context}]}))
-                .map_err(|_| CatalogError::Encode("Vertex model cannot be encoded".into()))?;
+                .map_err(|error| {
+                    CatalogError::Encode("Vertex model cannot be encoded".into(), Arc::new(error))
+                })?;
         let supported = self.supported_listing(&listing)?;
         if self.default_model(&supported)? != model {
             return Err(CatalogError::Refused(
@@ -679,8 +697,9 @@ impl KeyProvider {
                 row["supported_reasoning_levels"] = levels.into();
             }
         }
-        let bytes = serde_json::to_vec(&serde_json::json!({"data":[row]}))
-            .map_err(|_| CatalogError::Encode("watsonx model cannot be encoded".into()))?;
+        let bytes = serde_json::to_vec(&serde_json::json!({"data":[row]})).map_err(|error| {
+            CatalogError::Encode("watsonx model cannot be encoded".into(), Arc::new(error))
+        })?;
         let supported = self.supported_listing(&bytes)?;
         if self.default_model(&supported)? != model {
             return Err(CatalogError::Refused(
