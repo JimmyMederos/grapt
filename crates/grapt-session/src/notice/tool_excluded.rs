@@ -12,6 +12,7 @@
 //!
 //! Identity is a digest of the COMPLETE original set, never of the displayed
 //! rows: two sets can share a prefix, a length, or a row and differ past it.
+use crate::notice::NoticeError;
 
 use super::query::{append_in, bounded, kind_rows_at, MAX_UNAVAILABLE};
 use crate::{CommittedPosition, SessionStore};
@@ -31,13 +32,15 @@ pub struct ExcludedTool {
     pub reason: String,
 }
 impl ExcludedTool {
-    fn bounded(self) -> Result<Self, String> {
+    fn bounded(self) -> Result<Self, NoticeError> {
         let tool = Self {
             name: bounded(&self.name),
             reason: bounded(&self.reason),
         };
         if tool.name.is_empty() || tool.reason.is_empty() {
-            return Err("an excluded tool names itself and its reason".into());
+            return Err(NoticeError::Invalid(
+                "an excluded tool names itself and its reason",
+            ));
         }
         Ok(tool)
     }
@@ -85,13 +88,13 @@ fn identity_of(canonical: &[ExcludedTool]) -> String {
 /// A validated row: its bounded rows, the count they do not show, its identity.
 type Validated = (Vec<ExcludedTool>, usize, Option<String>);
 
-fn validate(data: &Data, session: &SessionId) -> Result<Validated, String> {
+fn validate(data: &Data, session: &SessionId) -> Result<Validated, NoticeError> {
     if data.session != session.as_str()
         || data.kind != TOOL_EXCLUDED
         || data.excluded.len() > MAX_UNAVAILABLE
         || data.omitted > 1_000_000
     {
-        return Err("tool exclusion notice is invalid".into());
+        return Err(NoticeError::Invalid("tool exclusion notice is invalid"));
     }
     let excluded = data
         .excluded
@@ -111,7 +114,7 @@ pub fn record_tool_excluded(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     mut excluded: Vec<ExcludedTool>,
-) -> Result<Option<ToolExcludedNotice>, String> {
+) -> Result<Option<ToolExcludedNotice>, NoticeError> {
     // Canonical first, so reordering the same set is not a change; the digest
     // covers the complete originals, before any display bound.
     excluded.sort();
@@ -150,19 +153,13 @@ pub fn record_tool_excluded(
     };
     // The writer never commits a row its own reader refuses.
     validate(&data, session)?;
-    let data = serde_json::to_value(data).map_err(|error| error.to_string())?;
+    let data = serde_json::to_value(data)?;
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(ToolExcludedNotice {
         position,
         excluded,
@@ -175,7 +172,7 @@ pub(super) fn at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     seq: Option<u64>,
-) -> Result<Vec<ToolExcludedNotice>, String> {
+) -> Result<Vec<ToolExcludedNotice>, NoticeError> {
     kind_rows_at::<Data>(connection, session, TOOL_EXCLUDED, seq)?
         .into_iter()
         .map(|(position, data)| {

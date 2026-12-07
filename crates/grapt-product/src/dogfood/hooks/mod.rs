@@ -366,7 +366,8 @@ impl HookRuntime {
                             &session,
                             event,
                             &text,
-                        )?;
+                        )
+                        .map_err(|error| error.to_string())?;
                     }
                     LifecycleHookScope::Execution(execution) => {
                         grapt_session::notice::record_lifecycle_hook(
@@ -376,7 +377,8 @@ impl HookRuntime {
                             execution,
                             event,
                             &text,
-                        )?;
+                        )
+                        .map_err(|error| error.to_string())?;
                     }
                     LifecycleHookScope::Input(input) => {
                         grapt_session::notice::record_input_lifecycle_hook(
@@ -386,7 +388,8 @@ impl HookRuntime {
                             input,
                             event,
                             &text,
-                        )?;
+                        )
+                        .map_err(|error| error.to_string())?;
                     }
                 }
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())

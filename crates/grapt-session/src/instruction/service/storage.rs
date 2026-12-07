@@ -269,18 +269,20 @@ pub(super) fn load_blob(
                 Ok(match row.get_ref(0)? {
                     ValueRef::Text(text) => std::str::from_utf8(text)
                         .map(str::to_owned)
-                        .map_err(|error| error.to_string()),
-                    other => Err(format!("is {}, not text", other.data_type())),
+                        .map_err(|source| InstructionError::BlobUtf8 { hash, source }),
+                    other => Err(InstructionError::Corruption {
+                        reason: format!(
+                            "instruction blob {hash} is {}, not text",
+                            other.data_type()
+                        ),
+                    }),
                 })
             },
         )
         .optional()?
         .ok_or_else(|| InstructionError::Corruption {
             reason: format!("instruction hash {hash} has no blob"),
-        })?
-        .map_err(|reason| InstructionError::Corruption {
-            reason: format!("instruction blob {hash} {reason}"),
-        })?;
+        })??;
     if classify_blob(hash, &value) == BlobAddressing::Violation {
         return Err(InstructionError::Corruption {
             reason: format!("instruction blob {hash} violates its content address"),
@@ -340,4 +342,30 @@ pub(super) fn decode_entry(
             reason: "instruction entry has an invalid removed/value combination".into(),
         }),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_instruction_blob_preserves_utf8_cause() -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+
+    let db = Connection::open_in_memory()?;
+    let hash = InstructionHash::from_bytes([1; 32]);
+    db.execute("CREATE TABLE instruction_blob (hash TEXT, value TEXT)", [])?;
+    db.execute(
+        "INSERT INTO instruction_blob VALUES (?1, CAST(X'FF' AS TEXT))",
+        [hash.to_string()],
+    )?;
+    let Err(error @ InstructionError::BlobUtf8 { .. }) = load_blob(&db, hash) else {
+        return Err("invalid UTF-8 was not a blob decoding failure".into());
+    };
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<std::str::Utf8Error>())
+        .ok_or("invalid blob did not retain its cause")?;
+    assert_eq!(
+        error.to_string(),
+        format!("instruction state is corrupt: instruction blob {hash} {source}"),
+    );
+    Ok(())
 }

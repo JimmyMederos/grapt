@@ -444,7 +444,8 @@ impl History<'_, '_> {
                     held.store().connection(),
                     session,
                     grapt_types::EventSeq::new(row.seq),
-                )?
+                )
+                .map_err(|error| error.to_string())?
                 .ok_or("selected failure is absent")?;
                 let raw = failure_message(
                     &row.id,

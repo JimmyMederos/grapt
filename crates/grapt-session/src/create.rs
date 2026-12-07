@@ -185,7 +185,7 @@ impl SessionSeed {
         crate::list::validate_location(&directory, None).map_err(|reason| {
             SessionCreateError::Seed {
                 field: "directory",
-                reason,
+                reason: reason.to_string(),
             }
         })?;
         Ok(Self {
@@ -220,7 +220,7 @@ impl SessionSeed {
         crate::list::validate_location(&self.directory, Some(&workspace)).map_err(|reason| {
             SessionCreateError::Seed {
                 field: "workspaceID",
-                reason,
+                reason: reason.to_string(),
             }
         })?;
         self.workspace = Some(workspace);
@@ -307,7 +307,7 @@ impl SessionSeed {
         crate::list::location_of(&self.directory, self.workspace.as_ref()).map_err(|reason| {
             SessionCreateError::Seed {
                 field: "directory",
-                reason,
+                reason: reason.to_string(),
             }
         })
     }

@@ -50,7 +50,9 @@ pub(super) async fn elect_and_begin(
             return Ok(None);
         }
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run).map(Some)
+        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run)
+            .map(Some)
+            .map_err(|error| error.to_string())
     })
     .await;
     match elected {
@@ -410,11 +412,13 @@ impl LiveExecutor {
                                 terminal_outcome,
                                 now_ms,
                             )
+                            .map_err(Into::into)
                         } else {
                             Ok(0)
                         }
                     },
                 )
+                .map_err(|error| error.to_string())
             })
         };
         let (durable, retired_resume_inputs) = match committed {

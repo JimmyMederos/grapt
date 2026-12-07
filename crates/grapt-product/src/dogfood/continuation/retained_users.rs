@@ -36,7 +36,8 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
         current,
         until,
         MAX_CONTINUATION_ROWS,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let mut remaining = USER_TOKENS;
     let mut input = Vec::new();
     for sequence in sequences {

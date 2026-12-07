@@ -51,7 +51,8 @@ fn current<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
 ) -> Result<Option<Selection>, String> {
-    let binding = config_binding::read(inbox.store().connection(), session)?;
+    let binding = config_binding::read(inbox.store().connection(), session)
+        .map_err(|error| error.to_string())?;
     if let Some(selection) = &binding {
         let binding = &selection.binding;
         if identity(inbox, session)? != (binding.project.clone(), binding.agent.clone()) {

@@ -28,8 +28,12 @@ async fn waiting_tools_read_committed_state_while_wal_readers_are_held(
         let (child, execution) = (child.clone(), execution.clone());
         app.on_writer(move |inbox| {
             let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-            Change::Start.record(inbox.store_mut(), &authorities, &child, &execution)?;
-            Change::Succeeded.record(inbox.store_mut(), &authorities, &child, &execution)?;
+            Change::Start
+                .record(inbox.store_mut(), &authorities, &child, &execution)
+                .map_err(|error| error.to_string())?;
+            Change::Succeeded
+                .record(inbox.store_mut(), &authorities, &child, &execution)
+                .map_err(|error| error.to_string())?;
             Ok::<_, String>(())
         })??;
     }
@@ -95,8 +99,12 @@ async fn an_initial_child_preserves_context_capacity_before_its_first_step(
             return Err("child fixture did not admit a new input".into());
         };
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        Change::Start.record(inbox.store_mut(), &authorities, &owner, &execution)?;
-        Change::Failed(failure).record(inbox.store_mut(), &authorities, &owner, &execution)?;
+        Change::Start
+            .record(inbox.store_mut(), &authorities, &owner, &execution)
+            .map_err(|error| error.to_string())?;
+        Change::Failed(failure)
+            .record(inbox.store_mut(), &authorities, &owner, &execution)
+            .map_err(|error| error.to_string())?;
         Ok::<_, String>(seq)
     })??;
     assert!(matches!(

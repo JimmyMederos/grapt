@@ -1,6 +1,42 @@
 //! Journaled observations of the execution owner's session state.
 //!
 //! These records describe an owner; replay never resumes one.
+#[derive(Debug, thiserror::Error)]
+pub enum ServiceStateError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Write(#[from] grapt_store::WriteError),
+    #[error("{0}")]
+    Session(#[from] crate::SessionStoreError),
+    #[error("{0}")]
+    Identity(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Execution(#[from] crate::execution::ExecutionError),
+    #[error("{0}")]
+    Range(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    Bound(&'static str),
+    #[error("{0}")]
+    Conflict(&'static str),
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("{0}")]
+    MissingEvidence(&'static str),
+    #[error("session status unreadable: {0}")]
+    Read(#[source] rusqlite::Error),
+    #[error("session status unreadable: {0}")]
+    MalformedStoredJson(#[source] rusqlite::Error),
+    #[error("session status source is unavailable: {0}")]
+    SourceUnavailable(#[source] rusqlite::Error),
+    #[error("{0}")]
+    CommitHook(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("kept active for the next start: {0}")]
+    BeforeDisconnect(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
 use crate::execution;
 use crate::CommittedPosition;
 use grapt_types::ExecutionId;
@@ -12,7 +48,7 @@ mod reader;
 mod recovery;
 pub use journal::{record, Change};
 pub use reader::read;
-pub use recovery::{recover, Recovery, MAX_RECOVERY_WARNINGS};
+pub use recovery::{recover, BeforeDisconnect, Recovery, MAX_RECOVERY_WARNINGS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -144,7 +180,7 @@ impl State {
         matches!(self.kind, Kind::Running | Kind::Waiting)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), ServiceStateError> {
         if self.message.as_ref().is_some_and(|message| {
             message.is_empty() || message.len() > 1024 || message.chars().any(char::is_control)
         }) || (matches!(
@@ -152,7 +188,9 @@ impl State {
             Kind::Waiting | Kind::Paused | Kind::Failed | Kind::Disconnected
         ) && (self.reason.is_none() || self.message.is_none()))
         {
-            return Err("session status has an invalid cause or message".into());
+            return Err(ServiceStateError::Invalid(
+                "session status has an invalid cause or message",
+            ));
         }
         Ok(())
     }

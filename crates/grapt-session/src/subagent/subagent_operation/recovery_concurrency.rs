@@ -24,18 +24,14 @@ fn contending_claims_settle_exactly_once_across_threads() -> TestResult {
         let path = db.clone();
         let gate = Arc::clone(&barrier);
         handles.push(std::thread::spawn(
-            move || -> Result<ClaimOutcome, String> {
+            move || -> Result<ClaimOutcome, Box<dyn std::error::Error + Send + Sync>> {
                 let limits =
                     DeliveryLimits::new(64, 256 * 1024).ok_or_else(|| "limits".to_owned())?;
-                let mut svc = SubagentService::new(
-                    EventStore::open(&path, "0.0.1").map_err(|e| e.to_string())?,
-                    limits,
-                )
-                .map_err(|e| e.to_string())?;
+                let mut svc = SubagentService::new(EventStore::open(&path, "0.0.1")?, limits)?;
                 let claim = parent_claim(&format!("dcl_{worker}"), &format!("msg_{worker}"));
                 let id = op("sub_a");
                 gate.wait();
-                svc.claim(&id, &claim, 21).map_err(|e| e.to_string())
+                Ok(svc.claim(&id, &claim, 21)?)
             },
         ));
     }

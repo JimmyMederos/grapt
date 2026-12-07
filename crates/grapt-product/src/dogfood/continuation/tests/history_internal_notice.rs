@@ -24,7 +24,8 @@ fn oversized_calibration(
             &calibration,
         )
         .map(drop)
-    })??;
+    })?
+    .map_err(|error| error.to_string())?;
     let padding = i64::try_from(grapt_session::notice::MAX_NOTICE_DATA_BYTES + 1)
         .map_err(|error| error.to_string())?;
     // Another writer's damage, so through a connection of its own.

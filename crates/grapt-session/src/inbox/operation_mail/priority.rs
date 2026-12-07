@@ -6,14 +6,19 @@ fn cause(
     conn: &rusqlite::Connection,
     session: &SessionId,
     input: &MessageId,
-) -> Result<Option<Item>, String> {
+) -> Result<Option<Item>, OperationMailError> {
     if input.as_str().len() > 512 {
-        return Err("priority mail identity exceeds its bound".into());
+        return Err(OperationMailError::Bound(
+            "priority mail identity exceeds its bound",
+        ));
     }
-    let source = input
-        .as_str()
-        .strip_prefix("msg_agent_mail_")
-        .ok_or("priority input is not native agent mail")?;
+    let source =
+        input
+            .as_str()
+            .strip_prefix("msg_agent_mail_")
+            .ok_or(OperationMailError::Invalid(
+                "priority input is not native agent mail",
+            ))?;
     let event = format!("evt_agent_message_{source}");
     let row = conn
         .query_row(
@@ -32,18 +37,25 @@ fn cause(
                 ))
             },
         )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .ok_or("priority mail source is missing or foreign")?;
+        .optional()?
+        .ok_or(OperationMailError::MissingSource(
+            "priority mail source is missing or foreign",
+        ))?;
     if row.2.as_deref() != Some("session.input.admitted.1") {
-        return Err("priority mail admission version is invalid".into());
+        return Err(OperationMailError::Unsupported(
+            "priority mail admission version is invalid",
+        ));
     }
-    let seq = u64::try_from(row.0).map_err(|_| "negative priority mail sequence")?;
-    let data = serde_json::from_str(&row.1.ok_or("priority mail exceeds its read bound")?)
-        .map_err(|error| error.to_string())?;
+    let seq = u64::try_from(row.0)
+        .map_err(|_| OperationMailError::Invalid("negative priority mail sequence"))?;
+    let data = serde_json::from_str(&row.1.ok_or(OperationMailError::Bound(
+        "priority mail exceeds its read bound",
+    ))?)?;
     let item = decode_item(session, seq, data)?;
     if item.input != *input || item.receipt.is_some() {
-        return Err("priority input differs from its canonical agent message".into());
+        return Err(OperationMailError::Conflict(
+            "priority input differs from its canonical agent message",
+        ));
     }
     Ok((!row.3).then_some(item))
 }
@@ -53,18 +65,19 @@ pub(super) fn select(
     session: &SessionId,
     step: StepNumber,
     priority: Option<&MessageId>,
-) -> Result<Vec<Item>, String> {
-    let prior: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
+) -> Result<Vec<Item>, OperationMailError> {
+    let prior: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM event WHERE aggregate_family='session' AND aggregate_id=?1
         AND type='session.subagent-mail.presented.1' AND json_extract(data,'$.step')=?2",
-            (session.as_str(), step.value()),
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    let prior = usize::try_from(prior).map_err(|_| "negative mail presentation count")?;
+        (session.as_str(), step.value()),
+        |row| row.get(0),
+    )?;
+    let prior = usize::try_from(prior)
+        .map_err(|_| OperationMailError::Invalid("negative mail presentation count"))?;
     if prior > 8 {
-        return Err("agent mail exceeds its per-Step presentation bound".into());
+        return Err(OperationMailError::Bound(
+            "agent mail exceeds its per-Step presentation bound",
+        ));
     }
     let priority = priority
         .map(|input| cause(conn, session, input))
@@ -72,7 +85,9 @@ pub(super) fn select(
         .flatten();
     if prior == 8 {
         if priority.is_some() {
-            return Err("followup cause exceeds its per-Step presentation bound".into());
+            return Err(OperationMailError::Bound(
+                "followup cause exceeds its per-Step presentation bound",
+            ));
         }
         return Ok(Vec::new());
     }
@@ -97,7 +112,9 @@ pub(super) fn select(
         result.push(item);
     }
     if bytes > MAX_BYTES {
-        return Err("followup cause exceeds the presentation byte bound".into());
+        return Err(OperationMailError::Bound(
+            "followup cause exceeds the presentation byte bound",
+        ));
     }
     result.sort_by_key(|item| item.seq);
     Ok(result)

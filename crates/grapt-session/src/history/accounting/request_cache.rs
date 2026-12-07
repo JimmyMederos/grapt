@@ -1,4 +1,5 @@
 //! Durable request diagnostics fold in admission order inside the same read snapshot.
+use super::AccountingError;
 use crate::history::accounting_model::{
     AccountingRequest, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
 };
@@ -30,21 +31,24 @@ impl Requests {
         }
     }
 
-    pub(super) fn apply(&mut self, kind: &str, raw: &str, at: i64) -> Result<(), String> {
+    pub(super) fn apply(&mut self, kind: &str, raw: &str, at: i64) -> Result<(), AccountingError> {
         if kind != "session.request.cache.1" {
-            return Err("unsupported request cache version".into());
+            return Err(AccountingError::Unsupported(
+                "unsupported request cache version",
+            ));
         }
         if raw.len() > request_cache::MAX_RECORD_BYTES {
-            return Err("request cache record byte bound".into());
+            return Err(AccountingError::Bound("request cache record byte bound"));
         }
         let fact = request_cache::decode(
-            &serde_json::from_str::<Value>(raw).map_err(|_| "request cache payload is not JSON")?,
-        )?;
+            &serde_json::from_str::<Value>(raw).map_err(AccountingError::RequestCacheJson)?,
+        )
+        .map_err(AccountingError::RequestCachePayload)?;
         if self.records.len() == MAX_ACCOUNTING_ATTEMPTS {
-            return Err("request cache attempt bound".into());
+            return Err(AccountingError::Bound("request cache attempt bound"));
         }
         if self.records.contains_key(&fact.attempt) {
-            return Err("duplicate request cache attempt".into());
+            return Err(AccountingError::Conflict("duplicate request cache attempt"));
         }
         let comparison = self
             .last
@@ -65,11 +69,16 @@ impl Requests {
         );
         Ok(())
     }
-    pub(super) fn attach(mut self, snapshot: &mut AccountingSnapshot) -> Result<(), String> {
+    pub(super) fn attach(
+        mut self,
+        snapshot: &mut AccountingSnapshot,
+    ) -> Result<(), AccountingError> {
         for attempt in &mut snapshot.attempts {
             if let Some(request) = self.records.remove(&attempt.attempt) {
                 if attempt.step.is_some_and(|step| step != request.fact.step) {
-                    return Err("request cache Step conflicts with accounting".into());
+                    return Err(AccountingError::Conflict(
+                        "request cache Step conflicts with accounting",
+                    ));
                 }
                 attempt.request_cache = Some(request);
             }

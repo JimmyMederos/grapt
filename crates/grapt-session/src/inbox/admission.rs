@@ -211,6 +211,58 @@ fn delivery_from_str(raw: &str) -> Option<DeliveryMode> {
 #[derive(Debug, Default)]
 pub struct InboxProjector;
 
+#[derive(Debug, thiserror::Error)]
+enum InboxProjectionError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Event(#[from] crate::inbox::InboxEventError),
+    #[error("{0}")]
+    Compaction(#[from] InboxError),
+    #[error("{input}: {field} does not fit storage")]
+    StorageRange {
+        input: MessageId,
+        field: &'static str,
+    },
+    #[error("{input}: {kind} event has no input.data.text")]
+    MissingText {
+        input: MessageId,
+        kind: &'static str,
+    },
+    #[error("{0}")]
+    Metadata(#[from] serde_json::Error),
+    #[error("{input}: synthetic metadata: {source}")]
+    SyntheticMetadata {
+        input: MessageId,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{input}: pending metadata is corrupt: {source}")]
+    PendingMetadata {
+        input: MessageId,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{input}: no pending row in session {session}: {source}")]
+    PendingRow {
+        input: MessageId,
+        session: SessionId,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("{input}: pending {field} {value:?} outside the closed vocabulary")]
+    PendingVocabulary {
+        input: MessageId,
+        field: &'static str,
+        value: String,
+    },
+    #[error("{input}: a compaction is already pending in session {session}")]
+    DuplicateCompaction {
+        input: MessageId,
+        session: SessionId,
+    },
+}
+
 impl Projector for InboxProjector {
     fn projection(&self) -> ProjectionId {
         ProjectionId::new("inbox")
@@ -221,92 +273,108 @@ impl Projector for InboxProjector {
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
-        let decoded =
-            InboxEvent::decode(event.kind.name(), event.kind.version().value(), &event.data)
-                .map_err(|e| e.to_string())?;
-        match decoded {
-            Some(InboxEvent::Admitted {
-                session,
-                input,
-                delivery,
-            }) => {
-                project_user(tx, event, &session, &input, delivery)?;
-            }
-            Some(InboxEvent::SyntheticAdmitted {
-                session,
-                input,
-                delivery,
-            }) => {
-                project_synthetic(tx, event, &session, &input, delivery)?;
-            }
-            Some(InboxEvent::Promoted { session, input }) => {
-                project_promoted(tx, event, &session, &input)?;
-            }
-            Some(InboxEvent::OperationDeliveryAdmitted {
-                session,
-                input,
-                operation,
-                subagent,
-                claim,
-                generation,
-                settlement,
-                artifact,
-                projection,
-            }) => {
-                let projection_bytes = i64::try_from(projection.len())
-                    .map_err(|_| format!("{input}: projection length does not fit storage"))?;
-                let generation = i64::try_from(generation.value())
-                    .map_err(|_| format!("{input}: generation does not fit storage"))?;
-                let artifact_length = artifact
-                    .as_ref()
-                    .map(|value| {
-                        i64::try_from(value.length())
-                            .map_err(|_| format!("{input}: artifact length does not fit storage"))
+        project_event(tx, event)
+            .map_err(|error| grapt_store::ProjectorError::Refused(error.to_string()))
+    }
+}
+
+fn project_event(
+    tx: &Transaction<'_>,
+    event: &grapt_store::DecodedEvent,
+) -> Result<(), InboxProjectionError> {
+    let decoded = InboxEvent::decode(event.kind.name(), event.kind.version().value(), &event.data)?;
+    match decoded {
+        Some(InboxEvent::Admitted {
+            session,
+            input,
+            delivery,
+        }) => {
+            project_user(tx, event, &session, &input, delivery)?;
+        }
+        Some(InboxEvent::SyntheticAdmitted {
+            session,
+            input,
+            delivery,
+        }) => {
+            project_synthetic(tx, event, &session, &input, delivery)?;
+        }
+        Some(InboxEvent::Promoted { session, input }) => {
+            project_promoted(tx, event, &session, &input)?;
+        }
+        Some(InboxEvent::OperationDeliveryAdmitted {
+            session,
+            input,
+            operation,
+            subagent,
+            claim,
+            generation,
+            settlement,
+            artifact,
+            projection,
+        }) => {
+            let projection_bytes = i64::try_from(projection.len()).map_err(|_| {
+                InboxProjectionError::StorageRange {
+                    input: input.clone(),
+                    field: "projection length",
+                }
+            })?;
+            let generation = i64::try_from(generation.value()).map_err(|_| {
+                InboxProjectionError::StorageRange {
+                    input: input.clone(),
+                    field: "generation",
+                }
+            })?;
+            let artifact_length = artifact
+                .as_ref()
+                .map(|value| {
+                    i64::try_from(value.length()).map_err(|_| InboxProjectionError::StorageRange {
+                        input: input.clone(),
+                        field: "artifact length",
                     })
-                    .transpose()?;
-                tx.execute(
-                    "INSERT INTO session_operation_delivery_pending
+                })
+                .transpose()?;
+            tx.execute(
+                "INSERT INTO session_operation_delivery_pending
                      (id, session_id, operation_id, subagent_operation_id, claim_id,
                       generation, settlement, artifact_id, artifact_length, artifact_digest,
                        projection, projection_bytes, admitted_seq)
                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    rusqlite::params![
-                        input.as_str(),
-                        session.as_str(),
-                        operation.as_str(),
-                        subagent.as_str(),
-                        claim.as_str(),
-                        generation,
-                        settlement.as_str(),
-                        artifact.as_ref().map(|value| value.id().as_str()),
-                        artifact_length,
-                        artifact.as_ref().map(|value| value.digest().as_str()),
-                        projection,
-                        projection_bytes,
-                        i64::try_from(event.seq.value())
-                            .map_err(|_| format!("{input}: sequence does not fit storage"))?,
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            Some(
-                InboxEvent::LegacySyntheticAdmitted { .. } | InboxEvent::AgentMessageAdmitted(_),
-            ) => {}
-            Some(InboxEvent::CompactionAdmitted { session, input }) => {
-                project_compaction(tx, event.seq, &session, &input)?;
-            }
-            Some(InboxEvent::CompactionSettled { session }) => {
-                tx.execute(
-                    "DELETE FROM session_pending
-                     WHERE session_id = ?1 AND input_type = 'compaction'",
-                    [session.as_str()],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            None => {}
+                rusqlite::params![
+                    input.as_str(),
+                    session.as_str(),
+                    operation.as_str(),
+                    subagent.as_str(),
+                    claim.as_str(),
+                    generation,
+                    settlement.as_str(),
+                    artifact.as_ref().map(|value| value.id().as_str()),
+                    artifact_length,
+                    artifact.as_ref().map(|value| value.digest().as_str()),
+                    projection,
+                    projection_bytes,
+                    i64::try_from(event.seq.value()).map_err(|_| {
+                        InboxProjectionError::StorageRange {
+                            input: input.clone(),
+                            field: "sequence",
+                        }
+                    })?,
+                ],
+            )?;
         }
-        Ok(())
+        Some(InboxEvent::LegacySyntheticAdmitted { .. } | InboxEvent::AgentMessageAdmitted(_)) => {}
+        Some(InboxEvent::CompactionAdmitted { session, input }) => {
+            project_compaction(tx, event.seq, &session, &input)?;
+        }
+        Some(InboxEvent::CompactionSettled { session }) => {
+            tx.execute(
+                "DELETE FROM session_pending
+                     WHERE session_id = ?1 AND input_type = 'compaction'",
+                [session.as_str()],
+            )?;
+        }
+        None => {}
     }
+    Ok(())
 }
 
 fn project_user(
@@ -315,14 +383,17 @@ fn project_user(
     session: &SessionId,
     input: &MessageId,
     delivery: DeliveryMode,
-) -> Result<(), grapt_store::ProjectorError> {
+) -> Result<(), InboxProjectionError> {
     // Text is required: an admitted input without text
     // is a contract violation, never an empty default.
     let text = event
         .data
         .pointer("/input/data/text")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{input}: admitted event has no input.data.text"))?;
+        .ok_or_else(|| InboxProjectionError::MissingText {
+            input: input.clone(),
+            kind: "admitted",
+        })?;
     tx.execute(
         "INSERT INTO session_pending
              (id, session_id, delivery, text, admitted_seq, input_type, metadata_json)
@@ -337,11 +408,9 @@ fn project_user(
                 .data
                 .pointer("/input/data/metadata")
                 .map(serde_json::to_string)
-                .transpose()
-                .map_err(|e| e.to_string())?,
+                .transpose()?,
         ],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     Ok(())
 }
 
@@ -351,12 +420,15 @@ fn project_synthetic(
     session: &SessionId,
     input: &MessageId,
     delivery: DeliveryMode,
-) -> Result<(), grapt_store::ProjectorError> {
+) -> Result<(), InboxProjectionError> {
     let text = event
         .data
         .pointer("/input/data/text")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{input}: synthetic event has no input.data.text"))?;
+        .ok_or_else(|| InboxProjectionError::MissingText {
+            input: input.clone(),
+            kind: "synthetic",
+        })?;
     let description = event
         .data
         .pointer("/input/data/description")
@@ -365,7 +437,10 @@ fn project_synthetic(
     let metadata = metadata
         .map(serde_json::to_string)
         .transpose()
-        .map_err(|error| format!("{input}: synthetic metadata: {error}"))?;
+        .map_err(|source| InboxProjectionError::SyntheticMetadata {
+            input: input.clone(),
+            source,
+        })?;
     tx.execute(
         "INSERT INTO session_pending
              (id, session_id, delivery, text, admitted_seq, input_type,
@@ -380,8 +455,7 @@ fn project_synthetic(
             description,
             metadata,
         ],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     Ok(())
 }
 
@@ -390,7 +464,7 @@ fn project_promoted(
     event: &grapt_store::DecodedEvent,
     session: &SessionId,
     input: &MessageId,
-) -> Result<(), grapt_store::ProjectorError> {
+) -> Result<(), InboxProjectionError> {
     // The pending row must belong to this session: a
     // corrupt promoted event cannot move an input across
     // sessions.
@@ -408,28 +482,37 @@ fn project_promoted(
             rusqlite::params![input.as_str(), session.as_str()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
-        .map_err(|e| format!("{input}: no pending row in session {session}: {e}"))?;
+        .map_err(|source| InboxProjectionError::PendingRow {
+            input: input.clone(),
+            session: session.clone(),
+            source,
+        })?;
     if delivery_from_str(&delivery).is_none() {
-        return Err(format!(
-            "{input}: pending delivery {delivery:?} outside the closed vocabulary"
-        )
-        .into());
+        return Err(InboxProjectionError::PendingVocabulary {
+            input: input.clone(),
+            field: "delivery",
+            value: delivery,
+        });
     }
     if PromotedInputKind::from_str(&input_type).is_none() {
-        return Err(format!(
-            "{input}: pending input type {input_type:?} outside the closed vocabulary"
-        )
-        .into());
+        return Err(InboxProjectionError::PendingVocabulary {
+            input: input.clone(),
+            field: "input type",
+            value: input_type,
+        });
     }
     if let Some(raw) = &metadata {
-        serde_json::from_str::<Value>(raw)
-            .map_err(|error| format!("{input}: pending metadata is corrupt: {error}"))?;
+        serde_json::from_str::<Value>(raw).map_err(|source| {
+            InboxProjectionError::PendingMetadata {
+                input: input.clone(),
+                source,
+            }
+        })?;
     }
     tx.execute(
         "DELETE FROM session_pending WHERE id = ?1 AND session_id = ?2",
         rusqlite::params![input.as_str(), session.as_str()],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     tx.execute(
         "INSERT INTO session_message
              (id, session_id, type, text, delivery, seq, description, metadata_json)
@@ -444,8 +527,7 @@ fn project_promoted(
             description,
             metadata,
         ],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     Ok(())
 }
 
@@ -454,14 +536,12 @@ fn project_compaction(
     seq: grapt_types::EventSeq,
     session: &SessionId,
     input: &MessageId,
-) -> Result<(), grapt_store::ProjectorError> {
-    if compaction::pending_in(tx, session)
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
-        return Err(
-            format!("{input}: a compaction is already pending in session {session}").into(),
-        );
+) -> Result<(), InboxProjectionError> {
+    if compaction::pending_in(tx, session)?.is_some() {
+        return Err(InboxProjectionError::DuplicateCompaction {
+            input: input.clone(),
+            session: session.clone(),
+        });
     }
     tx.execute(
         "INSERT INTO session_pending
@@ -470,11 +550,12 @@ fn project_compaction(
         rusqlite::params![
             input.as_str(),
             session.as_str(),
-            i64::try_from(seq.value())
-                .map_err(|_| format!("{input}: sequence does not fit storage"))?,
+            i64::try_from(seq.value()).map_err(|_| InboxProjectionError::StorageRange {
+                input: input.clone(),
+                field: "sequence"
+            })?,
         ],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     Ok(())
 }
 

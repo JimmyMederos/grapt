@@ -57,7 +57,8 @@ impl TrimFeedback {
                 )
             })
         })
-        .map_err(|error| error.to_string())??;
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
         crate::server_log::info(format_args!(
             "session {}: {LABEL}; local estimate {} -> {}, reserve {}, budget {}",
             self.session, estimate.before, estimate.after, estimate.output_reserve, estimate.budget

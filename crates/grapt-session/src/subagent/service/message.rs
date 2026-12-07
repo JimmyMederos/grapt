@@ -87,9 +87,12 @@ pub(super) fn source(
     };
     let data =
         serde_json::from_str(&raw.ok_or_else(|| refused("sender manifest exceeds its bound"))?)
-            .map_err(|error| refused(format!("sender manifest JSON: {error}")))?;
+            .map_err(|source| SubagentError::AgentMessageJson {
+                context: "sender manifest JSON: ",
+                source,
+            })?;
     let identity = session_tool_identity::decode(version, &data)
-        .map_err(|error| refused(error.to_string()))?;
+        .map_err(SubagentError::AgentMessageManifest)?;
     if identity.session != *sender
         || identity.call != *call
         || identity.tool.as_str() != tool
@@ -104,7 +107,10 @@ pub(super) fn source(
     }
     id.ok_or_else(|| refused("sender manifest identity exceeds its bound"))?
         .parse()
-        .map_err(|error| refused(format!("sender manifest identity: {error}")))
+        .map_err(|source| SubagentError::AgentMessageIdentity {
+            context: "sender manifest identity",
+            source,
+        })
 }
 
 pub(super) fn validate_request(request: &AgentMessageRequest<'_>) -> Result<(), SubagentError> {
@@ -163,15 +169,21 @@ pub(super) fn admit_message_within(
     let aggregate = AggregateId::Session(request.target.clone());
     let writer = held
         .token(&aggregate)
-        .map_err(|error| refused(error.to_string()))?;
+        .map_err(SubagentError::AgentMessageWrite)?;
     authorize(tx, request.sender, request.target)?;
     let source = source(tx, request.sender, request.call, tool)?;
     let input: MessageId = format!("msg_agent_mail_{}", source.as_str())
         .parse()
-        .map_err(|error| refused(format!("mail identity: {error}")))?;
+        .map_err(|source| SubagentError::AgentMessageIdentity {
+            context: "mail identity",
+            source,
+        })?;
     let event: EventId = format!("evt_agent_message_{}", source.as_str())
         .parse()
-        .map_err(|error| refused(format!("mail event identity: {error}")))?;
+        .map_err(|source| SubagentError::AgentMessageIdentity {
+            context: "mail event identity",
+            source,
+        })?;
     let message = AgentMessage {
         session: request.target.clone(),
         input: input.clone(),
@@ -190,7 +202,10 @@ pub(super) fn admit_message_within(
         let prior: serde_json::Value = serde_json::from_str(
             &raw.ok_or_else(|| refused("prior agent message exceeds its bound"))?,
         )
-        .map_err(|error| refused(error.to_string()))?;
+        .map_err(|source| SubagentError::AgentMessageJson {
+            context: "",
+            source,
+        })?;
         if target.as_deref() != Some(request.target.as_str()) || prior != data {
             return Err(refused(
                 "the sender call already queued a different message",
@@ -205,7 +220,10 @@ pub(super) fn admit_message_within(
              AND json_extract(e.data,'$.input.type')='agent-message'
              AND NOT EXISTS(SELECT 1 FROM event c WHERE c.id='evt_agent_mail_' || json_extract(e.data,'$.inputID'))",
         [request.target.as_str()], |row| Ok((row.get(0)?,row.get(1)?)))?;
-    let encoded = serde_json::to_vec(&data).map_err(|error| refused(error.to_string()))?;
+    let encoded = serde_json::to_vec(&data).map_err(|source| SubagentError::AgentMessageJson {
+        context: "",
+        source,
+    })?;
     if !(0..64).contains(&count)
         || usize::try_from(bytes)
             .ok()
@@ -227,7 +245,7 @@ pub(super) fn admit_message_within(
         },
         &mut [&mut crate::inbox::InboxProjector],
     )
-    .map_err(|error| refused(error.to_string()))?;
+    .map_err(SubagentError::AgentMessageWrite)?;
     let seq = match appended {
         Appended::Committed { seq } | Appended::Idempotent { seq } => seq,
     };

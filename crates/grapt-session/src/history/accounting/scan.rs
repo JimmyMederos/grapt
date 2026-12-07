@@ -1,4 +1,5 @@
 //! Fold a bounded accounting scan over stored history rows.
+use super::AccountingError;
 use super::{compaction, request_cache};
 use crate::history::accounting_model::{
     AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS, MAX_ACCOUNTING_BYTES,
@@ -40,15 +41,15 @@ impl Scan {
         }
     }
 
-    pub(super) fn apply(&mut self, row: &rusqlite::Row<'_>) -> Result<(), String> {
+    pub(super) fn apply(&mut self, row: &rusqlite::Row<'_>) -> Result<(), AccountingError> {
         let (seq, created, event, kind, data) = read_row(row)?;
         self.snapshot.bytes_read = self
             .snapshot
             .bytes_read
             .checked_add(event.len() + kind.len() + data.len())
-            .ok_or("accounting input byte overflow")?;
+            .ok_or(AccountingError::Bound("accounting input byte overflow"))?;
         if self.snapshot.bytes_read > MAX_ACCOUNTING_BYTES {
-            return Err("accounting input exceeds 64 MiB".into());
+            return Err(AccountingError::Bound("accounting input exceeds 64 MiB"));
         }
         if self.after.is_some_and(|held| seq <= held) {
             return Err(row_error(seq, &kind, "the sequence did not advance"));
@@ -68,14 +69,14 @@ impl Scan {
         event: &str,
         kind: &str,
         data: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), AccountingError> {
         if request_cache::owns(kind) {
             if seq < 0 {
                 return Err(row_error(seq, kind, "negative sequence"));
             }
             self.requests
                 .apply(kind, data, created)
-                .map_err(|e| row_error(seq, kind, e))?;
+                .map_err(|source| super::row_source(seq, kind, source))?;
             return Ok(());
         }
         if compaction::owns(kind) {
@@ -89,7 +90,7 @@ impl Scan {
             let attempt = self
                 .compactions
                 .apply(kind, data, position)
-                .map_err(|e| row_error(seq, kind, e))?;
+                .map_err(|source| super::row_source(seq, kind, source))?;
             self.requests.note_attempt(&attempt);
             check_attempt_bound(&self.history, self.compactions.len())?;
             return Ok(());
@@ -97,7 +98,7 @@ impl Scan {
         // The owner decides what is read, skipped or corrupt; rows it
         // skips (other eras, unowned kinds) are skipped here too.
         let Some(row) = classify_row(kind, seq, data)
-            .map_err(|(kind, reason)| row_error(seq, &kind, reason))?
+            .map_err(|(kind, source)| super::row_source(seq, &kind, source))?
         else {
             return Ok(());
         };
@@ -115,7 +116,7 @@ impl Scan {
             } else {
                 session_message::decode_opened(&row.value)
             }
-            .map_err(|e| row_error(seq, row.name, e))?;
+            .map_err(|source| super::row_source(seq, row.name, source))?;
             self.requests.note_attempt(fact.attempt());
         }
         // Existing owner fold validates identities, versions and duplicate terminals.
@@ -129,10 +130,10 @@ impl Scan {
                 },
                 Some(position.clone()),
             )
-            .map_err(|e| row_error(seq, row.name, e))?;
+            .map_err(|source| super::row_source(seq, row.name, source))?;
         if row.name == "session.content-block.opened" && row.version == 1 {
             let fact = session_message::decode_block_opened(&row.value)
-                .map_err(|e| row_error(seq, row.name, e))?;
+                .map_err(|source| super::row_source(seq, row.name, source))?;
             self.requests.note_attempt(fact.attempt());
             self.blocks
                 .entry(fact.attempt().clone())
@@ -166,22 +167,27 @@ impl Scan {
 
 type StoredRow = (i64, i64, String, String, String);
 
-fn read_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, String> {
-    let seq: i64 = row
-        .get(0)
-        .map_err(|_| "accounting sequence is not an integer")?;
-    let created: i64 = row
-        .get(1)
-        .map_err(|_| "accounting timestamp is not an integer")?;
-    let event: Option<String> = row
-        .get(2)
-        .map_err(|_| "accounting event identity is unreadable")?;
-    let kind: Option<String> = row
-        .get(3)
-        .map_err(|_| "accounting event kind is unreadable")?;
-    let data: Option<String> = row
-        .get(4)
-        .map_err(|_| "accounting event data is unreadable")?;
+fn read_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, AccountingError> {
+    let seq: i64 = row.get(0).map_err(|source| AccountingError::Column {
+        column: super::UnreadableColumn::Sequence,
+        source,
+    })?;
+    let created: i64 = row.get(1).map_err(|source| AccountingError::Column {
+        column: super::UnreadableColumn::Time,
+        source,
+    })?;
+    let event: Option<String> = row.get(2).map_err(|source| AccountingError::Column {
+        column: super::UnreadableColumn::EventId,
+        source,
+    })?;
+    let kind: Option<String> = row.get(3).map_err(|source| AccountingError::Column {
+        column: super::UnreadableColumn::EventKind,
+        source,
+    })?;
+    let data: Option<String> = row.get(4).map_err(|source| AccountingError::Column {
+        column: super::UnreadableColumn::EventData,
+        source,
+    })?;
     let (Some(event), Some(kind), Some(data)) = (event, kind, data) else {
         return Err(row_error(
             seq,
@@ -195,15 +201,17 @@ fn read_row(row: &rusqlite::Row<'_>) -> Result<StoredRow, String> {
 pub(super) fn check_attempt_bound(
     history: &MessageHistory,
     compactions: usize,
-) -> Result<(), String> {
+) -> Result<(), AccountingError> {
     if compactions + history.attempt_count() > MAX_ACCOUNTING_ATTEMPTS {
-        return Err(format!(
-            "accounting exceeds {MAX_ACCOUNTING_ATTEMPTS} attempts"
-        ));
+        return Err(AccountingError::AttemptBound(MAX_ACCOUNTING_ATTEMPTS));
     }
     Ok(())
 }
 
-pub(super) fn row_error(seq: i64, kind: &str, reason: impl std::fmt::Display) -> String {
-    format!("accounting row at seq {seq} ({kind}): {reason}")
+fn row_error(seq: i64, kind: &str, reason: &'static str) -> AccountingError {
+    AccountingError::InvalidRow {
+        seq,
+        kind: kind.to_owned(),
+        reason,
+    }
 }

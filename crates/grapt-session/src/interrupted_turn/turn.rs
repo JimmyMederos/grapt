@@ -8,6 +8,7 @@
 //! that process: the record names the Session's own latest input, so the
 //! service that comes back can offer the same turn again instead of leaving the
 //! seat idle.
+use crate::notice::NoticeError;
 use crate::notice::{append_in, kind_rows_at, matching_rows, MAX_NOTICES};
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
@@ -122,23 +123,27 @@ fn decode(
     session: &SessionId,
     position: CommittedPosition,
     data: Data,
-) -> Result<InterruptedTurn, String> {
+) -> Result<InterruptedTurn, NoticeError> {
     if data.session != session.as_str() || data.kind != INTERRUPTED_TURN {
-        return Err("interrupted-turn notice identity is invalid".into());
+        return Err(NoticeError::Invalid(
+            "interrupted-turn notice identity is invalid",
+        ));
     }
-    let by = StoppedBy::from_word(&data.by)
-        .ok_or("interrupted-turn notice names an unknown stop reason")?;
+    let by = StoppedBy::from_word(&data.by).ok_or(NoticeError::Unsupported(
+        "interrupted-turn notice names an unknown stop reason",
+    ))?;
     // A reason this build does not know is a later build's continuation
     // policy: it is announced, and never guessed at.
     let resume = Resume::from_word(&data.resume).unwrap_or(Resume::Unsupported);
     Ok(InterruptedTurn {
         position,
-        execution: ExecutionId::new(data.execution)
-            .ok_or("interrupted-turn notice execution is invalid")?,
+        execution: ExecutionId::new(data.execution).ok_or(NoticeError::Invalid(
+            "interrupted-turn notice execution is invalid",
+        ))?,
         input: data
             .input
             .parse()
-            .map_err(|_| "interrupted-turn notice input is invalid")?,
+            .map_err(|_| NoticeError::Invalid("interrupted-turn notice input is invalid"))?,
         by,
         resume,
     })
@@ -158,18 +163,12 @@ pub fn record_interrupted_turn(
     input: &MessageId,
     by: StoppedBy,
     resume: Resume,
-) -> Result<InterruptedTurn, String> {
+) -> Result<InterruptedTurn, NoticeError> {
     let aggregate = AggregateId::Session(session.clone());
     // Consume the already elected writer; a notice cannot elect ownership.
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let interrupted = crate::execution::read(&tx, session, execution)?
         .get(1)
         .is_some_and(|held| {
@@ -177,7 +176,9 @@ pub fn record_interrupted_turn(
                 && held.interruption.is_some()
         });
     if !interrupted {
-        return Err("interrupted-turn notice has no committed interruption".into());
+        return Err(NoticeError::MissingEvidence(
+            "interrupted-turn notice has no committed interruption",
+        ));
     }
     let data = serde_json::to_value(Data {
         session: session.as_str().to_owned(),
@@ -186,17 +187,18 @@ pub fn record_interrupted_turn(
         kind: INTERRUPTED_TURN.to_owned(),
         by: by.word().to_owned(),
         resume: resume.word().to_owned(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     if let Some(prior) = prior_for(&tx, session, execution)? {
         if prior.input != *input {
-            return Err("interrupted-turn notice names a different turn".into());
+            return Err(NoticeError::Conflict(
+                "interrupted-turn notice names a different turn",
+            ));
         }
-        tx.commit().map_err(|error| error.to_string())?.discard();
+        tx.commit()?.discard();
         return Ok(prior);
     }
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(InterruptedTurn {
         position,
         execution: execution.clone(),
@@ -212,7 +214,7 @@ fn prior_for(
     connection: &rusqlite::Connection,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Option<InterruptedTurn>, String> {
+) -> Result<Option<InterruptedTurn>, NoticeError> {
     let rows = matching_rows::<Data>(connection, session, INTERRUPTED_TURN, None, MAX_NOTICES)?;
     let mut found: Option<InterruptedTurn> = None;
     for (position, data) in rows {
@@ -221,7 +223,9 @@ fn prior_for(
             continue;
         }
         if found.is_some() {
-            return Err("interrupted-turn notice is duplicated for one execution".into());
+            return Err(NoticeError::Conflict(
+                "interrupted-turn notice is duplicated for one execution",
+            ));
         }
         found = Some(decoded);
     }
@@ -232,7 +236,7 @@ fn prior_for(
 pub fn interrupted_turns(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<InterruptedTurn>, String> {
+) -> Result<Vec<InterruptedTurn>, NoticeError> {
     interrupted_turns_at(connection, session, None)
 }
 
@@ -242,7 +246,7 @@ pub(crate) fn interrupted_turns_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     sequence: Option<u64>,
-) -> Result<Vec<InterruptedTurn>, String> {
+) -> Result<Vec<InterruptedTurn>, NoticeError> {
     kind_rows_at::<Data>(connection, session, INTERRUPTED_TURN, sequence)?
         .into_iter()
         .map(|(position, data)| decode(session, position, data))
@@ -261,7 +265,7 @@ pub(crate) fn interrupted_turns_at(
 pub fn pending_resume(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<InterruptedTurn>, String> {
+) -> Result<Option<InterruptedTurn>, NoticeError> {
     let Some(newest) = interrupted_turns(connection, session)?.pop() else {
         return Ok(None);
     };
@@ -298,8 +302,8 @@ fn superseded(
     connection: &rusqlite::Connection,
     session: &SessionId,
     turn: &InterruptedTurn,
-) -> Result<bool, String> {
-    let stopped_at = i64::try_from(turn.position.seq).map_err(|error| error.to_string())?;
+) -> Result<bool, NoticeError> {
+    let stopped_at = i64::try_from(turn.position.seq)?;
     let later_execution: Option<i64> = connection
         .query_row(
             "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
@@ -315,8 +319,7 @@ fn superseded(
             } else {
                 Err(error)
             }
-        })
-        .map_err(|error| error.to_string())?;
+        })?;
     if later_execution.is_some() {
         return Ok(true);
     }
@@ -340,7 +343,6 @@ fn superseded(
                 Ok(None)
             }
             other => Err(other),
-        })
-        .map_err(|error| error.to_string())?;
+        })?;
     Ok(later_input.is_some())
 }

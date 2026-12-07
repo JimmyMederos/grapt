@@ -12,6 +12,7 @@
 //! if that work fails, the Session stays active for the next start to find.
 use super::journal::{record, Change};
 use super::reader::read;
+use super::ServiceStateError;
 use super::{Action, Kind, Reason, State};
 use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, SessionId};
@@ -40,6 +41,9 @@ impl Recovery {
     }
 }
 
+pub type BeforeDisconnect<'a> = dyn FnMut(&mut EventStore, &SessionId) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+    + 'a;
+
 /// Record every still-active Session as disconnected, each after `first`
 /// succeeds for it holding its writer. Fails only when the active Sessions
 /// cannot be listed at all.
@@ -47,9 +51,9 @@ pub fn recover(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
     page: usize,
-    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), String>,
-) -> Result<Recovery, String> {
-    let page = i64::try_from(page.max(1)).map_err(|error| error.to_string())?;
+    first: &mut BeforeDisconnect<'_>,
+) -> Result<Recovery, ServiceStateError> {
+    let page = i64::try_from(page.max(1))?;
     let mut recovery = Recovery::default();
     let mut after = String::new();
     loop {
@@ -68,7 +72,11 @@ pub fn recover(
 }
 
 /// One page of active Session identities after `after`, in identity order.
-fn active_after(store: &EventStore, after: &str, page: i64) -> Result<Vec<String>, String> {
+fn active_after(
+    store: &EventStore,
+    after: &str,
+    page: i64,
+) -> Result<Vec<String>, ServiceStateError> {
     let mut statement = store
         .connection()
         .prepare(
@@ -89,43 +97,39 @@ fn active_after(store: &EventStore, after: &str, page: i64) -> Result<Vec<String
                  END)))
              ORDER BY e.aggregate_id LIMIT ?1",
         )
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map(rusqlite::params![page, after], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|error| error.to_string())?;
+        ?;
+    let rows = statement.query_map(rusqlite::params![page, after], |row| {
+        row.get::<_, String>(0)
+    })?;
     rows.collect::<Result<_, _>>()
-        .map_err(|error| error.to_string())
+        .map_err(ServiceStateError::from)
 }
 
 fn recover_one(
     store: &mut EventStore,
     authorities: &DeterministicAuthorities<'_>,
     raw: &str,
-    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), String>,
-) -> Result<(), String> {
-    let session = raw
-        .parse::<SessionId>()
-        .map_err(|error| error.to_string())?;
+    first: &mut BeforeDisconnect<'_>,
+) -> Result<(), ServiceStateError> {
+    let session = raw.parse::<SessionId>()?;
     let snapshot = read(store.connection(), &session)?;
     let execution = snapshot
         .execution
-        .ok_or("active session status has no execution")?;
+        .ok_or(ServiceStateError::MissingEvidence(
+            "active session status has no execution",
+        ))?;
     let aggregate = grapt_store::AggregateId::Session(session.clone());
     match store.fencing_token(&aggregate) {
         Ok(_) => disconnect(store, authorities, &session, &execution, first),
         Err(grapt_store::WriteError::NotElected { .. }) => {
-            store
-                .elect_writer(&aggregate)
-                .map_err(|error| error.to_string())?;
+            store.elect_writer(&aggregate)?;
             // Elected only for this visit: released however it ends, so the
             // store holds no epoch per recovered Session.
             let result = disconnect(store, authorities, &session, &execution, first);
             store.release_held_writer(&aggregate);
             result
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(ServiceStateError::from(error)),
     }
 }
 
@@ -135,9 +139,9 @@ fn disconnect(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &grapt_types::ExecutionId,
-    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), String>,
-) -> Result<(), String> {
-    first(store, session).map_err(|reason| format!("kept active for the next start: {reason}"))?;
+    first: &mut BeforeDisconnect<'_>,
+) -> Result<(), ServiceStateError> {
+    first(store, session).map_err(ServiceStateError::BeforeDisconnect)?;
     record(store, authorities, session, execution,
         State::described(Kind::Disconnected, Reason::ProcessLoss,
             "The service restarted before this execution completed; work so far is kept. Send a follow-up prompt to continue.", Some(Action::FollowUp)),

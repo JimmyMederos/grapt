@@ -1,7 +1,11 @@
 use super::*;
 use grapt_store::event::request_cache::{self, RequestCacheFact};
 use grapt_types::request_cache::{RequestCacheFingerprint, RequestComponents};
-fn fact(attempt: &str, step: u32, tool: u8) -> Result<RequestCacheFact, String> {
+fn fact(
+    attempt: &str,
+    step: u32,
+    tool: u8,
+) -> Result<RequestCacheFact, Box<dyn std::error::Error>> {
     Ok(RequestCacheFact {
         attempt: PhysicalAttemptId::new(attempt).ok_or("attempt")?,
         step: StepNumber::new(step).ok_or("step")?,

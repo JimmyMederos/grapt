@@ -1,4 +1,5 @@
 //! Commit execution facts and their service state in one governed unit of work.
+use super::ServiceStateError;
 use super::{journal, Change as StatusChange, State};
 use crate::execution::{self, Change, Failure, InterruptionReason, Observation, Outcome};
 use grapt_store::{AggregateId, EventStore, FencedWriter, GovernedTransaction};
@@ -9,7 +10,7 @@ pub fn begin(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Observation, String> {
+) -> Result<Observation, ServiceStateError> {
     record(store, authorities, session, execution, Change::Start)
 }
 
@@ -19,7 +20,7 @@ pub fn settle(
     session: &SessionId,
     execution: &ExecutionId,
     outcome: Outcome,
-) -> Result<Observation, String> {
+) -> Result<Observation, ServiceStateError> {
     let change = match outcome {
         Outcome::Succeeded => Change::Succeeded,
         Outcome::Failed => Change::Failed(Failure::Generic),
@@ -34,7 +35,7 @@ fn record(
     session: &SessionId,
     execution: &ExecutionId,
     change: Change,
-) -> Result<Observation, String> {
+) -> Result<Observation, ServiceStateError> {
     record_with(
         store,
         authorities,
@@ -56,19 +57,18 @@ pub fn record_with<T, F>(
     execution: &ExecutionId,
     change: Change,
     on_commit: F,
-) -> Result<(Observation, T), String>
+) -> Result<(Observation, T), ServiceStateError>
 where
-    F: FnOnce(&GovernedTransaction<'_>, FencedWriter) -> Result<T, String>,
+    F: FnOnce(
+        &GovernedTransaction<'_>,
+        FencedWriter,
+    ) -> Result<T, Box<dyn std::error::Error + Send + Sync>>,
 {
-    let writer = store
-        .fencing_token(&AggregateId::Session(session.clone()))
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
+    let tx = store.governed_transaction()?;
     let observation = record_within(&tx, writer, authorities, session, execution, change)?;
-    let extra = on_commit(&tx, writer)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    let extra = on_commit(&tx, writer).map_err(ServiceStateError::CommitHook)?;
+    tx.commit()?.discard();
     Ok((observation, extra))
 }
 
@@ -80,7 +80,7 @@ pub fn begin_within(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Observation, String> {
+) -> Result<Observation, ServiceStateError> {
     record_within(tx, writer, authorities, session, execution, Change::Start)
 }
 
@@ -91,7 +91,7 @@ fn record_within(
     session: &SessionId,
     execution: &ExecutionId,
     change: Change,
-) -> Result<Observation, String> {
+) -> Result<Observation, ServiceStateError> {
     let state = match &change {
         Change::Start => State::observed(None, None),
         Change::Succeeded => State::observed(Some(&(Outcome::Succeeded, Failure::Generic)), None),

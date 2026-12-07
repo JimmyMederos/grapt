@@ -112,7 +112,7 @@ impl Observer {
                     )
                 })
                 .map_err(|error| error.to_string())
-                .and_then(|result| result);
+                .and_then(|result| result.map_err(|error| error.to_string()));
             if let Err(error) = result {
                 // The reader may have dropped its join handle.
                 crate::diagnostics::report(format!("provider error-detail notice failed: {error}"));

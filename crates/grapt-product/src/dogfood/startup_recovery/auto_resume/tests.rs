@@ -132,7 +132,8 @@ fn seed_active_turn(
         &execution,
         State::plain(Kind::Running),
         Change::Start,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok(user_seq)
 }
 
@@ -166,7 +167,8 @@ fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<()
         capped.reason.as_deref(),
         Some("max_auto_resume_attempts_exceeded")
     );
-    let status = service_state::read(store.connection(), &session)?;
+    let status =
+        service_state::read(store.connection(), &session).map_err(|error| error.to_string())?;
     assert_eq!(status.state.kind, Kind::Disconnected);
     assert!(status
         .state
@@ -211,7 +213,8 @@ fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<()
         &exec_3,
         State::plain(Kind::Running),
         Change::Start,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     enqueue_if_eligible(&mut store, &session, &empty_forms, &clock, &ids)?;
     let fresh = load_row(store.connection(), &session)?.ok_or("missing fresh row")?;
     assert_eq!(fresh.state, ResumeState::Pending);
@@ -355,7 +358,8 @@ fn queued_prompt_and_seat_startup_do_not_shift_or_satisfy_turn_origin() -> Resul
         &exec_seat,
         State::plain(Kind::Running),
         Change::Start,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     enqueue_if_eligible(&mut store, &s_seat, &empty_forms, &clock, &ids)?;
     assert!(load_row(store.connection(), &s_seat)?.is_none());
 
@@ -424,7 +428,8 @@ fn running_claim_without_execution_start_is_reclaimed_on_restart() -> Result<(),
             Some(Action::FollowUp),
         ),
         Change::Recover,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
 
     // Simulate a crash after claiming `Running` (attempt=1) and BEFORE admitting the synthetic input.
     upsert_row(
@@ -947,7 +952,8 @@ fn queued_prompt_promoted_after_prior_process_loss_does_not_inherit_ambiguity() 
         &exec_b,
         State::plain(Kind::Running),
         Change::Start,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
 
     // Execution B has no ProcessLoss of its own and must enqueue cleanly rather
     // than inheriting Execution A's earlier ambiguous ProcessLoss.
@@ -1401,7 +1407,8 @@ fn custody_tied_terminal_settlement_ignores_unrelated_input_and_commits_atomical
     // Matching resume input settles atomically with the execution terminal commit.
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let exec_2 = ExecutionId::new("exec_cs2").ok_or("exec_cs2")?;
-    service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)?;
+    service_state::lifecycle::begin(&mut store, &authorities, &session, &exec_2)
+        .map_err(|error| error.to_string())?;
     service_state::lifecycle::record_with(
         &mut store,
         &authorities,
@@ -1419,7 +1426,8 @@ fn custody_tied_terminal_settlement_ignores_unrelated_input_and_commits_atomical
             )?;
             Ok(())
         },
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let settled = load_row(store.connection(), &session)?.ok_or("missing settled row")?;
     assert_eq!(settled.state, ResumeState::Completed);
     let active: i64 = store

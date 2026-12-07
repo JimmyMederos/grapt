@@ -1,5 +1,6 @@
 //! Bounded advisory lifecycle-hook results; never permission grants.
 use super::query::{append_in, kind_rows_at};
+use crate::notice::NoticeError;
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeterministicAuthorities, ExecutionId, MessageId, SessionId};
@@ -58,11 +59,13 @@ impl LifecycleEvent {
             Self::WaitingForInput => "WaitingForInput",
         }
     }
-    pub fn parse(name: &str) -> Result<Self, String> {
+    pub fn parse(name: &str) -> Result<Self, NoticeError> {
         Self::ALL
             .into_iter()
             .find(|event| event.as_str() == name)
-            .ok_or_else(|| "hooks contains an unknown lifecycle event".to_owned())
+            .ok_or(NoticeError::Unsupported(
+                "hooks contains an unknown lifecycle event",
+            ))
     }
 }
 
@@ -97,20 +100,20 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn scope(data: &Data) -> Result<LifecycleHookScope, String> {
+fn scope(data: &Data) -> Result<LifecycleHookScope, NoticeError> {
     match (&data.execution, &data.message, data.session_only) {
         (None, None, true) => Ok(LifecycleHookScope::Session),
         (Some(execution), None, false) => ExecutionId::new(execution)
             .map(LifecycleHookScope::Execution)
-            .ok_or("invalid hook notice execution".into()),
+            .ok_or(NoticeError::Invalid("invalid hook notice execution")),
         (None, Some(message), false) => message
             .parse::<MessageId>()
             .map(LifecycleHookScope::Input)
-            .map_err(|_| "invalid hook notice input".into()),
-        _ => Err("hook notice requires an explicit Session scope or exactly one execution/input coordinate".into()),
+            .map_err(|_| NoticeError::Invalid("invalid hook notice input")),
+        _ => Err(NoticeError::Invalid("hook notice requires an explicit Session scope or exactly one execution/input coordinate")),
     }
 }
-fn validate(data: &Data, session: &SessionId) -> Result<(), String> {
+fn validate(data: &Data, session: &SessionId) -> Result<(), NoticeError> {
     scope(data)?;
     if data.session != session.as_str()
         || data.kind != LIFECYCLE_HOOK
@@ -118,7 +121,9 @@ fn validate(data: &Data, session: &SessionId) -> Result<(), String> {
         || data.text.len() > MAX_HOOK_RESULT_BYTES
         || data.text.contains('\0')
     {
-        return Err("lifecycle hook notice identity or payload is invalid".into());
+        return Err(NoticeError::Invalid(
+            "lifecycle hook notice identity or payload is invalid",
+        ));
     }
     Ok(())
 }
@@ -132,7 +137,7 @@ pub fn record_lifecycle_hook(
     execution: &ExecutionId,
     event: LifecycleEvent,
     text: &str,
-) -> Result<LifecycleHookNotice, String> {
+) -> Result<LifecycleHookNotice, NoticeError> {
     record(
         store,
         authorities,
@@ -152,7 +157,7 @@ pub fn record_input_lifecycle_hook(
     input: &MessageId,
     event: LifecycleEvent,
     text: &str,
-) -> Result<LifecycleHookNotice, String> {
+) -> Result<LifecycleHookNotice, NoticeError> {
     record(
         store,
         authorities,
@@ -170,7 +175,7 @@ pub fn record_session_lifecycle_hook(
     session: &SessionId,
     event: LifecycleEvent,
     text: &str,
-) -> Result<LifecycleHookNotice, String> {
+) -> Result<LifecycleHookNotice, NoticeError> {
     record(
         store,
         authorities,
@@ -188,7 +193,7 @@ fn record(
     scope: LifecycleHookScope,
     event: LifecycleEvent,
     text: &str,
-) -> Result<LifecycleHookNotice, String> {
+) -> Result<LifecycleHookNotice, NoticeError> {
     let (execution, message) = match &scope {
         LifecycleHookScope::Session => (None, None),
         LifecycleHookScope::Execution(id) => (Some(id.as_str().into()), None),
@@ -205,14 +210,12 @@ fn record(
     };
     validate(&data, session)?;
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store.fencing_token(&aggregate).map_err(|e| e.to_string())?;
-    let tx = store.governed_transaction().map_err(|e| e.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|e| e.to_string())?;
-    let value = serde_json::to_value(&data).map_err(|e| e.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
+    let value = serde_json::to_value(&data)?;
     let position = append_in(&tx, aggregate, writer, authorities, &value)?;
-    tx.commit().map_err(|e| e.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(LifecycleHookNotice {
         position,
         scope,
@@ -224,14 +227,14 @@ fn record(
 pub fn lifecycle_hook_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<LifecycleHookNotice>, String> {
+) -> Result<Vec<LifecycleHookNotice>, NoticeError> {
     at(connection, session, None)
 }
 pub(super) fn at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     seq: Option<u64>,
-) -> Result<Vec<LifecycleHookNotice>, String> {
+) -> Result<Vec<LifecycleHookNotice>, NoticeError> {
     kind_rows_at::<Data>(connection, session, LIFECYCLE_HOOK, seq)?
         .into_iter()
         .map(|(position, data)| {

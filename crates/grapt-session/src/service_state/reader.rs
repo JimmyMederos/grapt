@@ -1,4 +1,5 @@
 //! Current-owner selection precedes revision ordering, including after restart.
+use super::ServiceStateError;
 use super::{Action, Kind, Reason, Snapshot, State};
 use crate::execution::{self, self as observations};
 use crate::CommittedPosition;
@@ -16,17 +17,26 @@ pub(crate) struct Data {
 }
 
 /// Decode the owned journal payload at the read boundary.
-fn decode(raw: &str, session: &SessionId, position: CommittedPosition) -> Result<Snapshot, String> {
-    let data: Data = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+fn decode(
+    raw: &str,
+    session: &SessionId,
+    position: CommittedPosition,
+) -> Result<Snapshot, ServiceStateError> {
+    let data: Data = serde_json::from_str(raw)?;
     if data.session != session.as_str() {
-        return Err("session status names a different session".into());
+        return Err(ServiceStateError::Conflict(
+            "session status names a different session",
+        ));
     }
     data.state.validate()?;
     if data.state.kind == Kind::Idle {
-        return Err("an owned session status cannot be idle".into());
+        return Err(ServiceStateError::Invalid(
+            "an owned session status cannot be idle",
+        ));
     }
-    let execution =
-        ExecutionId::new(data.execution).ok_or("session status execution is invalid")?;
+    let execution = ExecutionId::new(data.execution).ok_or(ServiceStateError::Invalid(
+        "session status execution is invalid",
+    ))?;
     Ok(Snapshot {
         position,
         execution: Some(execution),
@@ -68,14 +78,14 @@ struct Row {
 }
 type RawRow = (String, i64, i64, String, String);
 
-fn decode_row((event, seq, created_ms, kind, raw): RawRow) -> Result<Row, String> {
-    let seq = u64::try_from(seq).map_err(|error| error.to_string())?;
+fn decode_row((event, seq, created_ms, kind, raw): RawRow) -> Result<Row, ServiceStateError> {
+    let seq = u64::try_from(seq)?;
     if created_ms < 0 || seq > 9_007_199_254_740_991 {
-        return Err("session status revision or time is invalid".into());
+        return Err(ServiceStateError::Invalid(
+            "session status revision or time is invalid",
+        ));
     }
-    let event = event
-        .parse()
-        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let event = event.parse()?;
     Ok(Row {
         position: CommittedPosition {
             event,
@@ -90,7 +100,7 @@ fn decode_row((event, seq, created_ms, kind, raw): RawRow) -> Result<Row, String
 fn current(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<(Row, Row)>, String> {
+) -> Result<Option<(Row, Row)>, ServiceStateError> {
     let raw: Option<(RawRow, RawRow)> = connection
         .query_row(CURRENT, [session.as_str()], |row| {
             Ok((
@@ -111,12 +121,21 @@ fn current(
             ))
         })
         .optional()
-        .map_err(|error| format!("session status unreadable: {error}"))?;
+        .map_err(|source| {
+            if crate::stored_json::is_malformed(&source) {
+                ServiceStateError::MalformedStoredJson(source)
+            } else {
+                ServiceStateError::Read(source)
+            }
+        })?;
     raw.map(|(owner, observation)| Ok((decode_row(owner)?, decode_row(observation)?)))
         .transpose()
 }
 
-fn unstarted(connection: &rusqlite::Connection, session: &SessionId) -> Result<Snapshot, String> {
+fn unstarted(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<Snapshot, ServiceStateError> {
     let parameters: &[&dyn ToSql] = &[&session.as_str()];
     let raw: RawRow = connection
         .query_row(UNSTARTED, parameters, |row| {
@@ -128,10 +147,12 @@ fn unstarted(connection: &rusqlite::Connection, session: &SessionId) -> Result<S
                 row.get(4)?,
             ))
         })
-        .map_err(|error| format!("session status source is unavailable: {error}"))?;
+        .map_err(ServiceStateError::SourceUnavailable)?;
     let row = decode_row(raw)?;
     if row.kind != "session.created.1" {
-        return Err("session status has no owner start record".into());
+        return Err(ServiceStateError::MissingEvidence(
+            "session status has no owner start record",
+        ));
     }
     Ok(Snapshot {
         position: row.position,
@@ -140,25 +161,33 @@ fn unstarted(connection: &rusqlite::Connection, session: &SessionId) -> Result<S
     })
 }
 
-pub fn read(connection: &rusqlite::Connection, session: &SessionId) -> Result<Snapshot, String> {
+pub fn read(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<Snapshot, ServiceStateError> {
     let Some((owner, row)) = current(connection, session)? else {
         return unstarted(connection, session);
     };
     let execution = if owner.kind == "session.status.started.1" {
         decode(&owner.raw, session, owner.position)?
             .execution
-            .ok_or("session status owner is absent")?
+            .ok_or(ServiceStateError::MissingEvidence(
+                "session status owner is absent",
+            ))?
     } else {
-        let data: serde_json::Value =
-            serde_json::from_str(&owner.raw).map_err(|error| error.to_string())?;
+        let data: serde_json::Value = serde_json::from_str(&owner.raw)?;
         let execution = data
             .get("executionID")
             .and_then(serde_json::Value::as_str)
             .and_then(ExecutionId::new)
-            .ok_or("session status execution is missing")?;
+            .ok_or(ServiceStateError::MissingEvidence(
+                "session status execution is missing",
+            ))?;
         let observations = observations::read(connection, session, &execution)?;
         if observations.first().map(|row| &row.position) != Some(&owner.position) {
-            return Err("session status owner disagrees with its lifecycle".into());
+            return Err(ServiceStateError::Conflict(
+                "session status owner disagrees with its lifecycle",
+            ));
         }
         execution
     };
@@ -176,12 +205,14 @@ fn lifecycle(
     session: &SessionId,
     execution: &ExecutionId,
     row: Row,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, ServiceStateError> {
     let observations = observations::read(connection, session, execution)?;
     let observation = observations
         .iter()
         .find(|observation| observation.position == row.position)
-        .ok_or("session status source disagrees with execution lifecycle")?;
+        .ok_or(ServiceStateError::Conflict(
+            "session status source disagrees with execution lifecycle",
+        ))?;
     let state = match observation.outcome {
         None => State::plain(Kind::Running),
         Some(execution::Outcome::Succeeded) => State::plain(Kind::Completed),
@@ -192,7 +223,9 @@ fn lifecycle(
             &observation
                 .failure
                 .as_ref()
-                .ok_or("session status failure is missing")?
+                .ok_or(ServiceStateError::MissingEvidence(
+                    "session status failure is missing",
+                ))?
                 .message,
             Some(Action::InspectSession),
         ),

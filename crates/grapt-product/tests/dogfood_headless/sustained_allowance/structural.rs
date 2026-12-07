@@ -103,14 +103,16 @@ fn seed_execution_pairs(
         return Ok(());
     }
     let first = ExecutionId::new(format!("exe_{start:x}")).ok_or("execution")?;
-    grapt_session::execution::begin(store, authorities, session, &first)?;
+    grapt_session::execution::begin(store, authorities, session, &first)
+        .map_err(|error| error.to_string())?;
     grapt_session::execution::settle(
         store,
         authorities,
         session,
         &first,
         grapt_session::execution::Outcome::Succeeded,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     // Compact IDs keep this row-bound fixture below the unchanged 4 MiB data
     // wall. Batch only its prehistory; admission and compaction run natively.
     let aggregate = AggregateId::Session(session.clone());
@@ -149,7 +151,8 @@ fn seed_execution_pairs(
     }
     tx.commit().map_err(|e| e.to_string())?.discard();
     let last = ExecutionId::new(format!("exe_{:x}", start + count - 1)).ok_or("execution")?;
-    let read = grapt_session::execution::read(store.connection(), session, &last)?;
+    let read = grapt_session::execution::read(store.connection(), session, &last)
+        .map_err(|error| error.to_string())?;
     assert_eq!(read.len(), 2);
     assert_eq!(
         read[1].outcome,

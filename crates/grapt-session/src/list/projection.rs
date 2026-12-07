@@ -1,3 +1,46 @@
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ListProjectionError {
+    #[error("sessionID: {0}")]
+    SessionId(#[source] grapt_types::IdError),
+    #[error("session.created parentID: {0}")]
+    CreateParentId(#[source] grapt_types::IdError),
+    #[error("session.forked parentID: {0}")]
+    ForkParentId(#[source] grapt_types::IdError),
+    #[error("read session.forked parent: {0}")]
+    ReadParent(#[source] rusqlite::Error),
+    #[error("{0} is missing or not a string")]
+    MissingString(String),
+    #[error("{0} is present but not a string")]
+    InvalidString(String),
+    #[error("{0} is negative")]
+    Negative(String),
+    #[error("{0} is empty")]
+    Empty(String),
+    #[error("{0}")]
+    Deletion(#[from] crate::deletion::DeletionError),
+    #[error("{0}")]
+    Location(#[from] grapt_types::LocationRefError),
+    #[error("{0}")]
+    InvalidField(&'static str),
+    #[error("{0}")]
+    WrongIdentity(&'static str),
+
+    #[error("project {kind}: {source}")]
+    Sqlite {
+        kind: String,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("{kind} affected {changed} session-list rows for {session}; expected exactly one")]
+    RowCount {
+        kind: String,
+        changed: usize,
+        session: SessionId,
+    },
+    #[error("session.forked parent {0} is absent")]
+    AbsentParent(SessionId),
+}
+
 use super::request::NonNegativeMs;
 use grapt_store::session_list::SESSION_LIST_PROJECTION;
 use grapt_store::{DecodedEvent, ProjectionId, Projector};
@@ -9,7 +52,10 @@ use serde_json::Value;
 pub struct SessionListProjector;
 
 impl SessionListProjector {
-    fn project_event(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(), String> {
+    fn project_event(
+        tx: &rusqlite::Transaction<'_>,
+        event: &DecodedEvent,
+    ) -> Result<(), ListProjectionError> {
         match (event.kind_name(), event.kind_version().value()) {
             ("session.created", 1) => insert_created(tx, event),
             ("session.moved", 1) => move_session(tx, event),
@@ -41,30 +87,35 @@ impl Projector for SessionListProjector {
         tx: &rusqlite::Transaction<'_>,
         event: &DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
-        Ok(Self::project_event(tx, event)?)
+        Self::project_event(tx, event)
+            .map_err(|error| grapt_store::ProjectorError::Refused(error.to_string()))
     }
 }
 
-fn insert_created(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(), String> {
-    let info = event
-        .data
-        .get("info")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "session.created info is missing or not an object".to_owned())?;
+fn insert_created(
+    tx: &rusqlite::Transaction<'_>,
+    event: &DecodedEvent,
+) -> Result<(), ListProjectionError> {
+    let info = event.data.get("info").and_then(Value::as_object).ok_or(
+        ListProjectionError::InvalidField("session.created info is missing or not an object"),
+    )?;
     let session = session(&event.data)?;
     if session != event.aggregate_id {
-        return Err("session.created payload identity differs from aggregate".into());
+        return Err(ListProjectionError::WrongIdentity(
+            "session.created payload identity differs from aggregate",
+        ));
     }
     let project = object_string(info, "projectID")?;
-    ProjectId::new(project.clone())
-        .ok_or_else(|| "session.created projectID is empty".to_owned())?;
+    ProjectId::new(project.clone()).ok_or(ListProjectionError::InvalidField(
+        "session.created projectID is empty",
+    ))?;
     let workspace = object_optional_string(info, "workspaceID")?;
     let workspace_id = validate_workspace(workspace.as_deref(), "session.created workspaceID")?;
     let parent = object_optional_string(info, "parentID")?;
     if let Some(parent) = &parent {
         parent
             .parse::<SessionId>()
-            .map_err(|error| format!("session.created parentID: {error}"))?;
+            .map_err(ListProjectionError::CreateParentId)?;
     }
     let directory = object_string(info, "directory")?;
     validate_location(&directory, workspace_id.as_ref())?;
@@ -73,9 +124,9 @@ fn insert_created(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Resul
         .get("time")
         .and_then(|value| value.get("updated"))
         .and_then(Value::as_i64)
-        .ok_or_else(|| {
-            "session.created info.time.updated is missing or not an integer".to_owned()
-        })?;
+        .ok_or(ListProjectionError::InvalidField(
+            "session.created info.time.updated is missing or not an integer",
+        ))?;
     nonnegative(updated, "session.created info.time.updated")?;
     tx.execute(
         "INSERT INTO session_list_projection
@@ -93,26 +144,35 @@ fn insert_created(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Resul
             event.canonical_hash
         ],
     )
-    .map_err(|error| format!("project session.created: {error}"))?;
+    .map_err(|error| ListProjectionError::Sqlite {
+        kind: "session.created".to_owned(),
+        source: error,
+    })?;
     Ok(())
 }
 
-fn move_session(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(), String> {
+fn move_session(
+    tx: &rusqlite::Transaction<'_>,
+    event: &DecodedEvent,
+) -> Result<(), ListProjectionError> {
     nonnegative(event.created_ms, "session.moved created")?;
     let session = session(&event.data)?;
     let location = event
         .data
         .get("location")
         .and_then(Value::as_object)
-        .ok_or_else(|| "session.moved location is missing or not an object".to_owned())?;
+        .ok_or(ListProjectionError::InvalidField(
+            "session.moved location is missing or not an object",
+        ))?;
     let directory = object_string(location, "directory")?;
     let workspace = object_optional_string(location, "workspaceID")?;
     let workspace_id = validate_workspace(workspace.as_deref(), "session.moved workspaceID")?;
     validate_location(&directory, workspace_id.as_ref())?;
     let project = optional_string(&event.data, "projectID")?;
     if let Some(project) = &project {
-        ProjectId::new(project.clone())
-            .ok_or_else(|| "session.moved projectID is empty".to_owned())?;
+        ProjectId::new(project.clone()).ok_or(ListProjectionError::InvalidField(
+            "session.moved projectID is empty",
+        ))?;
     }
     let changed = if let Some(project) = project {
         tx.execute(
@@ -145,7 +205,10 @@ fn move_session(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<
             ],
         )
     }
-    .map_err(|error| format!("project session.moved: {error}"))?;
+    .map_err(|error| ListProjectionError::Sqlite {
+        kind: "session.moved".to_owned(),
+        source: error,
+    })?;
     exactly_one(changed, "session.moved", &session)
 }
 
@@ -153,7 +216,7 @@ fn update_time_and_title(
     tx: &rusqlite::Transaction<'_>,
     event: &DecodedEvent,
     title: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), ListProjectionError> {
     nonnegative(event.created_ms, event.kind_name())?;
     let session = session(&event.data)?;
     let changed = if let Some(title) = title {
@@ -178,17 +241,23 @@ fn update_time_and_title(
             rusqlite::params![session.as_str(), event.created_ms, event.canonical_hash],
         )
     }
-    .map_err(|error| format!("project {}: {error}", event.kind_name()))?;
+    .map_err(|error| ListProjectionError::Sqlite {
+        kind: event.kind_name().to_owned(),
+        source: error,
+    })?;
     exactly_one(changed, event.kind_name(), &session)
 }
 
-fn insert_fork(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(), String> {
+fn insert_fork(
+    tx: &rusqlite::Transaction<'_>,
+    event: &DecodedEvent,
+) -> Result<(), ListProjectionError> {
     nonnegative(event.created_ms, "session.forked created")?;
     let session = session(&event.data)?;
     let parent_raw = string(&event.data, "parentID")?;
     let parent = parent_raw
         .parse::<SessionId>()
-        .map_err(|error| format!("session.forked parentID: {error}"))?;
+        .map_err(ListProjectionError::ForkParentId)?;
     let inherited: Option<(String, Option<String>, String, String)> = tx
         .query_row(
             "SELECT project_id, workspace_id, directory, title
@@ -197,9 +266,9 @@ fn insert_fork(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
-        .map_err(|error| format!("read session.forked parent: {error}"))?;
+        .map_err(ListProjectionError::ReadParent)?;
     let (project, workspace, directory, title) =
-        inherited.ok_or_else(|| format!("session.forked parent {parent} is absent"))?;
+        inherited.ok_or_else(|| ListProjectionError::AbsentParent(parent.clone()))?;
     tx.execute(
         "INSERT INTO session_list_projection
             (session_id, project_id, workspace_id, parent_id, directory, title, updated_ms,
@@ -216,35 +285,48 @@ fn insert_fork(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(
             event.canonical_hash
         ],
     )
-    .map_err(|error| format!("project session.forked: {error}"))?;
+    .map_err(|error| ListProjectionError::Sqlite {
+        kind: "session.forked".to_owned(),
+        source: error,
+    })?;
     Ok(())
 }
 
-fn delete_session(tx: &rusqlite::Transaction<'_>, event: &DecodedEvent) -> Result<(), String> {
+fn delete_session(
+    tx: &rusqlite::Transaction<'_>,
+    event: &DecodedEvent,
+) -> Result<(), ListProjectionError> {
     let session = if event.kind_version().value() == 1 {
         crate::deletion::decode_v1(&event.data)?
     } else {
         session(&event.data)?
     };
     if session != event.aggregate_id {
-        return Err("session.deleted payload identity differs from aggregate".into());
+        return Err(ListProjectionError::WrongIdentity(
+            "session.deleted payload identity differs from aggregate",
+        ));
     }
     let changed = tx
         .execute(
             "DELETE FROM session_list_projection WHERE session_id = ?1",
             [session.as_str()],
         )
-        .map_err(|error| format!("project session.deleted: {error}"))?;
+        .map_err(|error| ListProjectionError::Sqlite {
+            kind: "session.deleted".to_owned(),
+            source: error,
+        })?;
     exactly_one(changed, "session.deleted", &session)
 }
 
-fn exactly_one(changed: usize, kind: &str, session: &SessionId) -> Result<(), String> {
+fn exactly_one(changed: usize, kind: &str, session: &SessionId) -> Result<(), ListProjectionError> {
     if changed == 1 {
         Ok(())
     } else {
-        Err(format!(
-            "{kind} affected {changed} session-list rows for {session}; expected exactly one"
-        ))
+        Err(ListProjectionError::RowCount {
+            kind: kind.to_owned(),
+            changed,
+            session: session.clone(),
+        })
     }
 }
 
@@ -258,61 +340,70 @@ fn fork_title(title: &str) -> String {
     format!("{title} (fork #1)")
 }
 
-fn session(data: &Value) -> Result<SessionId, String> {
+fn session(data: &Value) -> Result<SessionId, ListProjectionError> {
     string(data, "sessionID")?
         .parse()
-        .map_err(|error| format!("sessionID: {error}"))
+        .map_err(ListProjectionError::SessionId)
 }
 
-fn string(data: &Value, field: &'static str) -> Result<String, String> {
+fn string(data: &Value, field: &'static str) -> Result<String, ListProjectionError> {
     data.get(field)
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| format!("{field} is missing or not a string"))
+        .ok_or_else(|| ListProjectionError::MissingString(field.to_owned()))
 }
 
-fn optional_string(data: &Value, field: &'static str) -> Result<Option<String>, String> {
+fn optional_string(
+    data: &Value,
+    field: &'static str,
+) -> Result<Option<String>, ListProjectionError> {
     match data.get(field) {
         None => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => Err(format!("{field} is present but not a string")),
+        Some(_) => Err(ListProjectionError::InvalidString(field.to_owned())),
     }
 }
 
 fn object_string(
     data: &serde_json::Map<String, Value>,
     field: &'static str,
-) -> Result<String, String> {
+) -> Result<String, ListProjectionError> {
     data.get(field)
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| format!("{field} is missing or not a string"))
+        .ok_or_else(|| ListProjectionError::MissingString(field.to_owned()))
 }
 
 fn object_optional_string(
     data: &serde_json::Map<String, Value>,
     field: &'static str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ListProjectionError> {
     match data.get(field) {
         None => Ok(None),
         Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => Err(format!("{field} is present but not a string")),
+        Some(_) => Err(ListProjectionError::InvalidString(field.to_owned())),
     }
 }
 
-fn nonnegative(value: i64, field: &str) -> Result<NonNegativeMs, String> {
-    NonNegativeMs::new(value).ok_or_else(|| format!("{field} is negative"))
+fn nonnegative(value: i64, field: &str) -> Result<NonNegativeMs, ListProjectionError> {
+    NonNegativeMs::new(value).ok_or_else(|| ListProjectionError::Negative(field.to_owned()))
 }
 
-fn validate_workspace(raw: Option<&str>, field: &str) -> Result<Option<WorkspaceId>, String> {
-    raw.map(|value| WorkspaceId::new(value.to_owned()).ok_or_else(|| format!("{field} is empty")))
-        .transpose()
+fn validate_workspace(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<WorkspaceId>, ListProjectionError> {
+    raw.map(|value| {
+        WorkspaceId::new(value.to_owned())
+            .ok_or_else(|| ListProjectionError::Empty(field.to_owned()))
+    })
+    .transpose()
 }
 
 pub(crate) fn validate_location(
     directory: &str,
     workspace: Option<&WorkspaceId>,
-) -> Result<(), String> {
+) -> Result<(), grapt_types::LocationRefError> {
     location_of(directory, workspace).map(|_| ())
 }
 
@@ -332,11 +423,11 @@ pub(crate) fn validate_location(
 pub(crate) fn location_of(
     directory: &str,
     workspace: Option<&WorkspaceId>,
-) -> Result<LocationRef, String> {
+) -> Result<LocationRef, grapt_types::LocationRefError> {
     let platform = if directory.starts_with('/') {
         grapt_types::Platform::Posix
     } else {
         grapt_types::Platform::Windows
     };
-    LocationRef::on(platform, directory, workspace.cloned()).map_err(|error| error.to_string())
+    LocationRef::on(platform, directory, workspace.cloned())
 }

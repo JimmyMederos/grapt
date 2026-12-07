@@ -1,5 +1,6 @@
 //! Bounded reads and fenced, deduplicated session-state observations.
 use super::reader::{read, Data};
+use super::ServiceStateError;
 use super::{Kind, Reason, Snapshot, State};
 use crate::execution as observations;
 use crate::{CommittedPosition, SessionStore};
@@ -24,7 +25,7 @@ pub enum Change {
 }
 
 impl Change {
-    fn validate(self, state: &State) -> Result<(), String> {
+    fn validate(self, state: &State) -> Result<(), ServiceStateError> {
         let valid_transition = match self {
             Self::Start => {
                 state.active()
@@ -45,7 +46,9 @@ impl Change {
             }
         };
         if !valid_transition {
-            return Err("session status does not match its owner transition".into());
+            return Err(ServiceStateError::Conflict(
+                "session status does not match its owner transition",
+            ));
         }
         Ok(())
     }
@@ -60,20 +63,14 @@ pub fn record(
     execution: &ExecutionId,
     state: State,
     change: Change,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, ServiceStateError> {
     state.validate()?;
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let snapshot = record_within(&tx, writer, authorities, session, execution, state, change)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(snapshot)
 }
 
@@ -85,7 +82,7 @@ pub(crate) fn record_within(
     execution: &ExecutionId,
     state: State,
     change: Change,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, ServiceStateError> {
     state.validate()?;
     change.validate(&state)?;
     let prior = read(tx, session)?;
@@ -110,25 +107,22 @@ pub(crate) fn record_within(
         session: session.as_str().into(),
         execution: execution.as_str().into(),
         state: state.clone(),
-    })
-    .map_err(|error| error.to_string())?;
-    if serde_json::to_vec(&data)
-        .map_err(|error| error.to_string())?
-        .len()
-        > MAX_DATA_BYTES
-    {
-        return Err("session status exceeds its encoded bound".into());
+    })?;
+    if serde_json::to_vec(&data)?.len() > MAX_DATA_BYTES {
+        return Err(ServiceStateError::Bound(
+            "session status exceeds its encoded bound",
+        ));
     }
-    let event: EventId = format!("evt_{}", authorities.mint().as_str())
-        .parse()
-        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let event: EventId = format!("evt_{}", authorities.mint().as_str()).parse()?;
     let created_ms = authorities.now().as_millis();
     if created_ms < 0 {
-        return Err("session status time is negative".into());
+        return Err(ServiceStateError::Invalid(
+            "session status time is negative",
+        ));
     }
     let kind = match change {
         Change::Start => EventKind::SessionStatusStartedV1,
-        _ => EventKind::SessionStatusChangedV1,
+        Change::Update | Change::Finish | Change::Recover => EventKind::SessionStatusChangedV1,
     };
     let appended = EventStore::append_within(
         tx,
@@ -142,10 +136,11 @@ pub(crate) fn record_within(
             data: &data,
         },
         &mut [],
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let Appended::Committed { seq } = appended else {
-        return Err("session status event identity repeated".into());
+        return Err(ServiceStateError::Conflict(
+            "session status event identity repeated",
+        ));
     };
     Ok(Snapshot {
         position: CommittedPosition {

@@ -216,24 +216,29 @@ fn concurrent_first_prompts_commit_exactly_one_name() -> TestResult {
         let source = Arc::clone(&source);
         let store = Arc::clone(&store);
         let session = session.clone();
-        workers.push(std::thread::spawn(move || -> Result<(), String> {
-            {
+        workers.push(std::thread::spawn(
+            move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                {
+                    let mut held = store.lock().map_err(|error| error.to_string())?;
+                    admit(&mut held, &session, &format!("Task {number}"), number)
+                        .map_err(|error| error.to_string())?;
+                }
                 let mut held = store.lock().map_err(|error| error.to_string())?;
-                admit(&mut held, &session, &format!("Task {number}"), number)
-                    .map_err(|error| error.to_string())?;
-            }
-            let mut held = store.lock().map_err(|error| error.to_string())?;
-            name_from_first_prompt(
-                &mut held,
-                &DeterministicAuthorities::new(&*source, &*source),
-                &session,
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(())
-        }));
+                name_from_first_prompt(
+                    &mut held,
+                    &DeterministicAuthorities::new(&*source, &*source),
+                    &session,
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(())
+            },
+        ));
     }
     for worker in workers {
-        worker.join().map_err(|_| "title worker panicked")??;
+        worker
+            .join()
+            .map_err(|_| "title worker panicked")?
+            .map_err(|error| error.to_string())?;
     }
     let held = store.lock().map_err(|_| "title store poisoned")?;
     assert_eq!(rename_count(&held, &session)?, 1);

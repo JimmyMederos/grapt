@@ -39,6 +39,7 @@ impl History {
             .exclusive(move |inbox| {
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
                 grapt_session::terminal::record(inbox.store_mut(), &authorities, &fact)
+                    .map_err(|error| error.to_string())
             })
             .await
             .map_err(|error| error.to_string())?
@@ -56,7 +57,8 @@ impl History {
                 grapt_session::terminal::latest(store, &owned_session, &owned_operation)
             })
             .await
-            .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
         let Some(fact) = fact else {
             return Ok(None);
         };

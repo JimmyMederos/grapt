@@ -47,7 +47,7 @@ pub(super) async fn record(
                     format!("receipt commit is unconfirmed: {error}")
                 }
             })
-            .and_then(|result| result);
+            .and_then(|result| result.map_err(|error| error.to_string()));
         if let Err(error) = &result {
             crate::diagnostics::report(format!("patch receipt could not be saved: {error}"));
         }

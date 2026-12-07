@@ -57,15 +57,15 @@ fn reconcile_mail(
     limits: DeliveryLimits,
 ) -> Result<bool, SubagentError> {
     MailWriter::check(writer.cancelled)?;
-    let presentation_error = |reason| SubagentError::MailPresentation { reason };
     acknowledge_presented_using(writer, parent)?;
     if OperationMailBatch::has_unpresented_results(writer.store, parent)
-        .map_err(presentation_error)?
+        .map_err(SubagentError::MailPresentation)?
     {
         return Ok(true);
     }
     publish_background_using(writer, parent, limits)?;
-    OperationMailBatch::has_unpresented(writer.store, parent).map_err(presentation_error)
+    OperationMailBatch::has_unpresented(writer.store, parent)
+        .map_err(SubagentError::MailPresentation)
 }
 
 pub(super) fn publish_background_using(
@@ -158,7 +158,7 @@ pub(super) fn acknowledge_presented_using(
     parent: &SessionId,
 ) -> Result<(), SubagentError> {
     for (receipt, created_ms) in OperationMailBatch::captured_receipts(writer.store, parent)
-        .map_err(|reason| SubagentError::MailPresentation { reason })?
+        .map_err(SubagentError::MailPresentation)?
     {
         let row = decode_bounded_row(writer.store.connection(), &receipt.operation)?;
         if row.parent != *parent {

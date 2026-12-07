@@ -30,7 +30,7 @@ impl SessionStore<'_> {
             let boundary = fork_boundary::read(&mut statement, &mut boundary_statement, &current)
                 .map_err(|error| match error {
                 ReadError::Store(source) => store(source),
-                ReadError::Corrupt(reason) => corrupt(reason),
+                ReadError::Corrupt(reason) => corrupt(reason.to_string()),
             })?;
             let Some(boundary) = boundary else {
                 return Ok(current);

@@ -769,7 +769,7 @@ pub(crate) fn omission_of_row(
                 seq,
                 kind,
                 class: HistoryOmissionClass::Unclassified,
-                detail,
+                detail: detail.to_string(),
             })
         }
     };

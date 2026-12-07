@@ -19,6 +19,7 @@ impl LiveLocation {
                     inbox.store().connection(),
                     &session,
                 )
+                .map_err(|error| error.to_string())
             })
         });
         diagnosis.record_calibration(self.calibrations.calibration_for(session, target));

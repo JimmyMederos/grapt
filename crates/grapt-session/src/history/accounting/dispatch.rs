@@ -1,3 +1,4 @@
+use super::AccountingError;
 use crate::history::accounting_model::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
 };
@@ -8,7 +9,7 @@ pub(super) fn merge(
     snapshot: &mut AccountingSnapshot,
     ledger: grapt_store::provider_attempt_accounting::ProviderAttemptAccounting,
     history: &MessageHistory,
-) -> Result<(), String> {
+) -> Result<(), AccountingError> {
     let mut indices: HashMap<_, _> = snapshot
         .attempts
         .iter()
@@ -22,7 +23,9 @@ pub(super) fn merge(
             *index
         } else {
             if snapshot.attempts.len() == MAX_ACCOUNTING_ATTEMPTS {
-                return Err("accounting dispatch union exceeds attempt bound".into());
+                return Err(AccountingError::Bound(
+                    "accounting dispatch union exceeds attempt bound",
+                ));
             }
             let index = snapshot.attempts.len();
             snapshot.attempts.push(AccountingAttempt {
@@ -33,8 +36,7 @@ pub(super) fn merge(
                 send_permitted: false,
                 step: None,
                 selection: None,
-                usage: grapt_types::usage::reconcile_recorded_usage(&[])
-                    .map_err(|e| e.to_string())?,
+                usage: grapt_types::usage::reconcile_recorded_usage(&[])?,
                 opening: None,
                 first_block: None,
                 step_terminal: None,
@@ -45,13 +47,17 @@ pub(super) fn merge(
         };
         let attempt = &mut snapshot.attempts[index];
         if attempt.step.is_some_and(|step| step != receipt.step()) {
-            return Err("accounting dispatch disagrees with event Step".into());
+            return Err(AccountingError::Conflict(
+                "accounting dispatch disagrees with event Step",
+            ));
         }
         if let Some(terminal) = history.terminal_position(receipt.step()) {
             if terminal.event != *record.terminal().event()
                 || terminal.created_ms != record.terminal().created_ms()
             {
-                return Err("accounting dispatch disagrees with terminal coordinates".into());
+                return Err(AccountingError::Conflict(
+                    "accounting dispatch disagrees with terminal coordinates",
+                ));
             }
         }
         attempt.step = Some(receipt.step());

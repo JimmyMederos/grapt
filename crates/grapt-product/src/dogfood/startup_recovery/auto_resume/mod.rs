@@ -65,7 +65,8 @@ pub(super) fn fence_pre_recovery_form_sessions(
     }
     let now_ms = clock.now().as_millis();
     for session in &sessions {
-        let snapshot = service_state::read(store.connection(), session)?;
+        let snapshot =
+            service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
         let Some(execution) = snapshot.execution else {
             continue;
         };
@@ -102,7 +103,8 @@ pub(super) fn enqueue_if_eligible(
     clock: &SystemClock,
     ids: &OsRandomIds,
 ) -> Result<(), String> {
-    let snapshot = service_state::read(store.connection(), session)?;
+    let snapshot =
+        service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
     if !snapshot.state.active() {
         return Ok(());
     }
@@ -223,7 +225,7 @@ pub(in crate::dogfood) fn verify_before_admission(
     session: &SessionId,
     turn_origin_seq: u64,
 ) -> Result<Option<&'static str>, String> {
-    let status = service_state::read(conn, session)?;
+    let status = service_state::read(conn, session).map_err(|error| error.to_string())?;
     if status.state.active() {
         return Ok(Some("superseded_by_active_execution"));
     }
@@ -310,7 +312,8 @@ pub(in crate::dogfood) fn record_cap_status(
     ids: &OsRandomIds,
     session: &SessionId,
 ) -> Result<(), String> {
-    let snapshot = service_state::read(store.connection(), session)?;
+    let snapshot =
+        service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
     let Some(execution) = snapshot.execution else {
         return Ok(());
     };
@@ -341,5 +344,5 @@ pub(in crate::dogfood) fn record_cap_status(
     if !held {
         store.release_held_writer(&aggregate);
     }
-    result.map(|_| ())
+    result.map(|_| ()).map_err(|error| error.to_string())
 }

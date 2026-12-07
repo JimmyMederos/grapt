@@ -10,6 +10,8 @@
 pub mod config_binding;
 pub mod create;
 mod deletion;
+#[cfg(test)]
+mod error_tests;
 pub mod event;
 pub mod execution;
 mod fork_boundary;
@@ -27,6 +29,7 @@ pub mod rewind;
 pub mod selection;
 pub mod service_state;
 pub mod store;
+mod stored_json;
 #[cfg(feature = "subagent")]
 pub mod subagent;
 pub mod terminal;

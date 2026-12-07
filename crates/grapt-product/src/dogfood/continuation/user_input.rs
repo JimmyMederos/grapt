@@ -9,7 +9,8 @@ pub(super) fn input(
 ) -> Result<grapt_provider::CodexInputItem, String> {
     use grapt_provider::{CodexInputItem, CodexToolText, InputImages, InputMessage, MessageRole};
     let refs = if user.kind == grapt_session::inbox::PromotedInputKind::User {
-        grapt_session::inbox::user_image_references(user.metadata.as_ref())?
+        grapt_session::inbox::user_image_references(user.metadata.as_ref())
+            .map_err(|error| error.to_string())?
     } else {
         Vec::new()
     };

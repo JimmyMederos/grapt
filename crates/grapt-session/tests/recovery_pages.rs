@@ -57,7 +57,10 @@ fn session(index: usize) -> Result<SessionId, Box<dyn std::error::Error>> {
     Ok(format!("ses_recovery_{index:02}").parse()?)
 }
 
-fn nothing(_: &mut EventStore, _: &SessionId) -> Result<(), String> {
+fn nothing(
+    _: &mut EventStore,
+    _: &SessionId,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
@@ -89,7 +92,7 @@ fn a_session_whose_first_step_fails_stays_active_for_the_next_start(
     let both = DeterministicAuthorities::new(&authorities, &authorities);
     let failing = session(4)?;
     let mut first = |_: &mut EventStore, session: &SessionId| match *session == failing {
-        true => Err("lost runs could not be settled".to_owned()),
+        true => Err("lost runs could not be settled".into()),
         false => Ok(()),
     };
     let recovery = recover(&mut store, &both, 3, &mut first)?;

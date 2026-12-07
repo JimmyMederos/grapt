@@ -151,7 +151,9 @@ impl<'a> SessionStore<'a> {
             })?;
             let data = serde_json::from_str(&raw)
                 .map_err(|error| corrupt(format!("session.deleted.1 JSON: {error}")))?;
-            if crate::deletion::decode_v1(&data).map_err(corrupt)? != *session {
+            if crate::deletion::decode_v1(&data).map_err(|error| corrupt(error.to_string()))?
+                != *session
+            {
                 return Err(corrupt(
                     "session.deleted.1 sessionID differs from aggregate".into(),
                 ));

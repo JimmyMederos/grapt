@@ -20,7 +20,8 @@ fn begun() -> Result<(grapt_store::EventStore, SessionId, ExecutionId), String> 
         .map_err(|error| error.to_string())?
         .session;
     let execution = ExecutionId::new("exe_announce").ok_or("execution id")?;
-    grapt_session::execution::begin(&mut store, &authorities, &session, &execution)?;
+    grapt_session::execution::begin(&mut store, &authorities, &session, &execution)
+        .map_err(|error| error.to_string())?;
     Ok((store, session, execution))
 }
 
@@ -34,6 +35,7 @@ fn settle(
     let clock = SystemClock;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     grapt_session::execution::settle(store, &authorities, session, execution, outcome)
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -66,7 +68,8 @@ fn a_published_terminal_is_never_followed_by_an_active_execution() -> Result<(),
     let ids = OsRandomIds::seed().map_err(|error| error.to_string())?;
     let clock = SystemClock;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let observation = grapt_session::execution::begin(&mut store, &authorities, &session, &next)?;
+    let observation = grapt_session::execution::begin(&mut store, &authorities, &session, &next)
+        .map_err(|error| error.to_string())?;
     announce(&active, &hub, &session, &next, Ok(observation)).map_err(|error| error.to_string())?;
     let frame = subscriber
         .next_frame()

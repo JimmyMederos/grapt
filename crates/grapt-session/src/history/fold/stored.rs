@@ -89,7 +89,7 @@ pub(in crate::history) fn assemble_history(
                     seq: omitted_at,
                     kind,
                     class: HistoryOmissionClass::Unclassified,
-                    detail: reason,
+                    detail: reason.to_string(),
                 });
                 continue;
             }

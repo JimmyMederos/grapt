@@ -56,8 +56,32 @@ pub enum SubagentError {
     Followup { reason: String },
     #[error("agent message: {reason}")]
     AgentMessage { reason: String },
-    #[error("agent mail presentation: {reason}")]
-    MailPresentation { reason: String },
+    #[error("agent message: {context}{source}")]
+    AgentMessageJson {
+        context: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("agent message: {0}")]
+    AgentMessageWrite(#[source] grapt_store::WriteError),
+    #[error("agent message: {0}")]
+    AgentMessageManifest(#[source] grapt_store::session_tool_identity::IdentityError),
+    #[error("agent message: {context}: {source}")]
+    AgentMessageIdentity {
+        context: &'static str,
+        #[source]
+        source: grapt_types::IdError,
+    },
+    #[error("agent followup: {context}{source}")]
+    FollowupJson {
+        context: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("agent followup: {0}")]
+    FollowupInboxEvent(#[source] crate::inbox::InboxEventError),
+    #[error("agent mail presentation: {0}")]
+    MailPresentation(#[source] crate::inbox::operation_mail::OperationMailError),
     #[error("agent mail reconciliation was cancelled")]
     MailReconciliationCancelled,
     #[error("sqlite: {0}")]

@@ -123,7 +123,9 @@ fn captured_mail_keeps_its_unit_and_its_failures() {
         );
     }
     let failed = ContextError::from(PresentedRowsError::Failed(
-        "unknown agent mail capture version".to_owned(),
+        grapt_session::inbox::operation_mail::OperationMailError::Unsupported(
+            "unknown agent mail capture version",
+        ),
     ));
     assert_eq!(failed.compaction_trigger(), None);
     assert_eq!(failed.to_string(), "unknown agent mail capture version");

@@ -33,4 +33,4 @@ pub use gateway::{
 };
 
 /// Canonical user image references, decoded by the admission owner.
-pub use admission::images::references as user_image_references;
+pub use admission::images::{references as user_image_references, ImageReferenceError};

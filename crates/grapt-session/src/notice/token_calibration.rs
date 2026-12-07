@@ -2,6 +2,7 @@
 //! process does not start from the conservative byte estimate. Never shown in
 //! history: it is accounting, not a message.
 use super::query::{matching_rows_at, record_data_notice};
+use crate::notice::NoticeError;
 use crate::CommittedPosition;
 use grapt_store::EventStore;
 use grapt_types::{DeterministicAuthorities, SessionId};
@@ -38,12 +39,12 @@ pub struct TokenCalibration {
 }
 
 impl TokenCalibration {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), NoticeError> {
         if [self.confirmed, self.estimated]
             .iter()
             .any(|count| *count == 0 || *count > MAX_COUNT)
         {
-            return Err("token calibration counts are invalid".into());
+            return Err(NoticeError::Invalid("token calibration counts are invalid"));
         }
         Ok(())
     }
@@ -65,7 +66,7 @@ pub fn record_token_calibration(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     calibration: &TokenCalibration,
-) -> Result<CommittedPosition, String> {
+) -> Result<CommittedPosition, NoticeError> {
     calibration.validate()?;
     let data = Data {
         session: session.as_str().into(),
@@ -74,19 +75,14 @@ pub fn record_token_calibration(
         confirmed: calibration.confirmed,
         estimated: calibration.estimated,
     };
-    record_data_notice(
-        store,
-        authorities,
-        session,
-        &serde_json::to_value(data).map_err(|error| error.to_string())?,
-    )
+    record_data_notice(store, authorities, session, &serde_json::to_value(data)?)
 }
 
 /// The Session's newest token calibration, or `None` when it has none.
 pub fn latest_token_calibration(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<TokenCalibration>, String> {
+) -> Result<Option<TokenCalibration>, NoticeError> {
     let Some((_, data)) =
         matching_rows_at::<Data>(connection, session, TOKEN_CALIBRATION, None, 1, None)?
             .into_iter()
@@ -95,10 +91,13 @@ pub fn latest_token_calibration(
         return Ok(None);
     };
     if data.session != session.as_str() || data.kind != TOKEN_CALIBRATION {
-        return Err("token calibration notice identity is invalid".into());
+        return Err(NoticeError::Invalid(
+            "token calibration notice identity is invalid",
+        ));
     }
     let calibration = TokenCalibration {
-        target: CalibrationTarget::new(data.target).ok_or("token calibration target is invalid")?,
+        target: CalibrationTarget::new(data.target)
+            .ok_or(NoticeError::Invalid("token calibration target is invalid"))?,
         confirmed: data.confirmed,
         estimated: data.estimated,
     };

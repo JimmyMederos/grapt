@@ -20,7 +20,9 @@ use grapt_types::{
     ToolCallId,
 };
 
-use grapt_store::artifact::{ArtifactKind, ArtifactStore, FetchError, ReadBudget, Verified};
+use grapt_store::artifact::{
+    ArtifactKind, ArtifactStore, FetchError, ReadBudget, StatError, Verified,
+};
 
 /// How the subagent runs. The mode determines the only legal delivery route:
 /// a background operation delivers a typed operation fact to the parent; a
@@ -180,6 +182,8 @@ pub enum OutputVerificationError {
     ProjectionTooLarge { actual: u64, maximum: u64 },
     #[error("the result artifact metadata is unavailable or does not match the reference")]
     MetadataMismatch,
+    #[error("the result artifact metadata is unavailable or does not match the reference")]
+    MetadataUnavailable(#[source] StatError),
     #[error("the result artifact is not captured output")]
     WrongKind,
     #[error("the result artifact could not be verified: {0}")]
@@ -212,7 +216,7 @@ impl ArtifactBackedOutput {
         }
         let metadata = store
             .stat(artifact.id())
-            .map_err(|_| OutputVerificationError::MetadataMismatch)?;
+            .map_err(OutputVerificationError::MetadataUnavailable)?;
         if metadata.reference() != artifact || metadata.disposition() != disposition {
             return Err(OutputVerificationError::MetadataMismatch);
         }

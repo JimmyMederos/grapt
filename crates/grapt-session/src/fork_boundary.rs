@@ -15,17 +15,45 @@ pub enum ReadError {
     #[error("{0}")]
     Store(#[from] rusqlite::Error),
     #[error("{0}")]
-    Corrupt(String),
+    Corrupt(#[from] ForkDataError),
 }
-impl From<String> for ReadError {
-    fn from(reason: String) -> Self {
-        Self::Corrupt(reason)
-    }
-}
-impl From<&str> for ReadError {
-    fn from(reason: &str) -> Self {
-        Self::Corrupt(reason.to_owned())
-    }
+
+#[derive(Debug, thiserror::Error)]
+pub enum ForkDataError {
+    #[error("history fork JSON: {0}")]
+    Json(#[source] serde_json::Error),
+    #[error("history fork sessionID invalid")]
+    InvalidSession(#[source] grapt_types::IdError),
+    #[error("history fork parentID invalid")]
+    InvalidParent(#[source] grapt_types::IdError),
+    #[error("history fork from is not a message")]
+    InvalidFromId(#[source] grapt_types::IdError),
+    #[error("{0}")]
+    Boundary(#[source] grapt_types::ForkBoundaryError),
+    #[error("history fork type exceeds 128 bytes")]
+    TypeBound,
+    #[error("unsupported history fork version")]
+    UnsupportedVersion,
+    #[error("history fork exceeds 16 KiB")]
+    DataBound,
+    #[error("history fork is not an object")]
+    InvalidObject,
+    #[error("history fork contains an unknown field")]
+    UnknownField,
+    #[error("history fork sessionID absent")]
+    MissingSession,
+    #[error("history fork session differs from aggregate")]
+    WrongSession,
+    #[error("history fork parentID absent")]
+    MissingParent,
+    #[error("history fork parentSeq is not an integer")]
+    InvalidParentSequence,
+    #[error("history fork parent boundary is missing")]
+    MissingParentBoundary,
+    #[error("history fork from is not a message")]
+    InvalidFrom,
+    #[error("repeated history fork")]
+    Duplicate,
 }
 
 pub fn read(
@@ -38,58 +66,58 @@ pub fn read(
         return Ok(None);
     };
     let kind: Option<String> = row.get(0)?;
-    let kind = kind.ok_or("history fork type exceeds 128 bytes")?;
+    let kind = kind.ok_or(ForkDataError::TypeBound)?;
     let raw: Option<String> = row.get(1)?;
     if kind != "session.forked.2" {
-        return Err("unsupported history fork version".into());
+        return Err(ForkDataError::UnsupportedVersion.into());
     }
-    let value: Value = serde_json::from_str(&raw.ok_or("history fork exceeds 16 KiB")?)
-        .map_err(|e| format!("history fork JSON: {e}"))?;
-    let object = value.as_object().ok_or("history fork is not an object")?;
+    let value: Value =
+        serde_json::from_str(&raw.ok_or(ForkDataError::DataBound)?).map_err(ForkDataError::Json)?;
+    let object = value.as_object().ok_or(ForkDataError::InvalidObject)?;
     if object
         .keys()
         .any(|key| !["sessionID", "parentID", "parentSeq", "from"].contains(&key.as_str()))
     {
-        return Err("history fork contains an unknown field".into());
+        return Err(ForkDataError::UnknownField.into());
     }
     let child: SessionId = object
         .get("sessionID")
         .and_then(Value::as_str)
-        .ok_or("history fork sessionID absent")?
+        .ok_or(ForkDataError::MissingSession)?
         .parse()
-        .map_err(|_| "history fork sessionID invalid")?;
+        .map_err(ForkDataError::InvalidSession)?;
     if &child != session {
-        return Err("history fork session differs from aggregate".into());
+        return Err(ForkDataError::WrongSession.into());
     }
     let parent: SessionId = object
         .get("parentID")
         .and_then(Value::as_str)
-        .ok_or("history fork parentID absent")?
+        .ok_or(ForkDataError::MissingParent)?
         .parse()
-        .map_err(|_| "history fork parentID invalid")?;
+        .map_err(ForkDataError::InvalidParent)?;
     let seq = object
         .get("parentSeq")
         .and_then(Value::as_i64)
-        .ok_or("history fork parentSeq is not an integer")?;
+        .ok_or(ForkDataError::InvalidParentSequence)?;
     let boundary =
-        ForkBoundary::from_raw_parent_seq(child, parent, seq).map_err(|e| e.to_string())?;
+        ForkBoundary::from_raw_parent_seq(child, parent, seq).map_err(ForkDataError::Boundary)?;
     if seq >= 0 {
         let exists: bool = boundary_statement
             .query_row(rusqlite::params![boundary.parent().as_str(), seq], |row| {
                 row.get(0)
             })?;
         if !exists {
-            return Err("history fork parent boundary is missing".into());
+            return Err(ForkDataError::MissingParentBoundary.into());
         }
     }
     if let Some(from) = object.get("from") {
         from.as_str()
-            .ok_or("history fork from is not a message")?
+            .ok_or(ForkDataError::InvalidFrom)?
             .parse::<MessageId>()
-            .map_err(|_| "history fork from is not a message")?;
+            .map_err(ForkDataError::InvalidFromId)?;
     }
     if rows.next()?.is_some() {
-        return Err("repeated history fork".into());
+        return Err(ForkDataError::Duplicate.into());
     }
     Ok(Some(boundary))
 }

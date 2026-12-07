@@ -8,7 +8,7 @@ use crate::instruction::InstructionDeltaError;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore, WriteError};
 use grapt_types::{
     EventId, EventSeq, EventVersion, ForkBoundaryError, ForkLineageError, InstructionEpoch,
-    InstructionKey, SessionId,
+    InstructionHash, InstructionKey, SessionId,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -197,6 +197,38 @@ pub enum InstructionError {
     Decode(#[from] grapt_store::DecodeError),
     #[error("instruction state is corrupt: {reason}")]
     Corruption { reason: String },
+    #[error("instruction state is corrupt: {field} is invalid JSON: {source}")]
+    CacheJson {
+        field: &'static str,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("instruction state is corrupt: {field} contains an invalid hash for {key}: {source}")]
+    CacheHash {
+        field: &'static str,
+        key: InstructionKey,
+        #[source]
+        source: grapt_types::instruction::InstructionHashParseError,
+    },
+    #[error("instruction state is corrupt: {0}")]
+    RequestBlobHash(#[source] grapt_types::instruction::InstructionHashParseError),
+    #[error("instruction state is corrupt: instruction blob {hash} {source}")]
+    BlobUtf8 {
+        hash: InstructionHash,
+        #[source]
+        source: std::str::Utf8Error,
+    },
+    #[error("instruction state is corrupt: {field} has an invalid identity: {source}")]
+    CorruptIdentity {
+        field: String,
+        #[source]
+        source: grapt_types::IdError,
+    },
+    #[error("instruction state is corrupt: session.compaction.ended.2 payload is invalid: {0}")]
+    CompactionPayload(#[source] grapt_store::event::session_compaction::PayloadError),
+    #[error("instruction state is corrupt: {0}")]
+    RevertPayload(#[source] grapt_store::event::session_revert::PayloadError),
+
     #[error("initial instruction discovery is incomplete for {keys:?}")]
     InitialIncomplete { keys: Vec<String> },
     #[error("instruction observation repeats source {key}")]
