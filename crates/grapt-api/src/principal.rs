@@ -48,9 +48,7 @@ use crate::error::{ApiRefusal, Redacted};
 
 /// Which revision of the mapping is live.
 ///
-/// `Copy` and totally ordered so a stale principal can be *described* as older,
-/// but note that ordering is not what authorizes: directory currency checks
-/// compare with `==`.
+/// The test-only currency check compares generations for equality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DirectoryGeneration(u64);
 
@@ -62,6 +60,7 @@ impl DirectoryGeneration {
         self.0
     }
 
+    #[cfg(test)]
     pub(crate) fn next(self) -> Self {
         DirectoryGeneration(self.0.saturating_add(1))
     }
@@ -209,21 +208,13 @@ impl SubjectReceipt {
 /// The server-owned, unforgeable-by-DTO context for one authenticated seat
 /// connection.
 ///
-/// This is the value R3C2T names as its downstream requirement, and it is what
-/// every authorization in this crate consumes. It carries, all private and
-/// readable only through the accessors below:
+/// Its private fields are readable through the accessors below:
 ///
 /// 1. the subject receipt — what was verified;
 /// 2. the [`AuthenticatedClientId`] this boundary issued, which is load-bearing
 ///    **only** by being inside this sealed value;
 /// 3. the [`SeatRecipientId`], server-derived and never request-derived;
 /// 4. the [`DirectoryGeneration`] it was minted under.
-///
-/// Field 4 is the one that is easy to leave out and expensive to add later. A
-/// principal is minted once, at authentication, and then lives for the duration
-/// of a connection that may be very long. Without the generation, revoking a
-/// mapping does nothing to a principal already in flight: the revoked subject
-/// keeps full authority until it happens to disconnect, and no type notices.
 ///
 /// Not `Clone`, not `Default`, no public constructor, no `From` from anything,
 /// and no serialization route — this crate takes no serde dependency at all, so
@@ -301,7 +292,7 @@ impl fmt::Debug for AuthenticatedSeatPrincipal {
 /// same bytes were being carefully redacted one step later into
 /// `ApiRefusal::CredentialRejected`. **The crate redacted the copy and printed
 /// the original.** Every other secret-bearing type here — `VerifiedSubject`,
-/// [`AuthenticatedSeatPrincipal`], `RecipientLease` — already hand-wrote a
+/// and [`AuthenticatedSeatPrincipal`] — already hand-wrote a
 /// redacting `Debug`; the one type holding the actual credential was the one
 /// that derived it.
 ///

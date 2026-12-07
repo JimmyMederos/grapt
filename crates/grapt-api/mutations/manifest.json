@@ -198,22 +198,22 @@
     },
     {
       "id": "QA33",
-      "law": "A malformed authentication subject names the subject's own bound rather than the seat-recipient bound",
+      "law": "A malformed authentication subject names the subject's own bound instead of a credential rejection",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
       "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::SubjectMalformed {\n                max: MAX_SUBJECT_ID_BYTES,\n                observed: Redacted::new(raw),\n            });",
-      "new": "            return Err(ApiRefusal::RecipientMalformed {\n                observed: Redacted::new(raw),\n            });",
+      "new": "            return Err(ApiRefusal::CredentialRejected {\n                observed: Redacted::new(raw),\n            });",
       "test_target": "integration"
     },
     {
       "id": "QA34",
-      "law": "An empty authentication policy version names the policy-version rule rather than an unrelated refusal",
+      "law": "An empty authentication policy version names the policy-version rule instead of a client identity refusal",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
       "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::PolicyVersionMalformed);",
-      "new": "            return Err(ApiRefusal::NoCapabilityProof);",
+      "new": "            return Err(ApiRefusal::ClientIdentityUnavailable);",
       "test_target": "integration"
     },
     {

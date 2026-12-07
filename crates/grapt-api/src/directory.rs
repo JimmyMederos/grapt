@@ -7,35 +7,9 @@
 //! takes a [`VerifiedSubject`] and nothing else, so there is no parameter a
 //! decoded DTO could occupy.
 //!
-//! ## Why the generation exists
-//!
-//! Takeover and revocation are different mechanisms and only one of them has a
-//! latent defect if it is deferred:
-//!
-//! * **takeover** changes which live connection currently represents a
-//!   recipient, and touches no durable identity;
-//! * **revocation** withdraws the mapping itself — this subject no longer owns
-//!   this recipient.
-//!
-//! A principal is minted once and then lives for as long as its connection,
-//! which may be hours. Without a generation stamped into the principal and
-//! compared at every authorization, revocation does nothing to a principal
-//! already in flight.
-//!
-//! The comparison is **equality**, not `>=`. This project has already paid for
-//! that distinction once: a reclaim needs `>=` because a lost owner must match
-//! its own row, while a currency marker needs `==` because the question is
-//! "is this still the live one", and `>=` answers "was this ever valid".
-//!
-//! ## The disclosed cost of a directory-wide generation
-//!
-//! Revoking ONE subject advances the generation for ALL of them, so every live
-//! principal becomes inert and every connection must re-authenticate. That is
-//! deliberate. A per-subject generation would be cheaper and would also mean
-//! the directory has to be consulted per subject on every authorization to know
-//! which generation is current — which is the same lookup, with a wider window
-//! in which a half-revoked directory can answer inconsistently. Fail closed and
-//! coarse beats fail open and precise.
+//! The directory stamps each resolved principal with its generation. Unit
+//! tests exercise withdrawing a mapping, advancing the directory generation,
+//! and checking whether a principal still matches that generation.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -96,8 +70,8 @@ struct Mapping {
 
 /// The server-owned mapping.
 ///
-/// Immutable in content for a given generation: the only mutation is
-/// [`Self::revoke`], and it advances the generation as part of the same call.
+/// The contents are fixed for each generation. The test-only revocation path
+/// removes a mapping and advances the generation in the same call.
 #[derive(Debug)]
 pub struct SeatPrincipalDirectory {
     mappings: BTreeMap<SubjectId, Mapping>,
@@ -242,7 +216,8 @@ impl SeatPrincipalDirectory {
     /// minted principal inert — including principals for subjects that were not
     /// revoked. See the module note on why that coarseness is the safe
     /// direction.
-    pub fn revoke(&mut self, subject: &SubjectId) -> Result<(), ApiRefusal> {
+    #[cfg(test)]
+    pub(crate) fn revoke(&mut self, subject: &SubjectId) -> Result<(), ApiRefusal> {
         if self.mappings.remove(subject).is_none() {
             return Err(ApiRefusal::CredentialRejected {
                 observed: Redacted::new(subject.as_str().to_owned()),
@@ -258,7 +233,8 @@ impl SeatPrincipalDirectory {
     /// instant the directory reaches *N+1*. Written as `==` rather than `>=`
     /// deliberately: `>=` would ask "was this ever valid", and every stale
     /// principal in flight answers yes.
-    pub fn is_current(&self, principal: &AuthenticatedSeatPrincipal) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_current(&self, principal: &AuthenticatedSeatPrincipal) -> bool {
         principal.generation() == self.generation
     }
 }
