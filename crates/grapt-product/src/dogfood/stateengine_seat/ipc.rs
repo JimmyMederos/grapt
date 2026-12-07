@@ -93,12 +93,16 @@ mod native {
         NativeStream, PeerBinding, PublishTurn, StreamFrame, SubscribeRequest, TurnModel, TurnRole,
         DEFAULT_REPLY_BYTES, EVENTS_CAPABILITY,
     };
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     const MAX_IMAGE_BYTES: u64 = 1 << 32;
     // Both seat workers run in this same process. Cache successful identity
     // proof across their independent connections and retry a failed read.
     static SELF_BINDING: std::sync::Mutex<Option<PeerBinding>> = std::sync::Mutex::new(None);
+    /// A check is held while its thread reads the host, even after the caller
+    /// timed out, so a retry never stacks another thread on the same stall.
+    static ENDPOINT_CHECK_HELD: AtomicBool = AtomicBool::new(false);
     /// The bound on one connection or call, so a stalled host costs one report.
     const CALL_BUDGET: Duration = Duration::from_secs(10);
     const OFFERED: [&str; 3] = [
@@ -110,17 +114,37 @@ mod native {
     /// The bound on one frame of the mail subscription.
     const MAIL_BATCH_BYTES: u32 = 65_536;
 
+    /// Releases the held check when its thread ends, the attempt having timed
+    /// out or not, so the next check runs again.
+    struct HeldEndpointCheck;
+
+    impl Drop for HeldEndpointCheck {
+        fn drop(&mut self) {
+            ENDPOINT_CHECK_HELD.store(false, Ordering::Release);
+        }
+    }
+
     /// Hashing images and reading the endpoint block, so the check runs on a
     /// thread of its own, outside the service runtime's blocking pool:
     /// dropping a runtime waits for that pool, so a read stalled there would
     /// hold the process exit past its budget. The thread is detached — the
     /// call budget ends the attempt, and the thread ends once the check does.
+    /// Only one check runs at a time: a timed-out attempt leaves its thread
+    /// held until the host answers, and a retry fails at once while it is,
+    /// rather than stacking another thread on the same stall.
     async fn endpoint_check(config: &SeatConfig) -> Result<(PeerBinding, Endpoint), String> {
+        if ENDPOINT_CHECK_HELD.swap(true, Ordering::AcqRel) {
+            return Err(
+                "the StateEngine endpoint check is still held by an earlier attempt".to_owned(),
+            );
+        }
+        let held = HeldEndpointCheck;
         let (home, binary) = (config.home.clone(), config.binary.clone());
         let (checked, received) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
             .name("grapt-stateengine-seat-endpoint".into())
             .spawn(move || {
+                let _held = held;
                 let result = (|| -> Result<(PeerBinding, Endpoint), IpcError> {
                     let observed = {
                         let mut held = SELF_BINDING.lock().map_err(|_| {

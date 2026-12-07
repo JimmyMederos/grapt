@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn frame(kind: &str, data: serde_json::Value) -> Vec<u8> {
     let event = json!({"type": kind, "id": "evt_fixture", "created": 1500.0, "data": data});
@@ -536,37 +536,7 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stalled_endpoint_read_does_not_hold_the_runtime_shutdown() -> TestResult {
-    use grapt_stateengine_ipc::ProjectId;
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-
-    let root = tempfile::tempdir_in("/tmp")?;
-    // The peer writes the seat's home; its connection is never reached.
-    let mut peer = Command::new("python3")
-        .args([
-            "-I",
-            "-u",
-            "-c",
-            include_str!("../../../tests/support/stateengine_seat_peer.py"),
-        ])
-        .arg(root.path())
-        .arg("idle")
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut ready = String::new();
-    BufReader::new(peer.stdout.as_mut().ok_or("peer stdout")?).read_line(&mut ready)?;
-    assert_eq!(
-        ready.trim_end(),
-        "ready",
-        "the peer did not prepare the home"
-    );
-    let _ = peer.kill();
-    let _ = peer.wait();
-
-    // A FIFO the endpoint check blocks reading: no writer ever arrives.
-    let binary = root.path().join("host-binary");
-    let made = Command::new("mkfifo").arg(&binary).status()?;
-    assert!(made.success(), "mkfifo could not create the FIFO");
+    let (root, binary) = stalled_seat_home()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -578,12 +548,7 @@ fn a_stalled_endpoint_read_does_not_hold_the_runtime_shutdown() -> TestResult {
     desired.set(Activity::Busy);
     let worker = super::spawn_publisher(
         runtime.handle().clone(),
-        super::SeatConfig {
-            home: root.path().to_owned(),
-            binary: binary.clone(),
-            project: ProjectId("prj_fixture".into()),
-            agent: AgentSelector::Id(AgentId("ag_fixture".into())),
-        },
+        seat_config(root.path(), &binary),
         Arc::default(),
         desired,
         received,
@@ -593,8 +558,8 @@ fn a_stalled_endpoint_read_does_not_hold_the_runtime_shutdown() -> TestResult {
     commands.try_send(turn("exe_stalled"))?;
     let stopping = tokio::time::Instant::now();
     stop.stop();
-    // The canceled turn and the final Idle each leave an endpoint check
-    // blocked on the FIFO, yet the publisher still ends within its budget.
+    // The canceled turn leaves an endpoint check blocked on the FIFO, yet the
+    // publisher still ends within its budget while the read is held.
     assert_eq!(
         ended.recv_timeout(Duration::from_secs(8)),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
@@ -617,5 +582,99 @@ fn a_stalled_endpoint_read_does_not_hold_the_runtime_shutdown() -> TestResult {
         bounded,
         "the runtime shutdown waited for a stalled seat read"
     );
+    Ok(())
+}
+
+/// A home discovery accepts, with a FIFO where the pinned binary goes: the
+/// endpoint check blocks reading it, and no writer ever arrives.
+#[cfg(target_os = "linux")]
+fn stalled_seat_home() -> TestResult<(tempfile::TempDir, std::path::PathBuf)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let private = std::fs::Permissions::from_mode(0o600);
+
+    let root = tempfile::tempdir_in("/tmp")?;
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+    let address = root.path().join("se.sock");
+    drop(std::os::unix::net::UnixListener::bind(&address)?);
+    std::fs::write(root.path().join("credential"), [3; 32])?;
+    std::fs::set_permissions(root.path().join("credential"), private.clone())?;
+    std::fs::write(
+        root.path().join("endpoint.json"),
+        json!({"schema": 1, "generation": 1, "api": {"major": 1, "minor": 0},
+            "kind": "standalone", "package_version": "0.1.0",
+            "image_sha256": "ab".repeat(32),
+            "epoch": {"generation": 1, "owner": {
+                "pid": 1, "started": {"os": "linux", "start_ticks": 1},
+                "machine": "fixture", "boot": "fixture",
+                "executable": {"encoding": "unix_bytes", "units": b"/bin/true".to_vec()},
+                "argv_sha256": "ab".repeat(32)}},
+            "address": {"kind": "unix_socket", "path": {"encoding": "unix_bytes",
+                "units": address.to_str().ok_or("the socket path is not UTF-8")?.as_bytes()}}})
+        .to_string(),
+    )?;
+    std::fs::set_permissions(root.path().join("endpoint.json"), private.clone())?;
+    let binary = root.path().join("host-binary");
+    let made = std::process::Command::new("mkfifo").arg(&binary).status()?;
+    assert!(made.success());
+    Ok((root, binary))
+}
+
+#[cfg(target_os = "linux")]
+fn seat_config(root: &std::path::Path, binary: &std::path::Path) -> super::SeatConfig {
+    super::SeatConfig {
+        home: root.to_owned(),
+        binary: binary.to_owned(),
+        project: grapt_stateengine_ipc::ProjectId("prj_fixture".into()),
+        agent: AgentSelector::Id(AgentId("ag_fixture".into())),
+    }
+}
+
+/// A timed-out endpoint check must not stack checks on the retries: while its
+/// read is still held, later attempts fail at once instead of starting another
+/// worker on the same stall, and once the read ends, a check runs and ends
+/// again. Re-executed in isolation, so no other seat test holds the check.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn repeated_timed_out_endpoint_checks_do_not_stack_threads() -> TestResult {
+    use super::ipc::IpcMailSource;
+    use super::mail::Source;
+
+    if std::env::var("GRAPT_TEST_ENDPOINT_BOUND_RUN").is_err() {
+        let name = "dogfood::stateengine_seat::tests::repeated_timed_out_endpoint_checks_do_not_stack_threads";
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env("GRAPT_TEST_ENDPOINT_BOUND_RUN", "1")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        let log = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{log}");
+        return Ok(());
+    }
+    let (root, binary) = stalled_seat_home()?;
+    let agent = AgentId("ag_fixture".into());
+    let mut source = IpcMailSource::new(seat_config(root.path(), &binary));
+    // The first attempt times out with its read still held; each retry must
+    // fail at once instead of stacking another blocked worker.
+    let outcome = source.subscribe(&agent, None).await;
+    let first = outcome.err().ok_or("answered")?;
+    assert!(first.contains("did not answer"), "{first}");
+    for _ in 0..2 {
+        let outcome = source.subscribe(&agent, None).await;
+        let retry = outcome.err().ok_or("answered")?;
+        assert!(retry.contains("still held"), "{retry}");
+    }
+    // A writer's arrival ends the held read, so the worker finishes and ends.
+    std::fs::OpenOptions::new().write(true).open(&binary)?;
+    std::fs::remove_file(&binary)?;
+    std::fs::write(&binary, b"not the pinned image")?;
+    // With the stall gone, a check runs to an answer again: this image is not
+    // the pinned one, so the check ends in a refusal, not a hang.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let outcome = source.subscribe(&agent, None).await;
+    let recovered = outcome.err().ok_or("answered")?;
+    let refused = recovered.contains("still held") || recovered.contains("did not answer");
+    assert!(!refused, "{recovered}");
     Ok(())
 }
