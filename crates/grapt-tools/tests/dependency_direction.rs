@@ -1,9 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::{env, path::Path, process::Command};
 
-use toml::Value;
+use serde_json::{json, Value};
 
-// Each adapter can build on its own. Diagnostics need neither feature.
 const CODEMODE: &[&str] = &[
     "grapt-types",
     "rquickjs",
@@ -22,332 +20,105 @@ const WEB: &[&str] = &[
     "url",
 ];
 
-fn feature_manifest() -> Value {
-    Value::Table(
-        [("codemode", CODEMODE), ("web", WEB)]
-            .into_iter()
-            .map(|(feature, dependencies)| {
-                let dependencies = dependencies
-                    .iter()
-                    .map(|name| Value::String(format!("dep:{name}")))
-                    .collect();
-                (feature.to_owned(), Value::Array(dependencies))
-            })
-            .collect(),
-    )
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
-        let mut normalized = PathBuf::new();
-        for component in path.components() {
-            match component {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    normalized.pop();
-                }
-                other => normalized.push(other.as_os_str()),
-            }
-        }
-        normalized
-    })
-}
-
-fn workspace_member_dirs(root: &Path, workspace: &Value) -> BTreeMap<String, PathBuf> {
-    let mut members = BTreeMap::new();
-    let Some(entries) = workspace
-        .get("workspace")
-        .and_then(|value| value.get("members"))
-        .and_then(Value::as_array)
-    else {
-        return members;
-    };
-    for entry in entries {
-        let Some(rel) = entry.as_str() else {
-            continue;
-        };
-        let member_dir = root.join(rel);
-        let manifest_path = member_dir.join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-            continue;
-        };
-        let Ok(parsed) = toml::from_str::<Value>(&text) else {
-            continue;
-        };
-        if let Some(name) = parsed
-            .get("package")
-            .and_then(|pkg| pkg.get("name"))
-            .and_then(Value::as_str)
-        {
-            members.insert(name.to_owned(), normalize_path(&member_dir));
-        }
-    }
-    members
-}
-
-fn is_workspace_member_dep(
-    name: &str,
-    spec: &Value,
-    base_dir: &Path,
-    workspace_members: &BTreeMap<String, PathBuf>,
-) -> bool {
-    let Some(expected_dir) = workspace_members.get(name) else {
+fn admit(edge: &Value, types: &Path) -> bool {
+    // Cargo has already resolved aliases and inherited workspace features.
+    if !edge["target"].is_null() {
         return false;
-    };
-    let Some(table) = spec.as_table() else {
+    }
+    let name = edge["name"].as_str().unwrap_or_default();
+    if edge["kind"] == "dev" {
+        return matches!(name, "serde_json" | "tempfile" | "tokio");
+    }
+    if !edge["kind"].is_null() || edge["optional"] != true {
         return false;
-    };
-    let Some(raw_path) = table.get("path").and_then(Value::as_str) else {
-        return false;
-    };
-    !table.contains_key("version")
-        && !table.contains_key("git")
-        && !table.contains_key("registry")
-        && normalize_path(&base_dir.join(raw_path)) == *expected_dir
-}
-
-fn resolved(key: &str, value: &Value, root: &Value) -> Result<(String, Value, bool), String> {
-    let mut value = value.clone();
-    let from_workspace = value.get("workspace").and_then(Value::as_bool) == Some(true);
-    if from_workspace {
-        let inherited = root
-            .get("workspace")
-            .and_then(|v| v.get("dependencies"))
-            .and_then(|v| v.get(key))
-            .ok_or("missing workspace dependency")?;
-        let mut base = match inherited {
-            Value::String(version) => {
-                let mut table = toml::value::Table::new();
-                table.insert("version".into(), Value::String(version.clone()));
-                table
-            }
-            Value::Table(table) => table.clone(),
-            _ => return Err("workspace dependency must be a string or table".into()),
-        };
-        let local = value.as_table().ok_or("dependency must be a table")?;
-        for (field, value) in local {
-            if field == "workspace" {
-                continue;
-            }
-            if field == "optional" && value.as_bool() == Some(true) {
-                base.insert(field.clone(), value.clone());
-                continue;
-            }
-            if field != "features" {
-                return Err("workspace override is not admitted".into());
-            }
-            let mut features = base
-                .get("features")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            features.extend(
-                value
-                    .as_array()
-                    .ok_or("malformed inherited features")?
-                    .clone(),
-            );
-            base.insert("features".into(), Value::Array(features));
+    }
+    match name {
+        "grapt-types" => {
+            edge["source"].is_null()
+                && edge["req"] == "*"
+                && edge["path"].as_str().map(Path::new) == Some(types)
         }
-        value = Value::Table(base);
-    }
-    let name = match value.get("package") {
-        Some(Value::String(name)) => name.clone(),
-        Some(_) => return Err("malformed package alias".into()),
-        None => key.to_owned(),
-    };
-    Ok((name, value, from_workspace))
-}
-
-fn runtime_features(value: &Value) -> Result<(), String> {
-    if value.get("version").and_then(Value::as_str) != Some("=0.13.0")
-        || value.get("default-features").and_then(Value::as_bool) != Some(false)
-    {
-        return Err("QuickJS version/default features changed".into());
-    }
-    let features = value
-        .get("features")
-        .and_then(Value::as_array)
-        .ok_or("missing runtime features")?;
-    if features.len() != 1 || features[0].as_str() != Some("std") {
-        return Err("QuickJS must remain std-only".into());
-    }
-    Ok(())
-}
-
-fn inspect(
-    value: &Value,
-    root: &Value,
-    member_dir: &Path,
-    workspace_root: &Path,
-    workspace_members: &BTreeMap<String, PathBuf>,
-    production: &mut BTreeSet<String>,
-) -> Result<(), String> {
-    let table = value.as_table().ok_or("manifest table missing")?;
-    for (scope, entries) in table {
-        if matches!(
-            scope.as_str(),
-            "dependencies" | "dev-dependencies" | "build-dependencies"
-        ) {
-            for (key, spec) in entries.as_table().ok_or("dependency table malformed")? {
-                let (name, spec, from_workspace) = resolved(key, spec, root)?;
-                let base_dir = if from_workspace {
-                    workspace_root
-                } else {
-                    member_dir
-                };
-                let optional = spec.get("optional").and_then(Value::as_bool) == Some(true);
-                match scope.as_str() {
-                    // The exact workspace path is required even when a registry
-                    // package uses the same name.
-                    "dependencies"
-                        if name == "grapt-types"
-                            && optional
-                            && is_workspace_member_dep(
-                                &name,
-                                &spec,
-                                base_dir,
-                                workspace_members,
-                            ) =>
-                    {
-                        production.insert(name);
-                    }
-                    "dependencies"
-                        if name != "grapt-types"
-                            && optional
-                            && (CODEMODE.contains(&name.as_str())
-                                || WEB.contains(&name.as_str())) =>
-                    {
-                        if name == "rquickjs" {
-                            runtime_features(&spec)?;
-                        }
-                        production.insert(name);
-                    }
-                    "dev-dependencies"
-                        if matches!(name.as_str(), "tempfile" | "tokio" | "toml") => {}
-                    _ => return Err(format!("unadmitted {scope} edge {name}")),
-                }
-            }
-        } else if scope == "target" {
-            for target in entries.as_table().ok_or("target table malformed")?.values() {
-                inspect(
-                    target,
-                    root,
-                    member_dir,
-                    workspace_root,
-                    workspace_members,
-                    production,
-                )?;
-            }
-        } else if scope == "features" && *entries != feature_manifest() {
-            return Err("adapter features must enable only their own dependencies".into());
+        "rquickjs" => {
+            edge["req"] == "=0.13.0"
+                && edge["uses_default_features"] == false
+                && edge["features"] == json!(["std"])
         }
+        name => CODEMODE.contains(&name) || WEB.contains(&name),
     }
-    Ok(())
-}
-
-fn parse(text: &str) -> Value {
-    toml::from_str(text).unwrap_or_else(|error| panic!("manifest: {error}"))
 }
 
 #[test]
-fn exact_production_edges_and_locked_runtime_family() {
+fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std::error::Error>> {
     let member = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let root = member
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| panic!("workspace root missing"));
-    let manifest = parse(
-        &std::fs::read_to_string(member.join("Cargo.toml"))
-            .unwrap_or_else(|error| panic!("member: {error}")),
-    );
-    let workspace = parse(
-        &std::fs::read_to_string(root.join("Cargo.toml"))
-            .unwrap_or_else(|error| panic!("workspace: {error}")),
-    );
-    let members = workspace_member_dirs(root, &workspace);
-    let mut production = BTreeSet::new();
-    inspect(
-        &manifest,
-        &workspace,
-        member,
-        root,
-        &members,
-        &mut production,
-    )
-    .unwrap_or_else(|error| panic!("dependency gate: {error}"));
-    assert_eq!(
-        production,
-        CODEMODE
+    let types = member.with_file_name("grapt-types");
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .current_dir(member)
+        .args([
+            "metadata",
+            "--format-version=1",
+            "--offline",
+            "--locked",
+            "--all-features",
+        ])
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let packages = metadata["packages"].as_array().ok_or("packages missing")?;
+    let tools = packages
+        .iter()
+        .find(|row| row["name"] == "grapt-tools")
+        .ok_or("tools missing")?;
+    let edges = tools["dependencies"]
+        .as_array()
+        .ok_or("dependencies missing")?;
+    for edge in edges {
+        assert!(
+            edge["rename"].is_null(),
+            "noncanonical dependency name: {edge}"
+        );
+        assert!(admit(edge, &types), "unadmitted dependency: {edge}");
+    }
+    // Cargo requires every dep: entry to resolve to a declared dependency.
+    let deps = |names: &[&str]| {
+        names
             .iter()
-            .chain(WEB)
-            .map(|name| (*name).to_owned())
-            .collect()
-    );
-    assert_eq!(manifest.get("features"), Some(&feature_manifest()));
-    let lock = parse(
-        &std::fs::read_to_string(root.join("Cargo.lock"))
-            .unwrap_or_else(|error| panic!("lock: {error}")),
-    );
-    let packages = lock
-        .get("package")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("lock packages missing"));
+            .map(|name| format!("dep:{name}"))
+            .collect::<Vec<_>>()
+    };
+    let expected = json!({"codemode":deps(CODEMODE), "web":deps(WEB)});
+    assert_eq!(tools["features"], expected);
     for name in ["rquickjs", "rquickjs-core", "rquickjs-sys"] {
         let versions: Vec<_> = packages
             .iter()
-            .filter(|p| p.get("name").and_then(Value::as_str) == Some(name))
-            .map(|p| p.get("version").and_then(Value::as_str))
+            .filter(|p| p["name"] == name)
+            .map(|p| p["version"].as_str())
             .collect();
-        assert_eq!(versions, vec![Some("0.13.0")], "runtime family pin {name}");
+        assert_eq!(versions, [Some("0.13.0")], "runtime family pin {name}");
     }
+    Ok(())
 }
 
 #[test]
 fn aliases_target_tables_build_edges_and_non_workspace_grapt_cannot_evade_gate() {
-    let root = parse("[workspace.dependencies]\njs={package='rquickjs',version='=0.13.0',default-features=false,features=['std']}\n");
-    let workspace_root = Path::new("/workspace");
-    let member_dir = Path::new("/workspace/crates/grapt-tools");
-    let members = BTreeMap::from([(
-        "grapt-types".to_owned(),
-        PathBuf::from("/workspace/crates/grapt-types"),
-    )]);
-    for text in [
-        "[dependencies]\nx={package='reqwest',version='1'}",
-        "[dependencies]\ngrapt-alias={package='reqwest',version='1'}",
-        "[dependencies]\ngrapt-evil='1.0'",
-        "[dependencies]\ngrapt-types='1.0'",
-        "[dependencies]\ngrapt-types={path='../../excluded/grapt-types',optional=true}",
-        "[build-dependencies]\ngrapt-types={path='../grapt-types'}",
-        "[target.'cfg(windows)'.dependencies]\nx={package='tokio',version='1'}",
-        "[dependencies]\njs={workspace=true,features=['loader'],optional=true}",
-        "[dependencies]\nx={package='rquickjs',version='=0.13.0',features=['std'],optional=true}",
-        "[features]\ncodemode=['dep:reqwest']",
-        "[features]\nescape=['rquickjs/allocator']",
+    let types = Path::new("/workspace/crates/grapt-types");
+    for edge in [
+        json!({"name":"reqwest","rename":"x","optional":false}),
+        json!({"name":"reqwest","rename":"grapt-alias","optional":false}),
+        json!({"name":"grapt-evil","optional":true}),
+        json!({"name":"grapt-types","optional":true,"source":"registry","req":"^1"}),
+        json!({"name":"grapt-types","optional":true,"path":"/excluded/grapt-types","req":"*"}),
+        json!({"name":"grapt-types","kind":"build","optional":true,"path":types,"req":"*"}),
+        json!({"name":"tokio","optional":true,"target":"cfg(windows)"}),
+        json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
+            "uses_default_features":false,"features":["std","loader"]}),
+        json!({"name":"rquickjs","optional":true,"req":"=0.13.0",
+            "uses_default_features":true,"features":["std"]}),
     ] {
-        assert!(
-            inspect(
-                &parse(text),
-                &root,
-                member_dir,
-                workspace_root,
-                &members,
-                &mut BTreeSet::new()
-            )
-            .is_err(),
-            "mutant survived: {text}"
-        );
+        assert!(!admit(&edge, types), "unadmitted edge passed: {edge}");
     }
-    let valid = parse("[dependencies]\njs={workspace=true,optional=true}\ngrapt-types={path='../grapt-types',optional=true}");
-    let mut names = BTreeSet::new();
-    inspect(
-        &valid,
-        &root,
-        member_dir,
-        workspace_root,
-        &members,
-        &mut names,
-    )
-    .unwrap_or_else(|error| panic!("valid alias: {error}"));
-    assert!(names.contains("rquickjs"));
+    let inherited = json!({"name":"rquickjs","rename":"js","optional":true,"req":"=0.13.0",
+        "uses_default_features":false,"features":["std"]});
+    assert!(admit(&inherited, types));
 }

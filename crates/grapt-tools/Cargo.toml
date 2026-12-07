@@ -24,9 +24,9 @@ tokio = { workspace = true, features = ["time", "rt", "sync"], optional = true }
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "sync", "macros", "net", "io-util"] }
-toml = { workspace = true }
 
 [[test]]
 name = "codemode"
