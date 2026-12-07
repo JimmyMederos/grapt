@@ -70,10 +70,10 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
                 reason: "content segment exceeds two items".into(),
             });
         }
-        let message = self.message.clone().ok_or_else(|| OwnerError {
+        let message = self.message().cloned().ok_or_else(|| OwnerError {
             reason: "content arrived before any attempt opened".into(),
         })?;
-        let mut ordinal = self.next_ordinal;
+        let mut ordinal = self.state.next_ordinal();
         let mut prepared = Vec::with_capacity(inputs.len());
         for input in inputs {
             let captured = self
@@ -115,7 +115,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             })?;
         }
         let (positions, prepared) = self.commit_contents(prepared, identity).await?;
-        self.next_ordinal = ordinal;
+        self.state.set_next_ordinal(ordinal);
         for ((_, _, fact), position) in prepared.iter().zip(&positions) {
             self.sink.content_captured(position, fact);
         }
@@ -174,17 +174,14 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         usage: &TokenUsage,
         phase: UsageObservationPhase,
     ) -> Result<(), OwnerError> {
-        let attempt = match &self.attempt {
-            Some(attempt) => attempt.clone(),
+        let attempt = self.streaming_attempt().cloned().ok_or_else(|| {
             // Usage with no attempt to attribute it to is not chargeable to
             // anything, and inventing an attribution is worse than dropping the
             // observation loudly.
-            None => {
-                return Err(OwnerError {
-                    reason: "usage arrived before any attempt opened".to_owned(),
-                })
+            OwnerError {
+                reason: "usage arrived before any attempt opened".to_owned(),
             }
-        };
+        })?;
         // New durable writes always stamp the route's protocol family. The
         // fallback keeps the observation rather than dropping it, because
         // usage may never fail the turn.

@@ -1,5 +1,6 @@
 //! Nested effects use the same permits and runner, after the durable owner
 //! acknowledges admission. Parent futures retain child futures; no detached job.
+use super::attempt_loop::CallPhase;
 use super::{commit, ToolRunner};
 use crate::{
     budgets::BoundedToolInput,
@@ -179,7 +180,7 @@ impl NestedState {
         &mut self,
         request: NestedRequest,
         owner: &mut O,
-        top_calls: &BTreeMap<String, ToolCallId>,
+        top_calls: &BTreeMap<ToolCallId, CallPhase>,
         tools: &dyn ToolRunner,
     ) -> Result<(), OwnerError> {
         match request {
@@ -193,7 +194,7 @@ impl NestedState {
             } => {
                 let rejection = if !self.parents.contains(&parent) {
                     Some(NestedCallError::Closed)
-                } else if self.seen.contains(&call) || top_calls.contains_key(call.as_str()) {
+                } else if self.seen.contains(&call) || top_calls.contains_key(&call) {
                     Some(NestedCallError::Duplicate)
                 } else if self.seen.len() >= NESTED_CALL_LIMIT {
                     Some(NestedCallError::Capacity)

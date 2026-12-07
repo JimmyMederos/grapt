@@ -1,6 +1,7 @@
 use super::*;
 use crate::owner::{Observation, RecordingOwner};
 use crate::residency::DrainResidency;
+use crate::supervisor::attempt_loop::CallPhase;
 use crate::supervisor::{AttemptReport, BoxFuture, ProviderReader, StepOutcome};
 use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution};
 use std::collections::BTreeSet;
@@ -441,7 +442,7 @@ async fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
     let mut state = NestedState::default();
     state.register(parent.clone());
     let mut owner = RecordingOwner::new();
-    let top_level = BTreeMap::from([(parent.as_str().to_owned(), parent.clone())]);
+    let top_level = BTreeMap::from([(parent.clone(), CallPhase::Observed)]);
     for child in [&unexecuted_child, &dispatched_child] {
         let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
         assert!(state

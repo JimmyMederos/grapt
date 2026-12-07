@@ -196,10 +196,9 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     sink: S,
     session: grapt_types::SessionId,
     step: StepNumber,
-    /// The Step's assistant message, once its first attempt committed the opening.
-    message: Option<MessageId>,
-    /// The next ordinal this message may claim. Serialized by the owner loop.
-    next_ordinal: ContentOrdinal,
+    /// The Step's lifecycle: what has committed, what streams, and whether
+    /// the Step is settled. See [`StepState`].
+    state: StepState,
     /// Text and reasoning blocks currently open, keyed by their block ordinal.
     blocks: Vec<(u32, OpenBlock)>,
     /// The most bytes any ONE block has ever held in working memory.
@@ -212,16 +211,6 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     /// separate a bounded accumulator from an unbounded one that handed the
     /// store too many bytes. This can.
     peak_block_bytes: u64,
-    /// The Step's terminal, once written. A second is refused here as well as
-    /// in the read fold: the owner is where it can still be prevented.
-    settled: bool,
-    /// The attempt currently streaming, for facts that name one.
-    attempt: Option<PhysicalAttemptId>,
-    /// Whether the current attempt produced visible output, by the
-    /// validator's own predicate. Past it, a failure stops the Step.
-    attempt_visible: bool,
-    /// Whether the current attempt ended in a failure the Step may retry.
-    retryable_failure: bool,
     /// Finished reasoning of the current attempt, in close order, not yet
     /// committed because nothing visible followed it.
     held: Vec<HeldReasoning>,
@@ -232,10 +221,6 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
     /// after an answer that cannot rule out a COMMIT. Past that point the
     /// owner's view of the Step is not known to match the store.
     write: WriteState,
-    /// On a RESUMED Step, the one attempt the continuation authority named.
-    /// `None` on a fresh Step, where any first attempt is legitimate because
-    /// nothing was continued.
-    continuation: Option<PhysicalAttemptId>,
 }
 
 /// Where the owner's last write stands. See [`DurableAttemptOwner::write`].
@@ -243,6 +228,111 @@ pub struct DurableAttemptOwner<'a, A: ArtifactStore + Send, S: CommittedFactSink
 enum WriteState {
     Known,
     Unknown,
+}
+
+/// The Step's lifecycle. Each variant carries exactly the facts legal in
+/// it, and every transition REPLACES the whole state instead of patching
+/// fields one by one: a Step change cannot leak one Step's message,
+/// attempt, or continuation into the next by forgetting a reset, because
+/// the old state is gone, not edited.
+#[derive(Debug)]
+enum StepState {
+    /// A fresh Step: no opening committed, nothing adopted. The first
+    /// admitted attempt mints the Step's assistant message.
+    Fresh,
+    /// A RESUMED Step, before it admits the attempt its continuation
+    /// authority named. It already owns the message, continues its
+    /// ordinals, and no other attempt may be admitted.
+    Resumed {
+        message: MessageId,
+        next_ordinal: ContentOrdinal,
+        continuation: PhysicalAttemptId,
+    },
+    /// The Step's assistant message is committed and one attempt streams
+    /// under it. `continuation` is the attempt a resume authorized, if this
+    /// Step was resumed: every admission must be it.
+    Opened {
+        message: MessageId,
+        next_ordinal: ContentOrdinal,
+        continuation: Option<PhysicalAttemptId>,
+        streaming: StreamingAttempt,
+    },
+    /// The Step wrote its one terminal. `message` is the Step's assistant
+    /// message if its opening ever committed; `next_ordinal` records where
+    /// the message ended.
+    Settled {
+        message: Option<MessageId>,
+        next_ordinal: ContentOrdinal,
+    },
+}
+
+impl StepState {
+    /// The attempt currently streaming, once admitted.
+    fn streaming(&self) -> Option<&StreamingAttempt> {
+        match self {
+            Self::Opened { streaming, .. } => Some(streaming),
+            Self::Fresh | Self::Resumed { .. } | Self::Settled { .. } => None,
+        }
+    }
+
+    fn streaming_mut(&mut self) -> Option<&mut StreamingAttempt> {
+        match self {
+            Self::Opened { streaming, .. } => Some(streaming),
+            Self::Fresh | Self::Resumed { .. } | Self::Settled { .. } => None,
+        }
+    }
+
+    /// The attempt a resume authorized, if this Step was resumed.
+    fn continuation(&self) -> Option<&PhysicalAttemptId> {
+        match self {
+            Self::Resumed { continuation, .. } => Some(continuation),
+            Self::Opened { continuation, .. } => continuation.as_ref(),
+            Self::Fresh | Self::Settled { .. } => None,
+        }
+    }
+
+    /// The next ordinal this message may claim. A fresh Step starts at the
+    /// first; a resumed Step continues where it was cut off.
+    fn next_ordinal(&self) -> ContentOrdinal {
+        match self {
+            Self::Fresh => ContentOrdinal::FIRST,
+            Self::Resumed { next_ordinal, .. }
+            | Self::Opened { next_ordinal, .. }
+            | Self::Settled { next_ordinal, .. } => *next_ordinal,
+        }
+    }
+
+    /// Record where the message's content ended. A fresh Step's ordinal is
+    /// `FIRST` by definition and nothing appends to it.
+    fn set_next_ordinal(&mut self, ordinal: ContentOrdinal) {
+        match self {
+            Self::Resumed { next_ordinal, .. }
+            | Self::Opened { next_ordinal, .. }
+            | Self::Settled { next_ordinal, .. } => *next_ordinal = ordinal,
+            Self::Fresh => {}
+        }
+    }
+}
+
+/// One admitted attempt and what has been seen of it.
+#[derive(Debug)]
+struct StreamingAttempt {
+    id: PhysicalAttemptId,
+    /// Whether the attempt produced visible output, by the validator's own
+    /// predicate. Past it, a failure stops the Step.
+    visible: bool,
+    /// Whether the attempt ended in a failure the Step may retry.
+    retryable_failure: bool,
+}
+
+impl StreamingAttempt {
+    fn admitted(id: PhysicalAttemptId) -> Self {
+        Self {
+            id,
+            visible: false,
+            retryable_failure: false,
+        }
+    }
 }
 
 enum ClockCustody<'a> {
@@ -341,20 +431,16 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             // A resumed Step adopts the message it already owns and continues
             // its ordinals; a fresh one mints on first content and starts at
             // the first ordinal. There is no third combination.
-            message: resume.as_ref().map(|held| held.message().clone()),
-            next_ordinal: match &resume {
-                Some(held) => held.next_ordinal(),
-                None => ContentOrdinal::FIRST,
+            state: match resume {
+                Some(held) => StepState::Resumed {
+                    message: held.message().clone(),
+                    next_ordinal: held.next_ordinal(),
+                    continuation: held.continuation_attempt().clone(),
+                },
+                None => StepState::Fresh,
             },
-            continuation: resume
-                .as_ref()
-                .map(|held| held.continuation_attempt().clone()),
             blocks: Vec::new(),
             peak_block_bytes: 0,
-            settled: false,
-            attempt: None,
-            attempt_visible: false,
-            retryable_failure: false,
             held: Vec::new(),
             held_bytes: 0,
             write: WriteState::Known,
@@ -370,7 +456,57 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
 
     /// The Step's assistant message, if its opening has committed.
     pub fn message(&self) -> Option<&MessageId> {
-        self.message.as_ref()
+        match &self.state {
+            StepState::Fresh => None,
+            StepState::Resumed { message, .. } | StepState::Opened { message, .. } => Some(message),
+            StepState::Settled { message, .. } => message.as_ref(),
+        }
+    }
+
+    /// The attempt currently streaming, for facts that name one.
+    fn streaming_attempt(&self) -> Option<&PhysicalAttemptId> {
+        self.state.streaming().map(|streaming| &streaming.id)
+    }
+
+    /// Whether the streaming attempt produced visible output.
+    fn attempt_visible(&self) -> bool {
+        self.state
+            .streaming()
+            .is_some_and(|streaming| streaming.visible)
+    }
+
+    /// Whether the streaming attempt ended in a failure the Step may retry.
+    fn retryable_failure(&self) -> bool {
+        self.state
+            .streaming()
+            .is_some_and(|streaming| streaming.retryable_failure)
+    }
+
+    /// Fold one fragment's predicates into the streaming attempt's record.
+    fn note_fragment(&mut self, visible: bool, retryable: bool) {
+        if let Some(streaming) = self.state.streaming_mut() {
+            streaming.visible |= visible;
+            streaming.retryable_failure |= retryable;
+        }
+    }
+
+    /// The streaming attempt counts as visible: a forced commit of held
+    /// reasoning publishes it.
+    fn mark_visible(&mut self) {
+        if let Some(streaming) = self.state.streaming_mut() {
+            streaming.visible = true;
+        }
+    }
+
+    /// Record the Step's one terminal. The message it leaves behind is
+    /// whatever the opening committed, if anything did.
+    fn mark_settled(&mut self) {
+        let message = self.message().cloned();
+        let next_ordinal = self.state.next_ordinal();
+        self.state = StepState::Settled {
+            message,
+            next_ordinal,
+        };
     }
 
     pub fn with_timing(mut self, timing: Arc<dyn grapt_types::timing::TimingObserver>) -> Self {
@@ -382,7 +518,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         mut self,
         selection: grapt_event::session_message::AssistantSelection,
     ) -> Result<Self, OwnerError> {
-        if self.message.is_some() || self.attempt.is_some() {
+        if self.message().is_some() || self.streaming_attempt().is_some() {
             return Err(OwnerError {
                 reason: "cannot replace an opened or resumed Step selection".into(),
             });
@@ -400,19 +536,19 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     /// keeps its partial.
     fn retries(&self, failure: &grapt_provider::AttemptFailure) -> bool {
         use grapt_types::{AttemptTerminalReason, ProviderFailureClass};
-        !self.attempt_visible
+        !self.attempt_visible()
             && match failure.reason() {
                 AttemptTerminalReason::ProviderFailure {
                     class: ProviderFailureClass::NoProgressTimeout,
                 } => true,
-                AttemptTerminalReason::ProviderFailure { .. } => self.retryable_failure,
+                AttemptTerminalReason::ProviderFailure { .. } => self.retryable_failure(),
                 _ => false,
             }
     }
 
     /// Whether this Step has already written its one terminal.
     pub fn is_settled(&self) -> bool {
-        self.settled
+        matches!(self.state, StepState::Settled { .. })
     }
 
     fn mint<T, F>(&self, what: &'static str, build: F) -> Result<T, OwnerError>
@@ -492,7 +628,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         // under a second physical attempt, with the swap recorded
         // nowhere: durable history showed one message and gave no way
         // to tell which attempt produced which half of it.
-        if let Some(authorized) = &self.continuation {
+        if let Some(authorized) = self.state.continuation() {
             if attempt != authorized {
                 return Err(OwnerError {
                     reason: format!(
@@ -505,16 +641,25 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
                 });
             }
         }
-        self.open_message(attempt).await?;
-        self.attempt = Some(attempt.clone());
-        self.attempt_visible = false;
-        self.retryable_failure = false;
+        let message = self.open_message(attempt).await?;
+        let next_ordinal = self.state.next_ordinal();
+        let continuation = self.state.continuation().cloned();
+        // The admission REPLACES the streaming attempt: a retry starts with
+        // nothing seen of the previous one.
+        self.state = StepState::Opened {
+            message,
+            next_ordinal,
+            continuation,
+            streaming: StreamingAttempt::admitted(attempt.clone()),
+        };
         Ok(())
     }
 
-    async fn open_message(&mut self, attempt: &PhysicalAttemptId) -> Result<(), OwnerError> {
-        if self.message.is_some() {
-            return Ok(());
+    /// The Step's assistant message, committing its opening on the first
+    /// attempt that needs one. A resumed Step already owns its message.
+    async fn open_message(&mut self, attempt: &PhysicalAttemptId) -> Result<MessageId, OwnerError> {
+        if let Some(message) = self.message() {
+            return Ok(message.clone());
         }
         let message: MessageId =
             self.mint("message", |token| format!("msg_{token}").parse().ok())?;
@@ -539,9 +684,9 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             .map_err(write)
         })
         .await?;
-        // Publication and retry reuse can see this identity only after commit.
-        self.message = Some(message);
-        Ok(())
+        // Publication and retry reuse can see this identity only after commit;
+        // the caller places it in the Step state on this function's return.
+        Ok(message)
     }
 
     async fn append_tool_terminal(
@@ -549,14 +694,12 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
         call: &ToolCallId,
         outcome: &ToolOutcome,
     ) -> Result<(), OwnerError> {
-        let attempt = match &self.attempt {
-            Some(attempt) => attempt.clone(),
-            None => {
-                return Err(OwnerError {
-                    reason: "a tool terminal arrived before any attempt opened".to_owned(),
-                })
-            }
-        };
+        let attempt = self
+            .streaming_attempt()
+            .cloned()
+            .ok_or_else(|| OwnerError {
+                reason: "a tool terminal arrived before any attempt opened".to_owned(),
+            })?;
         let fact = ToolTerminalFact::new(attempt, call.clone(), outcome.clone());
         let id = self.event_id()?;
         let (session, writer, now) = (self.session.clone(), self.writer, self.now_ms());
@@ -590,7 +733,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     /// proves the log is readable; an owner that refuses one keeps the log
     /// clean.
     async fn settle(&mut self, terminal: Terminal) -> Result<(), OwnerError> {
-        if self.settled {
+        if self.is_settled() {
             return Err(OwnerError {
                 reason: format!(
                     "step {} already wrote its one durable terminal",
@@ -630,7 +773,7 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
             .map_err(write)
         })
         .await?;
-        self.settled = true;
+        self.mark_settled();
         match capture_failure {
             Some(error) => Err(error),
             None => Ok(()),
@@ -694,7 +837,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 observer: Arc::clone(observer),
                 scope: grapt_types::timing::TimingScope {
                     session: Some(self.session.clone()),
-                    attempt: self.attempt.clone(),
+                    attempt: self.streaming_attempt().cloned(),
                     class: grapt_types::timing::TimingClass::Other,
                 },
             })
@@ -705,7 +848,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
         if step == self.step {
             return Ok(());
         }
-        if !self.settled
+        if !self.is_settled()
             || !self.blocks.is_empty()
             || self.step.value().checked_add(1) != Some(step.value())
         {
@@ -714,17 +857,15 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
             });
         }
         self.step = step;
-        self.message = None;
-        self.attempt = None;
-        self.continuation = None;
-        self.next_ordinal = ContentOrdinal::FIRST;
-        self.settled = false;
+        // The whole Step state is REPLACED, not reset field by field: no
+        // fact of the previous Step survives by forgetting one reset.
+        self.state = StepState::Fresh;
         self.sink.step_began(step);
         Ok(())
     }
 
     fn committed_output(&self) -> bool {
-        self.attempt_visible
+        self.attempt_visible()
     }
 
     async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
@@ -753,7 +894,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
         position: &CommittedPosition,
         publication: crate::owner::TerminalPublication,
     ) {
-        self.settled = true;
+        self.mark_settled();
         if publication == crate::owner::TerminalPublication::Notify {
             self.sink.step_settled(position, fact);
             self.sink.offer(fact);
@@ -776,7 +917,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
         self.usable()?;
-        if self.settled
+        if self.is_settled()
             && !matches!(
                 fact,
                 DurableFact::StepEnded { .. } | DurableFact::StepFailed { .. }
@@ -804,8 +945,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> AttemptOwner for DurableAtte
                 if let Some(stage) = stage {
                     let _text = self.timing_context().map(|context| context.span(stage));
                 }
-                self.attempt_visible |= fragment.is_visible_output();
-                self.retryable_failure |= fragment.may_retry();
+                self.note_fragment(fragment.is_visible_output(), fragment.may_retry());
                 self.apply_fragment(fragment).await
             }
             DurableFact::NestedToolCalled {
