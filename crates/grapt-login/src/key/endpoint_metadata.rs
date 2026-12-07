@@ -46,7 +46,11 @@ async fn read_row(verified: &VerifiedKey, model: &str) -> Option<Value> {
     let CredentialView::ApiKey(key) = verified.secret().expose() else {
         return None;
     };
-    let mut response = client.get(&url).bearer_auth(key).send().await.ok()?;
+    let mut response =
+        super::catalogue_request(client.get(&url), verified.metadata_placement?, key)?
+            .send()
+            .await
+            .ok()?;
     if !response.status().is_success() {
         return None;
     }

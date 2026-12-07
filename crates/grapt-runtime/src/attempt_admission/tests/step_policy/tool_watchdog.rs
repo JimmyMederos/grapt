@@ -1,5 +1,6 @@
 //! Provider silence ends at its terminal; owned tools retain their own bounds.
 use super::*;
+use crate::attempt_admission::tests::{admitted, attempt, InstantTools};
 use grapt_provider::ToolExecution;
 
 struct YieldingTools {
@@ -196,5 +197,82 @@ async fn rel14_a_completed_provider_does_not_disable_user_interruption_of_a_tool
         )]
     ));
     assert_eq!(owner.step_terminal_count(), 1);
+    Ok(())
+}
+
+struct HeartbeatReader {
+    observer: Option<grapt_provider::ProviderActivityObserver>,
+    pings: Arc<AtomicUsize>,
+}
+
+impl crate::ProviderReader for HeartbeatReader {
+    fn observe_activity(&mut self, observer: grapt_provider::ProviderActivityObserver) {
+        self.observer = Some(observer);
+    }
+
+    async fn next(&mut self) -> Option<AttemptFragment> {
+        let Some(observer) = &self.observer else {
+            panic!("attempt did not observe provider activity");
+        };
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            observer(grapt_provider::ProviderActivity::Heartbeat);
+            self.pings.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+struct HeartbeatSource(Arc<AtomicUsize>);
+
+impl AttemptSource for HeartbeatSource {
+    type Reader = HeartbeatReader;
+
+    fn prepare(
+        &mut self,
+        _step: StepNumber,
+        _ordinal: u32,
+        _generation: HistoryGeneration,
+    ) -> AttemptPreparation<Self::Reader> {
+        let pings = Arc::clone(&self.0);
+        admitted(UnopenedAttempt::new(attempt("att_heartbeat"), move || {
+            HeartbeatReader {
+                observer: None,
+                pings,
+            }
+        }))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeat_only_stream_reaches_the_provider_attempt_ceiling(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ceiling = crate::step::MAX_PROVIDER_ATTEMPT_DURATION;
+    let mut source = HeartbeatSource(Arc::new(AtomicUsize::new(0)));
+    let mut history = FakeHistory::new();
+    let (_interrupt, cancellation) = step_interrupt();
+    let started = tokio::time::Instant::now();
+    let (_, report) = tokio::time::timeout(
+        ceiling + Duration::from_secs(1),
+        StepDriver::run(
+            step(),
+            watchdog(Duration::from_secs(60))?,
+            &mut source,
+            &mut history,
+            Arc::new(InstantTools),
+            RecordingOwner::new(),
+            cancellation,
+        ),
+    )
+    .await?;
+    assert_eq!(started.elapsed(), ceiling);
+    assert!(
+        source.0.load(Ordering::SeqCst) > 6,
+        "heartbeats must extend the short idle window"
+    );
+    assert!(matches!(report.receipts.as_slice(), [receipt] if matches!(
+        &receipt.outcome, StepOutcome::Failed { failure }
+            if failure.reason() == &AttemptTerminalReason::ProviderFailure { class: TerminalClass::NoProgressTimeout }
+                && failure.detail().as_str().contains("overall time limit")
+    )));
     Ok(())
 }

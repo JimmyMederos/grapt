@@ -58,6 +58,12 @@ impl<O: AttemptOwner> AttemptState<O> {
                         },
                         "no progress within the step's no-progress timeout",
                     ),
+                    AttemptCancelCause::ProviderDeadline => AttemptFailure::new(
+                        AttemptTerminalReason::ProviderFailure {
+                            class: TerminalClass::NoProgressTimeout,
+                        },
+                        "the provider attempt reached its overall time limit",
+                    ),
                 };
                 (
                     DurableFact::AttemptFailed {

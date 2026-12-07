@@ -91,6 +91,8 @@ const COMPAT_MESSAGE_BYTES: usize = 2 * 1024;
 pub(crate) fn compat_context_classification(
     value: &serde_json::Value,
 ) -> Option<FailureClassification> {
+    let input_parameter =
+        value.get("param").and_then(serde_json::Value::as_str) == Some("input_tokens");
     let text = match value {
         serde_json::Value::String(text) => text.as_str(),
         serde_json::Value::Object(_) => {
@@ -121,8 +123,27 @@ pub(crate) fn compat_context_classification(
     let input_overflow = names(COMPAT_OVERFLOW_PHRASES)
         || (text.contains(COMPAT_WINDOW_PHRASE)
             && names(COMPAT_PROMPT_PHRASES)
-            && !names(COMPAT_OUTPUT_WORDS));
+            && (input_parameter || !names(COMPAT_OUTPUT_WORDS) || prompt_exceeds_window(&text)));
     input_overflow.then_some(FailureClassification::ContextOverflow)
+}
+
+/// vLLM's modern error states both sizes even when it also names output tokens.
+fn prompt_exceeds_window(text: &str) -> bool {
+    let count = |text: &str| text.split_whitespace().next()?.parse::<u64>().ok();
+    let Some((_, window)) = text.split_once(COMPAT_WINDOW_PHRASE) else {
+        return false;
+    };
+    let Some((_, prompt)) = window.split_once("prompt contains") else {
+        return false;
+    };
+    let prompt = prompt.trim_start();
+    match (
+        count(window),
+        count(prompt.strip_prefix("at least ").unwrap_or(prompt)),
+    ) {
+        (Some(window), Some(prompt)) => prompt > window,
+        _ => false,
+    }
 }
 
 fn quota_code(code: &str) -> bool {
@@ -169,6 +190,43 @@ pub(crate) fn anthropic_context_classification(
     (invalid_request && overflow_message).then_some(FailureClassification::ContextOverflow)
 }
 
+pub(crate) fn gemini_context_classification(
+    error: &serde_json::Value,
+) -> Option<FailureClassification> {
+    let invalid = error["status"].as_str() == Some("INVALID_ARGUMENT")
+        || (error["status"].is_null() && error["code"].as_u64() == Some(400));
+    let message = bounded_error_message(error)?;
+    (invalid
+        && (message.starts_with("the input token count")
+            && message.contains("exceeds the maximum number of tokens allowed")
+            || message.starts_with("unable to submit request because the input token count is ")
+                && message.contains(" but model only supports up to ")
+            || message.starts_with("input token limit exceeded")))
+    .then_some(FailureClassification::ContextOverflow)
+}
+
+pub(crate) fn bedrock_context_classification(
+    error: &serde_json::Value,
+) -> Option<FailureClassification> {
+    let message = bounded_error_message(error)?;
+    let message = message.trim_end_matches('.');
+    (matches!(
+        message,
+        "input is too long for requested model" | "input is too long for the requested model"
+    ) || message.starts_with("the input token count exceeds the maximum")
+        || message.starts_with("input is too long: ")
+        || message == "prompt is too long"
+        || message.starts_with("prompt is too long: ")
+        || message.starts_with("input length and `max_tokens` exceed context limit")
+        || message.starts_with("the input length and `max_tokens` exceed context limit"))
+    .then_some(FailureClassification::ContextOverflow)
+}
+
+fn bounded_error_message(error: &serde_json::Value) -> Option<String> {
+    let text = error["message"].as_str()?;
+    (text.len() <= COMPAT_MESSAGE_BYTES).then(|| text.trim().to_ascii_lowercase())
+}
+
 /// Which route's overflow vocabulary applies to an error body. Modelled as a
 /// type, not a boolean: a third route must decide here rather than silently
 /// inheriting another's classification.
@@ -180,7 +238,11 @@ pub(crate) enum OverflowRoute {
     Responses,
     /// OpenAI-compatible chat completions: the wider server set, with prose.
     Compatible,
-    /// Every other family; only the shared machine code applies.
+    /// Google Gemini and Vertex GenerateContent.
+    Gemini,
+    /// Bedrock Converse validation errors.
+    Bedrock,
+    /// Only the shared machine code applies.
     Other,
 }
 
@@ -244,10 +306,17 @@ pub(crate) async fn error_details(
     // (vLLM answers `{"object":"error","message":...}`), so on that route a
     // body without an `error` member is the error object. Scoped to Compatible:
     // another route's unrecognized body must not gain a classification here.
-    let error = parsed.map(|mut body| match body.get_mut("error") {
-        Some(error) => serde_json::Value::take(error),
-        None if route == OverflowRoute::Compatible => body,
-        None => serde_json::Value::Null,
+    let error = parsed.map(|mut body| {
+        if let Some(error) = body.get_mut("error").filter(|error| !error.is_null()) {
+            return serde_json::Value::take(error);
+        }
+        match route {
+            OverflowRoute::Compatible | OverflowRoute::Bedrock => body,
+            OverflowRoute::Anthropic
+            | OverflowRoute::Responses
+            | OverflowRoute::Gemini
+            | OverflowRoute::Other => serde_json::Value::Null,
+        }
     });
     match error.filter(|error| !error.is_null()) {
         Some(error) => ErrorDetails {
@@ -261,6 +330,12 @@ pub(crate) async fn error_details(
                     }
                     OverflowRoute::Compatible => {
                         shared.or_else(|| compat_context_classification(&error))
+                    }
+                    OverflowRoute::Gemini => {
+                        shared.or_else(|| gemini_context_classification(&error))
+                    }
+                    OverflowRoute::Bedrock => {
+                        shared.or_else(|| bedrock_context_classification(&error))
                     }
                     OverflowRoute::Responses | OverflowRoute::Other => shared,
                 }

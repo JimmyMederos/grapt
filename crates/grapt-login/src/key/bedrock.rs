@@ -83,6 +83,7 @@ pub async fn verify(
         return Err(KeyError::Listing);
     }
     Ok(VerifiedKey {
+        metadata_placement: None,
         watsonx_project: None,
         base: base.to_owned(),
         secret,

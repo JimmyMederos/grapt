@@ -704,9 +704,9 @@ pub(crate) fn compatible_parts(
         .collect();
     if !tools.is_empty() {
         body.insert("tools".to_owned(), serde_json::Value::Array(tools));
-    }
-    if let Some(choice) = request.tool_choice.as_ref() {
-        body.insert("tool_choice".to_owned(), compatible_tool_choice(choice));
+        if let Some(choice) = request.tool_choice.as_ref() {
+            body.insert("tool_choice".to_owned(), compatible_tool_choice(choice));
+        }
     }
     Ok(body)
 }

@@ -376,7 +376,10 @@ impl BedrockDecoder {
             detail.push_str(": ");
             detail.push_str(message);
         }
-        sink.fail(class, &detail);
+        let classification = (safe_kind == "validationException")
+            .then(|| crate::classify::bedrock_context_classification(value))
+            .flatten();
+        sink.fail_classified(class, classification, &detail);
     }
 
     fn require_started(&self) -> Result<(), &'static str> {

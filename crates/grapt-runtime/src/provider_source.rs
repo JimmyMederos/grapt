@@ -695,6 +695,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
 )]
 pub struct ProviderStreamReader {
     inner: AttemptReader,
+    activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
 }
@@ -703,6 +704,7 @@ impl ProviderStreamReader {
     fn new(inner: AttemptReader) -> Self {
         Self {
             inner,
+            activity: None,
             error_observer: None,
             opening_decided: false,
         }
@@ -710,9 +712,16 @@ impl ProviderStreamReader {
 }
 
 impl ProviderReader for ProviderStreamReader {
+    fn observe_activity(&mut self, observer: grapt_provider::ProviderActivityObserver) {
+        self.activity = Some(observer);
+    }
+
     async fn next(&mut self) -> Option<AttemptFragment> {
         loop {
-            let fragment = self.inner.next_fragment().await;
+            let fragment = self
+                .inner
+                .next_fragment_observing(self.activity.as_ref())
+                .await;
             if let Some(detail) = self.inner.take_error_detail() {
                 if let Some((observer, attempt)) = &self.error_observer {
                     observer.observe(attempt.clone(), detail).await;

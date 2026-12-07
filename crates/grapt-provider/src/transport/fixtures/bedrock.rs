@@ -249,4 +249,44 @@ async fn verify_reasoning_replay(
     Ok(())
 }
 
+#[tokio::test]
+async fn bedrock_validation_overflow_reaches_the_runtime_as_context_overflow(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = serve(
+        400,
+        &[],
+        vec![br#"{"message":"Input is too long for requested model."}"#.to_vec()],
+    )
+    .await;
+    let request = crate::ProviderRequest::BedrockConverse(crate::BedrockConverseRequest {
+        model: model("amazon-bedrock", "anthropic.claude-fixture"),
+        messages: vec![user("Hello").into()],
+        max_tokens: crate::MaxOutputTokens::new(128).ok_or("output bound")?,
+        tools: Vec::new(),
+        tool_choice: None,
+    });
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "bedrock-overflow",
+                &fixture.base,
+                ProtocolFamily::BedrockConverse,
+                request,
+            ))
+            .await?,
+    )
+    .await;
+    assert!(
+        matches!(
+            fragments.as_slice(),
+            [AttemptFragment::ProviderFailure {
+                classification: Some(crate::FailureClassification::ContextOverflow),
+                ..
+            }]
+        ),
+        "{fragments:?}"
+    );
+    Ok(())
+}
+
 mod auth;
