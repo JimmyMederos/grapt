@@ -136,6 +136,25 @@ fn dechunk(path: &str, mut body: &[u8]) -> Vec<u8> {
 /// and silently re-sending a write would hide the first attempt's outcome behind a
 /// second, unrelated one. A 4xx is never retried either.
 pub(super) fn json(address: SocketAddr, method: &str, path: &str, body: &str) -> serde_json::Value {
+    // Co-located fixtures explicitly select their files. Use request() for
+    // assertions about what a server does when the location is omitted.
+    let fixture_body = if method == "POST" && path == "/api/session" {
+        process_fixture::legacy_session_location(address).and_then(|directory| {
+            let mut value: serde_json::Value = serde_json::from_str(body).ok()?;
+            let request = value.as_object_mut()?;
+            if request.contains_key("location") {
+                return None;
+            }
+            request.insert(
+                "location".to_owned(),
+                serde_json::json!({"directory": directory}),
+            );
+            Some(value.to_string())
+        })
+    } else {
+        None
+    };
+    let body = fixture_body.as_deref().unwrap_or(body);
     let deadline = tokio::time::Instant::now() + TRANSIENT_READ_DEADLINE;
     loop {
         let response = answer(address, method, path, body, Duration::from_secs(8));

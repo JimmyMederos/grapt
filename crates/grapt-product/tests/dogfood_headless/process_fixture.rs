@@ -1,4 +1,11 @@
 use super::*;
+use std::collections::BTreeMap;
+
+static LEGACY_SESSION_LOCATIONS: Mutex<BTreeMap<SocketAddr, PathBuf>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn legacy_session_location(address: SocketAddr) -> Option<PathBuf> {
+    locked(&LEGACY_SESSION_LOCATIONS).get(&address).cloned()
+}
 
 #[path = "process_fixture/scenario_lifetime.rs"]
 pub(super) mod scenario_lifetime;
@@ -239,6 +246,9 @@ fn spawn_service(
     // Valid service launches scrub after fixture overrides, just as the launcher does.
     grapt_service::launcher_environment::scrub(&mut command);
     let mut managed = spawn_captured(root, &mut command);
+    if workspace.is_none() {
+        managed.legacy_session_location = Some(root.to_owned());
+    }
     managed._installed_binary = Some(installed_binary);
     managed
 }
@@ -254,6 +264,8 @@ pub(super) fn spawn_captured(root: &Path, command: &mut Command) -> ManagedChild
                 .unwrap_or_else(|error| panic!("product spawn failed: {error}")),
         ),
         _installed_binary: None,
+        legacy_session_location: None,
+        registered_address: None,
     }
 }
 
@@ -322,6 +334,10 @@ pub(super) fn await_ready(root: &Path, child: &mut ManagedChild) -> SocketAddr {
         }
         None
     }) {
+        if let Some(location) = child.legacy_session_location.take() {
+            locked(&LEGACY_SESSION_LOCATIONS).insert(address, location);
+            child.registered_address = Some(address);
+        }
         return address;
     }
     #[cfg(target_os = "linux")]
@@ -348,6 +364,8 @@ pub(super) struct ManagedChild {
     output: CapturedOutput,
     diagnosing: bool,
     _installed_binary: Option<InstalledProductBinary>,
+    legacy_session_location: Option<PathBuf>,
+    registered_address: Option<SocketAddr>,
 }
 
 impl std::ops::Deref for ManagedChild {
@@ -415,6 +433,9 @@ impl ManagedChild {
 }
 impl Drop for ManagedChild {
     fn drop(&mut self) {
+        if let Some(address) = self.registered_address {
+            locked(&LEGACY_SESSION_LOCATIONS).remove(&address);
+        }
         if let Some(child) = &mut self.child {
             let diagnosing = self.diagnosing || std::thread::panicking();
             let prior_status = child.try_wait();

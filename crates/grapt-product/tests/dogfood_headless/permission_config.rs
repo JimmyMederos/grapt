@@ -405,7 +405,7 @@ fn assert_admitted_workspace(
 fn assert_oversized_save_refused(address: SocketAddr, endpoint: &str) {
     let oversized = serde_json::json!({
         "id": "per_oversizedsave",
-        "action": "x".repeat(1025),
+        "action": "é".repeat(513),
         "resources": ["sample"],
         "save": ["sample"]
     });

@@ -162,7 +162,7 @@ impl CatalogEnvironment {
         Ok(Some(value))
     }
 
-    fn fixture_root(&self) -> Option<&Path> {
+    pub(super) fn fixture_root(&self) -> Option<&Path> {
         #[cfg(any(test, feature = "loopback-provider-testkit"))]
         {
             self.fixture_root.as_deref()

@@ -108,12 +108,17 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
         .map_err(|error| {
             format!("service working directory is unavailable: {error}. Supply location.directory")
         })?;
+    let environment = CatalogEnvironment::read(service)?;
+    let directory = match environment.fixture_root() {
+        Some(root) if !directory.starts_with(root) => root,
+        Some(_) | None => &directory,
+    };
     let directory = directory
         .to_str()
-        .ok_or("service working directory is not UTF-8. Supply location.directory")?;
+        .ok_or("default session directory is not UTF-8. Supply location.directory")?;
     let key = |path: &str| PathBuf::from(grapt_types::path::comparison_key(path));
     let workspace = key(directory);
-    let (_, denied) = private_paths(&CatalogEnvironment::read(service)?)?;
+    let (_, denied) = private_paths(&environment)?;
     if workspace.parent().is_none()
         || denied.iter().any(|denied| {
             denied
@@ -121,7 +126,7 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
                 .is_none_or(|denied| workspace.starts_with(key(denied)))
         })
     {
-        return Err("service working directory is private or a filesystem root. Supply location.directory outside the service root and protected credential directories".into());
+        return Err("default session directory is private or a filesystem root. Supply location.directory outside the service root and protected credential directories".into());
     }
     Ok(directory.to_owned())
 }
