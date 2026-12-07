@@ -847,7 +847,12 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             Err(SessionStoreError::Unknown { session }) => {
                 Err(CoordinatorError::UnknownSession { session })
             }
-            Err(error @ SessionStoreError::Corrupt { .. }) => Err(CoordinatorError::Placement {
+            Err(
+                error @ (SessionStoreError::Corrupt { .. }
+                | SessionStoreError::CorruptFork { .. }
+                | SessionStoreError::CorruptDeletionJson { .. }
+                | SessionStoreError::CorruptDeletion { .. }),
+            ) => Err(CoordinatorError::Placement {
                 session: session.as_str().to_owned(),
                 reason: error.to_string(),
             }),
