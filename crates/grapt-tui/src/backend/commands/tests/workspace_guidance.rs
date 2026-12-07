@@ -7,7 +7,6 @@ use crate::{
     ui::Ui,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::mpsc;
 
 fn enter(
     ui: &mut Ui,
@@ -55,14 +54,7 @@ fn workspace_preview_guidance_returns_to_an_editable_task_before_enter_sends() -
     let agent = client.agent().cloned();
     let model = client.model().cloned();
     let count = client.peer_mut().inner.session_count();
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.session_update(session.clone(), false);
     ui.model_update(model.clone(), None, None);

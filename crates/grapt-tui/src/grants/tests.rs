@@ -53,12 +53,11 @@ crate::test_support::delegate_connection!(Peer);
 fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        backend::{commands, Backend, Command},
+        backend::{commands, Command},
         keys::handle_key,
         ui::Ui,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use std::sync::mpsc;
     let resource = format!("/workspace/{}literal[*].txt", "long-folder/".repeat(30));
     let mut client = Client::new(
         Peer {
@@ -82,14 +81,7 @@ fn native_permissions_keys_revoke_the_exact_resource_and_refuse_a_stale_session(
         .ok_or("model")?;
     client.select_model(&model)?;
     let session = client.create_session()?;
-    let (sender, receiver) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: sender,
-        updates,
-        wake,
-    };
+    let (backend, receiver, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.launch.readiness = crate::launch::Readiness::Ready;
     ui.prompt_ready = true;

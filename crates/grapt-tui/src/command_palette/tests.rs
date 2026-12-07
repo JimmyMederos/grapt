@@ -1,20 +1,9 @@
 use super::*;
-use crate::{
-    backend::{Backend, Command},
-    ui::ActiveModal,
-};
-use std::sync::mpsc;
+use crate::{backend::Command, ui::ActiveModal};
 
 #[test]
 fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> Result<(), String> {
-    let (sender, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: sender,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("keep this draft");
     crate::keys::handle_key(
@@ -87,14 +76,7 @@ fn aliases_are_searchable_and_colliding_custom_commands_keep_an_explicit_name() 
 
 #[test]
 fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Result<(), String> {
-    let (sender, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: sender,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = crate::test_support::backend();
     crate::burst(&backend)?;
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     for command in ["/model", "/models", "/agents"] {

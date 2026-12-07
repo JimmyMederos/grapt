@@ -1,15 +1,11 @@
 use super::*;
 use crate::{
-    backend::{
-        commands::{Completion, View},
-        Backend,
-    },
+    backend::commands::{Completion, View},
     keys,
     ui::{ActiveModal, Ui},
 };
 use crossterm::event::{KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
-use std::sync::mpsc;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn completion(
     text: &str,
@@ -33,6 +29,35 @@ fn completion(
         content: None,
         effect: crate::backend::commands::Effect::None,
     }
+}
+
+/// A confirmed effect's receipt, as the palette-deferral path receives it.
+fn applied_receipt(
+    text: &str,
+    row: &str,
+    session: Option<grapt_client::wire::SessionWireId>,
+) -> Completion {
+    let mut receipt = completion(text, true, None, Some(View::Text(vec![row.to_owned()])));
+    receipt.effect = crate::backend::commands::Effect::Applied;
+    receipt.session = session;
+    receipt
+}
+
+/// The painted screen after one draw at the given size.
+fn drawn(ui: &mut Ui, width: u16, height: u16) -> crate::test_support::Result<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+    terminal.draw(|frame| ui.draw(frame))?;
+    Ok(crate::test_support::screen(&terminal))
+}
+
+/// The Esc key event that closes an open overlay.
+fn esc() -> KeyEvent {
+    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+}
+
+/// The open command palette modal.
+fn palette() -> ActiveModal {
+    ActiveModal::Palette(crate::command_palette::Picker::default())
 }
 #[test]
 fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_that_draft() {
@@ -70,14 +95,7 @@ fn completion_consumes_only_its_original_draft_and_refused_init_expands_only_tha
 }
 #[test]
 fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> TestResult {
-    let (commands, rx) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, rx, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("KEEP 中 draft");
     let cursor = ui.composer.cursor();
@@ -136,14 +154,7 @@ fn result_memory_and_narrow_wrapping_are_bounded_and_say_when_truncated() -> Tes
 
 #[test]
 fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results() -> TestResult {
-    let (commands, rx) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, rx, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("KEEP pending edit");
     ui.pending = Some("/diff".into());
@@ -211,9 +222,7 @@ fn command_feedback_stays_visible_at_narrow_widths() -> TestResult {
 #[test]
 fn delayed_results_keep_a_filtered_palette() -> TestResult {
     let mut ui = Ui::new(false);
-    ui.modal = Some(ActiveModal::Palette(
-        crate::command_palette::Picker::default(),
-    ));
+    ui.modal = Some(palette());
     for ch in "dif".chars() {
         crate::command_palette::key(
             KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
@@ -237,9 +246,7 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     ));
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
     assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
-    let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
-    terminal.draw(|frame| ui.draw(frame))?;
-    let text = crate::test_support::screen(&terminal);
+    let text = drawn(&mut ui, 100, 30)?;
     assert!(
         text.contains("Search: dif"),
         "the filter was clobbered: {text}"
@@ -251,13 +258,11 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     receipt.effect = crate::backend::commands::Effect::Applied;
     ui.command_update(receipt);
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
-    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-    crate::command_palette::key(esc, None, &mut ui);
+    crate::command_palette::key(esc(), None, &mut ui);
     assert!(ui.modal.is_none());
     assert!(ui.settle_deferred_receipt());
     assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
-    terminal.draw(|frame| ui.draw(frame))?;
-    let text = crate::test_support::screen(&terminal);
+    let text = drawn(&mut ui, 100, 30)?;
     assert!(text.contains("PRESET author"), "{text}");
     // With the slot free, the same results still open their views.
     ui.modal = None;
@@ -271,5 +276,109 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     ui.modal = None;
     ui.roster_update(Vec::new());
     assert!(matches!(ui.modal, Some(ActiveModal::Agents(_))));
+    Ok(())
+}
+
+#[test]
+fn a_session_switch_retires_the_former_sessions_deferred_receipt() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.session_update(Some(grapt_client::wire::session_id("ses_origin")?), false);
+    ui.modal = Some(palette());
+    ui.command_update(applied_receipt(
+        "/preset",
+        "ORIGIN receipt",
+        Some(grapt_client::wire::session_id("ses_origin")?),
+    ));
+    // The palette keeps the receipt waiting…
+    assert!(!ui.settle_deferred_receipt());
+    // …but leaving its session retires it: it surfaces in no other session.
+    ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
+    crate::command_palette::key(esc(), None, &mut ui);
+    assert!(ui.modal.is_none());
+    assert!(!ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(!text.contains("ORIGIN receipt"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn two_consecutive_confirmed_receipts_settle_in_arrival_order() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(palette());
+    ui.command_update(applied_receipt("/preset one", "FIRST receipt", None));
+    ui.command_update(applied_receipt("/preset two", "SECOND receipt", None));
+    crate::command_palette::key(esc(), None, &mut ui);
+    assert!(ui.modal.is_none());
+    // The first receipt survives; the second waits its turn.
+    assert!(ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(text.contains("FIRST receipt"), "{text}");
+    assert!(!text.contains("SECOND receipt"), "{text}");
+    ui.modal = None;
+    assert!(ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(text.contains("SECOND receipt"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_newer_effect_retires_an_older_queued_receipt() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(palette());
+    ui.command_update(applied_receipt("/inspect", "OLD receipt", None));
+    ui.modal = None;
+    // A newer confirmed effect is shown directly; the older queued receipt
+    // never resurfaces behind it.
+    ui.command_update(applied_receipt("/author", "NEW receipt", None));
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
+    ui.modal = None;
+    assert!(!ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(!text.contains("OLD receipt"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_deferred_receipt_never_paints_over_connect_or_a_focused_question() -> TestResult {
+    let (backend, _received, _ready) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.modal = Some(palette());
+    ui.command_update(applied_receipt("/preset", "RECEIPT rows", None));
+    // Ctrl+A clears the palette and opens Connect.
+    crate::actions::run(crate::actions::Action::Connect, &mut ui, &backend)?;
+    assert!(ui.connect.visible());
+    // The receipt never paints behind Connect…
+    assert!(!ui.settle_deferred_receipt());
+    assert!(ui.modal.is_none());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(!text.contains("RECEIPT rows"), "{text}");
+    // …and never covers a focused question or swallows its typed input.
+    keys::handle_key(esc(), &mut ui, &backend)?;
+    assert!(!ui.connect.visible());
+    ui.forms.focused = true;
+    assert!(!ui.settle_deferred_receipt());
+    keys::handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut ui,
+        &backend,
+    )?;
+    assert!(ui.modal.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_status_notice_retires_an_open_help_pane_so_the_error_shows() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(crate::test_support::command(vec!["Help line".into()]));
+    ui.command_update(completion(
+        "/mcp",
+        false,
+        None,
+        Some(View::Notice("MCP resource 503".into())),
+    ));
+    assert!(ui.modal.is_none(), "the 503 must retire the open Help pane");
+    let text = drawn(&mut ui, 160, 45)?;
+    assert!(text.contains("MCP resource 503"), "{text}");
+    assert!(!text.contains("Help line"), "{text}");
     Ok(())
 }

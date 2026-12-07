@@ -1,5 +1,5 @@
 use crate::transcript::view::*;
-use crate::{backend::Backend, input_bytes::Parser, keys, mouse, ui::Ui};
+use crate::{input_bytes::Parser, keys, mouse, ui::Ui};
 use crossterm::event::{Event, KeyModifiers};
 use crossterm::event::{KeyCode, KeyEvent};
 use grapt_client::{projection::ToolPhase, Slice, SliceKind};
@@ -253,14 +253,7 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
     ] {
         assert!(text.contains(hint), "missing help hint: {hint}");
     }
-    let (tx, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: tx,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = backend();
     let mut ui = Ui::new(false);
     ui.launch.update(crate::launch::Readiness::Manual);
     ui.composer.insert_str("KEEP_DRAFT");

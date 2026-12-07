@@ -1,8 +1,7 @@
-use crate::{backend::Backend, keys, ui::Ui};
+use crate::{keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::*, Bounds, SessionView};
 use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
-use std::sync::mpsc;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn frame_rows(buffer: &Buffer) -> Vec<String> {
@@ -243,14 +242,7 @@ fn assert_relisted_diff(light: bool) -> Result {
 }
 
 fn assert_diff_key_preserves_draft(ui: &mut Ui, terminal: &mut Terminal<TestBackend>) -> Result {
-    let (commands, _receiver) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, _receiver, _ready) = crate::test_support::backend();
     // Ctrl+O toggles a visible file after receipt reordering.
     let before = ui.transcript.diff_expanded(0).ok_or("diff missing")?;
     keys::handle_key(

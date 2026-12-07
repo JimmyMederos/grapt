@@ -7,6 +7,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
     Frame,
 };
+use std::collections::VecDeque;
 
 pub struct Ui {
     pub bindings: crate::keybindings::Bindings,
@@ -61,8 +62,14 @@ pub struct Ui {
     failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
     deferred_safety: Option<(String, Vec<String>)>,
-    /// A confirmed effect's receipt, waiting for the user's modal to close.
-    deferred_receipt: Option<(String, Vec<String>)>,
+    /// Confirmed-effect receipts waiting for the screen to free up, oldest
+    /// first, each scoped to the session it originated from.
+    deferred_receipts: VecDeque<DeferredReceipt>,
+    /// Arrival stamp of the newest deferred receipt.
+    receipt_seq: u64,
+    /// The newest confirmed-effect receipt the user has seen; queued
+    /// receipts at or below it are stale and never resurface behind it.
+    receipts_seen: u64,
     pub title: String,
     pub palette: Palette,
     pub model: Option<grapt_client::wire::ModelRow>,
@@ -89,6 +96,21 @@ pub struct HistoryStatus {
     /// The last published gap, used to age the notice between backend updates.
     pub stream_gap: bool,
     pub browsing: bool,
+}
+
+/// How many deferred receipts may wait at once; beyond the bound the oldest
+/// is dropped, so a screen that never frees cannot grow the queue unbounded.
+const DEFERRED_RECEIPT_BOUND: usize = 8;
+
+/// One confirmed effect's receipt, waiting for the screen to free up.
+/// Tagged with the session it originated from, so a session switch never
+/// shows it elsewhere, and stamped with its arrival order, so a newer
+/// confirmed effect the user has seen retires it.
+struct DeferredReceipt {
+    session: Option<grapt_client::wire::SessionWireId>,
+    seq: u64,
+    notice: String,
+    rows: Vec<String>,
 }
 
 impl Ui {
@@ -183,7 +205,9 @@ impl Ui {
             failed_draft: crate::recovery::FailedDraft::default(),
             usage: grapt_client::view::status::Snapshot::default(),
             deferred_safety: None,
-            deferred_receipt: None,
+            deferred_receipts: VecDeque::new(),
+            receipt_seq: 0,
+            receipts_seen: 0,
             title: "Grapt".into(),
             palette: Palette::new(light),
             model: None,
@@ -334,18 +358,24 @@ impl Ui {
         });
     }
 
-    /// A confirmed effect's receipt deferred behind the user's modal
-    /// surfaces the moment that modal closes; the frame loop settles it
-    /// every pass, and a modal opened meanwhile keeps it waiting.
+    /// A confirmed effect's receipt deferred behind the user's screen
+    /// surfaces once nothing owns input: no modal, no Connect overlay, no
+    /// focused question. The frame loop settles it every pass, and whatever
+    /// owns input keeps it waiting. Receipts of a session the user left, and
+    /// ones a newer confirmed effect has retired, never resurface.
     pub fn settle_deferred_receipt(&mut self) -> bool {
-        let Some((notice, rows)) = self.deferred_receipt.take() else {
-            return false;
-        };
-        if self.modal.is_some() {
-            self.deferred_receipt = Some((notice, rows));
+        let active = self.recall.selected();
+        self.deferred_receipts.retain(|receipt| {
+            receipt.session.as_ref() == active && receipt.seq > self.receipts_seen
+        });
+        if self.input_owned() {
             return false;
         }
-        self.show_notice_text(notice, rows);
+        let Some(receipt) = self.deferred_receipts.pop_front() else {
+            return false;
+        };
+        self.receipts_seen = receipt.seq;
+        self.show_notice_text(receipt.notice, receipt.rows);
         true
     }
 
@@ -371,13 +401,17 @@ impl Ui {
                 &mut self.composer,
             );
         }
+        // A result shown rather than deferred — no palette or settings
+        // owns the screen — reaches the user in some form.
+        let shown = !self.user_working() && done.view.is_some();
         match done.view {
             // A status-only notice is a footer line, never a modal: it
-            // retires just the panes a result replaces, keeping the palette,
-            // settings, or an open result or help pane the user is reading.
+            // retires just the panes a result replaces, keeping the palette
+            // or settings the user is working in. An error detail, like an
+            // MCP 503, stays immediately visible instead of waiting behind
+            // an open help pane.
             Some(View::Notice(message)) => {
-                if !self.user_working() && !matches!(self.modal, Some(ActiveModal::Command { .. }))
-                {
+                if !self.user_working() {
                     self.modal = None;
                 }
                 self.command_notice = Some(message);
@@ -390,12 +424,21 @@ impl Ui {
             // The palette and settings are the user's while open: a result
             // view arriving late is dropped rather than clobbering their
             // filter or choices. A confirmed effect is the exception: its
-            // receipt waits as safety details until the modal closes, so a
+            // receipt waits as safety details until the screen frees, so a
             // write the service confirmed is never lost behind the palette.
             Some(_) if self.user_working() => {
                 if done.keep_as_safety() {
                     if let Some(View::NoticeText { notice, rows }) = done.view {
-                        self.deferred_receipt = Some((notice, rows));
+                        self.receipt_seq += 1;
+                        self.deferred_receipts.push_back(DeferredReceipt {
+                            session: done.session.clone(),
+                            seq: self.receipt_seq,
+                            notice,
+                            rows,
+                        });
+                        while self.deferred_receipts.len() > DEFERRED_RECEIPT_BOUND {
+                            self.deferred_receipts.pop_front();
+                        }
                     }
                 }
             }
@@ -426,6 +469,11 @@ impl Ui {
                 })
             }
             None => {}
+        }
+        if shown && done.effect != crate::backend::commands::Effect::None {
+            // The user has seen a newer confirmed effect: every queued
+            // receipt at or below it is stale and never resurfaces.
+            self.receipts_seen = self.receipt_seq;
         }
     }
 
@@ -470,8 +518,12 @@ impl Ui {
         let initialized = self.live_running.is_some();
         let activity_changed = self.live_running != Some(running);
         self.live_running = Some(running);
-        let changed = self.recall.session(selected, &mut self.composer);
+        let changed = self.recall.session(selected.clone(), &mut self.composer);
         if changed {
+            // The session the user left retires its deferred receipts:
+            // they surface in no other session.
+            self.deferred_receipts
+                .retain(|receipt| receipt.session == selected);
             self.chords.cancel();
             self.mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();

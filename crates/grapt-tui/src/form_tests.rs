@@ -1,11 +1,7 @@
 //! Form cases that drive the TUI: its draw, backend, keys and command pane.
 //! Draft and board cases live with the forms module.
 use crate::forms::{Board, Decision};
-use crate::{
-    backend::{Backend, Command},
-    keys,
-    ui::Ui,
-};
+use crate::{backend::Command, keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::wire::{
     decode_session_forms, form_id, project_id, session_id, FormField, FormLocation, FormOwner,
@@ -13,7 +9,6 @@ use grapt_client::wire::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::mpsc;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // Fixture builders, duplicated from the board's unit tests.
@@ -74,14 +69,7 @@ fn field_drafts_paste_booleans_and_explicit_submit_preserve_the_prompt() -> Resu
     let mut ui = Ui::new(false);
     ui.composer.insert_str("UNSENT PROMPT");
     ui.forms = board()?;
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     keys::paste("main\nsecond", &mut ui);
     keys::handle_key(key(KeyCode::Tab), &mut ui, &backend)?;
     keys::handle_key(key(KeyCode::Char(' ')), &mut ui, &backend)?;
@@ -128,14 +116,7 @@ fn focused_overlay_survives_stream_frames_resize_and_literal_controls() -> Resul
 fn a_live_approval_keeps_key_and_paste_priority_over_the_form() -> Result {
     let mut ui = Ui::new(false);
     ui.forms = board()?;
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     ui.permission = Some(grapt_client::PermissionAsk {
         session_id: session_id("ses_forms")?,
         request_id: grapt_client::wire::permission_id("per_forms")?,
@@ -172,14 +153,7 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     ui.modal = Some(crate::test_support::command(
         vec!["COMMAND SNAPSHOT".into()],
     ));
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
     let shown = crate::test_support::screen(&terminal);

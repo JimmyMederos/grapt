@@ -19,6 +19,11 @@ pub struct Recall {
 }
 
 impl Recall {
+    /// The session this recall context belongs to — the UI's active session.
+    pub fn selected(&self) -> Option<&SessionWireId> {
+        self.session.as_ref()
+    }
+
     pub fn searching(&self) -> bool {
         self.history.searching()
     }
