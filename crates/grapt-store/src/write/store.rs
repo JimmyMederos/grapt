@@ -1,4 +1,3 @@
-use super::WriteError;
 use crate::event::AggregateId;
 use crate::persistence::election::WriterOwnerId;
 use crate::persistence::governed::WriteGate;
