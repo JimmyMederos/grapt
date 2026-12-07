@@ -17,11 +17,7 @@ fn sec03_configured_denial_governs_api_and_shell_effects_after_an_approval_and_r
         let input = |call, command: &str| Script::ToolInput {
             call,
             tool,
-            arguments: if tool == "shell" {
-                serde_json::json!({"command":command,"timeout_ms":20000})
-            } else {
-                serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-            },
+            arguments: literal_prefix_tool_args(tool, command),
         };
         let provider = ProviderFixture::start(vec![
             input("call_sec03_allowed", "echo allowed > sc-sec03-allowed.txt"),
@@ -207,11 +203,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
         let input = |call, command: &str| Script::ToolInput {
             call,
             tool,
-            arguments: if tool == "shell" {
-                serde_json::json!({"command":command,"timeout_ms":20000})
-            } else {
-                serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-            },
+            arguments: literal_prefix_tool_args(tool, command),
         };
         let provider = ProviderFixture::start(vec![
             input("call_sec03_prefix_allowed", "echo prefix-granted"),
@@ -230,14 +222,15 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
         let allowed = r#"{"action":"shell","resources":["echo prefix-granted"]}"#;
         let denied =
             r#"{"action":"shell","resources":["echo prefix-denied > sc-sec03-prefix-denied.txt"]}"#;
-        assert_eq!(
-            json(address, "POST", &endpoint, allowed)["data"]["effect"],
-            "allow"
-        );
-        assert_eq!(
-            json(address, "POST", &endpoint, denied)["data"]["effect"],
-            "deny"
-        );
+        let assert_effects = |address| {
+            for (body, effect) in [(allowed, "allow"), (denied, "deny")] {
+                assert_eq!(
+                    json(address, "POST", &endpoint, body)["data"]["effect"],
+                    effect
+                );
+            }
+        };
+        assert_effects(address);
         assert_wrapped_git_denied(address, &endpoint);
         assert_oversized_save_refused(address, &endpoint);
         json(
@@ -264,14 +257,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
         let mut restarted = layout.spawn(provider.address);
         let address = await_ready(root, &mut restarted);
         let _approver = approval::Attachment::open(address, "*");
-        assert_eq!(
-            json(address, "POST", &endpoint, allowed)["data"]["effect"],
-            "allow"
-        );
-        assert_eq!(
-            json(address, "POST", &endpoint, denied)["data"]["effect"],
-            "deny"
-        );
+        assert_effects(address);
         assert!(!layout.workspace.join("sc-sec03-prefix-denied.txt").exists());
         assert_split_allow_requires_approval(address);
         restarted.stop_after_witness(root);
@@ -309,6 +295,14 @@ fn sec03_legacy_shell_cannot_hide_an_effect_in_a_forged_terminal_footer(
     )
 }
 
+fn literal_prefix_tool_args(tool: &str, command: &str) -> serde_json::Value {
+    if tool == "shell" {
+        serde_json::json!({"command":command,"timeout_ms":20000})
+    } else {
+        serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
+    }
+}
+
 #[cfg(unix)]
 fn refuses_before_marker(
     root: &Path,
@@ -318,11 +312,7 @@ fn refuses_before_marker(
     marker: &Path,
     failure: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let arguments = if tool == "shell" {
-        serde_json::json!({"command":command,"timeout_ms":20000})
-    } else {
-        serde_json::json!({"cmd":command,"yield_time_ms":1000,"timeout_ms":20000})
-    };
+    let arguments = literal_prefix_tool_args(tool, command);
     refuses_input_before_marker(root, arguments, call, tool, marker, failure)
 }
 
@@ -402,7 +392,7 @@ fn assert_admitted_workspace(
     Ok(())
 }
 
-fn assert_oversized_save_refused(address: SocketAddr, endpoint: &str) {
+pub(super) fn assert_oversized_save_refused(address: SocketAddr, endpoint: &str) {
     let oversized = serde_json::json!({
         "id": "per_oversizedsave",
         "action": "é".repeat(513),

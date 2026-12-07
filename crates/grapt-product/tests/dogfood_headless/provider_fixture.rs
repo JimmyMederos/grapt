@@ -8,6 +8,15 @@
 //! asking "what can a turn be made to do" should find one file that answers.
 
 use super::*;
+
+const SUCCESS: &str = concat!(
+    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Because.\"}\n\n",
+    "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from the live provider.\"}\n\n",
+    "data: {\"type\":\"response.output_text.done\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":4,\"total_tokens\":15,\"input_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":1},\"output_tokens_details\":{\"reasoning_tokens\":3}}}}\n\n"
+);
+
 #[path = "provider_responses.rs"]
 mod responses;
 #[cfg(not(windows))]

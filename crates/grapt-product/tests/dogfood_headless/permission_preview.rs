@@ -87,13 +87,9 @@ fn saved_inventory_serves_historical_action_after_replay() -> Result<(), Box<dyn
     let session = json(address, "POST", "/api/session", &location.to_string());
     let session = session["data"]["id"].as_str().ok_or("missing session id")?;
     let action = "é".repeat(513);
-    let path = format!("/api/session/{session}/permission");
-    let create = json!({"id":"per_overlong_live", "action":action,
-        "resources":["sample"], "save":["sample"]});
-    assert_eq!(request(address, "POST", &path, &create.to_string()).0, 400);
-    assert_eq!(
-        request(address, "GET", &format!("{path}/per_overlong_live"), "").0,
-        404
+    permission_config::assert_oversized_save_refused(
+        address,
+        &format!("/api/session/{session}/permission"),
     );
     let inventory = "/api/permission/saved";
     assert_eq!(json(address, "GET", inventory, "")["data"], json!([]));
