@@ -59,11 +59,12 @@ fn numbers_at(resolution: &Resolution<'_>, path: &[&str]) -> Vec<i64> {
     resolution
         .contributions_at(path)
         .iter()
-        .map(|contribution| match contribution.value() {
-            ConfigValue::Number(number) => number
-                .as_i64()
-                .unwrap_or_else(|| panic!("the number at {path:?} is not an exact integer")),
-            other => panic!("expected a number at {path:?}, found {other:?}"),
+        .map(|contribution| {
+            contribution
+                .value()
+                .as_number()
+                .and_then(|number| number.as_i64())
+                .unwrap_or_else(|| panic!("expected an exact integer at {path:?}"))
         })
         .collect()
 }
@@ -246,9 +247,7 @@ fn the_contributors_are_the_whole_documents_in_ascending_precedence() {
         .contributors()
         .map(|contribution| contribution.from().rank().value())
         .collect();
-    let mut ascending = ranks.clone();
-    ascending.sort_unstable();
-    assert_eq!(ranks, ascending, "contributors ascend in precedence");
+    assert!(ranks.is_sorted(), "contributors ascend in precedence");
 }
 
 /// The empty case: no documents is a COMPLETE generation with no contributors.

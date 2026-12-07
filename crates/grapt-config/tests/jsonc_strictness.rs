@@ -50,18 +50,13 @@ fn line_and_block_comments_are_accepted_anywhere_trivia_is_legal() {
 
 #[test]
 fn one_trailing_comma_is_accepted_in_an_object_and_in_an_array() {
-    match decode("{\"a\": [1, 2,],}") {
-        Ok(value) => {
-            let Some(a) = value.value().get("a") else {
-                panic!("key `a` missing");
-            };
-            let Some(items) = a.value().as_array() else {
-                panic!("`a` is {}", a.value().kind());
-            };
-            assert_eq!(items.len(), 2);
-        }
-        Err(error) => panic!("a trailing comma must be accepted: {error}"),
-    }
+    let value = parsed("{\"a\": [1, 2,],}");
+    let items = value
+        .value()
+        .get("a")
+        .and_then(|a| a.value().as_array())
+        .unwrap_or_else(|| panic!("key `a` must be an array"));
+    assert_eq!(items.len(), 2);
 }
 
 #[test]
@@ -178,12 +173,21 @@ fn trailing_content_after_the_root_value_is_refused() {
 // Refused — ordinary strictness
 // ---------------------------------------------------------------------------
 
+fn assert_refusals(inputs: &[&str], matches_kind: impl Fn(&JsoncErrorKind) -> bool) {
+    for body in inputs {
+        let kind = refusal(body);
+        assert!(
+            matches_kind(&kind),
+            "{body:?} was refused for the wrong reason: {kind:?}"
+        );
+    }
+}
+
 #[test]
 fn malformed_documents_are_refused_with_the_reason_that_is_actually_true() {
     macro_rules! refuses {
         ($kind:pat, $($body:literal),+ $(,)?) => {
-            $(let kind = refusal($body);
-            assert!(matches!(kind, $kind), "{:?} was refused for the wrong reason: {kind:?}", $body);)+
+            assert_refusals(&[$($body),+], |kind| matches!(kind, $kind));
         };
     }
     refuses!(JsoncErrorKind::Empty, "", "// only a comment");
