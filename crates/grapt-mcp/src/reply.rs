@@ -58,12 +58,11 @@ pub fn decode_reply(
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
             if code == -32042 {
                 // Never expose this error's message or URL material through Display.
-                let data = error.get("data").ok_or_else(|| {
-                    McpProtocolError::Malformed("URL-required error lacks data".into())
-                })?;
-                return Err(McpProtocolError::UrlElicitationRequired(
-                    UrlRequirements::parse(data).map_err(McpProtocolError::Malformed)?,
-                ));
+                let requirements = error
+                    .get("data")
+                    .and_then(|data| UrlRequirements::parse(data).ok())
+                    .ok_or(McpProtocolError::InvalidUrlElicitationRequired)?;
+                return Err(McpProtocolError::UrlElicitationRequired(requirements));
             }
             let message = error
                 .get("message")

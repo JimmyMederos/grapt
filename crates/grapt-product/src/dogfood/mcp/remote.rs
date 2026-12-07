@@ -89,6 +89,7 @@ pub(crate) async fn connect(
     ServerEntry::Live(Box::new(LiveServer {
         roots,
         notifications: None,
+        remote_actor: Some(task.abort_handle()),
         stderr: None,
         identity: started.identity,
         catalog: started.catalog,

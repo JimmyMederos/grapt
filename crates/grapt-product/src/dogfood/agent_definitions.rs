@@ -371,7 +371,9 @@ impl Catalog {
     ) -> Result<(), String> {
         for (name, (mut definition, agent_notes)) in layer {
             if narrow {
-                if let Some(previous) = definitions.get(&name) {
+                let previous = definitions.get(&name);
+                definition.model = previous.and_then(|agent| agent.model.clone());
+                if let Some(previous) = previous {
                     definition.disabled |= previous.disabled;
                     definition.mode = previous.mode.narrow(definition.mode, &name)?;
                     definition.steps = match (previous.steps, definition.steps) {

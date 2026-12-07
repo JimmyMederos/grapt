@@ -204,6 +204,63 @@ async fn registered_remote_server_discovers_and_executes_through_the_existing_se
 }
 
 #[tokio::test]
+async fn a_failed_remote_notification_stream_retires_connected_status() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let (fail, fail_get) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut get = None;
+        let mut step = 0;
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().await?;
+            let request = request(&mut stream).await?;
+            if request.starts_with("GET ") {
+                get = Some(stream);
+            } else {
+                let (_, body) = request.split_once("\r\n\r\n").ok_or("POST body")?;
+                let message = serde_json::from_str(body)?;
+                stream
+                    .write_all(reply(step, &message, &request, false).as_bytes())
+                    .await?;
+                step += 1;
+            }
+        }
+        fail_get.await?;
+        get.ok_or("missing notification GET")?
+            .write_all(response("400 Bad Request", "", "").as_bytes())
+            .await?;
+        Ok::<_, FixtureError>(())
+    });
+    let registry = registry(Arc::new(grapt_store::SystemClock))?;
+    approval(&registry, url).await?;
+    assert!(registry
+        .server_unavailable("/remote-fixture", "remote")
+        .await
+        .is_none());
+    fail.send(()).map_err(|_| "fixture GET ended early")?;
+    tokio::time::timeout(BUDGET, server)
+        .await??
+        .map_err(|error| error as Box<dyn Error>)?;
+    tokio::time::timeout(BUDGET, async {
+        loop {
+            if let Some((reason, _)) = registry
+                .server_unavailable("/remote-fixture", "remote")
+                .await
+            {
+                assert_eq!(
+                    reason,
+                    grapt_session::execution::StateEngineServerFailure::Disconnected
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_ambiguous_remote_call_is_never_replayed_or_lent_to_another_call() -> TestResult {
     let (url, server) = fixture(true).await?;
     let registry = registry(Arc::new(grapt_store::SystemClock))?;

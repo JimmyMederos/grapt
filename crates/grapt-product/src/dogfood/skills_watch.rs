@@ -16,9 +16,10 @@ const MAX_WATCHES: usize = 4096;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
 type Sources = BTreeMap<LocationId, (LocationRef, BTreeSet<PathBuf>)>;
+type Scopes = BTreeMap<LocationId, (LocationRef, Vec<PathBuf>)>;
 #[derive(Default)]
 struct Signals {
-    scopes: Mutex<BTreeMap<LocationId, (LocationRef, Vec<PathBuf>)>>,
+    scopes: Mutex<Scopes>,
     dirty: Mutex<BTreeSet<LocationId>>,
     changed: Notify,
     rewatch: AtomicBool,
@@ -95,25 +96,10 @@ impl Watch {
         after_watch: &mut impl FnMut(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let registrations_changed = std::cell::Cell::new(false);
+        let prior_scopes = lock(&self.signals.scopes).clone();
+        let mut added = Vec::new();
         let result = (|| {
-            let mut scopes = BTreeMap::new();
-            for (id, (location, roots)) in &state.sources {
-                let mut matched = BTreeSet::new();
-                for root in roots {
-                    matched.insert(root.clone());
-                    let ancestor = existing_directory(root)?;
-                    let suffix = root
-                        .strip_prefix(&ancestor)
-                        .map_err(|_| "skill watch ancestry changed")?;
-                    let canonical = std::fs::canonicalize(&ancestor)
-                        .map_err(|e| format!("skill watch path is unreadable: {e}"))?;
-                    matched.insert(canonical.join(suffix));
-                }
-                scopes.insert(
-                    id.clone(),
-                    (location.clone(), matched.into_iter().collect()),
-                );
-            }
+            let scopes = watch_scopes(&state.sources)?;
             if state.backend.is_none() {
                 let signals = Arc::clone(&self.signals);
                 state.backend = Some(
@@ -140,9 +126,11 @@ impl Watch {
                 // Re-arm one directory at a time, after its ancestors. The volume
                 // root retains its registration. Stream-wide backend gaps are
                 // covered by the invalidation after this batch.
-                if rewatch && path.parent().is_some() && registered.remove(path) {
+                let known = registered.contains(path);
+                if rewatch && path.parent().is_some() && known {
                     registrations_changed.set(true);
-                    let _removed = backend.unwatch(path);
+                    unwatch(backend, path)?;
+                    registered.remove(path);
                 }
                 if !registered.contains(path) {
                     if registered.len() >= MAX_WATCHES {
@@ -153,6 +141,9 @@ impl Watch {
                         .map_err(|e| format!("skill directory watch unavailable: {e}"))?;
                     registrations_changed.set(true);
                     registered.insert(path.to_path_buf());
+                    if !known {
+                        added.push(path.to_path_buf());
+                    }
                     after_watch(path)?;
                 }
                 Ok(())
@@ -187,11 +178,24 @@ impl Watch {
             }
             for path in registered.difference(&plan).cloned().collect::<Vec<_>>() {
                 registrations_changed.set(true);
-                let _removed = backend.unwatch(&path);
+                unwatch(backend, &path)?;
                 registered.remove(&path);
             }
             Ok(())
         })();
+        if result.is_err() {
+            *lock(&self.signals.scopes) = prior_scopes;
+            if let Some(backend) = state.backend.as_mut() {
+                for path in added.into_iter().rev() {
+                    match unwatch(backend, &path) {
+                        Ok(()) => {
+                            state.registered.remove(&path);
+                        }
+                        Err(error) => self.signals.warn_once(&error),
+                    }
+                }
+            }
+        }
         if registrations_changed.get() {
             // FSEvents restarts its entire stream with SinceNow on registration
             // changes. Invalidate every scope after the final restart, including
@@ -290,6 +294,36 @@ impl Signals {
         if !dirty.is_empty() {
             self.changed.notify_one();
         }
+    }
+}
+
+fn watch_scopes(sources: &Sources) -> Result<Scopes, String> {
+    let mut scopes = BTreeMap::new();
+    for (id, (location, roots)) in sources {
+        let mut matched = BTreeSet::new();
+        for root in roots {
+            matched.insert(root.clone());
+            let ancestor = existing_directory(root)?;
+            let suffix = root
+                .strip_prefix(&ancestor)
+                .map_err(|_| "skill watch ancestry changed")?;
+            let canonical = std::fs::canonicalize(&ancestor)
+                .map_err(|e| format!("skill watch path is unreadable: {e}"))?;
+            matched.insert(canonical.join(suffix));
+        }
+        scopes.insert(
+            id.clone(),
+            (location.clone(), matched.into_iter().collect()),
+        );
+    }
+    Ok(scopes)
+}
+
+fn unwatch(backend: &mut RecommendedWatcher, path: &Path) -> Result<(), String> {
+    match backend.unwatch(path) {
+        Ok(()) => Ok(()),
+        Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => Ok(()),
+        Err(error) => Err(format!("skill directory unwatch unavailable: {error}")),
     }
 }
 

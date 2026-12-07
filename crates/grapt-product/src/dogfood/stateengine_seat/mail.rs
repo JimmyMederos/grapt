@@ -97,7 +97,7 @@ enum Ended {
     /// when it gave a frame and no wake failed, so it was healthy.
     Failed { reason: String, delivered: bool },
     /// Events were lost. Subscribe from the head, then wake for them.
-    Lagged,
+    Lagged { delivered: bool },
 }
 
 /// Handle `agent`'s mail notices until the caller stops waiting on this.
@@ -128,9 +128,10 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
             },
         };
         retry = match ended {
-            Ended::Lagged => {
+            Ended::Lagged { delivered } => {
                 after = None;
-                None
+                let waited = if delivered { None } else { retry };
+                Some(waited.map_or(FIRST_RETRY, |wait| (wait * 2).min(LAST_RETRY)))
             }
             Ended::Failed { reason, delivered } => {
                 let waited = if delivered { None } else { retry };
@@ -214,7 +215,7 @@ async fn follow<F: Feed, W: Wake>(
                 }
             }
         };
-        opened = true;
+        let delivered = opened;
         debt.open(&frame);
         match frame {
             StreamFrame::Event(event) => {
@@ -232,9 +233,10 @@ async fn follow<F: Feed, W: Wake>(
             } => {
                 let notice = debt.fresh(format!("lagged:{}", missed_through_cursor.as_str()));
                 owe(debt.owed, notice);
-                return Ended::Lagged;
+                return Ended::Lagged { delivered };
             }
         }
+        opened = true;
         if let Err(reason) = pay(wake, agent, debt.owed).await {
             return Ended::Failed {
                 reason,

@@ -91,6 +91,12 @@ async fn directories_created_during_registration_remain_watched_after_setup(
         selected.clone(),
         (location, BTreeSet::from([skills.clone()])),
     );
+    let failed = watch.reconcile_with(&mut lock(&watch.state), false, &mut |_| {
+        Err("fixture registration interrupted reconciliation".into())
+    });
+    assert!(failed.is_err());
+    assert!(lock(&watch.state).registered.is_empty());
+    assert!(lock(&watch.signals.scopes).is_empty());
     for (rewatch, name) in [(false, "during-start"), (true, "during-rearm")] {
         let child = skills.join(name);
         let mut created = false;

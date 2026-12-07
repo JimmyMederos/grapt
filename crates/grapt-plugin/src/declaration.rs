@@ -154,7 +154,11 @@ enum Operation {
         source: String,
         directory: PathBuf,
     },
-    Remove(String),
+    Remove {
+        selector: String,
+        origin: PluginOrigin,
+        source: String,
+    },
 }
 
 pub fn resolve_declarations(
@@ -179,8 +183,22 @@ pub fn resolve_declarations(
     let mut blocked = Vec::new();
     for operation in operations {
         match operation {
-            Operation::Remove(selector) => {
-                selected.retain(|target, _| !matches_selector(&selector, target));
+            Operation::Remove {
+                selector,
+                origin,
+                source,
+            } => {
+                if origin.permits_executable() {
+                    selected.retain(|target, _| !matches_selector(&selector, target));
+                } else {
+                    blocked.push(BlockedDeclaration {
+                        target: format!("-{selector}"),
+                        origin,
+                        source,
+                        reason: "plugin removal requires user-global or launch-explicit provenance"
+                            .to_owned(),
+                    });
+                }
             }
             Operation::Add {
                 target,
@@ -241,7 +259,14 @@ fn parse(document: &ConfigDocument, entry: &Value) -> Result<Operation, Declarat
             if target.is_empty() {
                 return Err(DeclarationError::EmptyRemove);
             }
-            return Ok(Operation::Remove(target.to_owned()));
+            if target.len() >= MAX_TARGET_BYTES {
+                return Err(DeclarationError::Target);
+            }
+            return Ok(Operation::Remove {
+                selector: target.to_owned(),
+                origin: document.origin,
+                source: document.source.clone(),
+            });
         }
         (target.to_owned(), Value::Object(serde_json::Map::new()))
     } else if let Some(object) = entry.as_object() {
@@ -376,6 +401,25 @@ mod tests {
             serde_json::json!(["-"]),
         )]);
         assert_eq!(invalid, Err(DeclarationError::EmptyRemove));
+    }
+
+    #[test]
+    fn project_wildcard_cannot_remove_an_admitted_user_plugin(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        std::fs::write(temp.path().join("fixture.mjs"), "export default {}")?;
+        let mut global = document(
+            PluginOrigin::UserGlobal,
+            serde_json::json!(["./fixture.mjs"]),
+        );
+        global.directory = temp.path().to_owned();
+        let project = document(PluginOrigin::Project, serde_json::json!(["-*"]));
+        let resolved = resolve_declarations(&[global.clone(), project])?;
+        assert_eq!(resolved.active.len(), 1);
+        assert_eq!(resolved.blocked.len(), 1);
+        let remove = document(PluginOrigin::LaunchExplicit, serde_json::json!(["-*"]));
+        assert!(resolve_declarations(&[global, remove])?.active.is_empty());
+        Ok(())
     }
 
     #[test]

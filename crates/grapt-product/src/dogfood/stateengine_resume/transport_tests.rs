@@ -156,6 +156,18 @@ fn shout(mode: &str) -> TestResult<Option<String>> {
     ))
 }
 
+fn bind_identity(store: &mut EventStore, session: &SessionId, mode: &str) -> Result<(), String> {
+    let key = InstructionKey::new("stateengine-identity").ok_or("fixture key")?;
+    let binding = if mode == "incognito" {
+        r#"{"scope":"incognito"}"#
+    } else {
+        r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#
+    };
+    InstructionService::put_entry(store, session, &key, binding, 1)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 async fn wire(
     mode: &str,
     session: &str,
@@ -164,18 +176,7 @@ async fn wire(
 ) -> TestResult<Wired> {
     let mut store = grapt_store::EventStore::open_in_memory()?;
     let session: SessionId = session.parse()?;
-    let key = InstructionKey::new("stateengine-identity").ok_or("key")?;
-    InstructionService::put_entry(
-        &mut store,
-        &session,
-        &key,
-        if mode == "incognito" {
-            r#"{"scope":"incognito"}"#
-        } else {
-            r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture"}"#
-        },
-        1,
-    )?;
+    bind_identity(&mut store, &session, mode)?;
     let gateway_fixture = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let inbox = gateway_fixture.gateway();
     let custody = Arc::new(Mutex::new(SessionCapabilities::default()));
@@ -187,7 +188,9 @@ async fn wire(
         grapt_store::SystemClock,
     ))?);
     let calls = Arc::new(AtomicUsize::new(0));
-    let (client, peer) = tokio::io::duplex(8192);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let client = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (peer, _) = listener.accept().await?;
     let peer = tokio::spawn(serve(
         peer,
         Script {
@@ -515,5 +518,63 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
         "the Step watchdog would win over the sidecar: {result:?}"
     );
     assert!(elapsed < watchdog);
+    Ok(())
+}
+
+#[tokio::test]
+async fn evicted_checkpoints_keep_the_live_capability_principal_pinned() -> TestResult {
+    let directory = "/scc-resume-cache";
+    let wired = wire(
+        "rust-cache",
+        "ses_resume_cache_boot",
+        directory,
+        Duration::ZERO,
+    )
+    .await?;
+    let ids = Arc::new(Ids::default());
+    let mut sessions = Vec::new();
+    for ordinal in 0..50 {
+        let session: SessionId = format!("ses_resume_cache_{ordinal}").parse()?;
+        let bound = session.clone();
+        wired
+            .inbox
+            .exclusive(move |inbox| bind_identity(inbox.store_mut(), &bound, "rust-cache"))
+            .await??;
+        wired
+            .custody
+            .lock()
+            .map_err(|_| "custody")?
+            .put(session.clone(), "SCC_CAPABILITY")?;
+        let mut resume = ResumeContext::new(
+            (
+                session,
+                AgentId::new("fixture").ok_or("agent")?,
+                directory.into(),
+            ),
+            (
+                wired.inbox.clone(),
+                Arc::clone(&wired.custody),
+                Arc::clone(&wired.registry),
+            ),
+            Arc::clone(&wired.resume.published),
+            ids.clone(),
+        );
+        resume.refresh().await.map_err(|error| error.to_string())?;
+        assert!(resume.take_input()?.is_some());
+        sessions.push(resume);
+    }
+    let oldest = sessions.first_mut().ok_or("missing oldest session")?;
+    // The fixture changes only the remote session ID, then restores it.
+    assert_eq!(
+        oldest.refresh().await,
+        Err(ContinuityUnavailable::Principal)
+    );
+    oldest.refresh().await.map_err(|error| error.to_string())?;
+    assert!(oldest.take_input()?.is_some());
+    let newest = sessions.last_mut().ok_or("missing newest session")?;
+    newest.refresh().await.map_err(|error| error.to_string())?;
+    assert!(newest.take_input()?.is_some());
+    assert_eq!(wired.calls.load(Ordering::SeqCst), 52);
+    wired.peer.abort();
     Ok(())
 }

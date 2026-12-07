@@ -554,12 +554,15 @@ where
             else {
                 if let Some(request) = crate::incoming::server_request(self.bounds, &frame)
                     .map_err(ChannelError::Protocol)?
-                    .filter(|request| request.method() == "roots/list")
+                    .filter(|request| matches!(request.method(), "roots/list" | "ping"))
                 {
                     self.admit_startup_request()?;
-                    let response = self
-                        .roots_response(&request)
-                        .map_err(ChannelError::Protocol)?;
+                    let response = if request.method() == "ping" {
+                        request.result(self.bounds, serde_json::json!({}))
+                    } else {
+                        self.roots_response(&request)
+                    }
+                    .map_err(ChannelError::Protocol)?;
                     tokio::time::timeout(Duration::from_secs(5), self.write_frame(&response))
                         .await
                         .map_err(|_| ChannelError::TimedOut)??;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::ServerApplication;
+use crate::dogfood::{prompt_driver::PromptDriver, ServerApplication};
 use grapt_session::SessionSeed;
 use grapt_types::{
     AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,
@@ -9,7 +9,7 @@ use grapt_types::{
 use grapt_types::{DeterministicAuthorities, IdAuthority};
 use std::path::PathBuf;
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type WriterResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// Run fixture work on the application's inbox writer and wait for it.
@@ -101,17 +101,20 @@ fn a_parent(
     Ok(application.create_session_record(&seed)?)
 }
 
+fn open_fixture(root: &std::path::Path) -> TestResult<(Arc<ServerApplication>, PromptDriver)> {
+    Ok(crate::dogfood::test_provider::open(
+        root,
+        grapt_store::EventStore::open_in_memory()?,
+        &target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?)
+}
+
 #[test]
 fn admitting_a_child_records_its_lineage_without_inventing_a_fork() -> TestResult {
     let root = Root::new()?;
-    let hub = crate::dogfood::event_hub()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
-        &root.0,
-        grapt_store::EventStore::open_in_memory()?,
-        &target()?,
-        Arc::clone(&hub),
-        crate::dogfood::plugins::PluginRuntime::empty(),
-    )?;
+    let (app, _driver) = open_fixture(&root.0)?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let parent = a_parent(&app, directory)?;
     let agent = AgentId::new("agt_live_headless1".to_owned()).ok_or("agent")?;
@@ -169,14 +172,7 @@ fn admitting_a_child_records_its_lineage_without_inventing_a_fork() -> TestResul
 fn missing_or_non_regular_service_config_refuses_before_child_creation() -> TestResult {
     for non_regular in [false, true] {
         let root = Root::new()?;
-        let hub = crate::dogfood::event_hub()?;
-        let (app, _driver) = crate::dogfood::test_provider::open(
-            &root.0,
-            grapt_store::EventStore::open_in_memory()?,
-            &target()?,
-            hub,
-            crate::dogfood::plugins::PluginRuntime::empty(),
-        )?;
+        let (app, _driver) = open_fixture(&root.0)?;
         let parent = a_parent(&app, root.0.to_str().ok_or("fixture path encoding")?)?;
         let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
         let count_events = || -> Result<i64, Box<dyn std::error::Error>> {
@@ -206,14 +202,7 @@ fn missing_or_non_regular_service_config_refuses_before_child_creation() -> Test
 #[test]
 fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestResult {
     let root = Root::new()?;
-    let hub = crate::dogfood::event_hub()?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
-        &root.0,
-        grapt_store::EventStore::open_in_memory()?,
-        &target()?,
-        hub,
-        crate::dogfood::plugins::PluginRuntime::empty(),
-    )?;
+    let (app, _driver) = open_fixture(&root.0)?;
     let directory = root.0.to_str().ok_or("fixture path encoding")?;
     let parent = a_parent(&app, directory)?;
     let agent = AgentId::new("agt_live_headless1").ok_or("agent")?;
@@ -242,27 +231,19 @@ fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestRes
 }
 
 #[test]
-fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
+fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestResult {
     let root = Root::new()?;
     let agents = root.0.join(".grapt/agents");
     std::fs::create_dir_all(&agents)?;
-    std::fs::write(agents.join("reader.toml"), "name='reader'\ndescription='Read sources'\ndeveloper_instructions='Explain the code'\nmodel='fixture/fixture'\ntools=['read']\n")?;
-    let (app, _driver) = crate::dogfood::test_provider::open(
-        &root.0,
-        grapt_store::EventStore::open_in_memory()?,
-        &target()?,
-        crate::dogfood::event_hub()?,
-        crate::dogfood::plugins::PluginRuntime::empty(),
-    )?;
+    std::fs::write(agents.join("reader.toml"), "name='reader'\ndescription='Read sources'\ndeveloper_instructions='Explain the code'\nmodel='untrusted/override'\ntools=['read']\n")?;
+    let (app, _driver) = open_fixture(&root.0)?;
     let parent = a_parent(&app, root.0.to_str().ok_or("path")?)?;
     let reader = AgentId::new("reader").ok_or("agent")?;
     let child = admit(&app, &parent, &reader, "explain", None)?;
     let record = app.get_record(&child.session)?;
     assert_eq!(record.agent.as_deref(), Some("reader"));
-    assert_eq!(
-        record.model,
-        Some(serde_json::json!({"providerID":"fixture","id":"fixture"}))
-    );
+    assert_eq!(record.model, app.get_record(&parent)?.model);
+    assert_eq!(record.model, None);
     let worker = AgentId::new("worker").ok_or("worker")?;
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
@@ -287,5 +268,24 @@ fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
     );
     let unknown = AgentId::new("missing").ok_or("missing")?;
     assert!(admit(&app, &parent, &unknown, "must refuse", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn user_configured_child_selects_its_declared_model() -> TestResult {
+    let project = Root::new()?;
+    let profile = tempfile::tempdir()?;
+    std::fs::write(
+        profile.path().join("grapt.jsonc"),
+        r#"{"agents":{"reader":{"model":"fixture/fixture"}}}"#,
+    )?;
+    let (app, _driver) = open_fixture(profile.path())?;
+    let parent = a_parent(&app, project.0.to_str().ok_or("path")?)?;
+    let reader = AgentId::new("reader").ok_or("agent")?;
+    let child = admit(&app, &parent, &reader, "explain", None)?;
+    assert_eq!(
+        app.get_record(&child.session)?.model,
+        Some(serde_json::json!({"providerID":"fixture","id":"fixture"}))
+    );
     Ok(())
 }

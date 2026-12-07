@@ -205,14 +205,16 @@ async fn a_refused_report_is_retried_until_the_host_holds_the_latest_state() {
     publisher.host_mut().refused_reports = 1;
     publisher.apply(Command::Reconcile).await;
     assert_eq!(publisher.retry_in(), Some(Duration::from_secs(1)));
-    tokio::time::advance(Duration::from_secs(1)).await;
-    publisher.apply(Command::Reconcile).await;
+    publisher.apply(turn("exe_during_backoff")).await;
     assert_eq!(publisher.retry_in(), None);
     let host = publisher.host();
     assert_eq!(host.reports, [Activity::Busy, Activity::Idle]);
     assert_eq!(
         host.published,
-        [(SessionId("ses_seat_1".into()), "exe_a".into())]
+        [
+            (SessionId("ses_seat_1".into()), "exe_a".into()),
+            (SessionId("ses_seat_2".into()), "exe_during_backoff".into()),
+        ]
     );
 }
 
@@ -260,14 +262,14 @@ fn busy_hub() -> Result<Arc<grapt_api::DogfoodEventHub>, Box<dyn std::error::Err
     Ok(Arc::new(hub))
 }
 
-#[test]
-fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> TestResult {
+#[tokio::test]
+async fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> TestResult {
     let hub = busy_hub()?;
     // The only slot is taken, so the observer waits for room.
     let held = hub.subscribe_host()?;
     let stop = Arc::new(super::Stop::default());
     let desired = Arc::new(Desired::default());
-    let (commands, received) = std::sync::mpsc::sync_channel(8);
+    let (commands, mut received) = tokio::sync::mpsc::channel(8);
     let observer = {
         let (hub, stop, desired) = (Arc::clone(&hub), Arc::clone(&stop), Arc::clone(&desired));
         std::thread::spawn(move || super::observe(&hub, &stop, &desired, &commands))
@@ -283,7 +285,10 @@ fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> Test
     subscribed(&stop, Some(&first))?;
     let wait = Duration::from_secs(10);
     for _ in 0..2 {
-        assert_eq!(received.recv_timeout(wait)?, Command::Reconcile);
+        assert_eq!(
+            tokio::time::timeout(wait, received.recv()).await?,
+            Some(Command::Reconcile)
+        );
         assert_eq!(desired.get(), Some(Activity::Busy));
     }
     stop.stop();
@@ -420,5 +425,105 @@ async fn stopping_the_seat_ends_the_mail_wait_at_once() -> TestResult {
     tokio::time::timeout(Duration::from_secs(5), mail).await??;
     // A seat already stopping never starts waiting.
     tokio::time::timeout(Duration::from_millis(100), stop.until_stopped()).await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResult {
+    use grapt_stateengine_ipc::ProjectId;
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        process::Command as Process,
+        time::timeout,
+    };
+
+    // Re-execute in isolation to observe the publisher's process-wide diagnostics.
+    const RECEIPT: &str = "GRAPT_TEST_FINAL_ACTIVITY_RECEIPT";
+    let Ok(receipt) = std::env::var(RECEIPT) else {
+        for receipt in ["idle", "busy"] {
+            let output = timeout(
+                Duration::from_secs(25),
+                Process::new(std::env::current_exe()?)
+                    .args([
+                        "--exact",
+                        "dogfood::stateengine_seat::tests::stopping_with_a_turn_in_flight_reconnects_to_report_idle",
+                        "--nocapture",
+                    ])
+                    .env(RECEIPT, receipt)
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await??;
+            let log = String::from_utf8(output.stderr)?;
+            assert!(output.status.success(), "{receipt} receipt: {log}");
+            assert!(
+                log.contains("1 active turn(s) unconfirmed, 1 queued turn(s) not sent"),
+                "{log}"
+            );
+            assert_eq!(
+                log.contains("reason=final-idle-unconfirmed"),
+                receipt == "busy",
+                "{receipt} receipt: {log}"
+            );
+            if receipt == "busy" {
+                assert!(log.contains("reported Busy for activity Idle"), "{log}");
+            }
+        }
+        return Ok(());
+    };
+
+    let root = tempfile::tempdir_in("/tmp")?;
+    let mut peer = Process::new("python3")
+        .args([
+            "-I",
+            "-u",
+            "-c",
+            include_str!("../../../tests/support/stateengine_seat_peer.py"),
+        ])
+        .arg(root.path())
+        .arg(receipt)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut witness = BufReader::new(peer.stdout.take().ok_or("peer stdout")?).lines();
+    timeout(Duration::from_secs(20), async {
+        assert_eq!(witness.next_line().await?.as_deref(), Some("ready"));
+        let pid = peer.id().ok_or("peer pid")?;
+        let (commands, received) = tokio::sync::mpsc::channel(2);
+        let (ending, ended) = std::sync::mpsc::channel();
+        let stop = Arc::new(super::Stop::default());
+        let desired = Arc::new(Desired::default());
+        desired.set(Activity::Busy);
+        let worker = super::spawn_publisher(
+            super::SeatConfig {
+                home: root.path().to_owned(),
+                binary: std::fs::read_link(format!("/proc/{pid}/exe"))?,
+                project: ProjectId("prj_fixture".into()),
+                agent: AgentSelector::Id(AgentId("ag_fixture".into())),
+            },
+            Arc::default(),
+            desired,
+            received,
+            Arc::clone(&stop),
+            ending,
+        )?;
+        commands.try_send(turn("exe_in_flight"))?;
+        assert_eq!(witness.next_line().await?.as_deref(), Some("turn"));
+        commands.try_send(turn("exe_queued"))?;
+        stop.stop();
+        assert_eq!(witness.next_line().await?.as_deref(), Some("idle"));
+        assert!(peer.wait().await?.success());
+        assert!(commands.is_closed());
+        assert_eq!(commands.capacity(), 2);
+        assert_eq!(
+            ended.recv_timeout(Duration::from_secs(1)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        worker.join().map_err(|_| "publisher panicked")?;
+        TestResult::Ok(())
+    })
+    .await??;
     Ok(())
 }

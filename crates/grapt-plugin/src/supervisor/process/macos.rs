@@ -221,7 +221,7 @@ pub(in crate::supervisor) struct Journalled {
 }
 
 impl Journalled {
-    fn retire_if_ended(&self) -> Result<(), PluginError> {
+    pub(super) fn retire_if_ended(&self) -> Result<(), PluginError> {
         match journal::prove_ended(&self.record, &LiveCensus) {
             Some(proof) => self.journal.retire_record(proof),
             None => Err(PluginError::Runtime(format!(
@@ -236,8 +236,7 @@ impl Journalled {
 /// held the group dies on its authority, with every descendant of the leader
 /// outside the group now in the table; without it no group is signalled.
 /// Every process the watchdog saw in the tree is killed only under its
-/// recorded identity. The journal record goes only once the sentinel's reap
-/// is observed: an unreleased sentinel stays reclaimable by a successor.
+/// recorded identity. The caller retires the record after reaping the leader.
 pub(super) fn kill_tree(
     group: u32,
     leader: u32,
@@ -245,7 +244,6 @@ pub(super) fn kill_tree(
     tracked: &Tracked,
     custody: &Custody,
     reap: Duration,
-    record: Option<&Journalled>,
 ) -> Result<(), PluginError> {
     let mut sentinel = custody.lock().map_err(|_| PluginError::Poisoned)?;
     let holder = sentinel.as_ref().map(Child::id);
@@ -276,7 +274,6 @@ pub(super) fn kill_tree(
             }),
     );
     let killed = kill_all(targets, reap);
-    let held = sentinel.is_some();
     // Custody is released only once the sentinel's reap is observed, within
     // the declared bound; a sentinel that survives it stays held and named.
     let released = release(
@@ -284,18 +281,11 @@ pub(super) fn kill_tree(
         reap,
         &format!("sentinel of process group {group}"),
     );
-    // The record is retired only after a successful group kill and an
-    // observed sentinel reap, and then only on a fresh proof that the group
-    // is gone; any doubt keeps it for a successor's reclaim.
-    let retired = match record {
-        Some(record) if held && killed.is_ok() && released.is_ok() => record.retire_if_ended(),
-        _ => Ok(()),
-    };
-    both(both(killed, released), retired)
+    both(killed, released)
 }
 
 /// Both outcomes, neither dropped.
-fn both(
+pub(super) fn both(
     first: Result<(), PluginError>,
     second: Result<(), PluginError>,
 ) -> Result<(), PluginError> {
@@ -344,32 +334,23 @@ fn abandon_launched(
     let custody: Custody = Arc::new(Mutex::new(Some(sentinel)));
     let mut leader = Some(leader);
     let mut children = Vec::new();
-    let stopped = kill_tree(
-        group,
-        leader_pid,
-        0,
-        &Tracked::new(),
-        &custody,
-        reap,
-        Some(record),
-    );
+    let stopped = kill_tree(group, leader_pid, 0, &Tracked::new(), &custody, reap);
     // A leader that survives its bound stays in `leader` for stranded custody.
     let released = release(&mut leader, reap, "abandoned bridge leader");
     children.extend(leader.take());
     if let Ok(mut held) = custody.lock() {
         children.extend(held.take());
     }
-    let error = match both(stopped, released) {
+    let error = match both(stopped, released).and_then(|()| record.retire_if_ended()) {
         Ok(()) => error,
         Err(cleanup) => PluginError::Spawn(format!("{error}; teardown: {cleanup}")),
     };
-    // The record stays unless `kill_tree` already confirmed the group gone.
     abandon(containment, instance, children, reap, error)
 }
 
 /// `abandon` for a start that already built its control: the tree is killed
-/// through its custody first (which removes its record once the sentinel is
-/// reaped), then whatever remains is abandoned.
+/// through its custody first, reaping before the record is retired. Whatever
+/// remains is abandoned.
 fn abandon_control(
     containment: &AggregateContainment,
     instance: u64,
@@ -377,7 +358,7 @@ fn abandon_control(
     error: PluginError,
 ) -> PluginError {
     let mut children = Vec::new();
-    let stopped = control.stop_containment();
+    let stopped = control.terminate();
     if let Ok(mut held) = control.child.lock() {
         children.extend(held.take());
     }
@@ -691,9 +672,16 @@ impl Supervision {
 impl Drop for Supervision {
     fn drop(&mut self) {
         self.registry.stopped.store(true, Ordering::Release);
-        if let Ok(mut watched) = self.registry.watched.lock() {
-            for watched in watched.drain(..) {
-                let _ = watched.control.stop_containment();
+        let watched = self
+            .registry
+            .watched
+            .lock()
+            .map(|mut watched| std::mem::take(&mut *watched));
+        if let Ok(watched) = watched {
+            for watched in watched {
+                if let Err(error) = watched.control.terminate() {
+                    grapt_diagnostics::report(error.to_string());
+                }
             }
         }
         // A bounded last chance for failed starts' children before the
@@ -727,7 +715,9 @@ fn run(registry: &Registry, aggregate: &Aggregate, stranded: &Stranded<Child>) {
         for action in actions {
             match action {
                 Action::Stop(control) => {
-                    let _ = control.stop_containment();
+                    if let Err(error) = control.terminate() {
+                        grapt_diagnostics::report(error.to_string());
+                    }
                 }
                 Action::Terminate(control, Verdict::Resource(reason)) => {
                     let _ = control.terminate_for(ViolationKind::Resource, reason);

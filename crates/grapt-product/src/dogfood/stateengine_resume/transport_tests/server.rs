@@ -21,10 +21,11 @@ pub(super) struct Script {
     pub(super) rebind: Option<(Arc<Mutex<SessionCapabilities>>, SessionId)>,
 }
 
-pub(super) async fn serve(stream: tokio::io::DuplexStream, script: Script) -> Result<(), String> {
+pub(super) async fn serve(stream: tokio::net::TcpStream, script: Script) -> Result<(), String> {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
-    for _ in 0..12 {
+    let calls = if script.mode == "rust-cache" { 56 } else { 12 };
+    for _ in 0..calls {
         let mut line = String::new();
         let count = tokio::io::AsyncReadExt::take(&mut read, 8192)
             .read_line(&mut line)
@@ -93,12 +94,22 @@ impl Script {
         assert!(params["arguments"].get("agent_id").is_none());
         let body = if self.rust() {
             assert_eq!(params["name"], "stateengine_resume");
-            if ordinal == 0 {
+            if self.mode == "rust-cache" {
+                assert!(
+                    params["arguments"].get("since").is_none()
+                        && params["arguments"].get("packet_id").is_none(),
+                    "expected a packetless cold resume"
+                );
+            } else if ordinal == 0 {
                 assert!(params["arguments"].get("since").is_none());
             } else {
                 assert_eq!(params["arguments"]["since"], rust_cursor(&self.mode, 0));
             }
-            rust_reply(&self.mode, ordinal)
+            let mut reply = rust_reply(&self.mode, ordinal);
+            if self.mode == "rust-cache" && ordinal == 50 {
+                reply["principal"]["session_id"] = json!("ses_other_remote");
+            }
+            reply
         } else if ordinal == 1 && self.mode != "wrong" {
             assert_eq!(params["name"], "stateengine_msg_list");
             assert_eq!(

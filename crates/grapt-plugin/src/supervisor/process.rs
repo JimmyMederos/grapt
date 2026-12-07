@@ -267,12 +267,14 @@ impl ProcessControl {
         if self.exit_observed.load(Ordering::Acquire) {
             let outcome = self.stop_containment();
             *held = None;
-            return outcome;
+            return outcome.and_then(|()| self.finish_containment());
         }
         let Some(child) = held.as_mut() else {
             return Ok(());
         };
-        self.stop_containment()?;
+        let stopped = self.stop_containment();
+        #[cfg(target_os = "linux")]
+        stopped?;
         let deadline = tokio::time::Instant::now()
             .checked_add(self.cleanup)
             .ok_or(PluginError::Timeout("process cleanup"))?;
@@ -280,25 +282,40 @@ impl ProcessControl {
             .checked_add(self.reap)
             .ok_or(PluginError::Timeout("process cleanup"))?;
         let unit = self.containment.label();
-        loop {
+        let reaped = loop {
             match child.try_wait() {
                 Ok(Some(_)) => {
                     self.exit_observed.store(true, Ordering::Release);
                     *held = None;
-                    return Ok(());
+                    break Ok(());
                 }
                 Ok(None) if tokio::time::Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(10));
                 }
                 Ok(None) => {
-                    child
+                    break child
                         .kill()
-                        .map_err(|error| PluginError::Protocol(error.to_string()))?;
-                    return self.reap_after_kill(&mut held, total_deadline, &unit);
+                        .map_err(|error| PluginError::Protocol(error.to_string()))
+                        .and_then(|()| self.reap_after_kill(&mut held, total_deadline, &unit));
                 }
-                Err(error) => return Err(PluginError::Protocol(error.to_string())),
+                Err(error) => break Err(PluginError::Protocol(error.to_string())),
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let reaped = macos::both(stopped, reaped);
+        reaped.and_then(|()| self.finish_containment())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn finish_containment(&self) -> Result<(), PluginError> {
+        #[cfg(target_os = "macos")]
+        {
+            let ProcessContainment::Watchdog { record, .. } = &self.containment;
+            if let Some(record) = record {
+                return record.retire_if_ended();
             }
         }
+        Ok(())
     }
 
     /// Wait the post-kill bound for a killed launcher to be reaped. The bound
@@ -375,18 +392,10 @@ impl ProcessControl {
                 floor,
                 tracked,
                 custody,
-                record,
+                ..
             } => {
                 let tracked = tracked.lock().map_err(|_| PluginError::Poisoned)?.clone();
-                macos::kill_tree(
-                    *group,
-                    *leader,
-                    *floor,
-                    &tracked,
-                    custody,
-                    self.reap,
-                    record.as_deref(),
-                )
+                macos::kill_tree(*group, *leader, *floor, &tracked, custody, self.reap)
             }
             #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
             _ => Err(PluginError::Runtime(UNSUPPORTED_PLATFORM.to_owned())),

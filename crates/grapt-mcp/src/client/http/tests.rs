@@ -394,10 +394,14 @@ async fn byte_bridge_serializes_notification_acceptance_before_discovery() -> Te
         response(
             "200 OK",
             "Content-Type: application/json\r\nMcp-Session-Id: bridge\r\n",
-            initialize,
+            &format!("{initialize}\n"),
         ),
         response("202 Accepted", "", ""),
-        response("200 OK", "Content-Type: application/json\r\n", catalog),
+        response(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            "{\n\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}",
+        ),
     ])
     .await?;
     let mut connection = crate::client::connect(HttpClient::new(&url, 4096)?, budgets())?;
@@ -407,7 +411,11 @@ async fn byte_bridge_serializes_notification_acceptance_before_discovery() -> Te
         .await?;
     assert_eq!(line(&mut connection.reader).await?, initialize);
     connection.writer.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n").await?;
-    assert_eq!(line(&mut connection.reader).await?, catalog);
+    let delivered: serde_json::Value = serde_json::from_str(&line(&mut connection.reader).await?)?;
+    assert_eq!(
+        delivered,
+        serde_json::from_str::<serde_json::Value>(catalog)?
+    );
     let requests = tokio::time::timeout(BUDGET, server)
         .await??
         .map_err(|error| error as Box<dyn Error>)?;
@@ -453,6 +461,94 @@ async fn byte_bridge_handles_a_server_ping_while_its_post_stream_is_open() -> Te
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"server-ping\",\"result\":{}}\n")
         .await?;
     assert_eq!(line(&mut connection.reader).await?, terminal);
+    tokio::time::timeout(BUDGET, server)
+        .await??
+        .map_err(|error| error as Box<dyn Error>)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn bridge_keeps_serving_after_a_post_or_sse_body_times_out() -> TestResult {
+    use crate::host::channel::{ChannelError, McpChannel};
+    use crate::{tools_call_request, McpBounds, McpToolName};
+
+    for send_sse_headers in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut stalled, _) = listener.accept().await?;
+            assert!(request(&mut stalled).await?.contains("first"));
+            if send_sse_headers {
+                stalled.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await?;
+            }
+            let (mut next, _) = listener.accept().await?;
+            assert!(request(&mut next).await?.contains("second"));
+            next.write_all(
+                response(
+                    "200 OK",
+                    "Content-Type: application/json\r\n",
+                    r#"{"jsonrpc":"2.0","id":2,"result":{"continued":true}}"#,
+                )
+                .as_bytes(),
+            )
+            .await?;
+            Ok::<_, FixtureError>(())
+        });
+        let short = Duration::from_millis(150);
+        let budgets = crate::client::TransportBudgets {
+            execution: short,
+            ..budgets()
+        };
+        let connection = crate::client::connect(HttpClient::new(&url, 4096)?, budgets)?;
+        let bounds = McpBounds::conservative()?;
+        let mut channel = McpChannel::new(connection.reader, connection.writer, bounds);
+        let first = tools_call_request(
+            channel.sequence(),
+            bounds,
+            &McpToolName::new("first").ok_or("first tool")?,
+            serde_json::json!({}),
+        )?;
+        assert!(matches!(
+            channel.exchange(first, short).await,
+            Err(ChannelError::TimedOut)
+        ));
+        tokio::time::sleep(short).await;
+        let second = tools_call_request(
+            channel.sequence(),
+            bounds,
+            &McpToolName::new("second").ok_or("second tool")?,
+            serde_json::json!({}),
+        )?;
+        let result = channel
+            .exchange(second, BUDGET)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(result["continued"], true);
+        tokio::time::timeout(BUDGET, server)
+            .await??
+            .map_err(|error| error as Box<dyn Error>)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_json_rpc_keeps_a_url_required_code_without_usable_data() -> TestResult {
+    use crate::host::channel::{ChannelError, McpChannel};
+    use crate::{tools_list_request, McpBounds};
+    let (url, server) = fixture(vec![response(
+        "200 OK",
+        "Content-Type: application/json\r\n",
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32042,"message":"sensitive server text","data":{}}}"#,
+    )]).await?;
+    let connection = crate::client::connect(HttpClient::new(&url, 4096)?, budgets())?;
+    let bounds = McpBounds::conservative()?;
+    let mut channel = McpChannel::new(connection.reader, connection.writer, bounds);
+    let request = tools_list_request(channel.sequence(), bounds)?;
+    let Err(ChannelError::Protocol(error)) = channel.exchange(request, BUDGET).await else {
+        return Err("expected correlated remote error".into());
+    };
+    assert!(error.to_string().contains("-32042"));
+    assert!(!error.to_string().contains("sensitive"));
     tokio::time::timeout(BUDGET, server)
         .await??
         .map_err(|error| error as Box<dyn Error>)?;

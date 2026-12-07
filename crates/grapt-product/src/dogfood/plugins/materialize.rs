@@ -2,7 +2,7 @@ use super::super::legacy_names;
 use super::*;
 
 /// A callback reference a transform draft binds to a plugin-owned callback.
-type CallbackRefs = BTreeMap<String, (String, u64)>;
+type CallbackRefs = BTreeSet<(String, (String, u64))>;
 
 /// Run one domain's transforms on the candidate. A transform may edit the
 /// shared draft, but every callback reference it adds or changes must name
@@ -38,8 +38,8 @@ fn refuse_foreign_binding(
     plugin: &str,
     domain: &str,
 ) -> Result<(), String> {
-    for (key, reference) in after {
-        if before.get(key) != Some(reference) && reference.0 != plugin {
+    for (key, reference) in after.difference(before) {
+        if reference.0 != plugin {
             return Err(format!(
                 "plugin {plugin} {domain} transform bound {key} to a callback owned by plugin {}",
                 reference.0
@@ -76,16 +76,21 @@ fn websearch_refs(value: &Value) -> CallbackRefs {
 
 fn integration_refs(value: &Value) -> CallbackRefs {
     let mut refs = CallbackRefs::new();
-    for (index, row) in value
+    for row in value
         .get("methods")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .enumerate()
     {
+        let integration = row["integrationID"].as_str();
+        let kind = row["method"]["type"].as_str();
+        let method = row["method"]["id"].as_str().or(kind);
         for slot in ["authorize", "refresh", "label"] {
             if let Some(reference) = callback_ref(row.get(slot)) {
-                refs.insert(format!("method #{index} {slot}"), reference);
+                refs.insert((
+                    format!("method {integration:?}/{method:?} ({kind:?}) {slot}"),
+                    reference,
+                ));
             }
         }
     }
@@ -489,6 +494,15 @@ mod tests {
             "a transform rebound another plugin's provider callback: {refused:?}"
         );
         let methods = json!({"methods":[{"integrationID":"x","method":{"type":"oauth"},"authorize":{"plugin_id":"plugin.a","callback":2}}]});
+        let mut moved = methods.clone();
+        moved["methods"][0]["integrationID"] = json!("different-integration");
+        assert!(refuse_foreign_binding(
+            &integration_refs(&methods),
+            &integration_refs(&moved),
+            "plugin.b",
+            "integration",
+        )
+        .is_err());
         assert!(refuse_foreign_binding(
             &CallbackRefs::new(),
             &integration_refs(&methods),
