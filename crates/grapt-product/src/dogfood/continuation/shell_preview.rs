@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn external_mcp_tool_outputs_bound_inline_and_point_to_history() -> Result<(), String> {
-        use grapt_artifact::{
+        use grapt_store::artifact::{
             ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget,
             Sensitivity,
         };

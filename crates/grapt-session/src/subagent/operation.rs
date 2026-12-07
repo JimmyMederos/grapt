@@ -20,7 +20,7 @@ use grapt_types::{
     ToolCallId,
 };
 
-use grapt_artifact::{ArtifactKind, ArtifactStore, FetchError, ReadBudget, Verified};
+use grapt_store::artifact::{ArtifactKind, ArtifactStore, FetchError, ReadBudget, Verified};
 
 /// How the subagent runs. The mode determines the only legal delivery route:
 /// a background operation delivers a typed operation fact to the parent; a

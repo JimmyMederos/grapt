@@ -624,7 +624,7 @@ impl TerminalRegistry {
                 .record(
                     session,
                     &operation,
-                    grapt_event::session_terminal::TerminalState::Starting,
+                    grapt_store::event::session_terminal::TerminalState::Starting,
                     None,
                 )
                 .await
@@ -638,7 +638,7 @@ impl TerminalRegistry {
             Ok(entry) => entry,
             Err(error) => {
                 if let Some(history) = &self.history {
-                    history.record(session, &operation, grapt_event::session_terminal::TerminalState::NotStarted { reason: error.clone() }, None)
+                    history.record(session, &operation, grapt_store::event::session_terminal::TerminalState::NotStarted { reason: error.clone() }, None)
                         .await
                         .map_err(|record| mcp_call::EffectFailure::from(format!("command did not start: {error}; its refusal could not be saved: {record}")))?;
                 }

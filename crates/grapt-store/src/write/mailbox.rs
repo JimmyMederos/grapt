@@ -3,6 +3,9 @@
 
 use super::{AppendInput, Appended, EventStore, FencedWriter, WriteError};
 use crate::attempt_receipt::AttemptRecordCeiling;
+use crate::event::mail_presented::MailPresented;
+use crate::event::mail_progress::MailPageRecorded;
+use crate::event::AggregateId;
 use crate::governed::GovernedTransaction;
 use crate::mailbox;
 use crate::mailbox::remote::presentation::{self, MailBindingExpectation};
@@ -13,9 +16,6 @@ use crate::mailbox::remote::{
     self, HistoryRows, RemoteMailboxAdmission, RemoteMailboxCheckpointPage, RemoteMailboxInput,
     RemoteMailboxPage, RemoteMailboxRecord, RemoteMailboxScope,
 };
-use grapt_event::mail_presented::MailPresented;
-use grapt_event::mail_progress::MailPageRecorded;
-use grapt_event::AggregateId;
 use grapt_types::remote_mail::ack::DeliveryAdmissionAck;
 use grapt_types::remote_mail::progress::MailTransportVersion;
 use grapt_types::remote_mail::SecondaryProjectionState;

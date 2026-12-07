@@ -30,9 +30,9 @@ fn recent_skill_failure_retains_recovery_and_charges_it_without_foreign_text() -
         let captured = artifacts
             .capture(
                 std::io::Cursor::new(text.as_bytes()),
-                grapt_artifact::CaptureBound::new(2048, 2048).ok_or("capture bound")?,
-                grapt_artifact::ArtifactKind::CapturedOutput,
-                grapt_artifact::Sensitivity::Ordinary,
+                grapt_store::artifact::CaptureBound::new(2048, 2048).ok_or("capture bound")?,
+                grapt_store::artifact::ArtifactKind::CapturedOutput,
+                grapt_store::artifact::Sensitivity::Ordinary,
             )
             .map_err(|e| e.to_string())?;
         let call = ToolCallId::new("call_skill_recovery").ok_or("call")?;

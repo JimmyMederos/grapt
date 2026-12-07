@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::request_cache::{self, RequestCacheFact};
+use grapt_store::event::request_cache::{self, RequestCacheFact};
 use grapt_types::request_cache::{RequestCacheFingerprint, RequestComponents};
 fn fact(attempt: &str, step: u32, tool: u8) -> Result<RequestCacheFact, String> {
     Ok(RequestCacheFact {
@@ -145,7 +145,7 @@ fn a_usage_only_retry_joins_its_durable_request_step_without_inheriting_a_model(
         &request_cache::encode(&retry),
     )?;
     usage(&conn, "ses_cache_retry", 2, "pat_retry", 7)?;
-    let ended = grapt_event::session_step_ended::StepEndedFact::new(
+    let ended = grapt_store::event::session_step_ended::StepEndedFact::new(
         retry.step,
         grapt_types::ProviderCompletionDisposition::AssertedComplete,
     );
@@ -154,7 +154,7 @@ fn a_usage_only_retry_joins_its_durable_request_step_without_inheriting_a_model(
         "ses_cache_retry",
         3,
         "session.step.ended.2",
-        &grapt_event::session_step_ended::encode(&ended),
+        &grapt_store::event::session_step_ended::encode(&ended),
     )?;
     let snapshot = conn.read("ses_cache_retry")?;
     let attempt = snapshot
@@ -187,7 +187,7 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
         if mode == "usage-only" {
             usage(&conn, "ses_cache_legacy", 2, "pat_legacy", 7)?;
         } else {
-            let coordinates = grapt_event::compaction_call::CallCoordinates {
+            let coordinates = grapt_store::event::compaction_call::CallCoordinates {
                 compaction: grapt_types::CompactionId::new("cache-legacy").ok_or("compaction")?,
                 attempt: PhysicalAttemptId::new("pat_legacy").ok_or("attempt")?,
                 step: StepNumber::new(1).ok_or("step")?,
@@ -197,7 +197,7 @@ fn an_unrecorded_retry_or_summary_breaks_request_adjacency() -> TestResult {
                 "ses_cache_legacy",
                 2,
                 "session.compaction.call.started.1",
-                &grapt_event::compaction_call::encode_started(&coordinates),
+                &grapt_store::event::compaction_call::encode_started(&coordinates),
             )?;
         }
         let second = fact("pat_cache_two", 2, 9)?;

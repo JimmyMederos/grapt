@@ -1,6 +1,6 @@
 //! The configured-call registry and durable form producer on one duplex connection.
 use super::{elicitation::FormProducer, mcp};
-use grapt_form::{catalog::FormState, global_catalog::pending_global_forms, FormService};
+use grapt_store::form::{catalog::FormState, global_catalog::pending_global_forms, FormService};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -139,7 +139,7 @@ async fn start_call(
 
 async fn pending_form(
     inbox: &crate::dogfood::test_gateway::TestGateway,
-) -> Result<grapt_form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
+) -> Result<grapt_store::form::global_catalog::GlobalFormRecord, Box<dyn std::error::Error>> {
     Ok(tokio::time::timeout(Duration::from_secs(1), async {
         loop {
             let rows = inbox

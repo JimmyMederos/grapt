@@ -181,7 +181,7 @@ fn record_terminal(store: &mut EventStore, session: &SessionId, id: &str) -> Tes
     let aggregate = AggregateId::Session(session.clone());
     store.elect_writer(&aggregate)?;
     let writer = store.fencing_token(&aggregate)?;
-    let fact = grapt_event::session_tool_terminal::ToolTerminalFact::new(
+    let fact = grapt_store::event::session_tool_terminal::ToolTerminalFact::new(
         PhysicalAttemptId::new("att_retired_mix").ok_or("attempt")?,
         grapt_types::ToolCallId::new(id).ok_or("call")?,
         grapt_types::ToolTerminalOutcome::ResultMissing,

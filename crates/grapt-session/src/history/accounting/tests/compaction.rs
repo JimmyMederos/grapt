@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::compaction_call::{self, CallCoordinates, CallEnd};
+use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
 
 fn coordinates(attempt: &str) -> Result<CallCoordinates, Box<dyn std::error::Error>> {
     Ok(CallCoordinates {

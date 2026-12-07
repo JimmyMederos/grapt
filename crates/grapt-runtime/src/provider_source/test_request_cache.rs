@@ -19,7 +19,7 @@ fn read_request_rows(store: &EventStore, session: &SessionId) -> usize {
          ORDER BY seq LIMIT 2",
         )
         .unwrap_or_else(|error| panic!("request witness query failed: {error}"));
-    let max_bytes = i64::try_from(grapt_event::request_cache::MAX_RECORD_BYTES)
+    let max_bytes = i64::try_from(grapt_store::event::request_cache::MAX_RECORD_BYTES)
         .unwrap_or_else(|error| panic!("request witness byte bound is invalid: {error}"));
     let rows = query
         .query_map(rusqlite::params![session.as_str(), max_bytes], |row| {
@@ -39,7 +39,7 @@ fn read_request_rows(store: &EventStore, session: &SessionId) -> usize {
             .unwrap_or_else(|| panic!("request fact exceeds its byte bound"));
         let value = serde_json::from_str(data)
             .unwrap_or_else(|error| panic!("request fact is not JSON: {error}"));
-        let fact = grapt_event::request_cache::decode(&value)
+        let fact = grapt_store::event::request_cache::decode(&value)
             .unwrap_or_else(|error| panic!("request fact failed strict decoding: {error}"));
         assert_eq!(fact.attempt, attempt("pat_u2_1"));
         assert_eq!(fact.step.value(), 1);

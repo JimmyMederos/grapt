@@ -1,8 +1,8 @@
-use grapt_event::session_revert::{encode, RevertCommittedFact};
 use grapt_session::{
     create_session, fork_session, fork_session_before_call, selection, SessionLifecycleError,
     SessionListProjector, SessionSeed, SessionStore,
 };
+use grapt_store::event::session_revert::{encode, RevertCommittedFact};
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore};
 use grapt_types::{
     ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken, MessageId,

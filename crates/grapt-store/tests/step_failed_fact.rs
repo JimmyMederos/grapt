@@ -4,7 +4,7 @@
 //! reach for an ambient clock or id source, mirroring the future runtime
 //! contract: capture once per logical Step, then reuse on same-owner retry.
 
-use grapt_event::session_step_failed::{self, StepFailedFact};
+use grapt_store::event::session_step_failed::{self, StepFailedFact};
 use grapt_store::{
     AggregateId, Appended, CommittedNotices, DecodedEvent, EventStore, ProjectionId, Projector,
     WriteError,

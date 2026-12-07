@@ -6,7 +6,7 @@ impl ServerRequestHandler for Answer {
     fn answer<'a>(
         &'a mut self,
         request: &'a crate::incoming::ServerRequest,
-        _: Option<&'a grapt_form::global::CallDispatch>,
+        _: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> crate::host::RequestFuture<'a> {
         Box::pin(async move {
             assert_eq!(request.method(), "elicitation/create");
@@ -62,7 +62,7 @@ impl ServerRequestHandler for NeverAnswers {
     fn answer<'a>(
         &'a mut self,
         _: &'a crate::incoming::ServerRequest,
-        _: Option<&'a grapt_form::global::CallDispatch>,
+        _: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> crate::host::RequestFuture<'a> {
         Box::pin(std::future::pending())
     }
@@ -130,7 +130,7 @@ impl ServerRequestHandler for DelayedAnswer {
     fn answer<'a>(
         &'a mut self,
         _: &'a crate::incoming::ServerRequest,
-        _: Option<&'a grapt_form::global::CallDispatch>,
+        _: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> crate::host::RequestFuture<'a> {
         Box::pin(async move {
             tokio::time::sleep(self.0).await;

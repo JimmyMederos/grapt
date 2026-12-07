@@ -6,12 +6,12 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use grapt_event::EventKind;
 use grapt_permission::{
     PermissionHttpError, PermissionHttpPage, PermissionHttpSnapshot, PermissionOwner,
 };
 use grapt_store::commit_projection::ProjectionConnection as Connection;
 use grapt_store::commit_projection::{CommittedReadProjection, PreparedReadProjection};
+use grapt_store::event::EventKind;
 use grapt_types::SessionId;
 
 use super::ServerApplication;

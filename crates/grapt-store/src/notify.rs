@@ -48,7 +48,7 @@
 //! surface (`reconnect-feed`, paused behind this lane) and the R4 API.
 //! F3B2 owns the boundary the fanout must attach to, and hands out nothing else.
 
-use grapt_event::{AggregateId, EventKind};
+use crate::event::{AggregateId, EventKind};
 use grapt_types::{EventId, WriterEpoch};
 
 /// The most notices one governed transaction retains before it starts dropping.

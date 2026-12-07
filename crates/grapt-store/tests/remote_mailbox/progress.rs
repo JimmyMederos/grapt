@@ -1,7 +1,7 @@
 #[path = "../../../../test-support/commit_fault.rs"]
 mod commit_fault;
 use super::*;
-use grapt_event::AggregateId;
+use grapt_store::event::AggregateId;
 use grapt_store::mailbox::remote::progress::{stream_id, RecordMailPage};
 use grapt_types::remote_mail::progress::*;
 fn gap() -> Result<RefusedMailRow, Box<dyn std::error::Error>> {
@@ -243,8 +243,8 @@ fn nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift() ->
                 let raw: String = hostile.query_row("SELECT data FROM event", [], |r| r.get(0))?;
                 let mut value: serde_json::Value = serde_json::from_str(&raw)?;
                 value["admissions"][0]["digest"] = serde_json::json!("different-digest");
-                let text = grapt_event::canonical_string(&value);
-                let id = format!("evt_{}", grapt_event::canonical_hash_hex(&value));
+                let text = grapt_store::event::canonical_string(&value);
+                let id = format!("evt_{}", grapt_store::event::canonical_hash_hex(&value));
                 hostile.execute(
                     "UPDATE event SET data=?1,id=?2",
                     rusqlite::params![text, id],

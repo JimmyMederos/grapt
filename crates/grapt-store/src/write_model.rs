@@ -1,8 +1,8 @@
 use crate::decode::DecodedEvent;
+use crate::event::AggregateId;
 use crate::notify::CommittedNotices;
 use crate::projection::ProjectionId;
 use crate::write_error::{ProjectorError, WriteError};
-use grapt_event::AggregateId;
 use grapt_types::{EventId, EventVersion, WriterEpoch};
 use serde_json::Value;
 use std::collections::HashMap;

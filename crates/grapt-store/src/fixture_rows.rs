@@ -21,8 +21,8 @@
 //! to the reviewed fixture files, so the injection cannot drift into a
 //! production write route.
 
+use crate::event::AggregateId;
 use crate::governed::{GovernedTable, WriteGate};
-use grapt_event::AggregateId;
 use rusqlite::Connection;
 
 /// One store-owned injection transaction over the fixture database.

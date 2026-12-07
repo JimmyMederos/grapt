@@ -2,9 +2,9 @@
 //! newest window, and the next input runs on the compacted history. The
 //! history is seeded settled (no failure): it is simply too large to read.
 use super::*;
-use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution};
 use grapt_runtime::{AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers};
+use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_types::{PhysicalAttemptId, StepNumber, ToolCallId, ToolTerminalArtifact};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;

@@ -4,9 +4,6 @@
     "(workspace)": {
       "test lines per 1000 production lines": 1157
     },
-    "grapt-artifact": {
-      "test lines per 1000 production lines": 1198
-    },
     "grapt-client": {
       "test lines per 1000 production lines": 1181
     },
@@ -35,7 +32,7 @@
       "test lines per 1000 production lines": 1781
     },
     "grapt-store": {
-      "test lines per 1000 production lines": 1354
+      "test lines per 1000 production lines": 1218
     },
     "grapt-tui": {
       "test lines per 1000 production lines": 1006

@@ -12,7 +12,9 @@ pub enum WriteError {
     #[error(transparent)]
     Election(#[from] ElectionError),
     #[error("identity is already claimed; create requires a fresh identity")]
-    AggregateClaimed { aggregate: grapt_event::AggregateId },
+    AggregateClaimed {
+        aggregate: crate::event::AggregateId,
+    },
     /// The writer identity could not be seeded from OS randomness, so the store
     /// refuses to open. Typed rather than a panic: an identity that is not
     /// unique over time would silently defeat fencing, so proceeding is worse
@@ -266,7 +268,7 @@ pub enum WriteError {
     /// build may read and project but may never write back as a durable event
     /// of its own.
     #[error(transparent)]
-    StepFailedPayloadRefused(#[from] grapt_event::session_step_failed::FactError),
+    StepFailedPayloadRefused(#[from] crate::event::session_step_failed::FactError),
     #[error("plugin compatibility input was refused: {detail}")]
     PluginCompatibilityInput { detail: String },
     #[error("plugin compatibility identity {identity} already stores different data")]

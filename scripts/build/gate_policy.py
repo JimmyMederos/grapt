@@ -1,6 +1,6 @@
 """The 2026-10-24 landing-cost policy, shared by runner and controller."""
 
-CORE = frozenset({'grapt-types', 'grapt-store', 'grapt-runtime', 'grapt-event', 'grapt-schema'})
+CORE = frozenset({'grapt-types', 'grapt-store', 'grapt-runtime', 'grapt-schema'})
 BUILD_FILES = frozenset({'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'clippy.toml',
                          'build.rs', 'scripts/gate.sh', 'scripts/land.ps1', 'scripts/build-cache.sh'})
 BUILD_PREFIXES = ('scripts/build/', 'scripts/release/', 'scripts/package/',

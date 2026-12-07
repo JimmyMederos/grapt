@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::session_tool_nested;
+use grapt_store::event::session_tool_nested;
 use grapt_types::{ToolDefinitionId, ToolFailureReason, ToolSchemaVersion};
 
 #[tokio::test]

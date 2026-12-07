@@ -153,7 +153,7 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
     let data = data.ok_or("compaction descriptor exceeds its public bound".to_owned())?;
     let value: serde_json::Value = serde_json::from_str(&data)
         .map_err(|error| format!("compaction descriptor is not JSON: {error}"))?;
-    let descriptor = grapt_event::session_compaction::decode(&value)
+    let descriptor = grapt_store::event::session_compaction::decode(&value)
         .map_err(|error| format!("compaction descriptor is unreadable: {error}"))?;
     if descriptor.source_session() != session {
         return Err("compaction descriptor names another Session".to_owned());

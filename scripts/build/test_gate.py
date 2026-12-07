@@ -141,6 +141,20 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(gate_plan.commands('composition', packages, {'docs/guide.md'}, Path('/repo')),
                          [['cargo', 'check', '--locked', '--workspace', '--tests']])
 
+    def test_store_source_staging_runs_forms_and_the_registered_slow_witnesses(self):
+        import gate_plan
+        import slow_tests
+
+        packages = [package('grapt-store'), package('consumer', ['grapt-store'])]
+        changed = {'crates/grapt-store/src/form/service.rs'}
+        plan = gate_plan.commands('affected', packages, changed, Path('/repo'), staging=True)
+        runner, = [command for command in plan if command[:3] == ['cargo', 'nextest', 'run']]
+        self.assertEqual(runner[runner.index('-p') + 1], 'grapt-store')
+        self.assertEqual(runner[runner.index('--features') + 1], 'grapt-store/forms')
+        self.assertEqual(slow_tests.skip_names(runner), [])
+        self.assertEqual(set(slow_tests.skip_names(gate_plan.test_command(['grapt-store']))),
+                         set(slow_tests.TESTS['grapt-store']))
+
     def test_tui_composition_keeps_clippy_when_affected_gate_builds_cli(self):
         import gate_plan
         lint = ['cargo', 'clippy', '--locked', '-p', 'grapt-client',
@@ -305,6 +319,7 @@ class ExecutionTests(unittest.TestCase):
             'grapt-service/frozen-fixture',
             'grapt-session/frozen-fixture',
             'grapt-session/subagent',
+            'grapt-store/forms',
             'grapt-tools/codemode',
             'grapt-tools/web',
         })

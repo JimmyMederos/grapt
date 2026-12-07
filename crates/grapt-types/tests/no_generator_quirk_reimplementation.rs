@@ -569,7 +569,7 @@ fn lawful_rust_stays_green() {
         // method spelling to the call name.
         (
             "core::mem::replace, a fully-qualified call that is not a text rewrite \
-             (crates/grapt-artifact/src/digest.rs:115)",
+             (crates/grapt-store/src/artifact/digest.rs:115)",
             "fn f(slot: &mut Vec<u8>, fresh: Vec<u8>) -> Vec<u8> { core::mem::replace(slot, fresh) }",
         ),
         (

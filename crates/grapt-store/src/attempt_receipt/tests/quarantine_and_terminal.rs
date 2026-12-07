@@ -486,11 +486,11 @@ fn ended_payload(step: u32) -> String {
         Some(step) => step,
         None => panic!("the fixture step number is positive"),
     };
-    let fact = grapt_event::session_step_ended::StepEndedFact::new(
+    let fact = crate::event::session_step_ended::StepEndedFact::new(
         step,
         grapt_types::ProviderCompletionDisposition::AssertedComplete,
     );
-    grapt_event::session_step_ended::encode(&fact).to_string()
+    crate::event::session_step_ended::encode(&fact).to_string()
 }
 
 /// The canonical bytes of a valid `session.step.failed.2` payload.
@@ -499,7 +499,7 @@ fn failed_payload(step: u32) -> String {
         Some(step) => step,
         None => panic!("the fixture step number is positive"),
     };
-    let fact = match grapt_event::session_step_failed::StepFailedFact::new(
+    let fact = match crate::event::session_step_failed::StepFailedFact::new(
         step,
         grapt_types::StepTerminalReason::ProcessLoss {
             effect: ExternalEffectState::NoneInitiated,
@@ -508,7 +508,7 @@ fn failed_payload(step: u32) -> String {
         Ok(fact) => fact,
         Err(error) => panic!("the fixture failure terminal constructs: {error}"),
     };
-    grapt_event::session_step_failed::encode(&fact)
+    crate::event::session_step_failed::encode(&fact)
         .unwrap_or_else(|error| panic!("the fixture fact must encode: {error}"))
         .to_string()
 }
@@ -530,7 +530,7 @@ fn append_ended_terminal(
         Some(step) => step,
         None => panic!("the fixture step number is positive"),
     };
-    let fact = grapt_event::session_step_ended::StepEndedFact::new(
+    let fact = crate::event::session_step_ended::StepEndedFact::new(
         step,
         grapt_types::ProviderCompletionDisposition::AssertedComplete,
     );

@@ -3,14 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use grapt_artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
-use grapt_event::session_tool_terminal::{self, StoredTerminal};
 use grapt_permission::PermissionEvent;
 use grapt_provider::{
     CodexInputItem, CodexToolText, InputMessage, MessageRole, ToolName, MAX_CODEX_TOOL_TEXT_BYTES,
 };
 use grapt_session::inbox::{Inbox, InboxGateway, InboxSnapshotSource};
 use grapt_session::SessionHistoryStore;
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
+use grapt_store::event::session_tool_terminal::{self, StoredTerminal};
 use grapt_store::session_event_queries::{scoped_rows, scoped_terminals, Scope, ScopedTerminal};
 use grapt_store::write::EventStore;
 use grapt_types::{CaptureDisposition, MessageId, SessionId, ToolCallId, ToolTerminalOutcome};

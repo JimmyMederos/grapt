@@ -51,9 +51,6 @@
     "crates/grapt-client/src/lib.rs": {
       "inline mod double": 1
     },
-    "crates/grapt-event/src/canonical.rs": {
-      "inline fn ecmascript_double": 1
-    },
     "crates/grapt-login/src/key/cloudflare.rs": {
       "inline fn fixture_base": 1
     },

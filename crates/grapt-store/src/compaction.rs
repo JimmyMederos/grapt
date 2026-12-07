@@ -22,7 +22,7 @@
 //! [`record`] appends exactly one `session.compaction.ended.2` event through
 //! [`crate::EventStore::append_within`], inside the caller's one
 //! [`GovernedTransaction`]. The payload is F4B1V's strict codec
-//! ([`grapt_event::session_compaction`]), so this module defines no wire shape
+//! ([`crate::event::session_compaction`]), so this module defines no wire shape
 //! of its own and cannot drift from the accepted one.
 //!
 //! There is no second append on the success path and no field anywhere here that
@@ -79,10 +79,10 @@
 //! linked: it does not exist in a documentation build.
 
 use crate::election::{family_of, identity_of};
+use crate::event::session_compaction::{self, PayloadError};
+use crate::event::AggregateId;
 use crate::governed::GovernedTransaction;
 use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
-use grapt_event::session_compaction::{self, PayloadError};
-use grapt_event::AggregateId;
 use grapt_types::{
     CompactionDescriptor, CompactionId, ContextEpoch, ContextFailure, ContextWindowId, EventId,
     EventSeq, EventVersion, ForkBoundary,

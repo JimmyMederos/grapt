@@ -307,13 +307,13 @@ fn retain_abandoned_questions(
     session: &str,
     row: &serde_json::Value,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_form::{service::FormPresentation, FormService};
+    use grapt_store::form::{service::FormPresentation, FormService};
     use grapt_store::{AggregateId, EventStore};
     let mut store = EventStore::open(&root.join("database.sqlite3"), "ask-abandoned-fixture")?;
     let session: grapt_types::SessionId = session.parse()?;
     let aggregate = AggregateId::Session(session.clone());
     store.elect_writer(&aggregate)?;
-    for index in 1..grapt_form::catalog::MAX_FORM_CATALOG_ROWS {
+    for index in 1..grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS {
         let id = format!("frm_abandoned_{index}").parse()?;
         let event = format!("evt_abandoned_{index}").parse()?;
         FormService::create_presented_on(
@@ -340,8 +340,8 @@ fn retain_abandoned_questions(
         }
     }
     assert_eq!(
-        grapt_form::catalog::pending_forms(&store)?.len(),
-        grapt_form::catalog::MAX_FORM_CATALOG_ROWS
+        grapt_store::form::catalog::pending_forms(&store)?.len(),
+        grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS
     );
     store.release_held_writer(&aggregate);
     Ok(())

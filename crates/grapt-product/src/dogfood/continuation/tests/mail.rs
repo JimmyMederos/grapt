@@ -1,6 +1,6 @@
 //! Real canonical ordering/reopen witnesses; no transport/native claim.
 use super::*;
-use grapt_event::mail_presented::{MailPresented, PresentedMail};
+use grapt_store::event::mail_presented::{MailPresented, PresentedMail};
 use grapt_store::{
     AppendInput, AttemptRecordCeiling, MailBindingExpectation, RemoteMailboxInput,
     RemoteMailboxScope, ReserveInput, TerminalCoordinates,
@@ -316,7 +316,7 @@ async fn a_store_the_retired_mail_consumer_wrote_still_decodes_and_continues() -
         .query_map([], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for kind in &kinds {
-        grapt_event::EventKind::parse(kind)?;
+        grapt_store::event::EventKind::parse(kind)?;
     }
     for kind in RETIRED_CONSUMER_KINDS {
         assert!(

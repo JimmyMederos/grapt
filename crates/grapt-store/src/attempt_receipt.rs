@@ -91,10 +91,10 @@
 //! caller from its own injected authority. A0 owns the classification law and
 //! this module never re-derives it.
 
+use crate::event::AggregateId;
 use crate::governed::{GovernedTable, GovernedTransaction};
 use crate::write_error::WriteError;
 use crate::write_model::FencedWriter;
-use grapt_event::AggregateId;
 use grapt_types::{
     MarkerOutcome, PhysicalAttemptId, RequestSentMarker, SessionId, Timestamp, WriterEpoch,
 };

@@ -1,6 +1,6 @@
 """Validate native message/retry facts before using them for usage attribution.
 
-Shapes follow grapt-event's session_message and session_tool_terminal codecs.
+Shapes follow `grapt-store::event`'s session_message and session_tool_terminal codecs.
 The caller bounds rows and bytes before decoding; this module performs no I/O.
 """
 import re

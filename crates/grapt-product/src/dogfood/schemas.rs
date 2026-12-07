@@ -53,7 +53,7 @@ pub(super) fn install_fresh(store: &mut EventStore) -> Result<(), String> {
         .map_err(|error| format!("fresh schema transaction refused: {error}"))?;
     grapt_session::instruction::InstructionService::ensure_tables_within(&tx)
         .map_err(|error| error.to_string())?;
-    grapt_form::FormService::initialize_within(&tx).map_err(|error| error.to_string())?;
+    grapt_store::form::FormService::initialize_within(&tx).map_err(|error| error.to_string())?;
     grapt_store::shell_schema::initialize_within(&tx).map_err(|error| error.to_string())?;
     grapt_session::inbox::Inbox::ensure_tables(&tx).map_err(|error| error.to_string())?;
     grapt_session::subagent::service::ensure_schema_within(&tx)

@@ -231,7 +231,7 @@ const PUBLIC_FAILURE_DETAIL_BYTES: usize = 2 * 1024;
 /// One bounded public result view for live delivery and history hydration.
 pub(super) fn tool_state_json(
     projection: &continuation::ToolProjection,
-    artifacts: &grapt_artifact::FilesystemArtifactStore,
+    artifacts: &grapt_store::artifact::FilesystemArtifactStore,
     step_terminal: bool,
 ) -> Result<String, String> {
     let failure_source = eligible_public_failure_detail(projection)
@@ -520,10 +520,16 @@ mod metadata_bound_tests {
 
     fn artifact_store(
         name: &str,
-    ) -> Result<(std::path::PathBuf, grapt_artifact::FilesystemArtifactStore), String> {
+    ) -> Result<
+        (
+            std::path::PathBuf,
+            grapt_store::artifact::FilesystemArtifactStore,
+        ),
+        String,
+    > {
         let root = std::env::temp_dir().join(format!("grapt-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let artifacts = grapt_artifact::FilesystemArtifactStore::open(
+        let artifacts = grapt_store::artifact::FilesystemArtifactStore::open(
             root.join("artifacts"),
             b"metadata-bound".to_vec(),
             Box::new(grapt_store::SystemClock),

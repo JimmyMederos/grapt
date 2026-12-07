@@ -7,6 +7,7 @@
 /// the injected byte ceiling; every WRITE stays behind
 /// [`write::EventStore`]'s governed methods, so there is no consumer route to
 /// the table's own statements.
+pub mod artifact;
 pub mod attempt_receipt;
 pub mod audit;
 mod bound_database;
@@ -23,12 +24,15 @@ pub mod decode;
 /// store's witness for the bounded durable capture page. The read stays a
 /// single governed method on [`EventStore`]; the SQL it runs is crate-private,
 /// and the cursor's own law lives in `grapt_types`.
+pub mod event;
 pub mod event_feed;
 pub mod event_publication;
 /// Store-owned injection of durable rows no admission would accept, for
 /// cross-crate counterexample fixtures. The write-chokepoint gate pins its
 /// consumers to the reviewed fixture files; see the module for the law.
 pub mod fixture_rows;
+#[cfg(feature = "forms")]
+pub mod form;
 mod form_fact;
 pub mod operation_mail;
 pub mod provider_attempt_accounting;
@@ -102,17 +106,8 @@ pub use compaction::{
 pub use content_refs::{
     carried_content_refs, session_content_refs, CarryEnumerationBounds, ContentRefsError,
 };
-// The store's aggregate key is `grapt_event::AggregateId`, and every consumer
-// that appends must now name one. Re-exported rather than asking six crates to
-// take a direct `grapt-event` dependency: that would add six arrows to the
-// dependency graph — and to the ruled ALLOWED set the direction gate enforces —
-// purely so a caller can spell a type the store already hands it back.
-pub use grapt_event::AggregateId;
-// Inbox and subagent owners consume these durable codecs through the store,
-// preserving their existing dependency edges.
-pub use grapt_event::{agent_message, session_tool_identity};
-// `EventKind` is deliberately NOT re-exported: the store no longer owns a
-// kind vocabulary. The closed one is `grapt_event::EventKind`.
+// Keep the aggregate key and the two shared codecs available to existing store callers.
+pub use crate::event::{agent_message, session_tool_identity, AggregateId};
 pub use decode::{DecodeError, DecodedEvent};
 pub use election::{Election, ElectionError, LostWriterState, WriterOwnerId};
 pub use epoch::{

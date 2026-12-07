@@ -1,5 +1,5 @@
 use super::history_snapshot;
-use grapt_artifact::FilesystemArtifactStore;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::gateway::GatewayError;
 use grapt_store::read_pool::{READ_CAPACITY, READ_WAIT};
 use grapt_store::{EventStore, SystemClock};

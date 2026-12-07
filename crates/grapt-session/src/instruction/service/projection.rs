@@ -233,18 +233,19 @@ pub(super) fn decode_compaction_ended(event: &DecodedEvent) -> Result<(), Instru
 /// Validate the Rust-native v2 compaction boundary.
 ///
 /// The descriptor's shape is NOT restated here. It is owned by
-/// `grapt_event::session_compaction`, and this crate calls that one strict
+/// `grapt_store::event::session_compaction`, and this crate calls that one strict
 /// codec — a second copy of an eleven-coordinate contract is a second thing to
 /// drift, and the fold does not need to understand the descriptor to move an
 /// epoch. What this crate still owns is the same check v1 makes: the fact must
 /// name the aggregate it rides, or a corrupt foreign event could advance or
 /// clear this session's instruction epoch.
 pub(super) fn decode_compaction_ended_v2(event: &DecodedEvent) -> Result<(), InstructionError> {
-    let descriptor = grapt_event::session_compaction::decode(&event.data).map_err(|source| {
-        InstructionError::Corruption {
-            reason: format!("session.compaction.ended.2 payload is invalid: {source}"),
-        }
-    })?;
+    let descriptor =
+        grapt_store::event::session_compaction::decode(&event.data).map_err(|source| {
+            InstructionError::Corruption {
+                reason: format!("session.compaction.ended.2 payload is invalid: {source}"),
+            }
+        })?;
     if descriptor.source_session() == &event.aggregate_id {
         return Ok(());
     }
@@ -302,7 +303,7 @@ pub(super) fn decode_moved(event: &DecodedEvent) -> Result<(), InstructionError>
 }
 
 pub(super) fn decode_revert_committed(event: &DecodedEvent) -> Result<(), InstructionError> {
-    let fact = grapt_event::session_revert::decode(&event.data).map_err(|error| {
+    let fact = grapt_store::event::session_revert::decode(&event.data).map_err(|error| {
         InstructionError::Corruption {
             reason: error.to_string(),
         }

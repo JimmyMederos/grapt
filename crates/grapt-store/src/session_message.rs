@@ -1,7 +1,7 @@
 //! Governed appends for the assistant message a Step produces.
 //!
 //! Typed seams, one per Rust-native fact in
-//! [`grapt_event::session_message`]. Each owns only the synchronous event
+//! [`crate::event::session_message`]. Each owns only the synchronous event
 //! transaction: the caller owns commit and publication, so the event, every
 //! projector row and every projection watermark commit together and the
 //! advisory notice cannot leave the transaction before commit.
@@ -30,14 +30,14 @@
 //! nothing about the artifact store; they cannot, because they hold only the
 //! event transaction.
 
-use crate::governed::GovernedTransaction;
-use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
-use grapt_event::session_message::checkpoint::{self, ContentCheckpointedFact};
-use grapt_event::session_message::{
+use crate::event::session_message::checkpoint::{self, ContentCheckpointedFact};
+use crate::event::session_message::{
     self, AssistantMessageOpenedFact, ContentAppendedFact, ContentBlockOpenedFact,
     UsageObservedFact,
 };
-use grapt_event::AggregateId;
+use crate::event::AggregateId;
+use crate::governed::GovernedTransaction;
+use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
 use grapt_types::{EventId, EventVersion, SessionId};
 
 const OPENED: &str = "session.assistant-message.opened";

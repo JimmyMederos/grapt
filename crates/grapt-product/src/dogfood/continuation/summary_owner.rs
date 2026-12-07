@@ -1,7 +1,7 @@
 use super::*;
-use grapt_event::compaction_call::{self, CallCoordinates, CallEnd};
 use grapt_provider::{AttemptFragment, TokenUsage};
 use grapt_runtime::{AttemptOwner, DurableFact, Observation, OwnerError};
+use grapt_store::event::compaction_call::{self, CallCoordinates, CallEnd};
 use grapt_types::{
     ClockAuthority, CompactionId, EventId, EventVersion, IdAuthority, StepNumber,
     UsageObservationPhase,
@@ -121,7 +121,7 @@ impl SummaryOwner {
         let coordinates = self.coordinates.as_ref().ok_or_else(|| OwnerError {
             reason: "summary usage precedes its attempt".to_owned(),
         })?;
-        let fact = grapt_event::session_message::UsageObservedFact::new(
+        let fact = grapt_store::event::session_message::UsageObservedFact::new(
             coordinates.attempt.clone(),
             grapt_types::AttemptUsage::observed(
                 usage.input_total().clone(),
@@ -138,7 +138,7 @@ impl SummaryOwner {
         // phases and derivation provenance. This kind is outside assistant history.
         self.append(
             "session.compaction.call.usage",
-            grapt_event::session_message::encode_observed(&fact),
+            grapt_store::event::session_message::encode_observed(&fact),
         )
         .await
     }
@@ -235,15 +235,15 @@ impl AttemptOwner for SummaryOwner {
         text: &str,
     ) -> Result<grapt_types::ToolTerminalArtifact, OwnerError> {
         self.reject(Rejection::ToolEffect);
-        let bound = grapt_artifact::CaptureBound::new(retained::MAX_SUMMARY_BYTES, 4096)
+        let bound = grapt_store::artifact::CaptureBound::new(retained::MAX_SUMMARY_BYTES, 4096)
             .ok_or_else(|| owner_error("summary hosted output bound invalid"))?;
         let captured = self
             .artifacts
             .capture(
                 text.as_bytes(),
                 bound,
-                grapt_artifact::ArtifactKind::CapturedOutput,
-                grapt_artifact::Sensitivity::SecretBearing,
+                grapt_store::artifact::ArtifactKind::CapturedOutput,
+                grapt_store::artifact::Sensitivity::SecretBearing,
             )
             .map_err(owner_error)?;
         grapt_types::ToolTerminalArtifact::new(captured.reference().clone(), captured.disposition())

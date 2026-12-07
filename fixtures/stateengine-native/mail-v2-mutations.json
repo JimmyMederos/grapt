@@ -84,11 +84,11 @@
     },
     {
       "id": "NMV224",
-      "path": "crates/grapt-event/src/envelope.rs",
-      "before": "&& !native.is_native_mail()",
+      "path": "crates/grapt-store/src/write/event_log.rs",
+      "before": " || event.kind.is_native_mail()",
       "after": "",
       "witness": "mail_progress::nmv2_local_progress_roundtrip_is_not_a_message_or_session_fact",
-      "crate": "grapt-event",
+      "crate": "grapt-store",
       "target": "integration",
       "law": "Local mail aggregate is not canonical Session history"
     },
@@ -105,8 +105,8 @@
     {
       "id": "NMV226",
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
-      "before": "if id != format!(\"evt_{}\", grapt_event::canonical_hash_hex(&data))",
-      "after": "if false && id != format!(\"evt_{}\", grapt_event::canonical_hash_hex(&data))",
+      "before": "if id != format!(\"evt_{}\", crate::event::canonical_hash_hex(&data))",
+      "after": "if false && id != format!(\"evt_{}\", crate::event::canonical_hash_hex(&data))",
       "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
       "target": "integration",
@@ -115,8 +115,8 @@
     {
       "id": "NMV227",
       "path": "crates/grapt-store/src/mailbox/remote/progress.rs",
-      "before": "if grapt_event::canonical_string(&data) != text",
-      "after": "if false && grapt_event::canonical_string(&data) != text",
+      "before": "if crate::event::canonical_string(&data) != text",
+      "after": "if false && crate::event::canonical_string(&data) != text",
       "witness": "remote_mailbox::progress::nmv2_recovery_rejects_forged_reference_missing_epoch_and_canonical_drift",
       "crate": "grapt-store",
       "target": "integration",

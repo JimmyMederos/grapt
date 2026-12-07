@@ -37,7 +37,7 @@ impl InstructionValue {
     fn stored(&self) -> String {
         match self {
             Self::Text(value) => value.clone(),
-            Self::Structured(value) => grapt_event::canonical_string(value),
+            Self::Structured(value) => grapt_store::event::canonical_string(value),
         }
     }
 }

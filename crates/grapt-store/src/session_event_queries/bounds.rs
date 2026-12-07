@@ -4,10 +4,10 @@
 //! These are position probes only. Payloads stay with the readers that own
 //! their decoders, so a caller learns where a window stops without holding the
 //! rows it refuses to read.
+use crate::event::AggregateId;
 use crate::history_visibility::HistoryVisibility;
 use crate::projection;
 use crate::write::EventStore;
-use grapt_event::AggregateId;
 use grapt_types::{EventSeq, SessionId};
 
 /// Absent, negative and zero stay distinct: an empty log has no head, while a

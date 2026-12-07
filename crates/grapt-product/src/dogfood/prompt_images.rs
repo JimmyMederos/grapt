@@ -1,6 +1,6 @@
 //! Explicit user pixels: prepare, capture durably, then bind references in inbox admission.
 use base64::Engine as _;
-use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 use grapt_types::ArtifactRef;
 use serde_json::Value;
 

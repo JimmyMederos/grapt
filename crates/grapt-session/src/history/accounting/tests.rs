@@ -1,5 +1,5 @@
 use super::*;
-use grapt_event::session_message::{
+use grapt_store::event::session_message::{
     self, AssistantMessageOpenedFact, ContentBlockKind, ContentBlockOpenedFact, UsageObservedFact,
 };
 use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};

@@ -1,8 +1,8 @@
 //! Adapt the live executor to the application's execution interface.
 use grapt_api::SealedPrincipal;
-use grapt_artifact::FilesystemArtifactStore;
 use grapt_platform::PreparedProviderInputs;
 use grapt_runtime::supervisor::BoxFuture;
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{
     AgentId, ExecutionId, MessageId, ModelRef, OperationId, PhysicalAttemptId, ProjectId, SessionId,
 };

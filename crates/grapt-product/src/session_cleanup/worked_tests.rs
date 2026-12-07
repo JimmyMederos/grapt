@@ -2,17 +2,17 @@
 //! service and owner APIs. No daily-driver database or provider is involved.
 use super::tests::{initialize, seed, Clock, Ids};
 use super::*;
-use grapt_artifact::{
+use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope};
+use grapt_session::{execution, SessionHistoryStore};
+use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget, Sensitivity,
 };
-use grapt_event::{
+use grapt_store::event::{
     session_message::{AssistantMessageOpenedFact, ContentAppendedFact},
     session_step_ended::StepEndedFact,
     session_tool_identity,
     session_tool_terminal::ToolTerminalFact,
 };
-use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope};
-use grapt_session::{execution, SessionHistoryStore};
 use grapt_types::{
     ContentKind, ContentOrdinal, DeliveryMode, EventId, EventVersion, ExecutionId, MessageId,
     NormalizedContentItem, PhysicalAttemptId, ProviderCompletionDisposition, StepNumber,
@@ -122,7 +122,7 @@ fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pendin
 struct WorkedCleanup {
     sessions: WorkedSessions,
     artifacts: FilesystemArtifactStore,
-    captured: grapt_artifact::CapturedArtifact,
+    captured: grapt_store::artifact::CapturedArtifact,
     before: i64,
 }
 
@@ -265,8 +265,8 @@ fn record_work(
     label: &str,
     pending_tool: bool,
     (captured, tool_input): (
-        &grapt_artifact::CapturedArtifact,
-        &grapt_artifact::CapturedArtifact,
+        &grapt_store::artifact::CapturedArtifact,
+        &grapt_store::artifact::CapturedArtifact,
     ),
 ) -> Result {
     let execution = ExecutionId::new(label).ok_or("execution")?;
@@ -348,7 +348,7 @@ fn record_tool_input(
     mint: &impl Fn() -> Result<EventId>,
     writer: grapt_store::FencedWriter,
     (message, call): (MessageId, &ToolCallId),
-    tool_input: &grapt_artifact::CapturedArtifact,
+    tool_input: &grapt_store::artifact::CapturedArtifact,
 ) -> Result {
     let identity = session_tool_identity::ToolInputIdentity {
         session: session.clone(),

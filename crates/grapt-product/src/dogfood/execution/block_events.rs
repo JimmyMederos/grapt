@@ -1,8 +1,8 @@
 //! Pure compatibility projection of facts delivered by the committing owner.
 //! No lookup by normalized block number, byte length, or newest Session row.
 use super::*;
-use grapt_event::session_message::{ContentAppendedFact, ContentBlockOpenedFact};
 use grapt_session::CommittedPosition;
+use grapt_store::event::session_message::{ContentAppendedFact, ContentBlockOpenedFact};
 
 pub(super) fn started(
     position: &CommittedPosition,
@@ -21,8 +21,10 @@ pub(super) fn started(
         ),
     );
     Ok(match fact.kind() {
-        grapt_event::session_message::ContentBlockKind::Text => DogfoodEvent::TextStarted(event),
-        grapt_event::session_message::ContentBlockKind::Reasoning => {
+        grapt_store::event::session_message::ContentBlockKind::Text => {
+            DogfoodEvent::TextStarted(event)
+        }
+        grapt_store::event::session_message::ContentBlockKind::Reasoning => {
             DogfoodEvent::ReasoningStarted(event)
         }
     })

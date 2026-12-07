@@ -1,6 +1,6 @@
 //! Transcript windows and individual projections have different query bounds.
+use crate::event::session_tool_terminal::StoredTerminal;
 use crate::write::EventStore;
-use grapt_event::session_tool_terminal::StoredTerminal;
 use grapt_types::{PermissionId, SessionId, ToolCallId};
 
 pub mod batch;

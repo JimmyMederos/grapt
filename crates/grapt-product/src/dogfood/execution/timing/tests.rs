@@ -1,5 +1,5 @@
 use super::*;
-use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 use grapt_types::timing::TimingStage;
 use grapt_types::Timestamp;
 #[derive(Debug)]

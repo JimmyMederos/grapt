@@ -8,7 +8,6 @@ use grapt_api::u3a::{
     SliceDeltaData, SliceEndedData, SliceStartedData, UsageUpdatedData, WireId,
 };
 use grapt_api::{DogfoodEventHub, SealedPrincipal};
-use grapt_artifact::FilesystemArtifactStore;
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_platform::{CredentialAuthority, CredentialResolutionRequest, ProviderTargetAuthority};
 use grapt_provider::{AttemptFragment, AttemptOpener, CodexDeadlines, CodexLimits, TokenUsage};
@@ -19,6 +18,7 @@ use grapt_runtime::{
     StepPolicy, WakeOutcome,
 };
 use grapt_session::inbox::{Inbox, InboxGateway};
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, ClockAuthority, ContentKind, EventId, ExecutionId, IdAuthority, LocationId, MessageId,
@@ -112,7 +112,7 @@ use publication::{PublishedSnapshotGuard, PublishedSnapshots};
 #[derive(Debug)]
 struct LiveBlock {
     block: u32,
-    opening: grapt_event::session_message::ContentBlockOpenedFact,
+    opening: grapt_store::event::session_message::ContentBlockOpenedFact,
     position: grapt_session::CommittedPosition,
     kind: ContentKind,
     text: String,

@@ -78,7 +78,7 @@ impl Reservation {
             writer,
             self.ids.as_ref(),
             self.clock.as_ref(),
-            grapt_event::request_cache::RequestCacheFact {
+            grapt_store::event::request_cache::RequestCacheFact {
                 attempt: self.attempt.clone(),
                 step: self.step,
                 fingerprint: self.fingerprint.clone(),
@@ -132,7 +132,7 @@ impl Reservation {
         let event = format!("evt_{}", self.ids.mint().as_str())
             .parse::<grapt_types::EventId>()
             .map_err(|_| "request context event identity invalid")?;
-        let data = grapt_event::request_context::encode(context, &self.attempt, self.step);
+        let data = grapt_store::event::request_context::encode(context, &self.attempt, self.step);
         EventStore::append_within(
             tx,
             grapt_store::AppendInput {

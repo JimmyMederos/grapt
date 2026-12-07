@@ -18,8 +18,8 @@ fn event(data: Value) -> Result<(CaptureCoordinate, DecodedEvent), String> {
         aggregate_id: aggregate,
         seq: coordinate.seq,
         created_ms: 1,
-        kind: grapt_event::EventKind::SessionInputAdmittedV1,
-        canonical_hash: grapt_event::canonical_hash_hex(&data),
+        kind: grapt_store::event::EventKind::SessionInputAdmittedV1,
+        canonical_hash: grapt_store::event::canonical_hash_hex(&data),
         data,
     };
     Ok((coordinate, event))

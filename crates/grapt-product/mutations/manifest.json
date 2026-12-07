@@ -1175,22 +1175,22 @@
     },
     {
       "id": "PCU13",
-      "package": "grapt-event",
+      "package": "grapt-store",
       "features": [],
       "test_target": "lib",
-      "test": "session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
-      "file": "crates/grapt-event/src/session_message.rs",
+      "test": "event::session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
+      "file": "crates/grapt-store/src/event/session_message.rs",
       "old": "fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();",
       "new": "fn encode_usage(usage: &AttemptUsage) -> Value {\n    let mut out = Map::new();\n    out.insert(\"legacyInputTokens\".to_owned(), Value::from(0));",
       "red": "v2 encoder authored legacyInputTokens"
     },
     {
       "id": "PCU14",
-      "package": "grapt-event",
+      "package": "grapt-store",
       "features": [],
       "test_target": "lib",
-      "test": "session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
-      "file": "crates/grapt-event/src/session_message.rs",
+      "test": "event::session_message::tests::v2_neither_encodes_nor_decodes_the_legacy_input_coordinate",
+      "file": "crates/grapt-store/src/event/session_message.rs",
       "old": "        OBSERVED_V2_USAGE,\n        &[\n            \"inputTotalTokens\",",
       "new": "        OBSERVED_V2_USAGE,\n        &[\n            \"legacyInputTokens\",\n            \"inputTotalTokens\",",
       "red": "v2 decoder accepted legacyInputTokens"
@@ -1375,11 +1375,11 @@
     },
     {
       "id": "SCO03",
-      "package": "grapt-event",
+      "package": "grapt-store",
       "features": [],
       "test_target": "lib",
-      "test": "session_step_observed::tests",
-      "file": "crates/grapt-event/src/session_step_observed.rs",
+      "test": "event::session_step_observed::tests",
+      "file": "crates/grapt-store/src/event/session_step_observed.rs",
       "old": "(at.as_millis() > 0).then_some(Self(at))",
       "new": "(at.as_millis() >= 0).then_some(Self(at))",
       "red": "v3 accepted an invalid completion observation"

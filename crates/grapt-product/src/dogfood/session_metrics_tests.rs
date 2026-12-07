@@ -288,7 +288,7 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
                         &"evt_protocol_opened".parse()?,
                         writer,
                         1,
-                        &grapt_event::session_message::AssistantMessageOpenedFact::new(
+                        &grapt_store::event::session_message::AssistantMessageOpenedFact::new(
                             attempt.clone(),
                             StepNumber::new(1).ok_or("step")?,
                             "msg_protocol_usage".parse()?,
@@ -301,7 +301,9 @@ fn review_public_session_does_not_invent_reasoning_from_an_inclusive_stamp() -> 
                         &"evt_protocol_usage".parse()?,
                         writer,
                         2,
-                        &grapt_event::session_message::UsageObservedFact::new(attempt, usage),
+                        &grapt_store::event::session_message::UsageObservedFact::new(
+                            attempt, usage,
+                        ),
                         &mut [],
                     )?;
                     tx.commit()?.discard();

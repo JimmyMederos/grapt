@@ -2,7 +2,6 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_permission::{
     PermissionCreateEffect, PermissionHttpSource, PermissionHttpState, PermissionOwner,
 };
@@ -10,6 +9,7 @@ use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution}
 use grapt_runtime::{
     AttemptOwner, DurableAttemptOwner, DurableFact, NoLiveSubscribers, MAX_BLOCK_CAPTURE_BYTES,
 };
+use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_store::AggregateId;
 use grapt_types::{
     AgentId, AuthenticatedClientId, ClockAuthority, EventId, IdAuthority, IdToken, PermissionId,

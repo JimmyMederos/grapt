@@ -2,7 +2,7 @@
 use super::*;
 use crate::commit_fault;
 use crate::settlement::{StepSettlementContext, StepSettlementOwner};
-use grapt_artifact::{
+use grapt_store::artifact::{
     ArtifactMetadata, CaptureError, CapturedArtifact, FetchError, ReadBudget, ReadPage, StatError,
 };
 use grapt_types::{ArtifactId, ArtifactRef};

@@ -1,6 +1,6 @@
 use super::*;
 use crate::dogfood::continuation::test_support::on_test_writer;
-use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
+use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_types::{
     CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionTrigger, ContextEpoch,
     ContextWindowId, NextRequestRef, RetentionPolicyVersion, StepNumber,

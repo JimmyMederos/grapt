@@ -170,7 +170,7 @@ fn drained(subscription: &grapt_api::u3a::DogfoodEventSubscription) -> Result<Ve
 /// below it; text and reasoning alike.
 #[test]
 fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<(), String> {
-    use grapt_event::session_message::{
+    use grapt_store::event::session_message::{
         ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
     };
     use grapt_types::{
@@ -284,7 +284,7 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
 /// endpoint degrades honestly to a reconcile.
 #[test]
 fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), String> {
-    use grapt_event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
+    use grapt_store::event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
     let root = std::env::temp_dir().join(format!("grapt-coalesce-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let hub = super::super::event_hub()?;
@@ -427,7 +427,7 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
 /// ordinals they held, so live and hydrated ordinals cannot collide.
 #[test]
 fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> Result<(), String> {
-    use grapt_event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
+    use grapt_store::event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
     let root = std::env::temp_dir().join(format!("grapt-retry-{}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     let message: MessageId = "msg_retry_witness".parse().map_err(|_| "message refused")?;
@@ -480,7 +480,7 @@ fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> 
 /// discarded attempt drops it with a reload for subscribers that saw it.
 #[test]
 fn held_reasoning_ends_on_its_deferred_capture_or_drops_with_its_attempt() -> Result<(), String> {
-    use grapt_event::session_message::{
+    use grapt_store::event::session_message::{
         ContentAppendedFact, ContentBlockKind, ContentBlockOpenedFact,
     };
     use grapt_types::{

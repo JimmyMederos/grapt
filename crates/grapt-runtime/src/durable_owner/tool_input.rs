@@ -5,7 +5,7 @@ pub(super) struct Identity {
     id: EventId,
     version: grapt_types::EventVersion,
     created_ms: i64,
-    fact: grapt_event::session_tool_identity::ToolInputIdentity,
+    fact: grapt_store::event::session_tool_identity::ToolInputIdentity,
 }
 impl Identity {
     pub(super) fn record(
@@ -14,7 +14,7 @@ impl Identity {
         session: &grapt_types::SessionId,
         writer: FencedWriter,
     ) -> Result<(), OwnerError> {
-        let data = grapt_event::session_tool_identity::encode(&self.fact);
+        let data = grapt_store::event::session_tool_identity::encode(&self.fact);
         EventStore::append_within(
             tx,
             grapt_store::AppendInput {
@@ -52,7 +52,7 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         let tool = grapt_types::ToolDefinitionId::new(tool).ok_or_else(|| OwnerError {
             reason: "tool definition identity is invalid".into(),
         })?;
-        let fact = grapt_event::session_tool_identity::ToolInputIdentity {
+        let fact = grapt_store::event::session_tool_identity::ToolInputIdentity {
             session: self.session.clone(),
             message: message.clone(),
             call: call.clone(),

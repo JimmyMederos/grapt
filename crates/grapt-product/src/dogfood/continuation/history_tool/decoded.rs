@@ -52,7 +52,7 @@ pub(in crate::dogfood::continuation) fn tool_identities(
     for (seq, raw) in rows {
         let value = serde_json::from_str(&raw)
             .map_err(|error| format!("tool identity is not JSON: {error}"))?;
-        let data = grapt_event::session_tool_identity::decode(version, &value)
+        let data = grapt_store::event::session_tool_identity::decode(version, &value)
             .map_err(|error| error.to_string())?;
         if data.session != *session {
             return Err("tool identity belongs to another Session".into());

@@ -1,5 +1,5 @@
 //! Which failure details reach the public tool view, and how far.
-use grapt_artifact::ArtifactStore;
+use grapt_store::artifact::ArtifactStore;
 use serde_json::{json, Value};
 
 use super::{eligible_public_failure_detail, tool_state_json};
@@ -29,10 +29,15 @@ fn projection(
 }
 
 /// An artifact store under a fresh temp root.
-fn artifact_store() -> Result<(tempfile::TempDir, grapt_artifact::FilesystemArtifactStore), String>
-{
+fn artifact_store() -> Result<
+    (
+        tempfile::TempDir,
+        grapt_store::artifact::FilesystemArtifactStore,
+    ),
+    String,
+> {
     let root = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let artifacts = grapt_artifact::FilesystemArtifactStore::open(
+    let artifacts = grapt_store::artifact::FilesystemArtifactStore::open(
         root.path().join("artifacts"),
         b"sr-public-detail".to_vec(),
         Box::new(grapt_store::SystemClock),
@@ -47,9 +52,10 @@ fn sr_h02_safe_failure_detail_is_actionable_and_bounded() -> Result<(), String> 
     let file = artifacts
         .capture(
             std::io::Cursor::new(b"attachment"),
-            grapt_artifact::CaptureBound::new(64 * 1024, 64 * 1024).ok_or("attachment bound")?,
-            grapt_artifact::ArtifactKind::CapturedOutput,
-            grapt_artifact::Sensitivity::SecretBearing,
+            grapt_store::artifact::CaptureBound::new(64 * 1024, 64 * 1024)
+                .ok_or("attachment bound")?,
+            grapt_store::artifact::ArtifactKind::CapturedOutput,
+            grapt_store::artifact::Sensitivity::SecretBearing,
         )
         .map_err(|error| error.to_string())?;
     let safe = format!(

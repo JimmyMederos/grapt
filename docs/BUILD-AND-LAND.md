@@ -403,7 +403,7 @@ ordinary affected and full receipt verification cannot borrow a reviewed result.
 Gate cost follows the 2026-10-24 path policy. Use `scripts/gate.sh auto`
 to select it from the diff against `--base`. Full qualification is required for
 changes to the five core crates (`grapt-types`, `grapt-store`, `grapt-runtime`,
-`grapt-event`, `grapt-schema`), build/gate tooling, and release packaging.
+`grapt-schema`), build/gate tooling, and release packaging.
 Workspace build-policy changes also require full qualification; additive workspace
 members/dependencies and equivalent lockfile edge disambiguation retain the changed
 crates' scope. Actual resolution changes keep broad coverage. Row A package

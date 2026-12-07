@@ -1,5 +1,5 @@
 //! Immutable checkpoint manifests use the existing artifact store.
-use grapt_artifact::{
+use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget, Sensitivity,
 };
 use grapt_types::{ArtifactId, ArtifactRef, CaptureDisposition, MessageId, WorkspaceCheckpointId};

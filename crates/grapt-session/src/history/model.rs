@@ -1,5 +1,5 @@
 //! The typed facts and projection returned by Session history.
-use grapt_event::session_message;
+use grapt_store::event::session_message;
 use grapt_types::{
     ArtifactRef, CaptureDisposition, EventId, MessageId, NormalizedContentItem,
     NormalizedContentSequence, PhysicalAttemptId, ProviderCompletionDisposition,
@@ -176,7 +176,7 @@ pub struct AssistantMessage {
     /// Exact Step-terminal commit, separate from any later admitted input.
     pub terminal_committed: Option<CommittedPosition>,
     /// Actual v3 settlement observation, separate from reserved event identity.
-    pub completed_at: Option<grapt_event::session_step_observed::CompletionObservedAt>,
+    pub completed_at: Option<grapt_store::event::session_step_observed::CompletionObservedAt>,
     /// The attempt whose blocks last contributed to this message (the opening
     /// attempt if no block exists). Distinct from the original opening attempt
     /// when a pre-visibility retry reused the Step's message identity.

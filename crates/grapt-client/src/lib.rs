@@ -14,7 +14,7 @@
 //! remote transports."
 //!
 //! So the dependency list is the architecture. There is no `grapt-runtime`,
-//! `grapt-store`, `grapt-session` or `grapt-event` dependency and there
+//! `grapt-store` or `grapt-session` dependency and there
 //! must never be one. A client that could reach the engine through a Rust call
 //! would render truth the wire cannot carry, and every reconnect and restart
 //! law below would be certifying a path the real remote transport never takes.

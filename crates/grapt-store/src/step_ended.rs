@@ -1,7 +1,7 @@
 //! Durable storage for the Rust-native `session.step.ended.2` fact.
 //!
 //! This module owns only the synchronous store seam. The strict payload is
-//! owned by [`grapt_event::session_step_ended`], and the runtime owner remains
+//! owned by [`crate::event::session_step_ended`], and the runtime owner remains
 //! responsible for capturing one stable [`EventId`] and `created_ms` per
 //! logical Step before terminal settlement. Both coordinates are accepted from
 //! the caller and forwarded unchanged: this seam never mints an identity and
@@ -17,10 +17,10 @@
 //! timestamp, session, or writer epoch retains the governed append path's
 //! [`crate::WriteError::Divergence`] refusal.
 
+use crate::event::session_step_ended::{self, StepEndedFact};
+use crate::event::AggregateId;
 use crate::governed::GovernedTransaction;
 use crate::write::{AppendInput, Appended, FencedWriter, Projector, WriteError};
-use grapt_event::session_step_ended::{self, StepEndedFact};
-use grapt_event::AggregateId;
 use grapt_types::{EventId, EventVersion, SessionId};
 
 /// The durable name of the Rust-native Step-success fact.
@@ -74,11 +74,11 @@ pub fn record_observed(
     id: &EventId,
     writer: FencedWriter,
     created_ms: i64,
-    fact: &grapt_event::session_step_observed::ObservedStep<StepEndedFact>,
+    fact: &crate::event::session_step_observed::ObservedStep<StepEndedFact>,
     projectors: &mut [&mut dyn Projector],
 ) -> Result<Appended, WriteError> {
     let aggregate = AggregateId::Session(session.clone());
-    let payload = grapt_event::session_step_observed::encode_ended(fact);
+    let payload = crate::event::session_step_observed::encode_ended(fact);
     let version = match EventVersion::new(3) {
         Some(version) => version,
         None => unreachable!("3 is a non-zero version"),

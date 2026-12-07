@@ -150,7 +150,7 @@ pub(crate) fn settle_process_loss_within(
         },
     };
 
-    let fact = grapt_event::session_step_failed::StepFailedFact::new(
+    let fact = crate::event::session_step_failed::StepFailedFact::new(
         record.receipt.step(),
         grapt_types::StepTerminalReason::ProcessLoss { effect },
     )
@@ -414,22 +414,22 @@ fn prove_terminal_within(
     let decode_step: fn(&serde_json::Value) -> Result<grapt_types::StepNumber, String> =
         match kind.as_str() {
             STEP_FAILED_TERMINAL => |value| {
-                grapt_event::session_step_failed::decode(value)
+                crate::event::session_step_failed::decode(value)
                     .map(|fact| fact.step())
                     .map_err(|error| error.to_string())
             },
             STEP_ENDED_TERMINAL => |value| {
-                grapt_event::session_step_ended::decode(value)
+                crate::event::session_step_ended::decode(value)
                     .map(|fact| fact.step())
                     .map_err(|error| error.to_string())
             },
             "session.step.ended.3" => |value| {
-                grapt_event::session_step_observed::decode_ended(value)
+                crate::event::session_step_observed::decode_ended(value)
                     .map(|observed| observed.fact().step())
                     .map_err(|error| error.to_string())
             },
             STEP_FAILED_TERMINAL_V3 => |value| {
-                grapt_event::session_step_observed::decode_failed(value)
+                crate::event::session_step_observed::decode_failed(value)
                     .map(|observed| observed.fact().step())
                     .map_err(|error| error.to_string())
             },

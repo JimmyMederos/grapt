@@ -25,7 +25,7 @@
 //! # Keying
 //!
 //! Election and the sequence cursor are keyed by the accepted
-//! [`grapt_event::AggregateId`] — family PLUS identity, not a bare session
+//! [`crate::event::AggregateId`] — family PLUS identity, not a bare session
 //! string. A campaign's epoch fences CAMPAIGN ownership and must never be
 //! session-scoped (F2A envelope law), so the family is part of the key rather
 //! than an assumption that identity prefixes never collide.
@@ -35,8 +35,8 @@
 //! `the_store_key_is_family_scoped` in [`crate::write`] for the cursor. Removing
 //! the family predicate from either read leaves the other's witness green.
 
+use crate::event::AggregateId;
 use crate::governed::{GovernedTable, WriteGate};
-use grapt_event::AggregateId;
 use grapt_types::{IdAuthority, WriterEpoch};
 use rusqlite::Transaction;
 
@@ -417,7 +417,7 @@ fn decode_epoch(aggregate: &AggregateId, stored: i64) -> Result<WriterEpoch, Ele
 
 /// The aggregate family label used as part of the election/sequence key.
 ///
-/// Deliberately re-derived here rather than exposed from `grapt-event`:
+/// Deliberately re-derived here rather than exposed from the event codec:
 /// the envelope's `family()` is private to its canonical byte layout, and a
 /// store key that silently tracked a byte-format change would repoint every
 /// existing row. These two strings must agree, which
@@ -752,36 +752,6 @@ mod tests {
         assert!(
             matches!(refused, Err(ElectionError::CorruptEpoch { value: 0, .. })),
             "epoch zero is not an elected epoch, got {refused:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn the_store_key_family_matches_the_envelope_family() -> TestResult {
-        // The store key and the envelope's canonical byte layout must agree on
-        // the family label. `AggregateId::family` is private to the envelope, so
-        // the agreement is proven through the bytes it produces rather than
-        // asserted in prose.
-        let agg = session("ses_efam")?;
-        let bytes = grapt_event::EventEnvelopeV2::new(
-            "evt_efam".parse()?,
-            agg.clone(),
-            grapt_types::EventSeq::FIRST,
-            WriterEpoch::FIRST,
-            grapt_event::EnvelopeKind::Legacy(
-                match grapt_event::EventKind::parse("session.input.admitted.1") {
-                    Ok(kind) => kind,
-                    Err(error) => panic!("a manifest kind must parse: {error:?}"),
-                },
-            ),
-            grapt_types::Timestamp::from_millis(0),
-            Vec::new(),
-        )?
-        .canonical_bytes();
-        let needle = family_of(&agg).as_bytes();
-        assert!(
-            bytes.windows(needle.len()).any(|w| w == needle),
-            "the store's family label must be the one inside the canonical bytes"
         );
         Ok(())
     }

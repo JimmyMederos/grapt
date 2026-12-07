@@ -158,7 +158,7 @@ pub struct PreviewBudget<'a> {
 /// First position past a declared-payload budget. No artifact is opened.
 /// The caller owns both the per-item charge cap and the total byte ceiling.
 /// Candidate terminal rows are validated through the shared
-/// `grapt_event::session_tool_terminal` decoder so only decodable terminals
+/// `crate::event::session_tool_terminal` decoder so only decodable terminals
 /// are charged and malformed rows never abort the query.
 pub fn declared_bytes_over(
     store: &EventStore,
@@ -273,8 +273,8 @@ pub fn declared_bytes_over(
 }
 
 /// The output a stored terminal declares; an unreadable one declares none.
-fn terminal_bytes(terminal: grapt_event::session_tool_terminal::StoredTerminal) -> usize {
-    use grapt_event::session_tool_terminal::StoredTerminal;
+fn terminal_bytes(terminal: crate::event::session_tool_terminal::StoredTerminal) -> usize {
+    use crate::event::session_tool_terminal::StoredTerminal;
     use grapt_types::ToolTerminalOutcome;
     let StoredTerminal::Readable(fact) = terminal else {
         return 0;

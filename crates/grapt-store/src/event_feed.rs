@@ -13,7 +13,7 @@
 //! page as a named `CorruptRow`. The page is bounded in rows and in raw
 //! stored bytes, and the byte bound never refuses a page's first row.
 
-use grapt_event::{decode_for_read, KindError, LegacyDataLimit, LegacyEventRecord, ReadOutcome};
+use crate::event::{decode_for_read, KindError, LegacyDataLimit, LegacyEventRecord, ReadOutcome};
 use grapt_types::{
     CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest, EventFencing, EventSeq,
     SessionId, WriterEpoch,

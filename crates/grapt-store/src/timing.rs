@@ -1,5 +1,5 @@
+use crate::event::AggregateId;
 use crate::{EventStore, GovernedTransaction};
-use grapt_event::AggregateId;
 use grapt_types::timing::{
     TimingClass, TimingContext, TimingObserver, TimingScope, TimingSpan, TimingStage,
 };

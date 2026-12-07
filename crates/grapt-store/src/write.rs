@@ -27,11 +27,11 @@ use crate::decode::DecodedEvent;
 #[cfg(test)]
 use crate::election::{Election, ElectionError, LostWriterState};
 #[cfg(test)]
+use crate::event::AggregateId;
+#[cfg(test)]
 use crate::governed::WriteGate;
 #[cfg(test)]
 use crate::projection::ProjectionId;
-#[cfg(test)]
-use grapt_event::AggregateId;
 #[cfg(test)]
 use grapt_types::{EventId, EventVersion, IdAuthority, WriterEpoch};
 #[cfg(test)]

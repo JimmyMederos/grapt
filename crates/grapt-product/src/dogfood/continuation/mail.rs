@@ -1,6 +1,6 @@
 //! Replay captured mail at its canonical sequence, including compaction cuts.
 use super::*;
-use grapt_event::mail_presented::{MailPresented, MAX_PRESENTATION_BYTES};
+use grapt_store::event::mail_presented::{MailPresented, MAX_PRESENTATION_BYTES};
 use grapt_store::RemoteMailboxScope;
 
 pub(super) fn rows(

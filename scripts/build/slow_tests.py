@@ -156,10 +156,6 @@ TESTS = {
         'dogfood::continuation::tests::sustained_defects::swr_c1_promoted_inputs_compact_before_the_page_bound':
             'crates/grapt-product/src/dogfood/continuation/tests/sustained_defects.rs',
     },
-    'grapt-artifact': {
-        'the_pooled_structural_check_reports_the_first_failure_in_reference_order':
-            'crates/grapt-artifact/tests/carry_structural.rs',
-    },
     'grapt-provider': {
         'provider_probes_are_rejected_by_the_compiler':
             'crates/grapt-provider/tests/compile_fail.rs',
@@ -169,6 +165,8 @@ TESTS = {
             'crates/grapt-runtime/tests/compile_fail.rs',
     },
     'grapt-store': {
+        'carry_structural::the_pooled_structural_check_reports_the_first_failure_in_reference_order':
+            'crates/grapt-store/tests/artifact/carry_structural.rs',
         'session_event_queries::batch_tests::br_h_batch_vm_work_improves_selected_calls_without_a_new_index':
             'crates/grapt-store/src/session_event_queries/batch_tests.rs',
     },

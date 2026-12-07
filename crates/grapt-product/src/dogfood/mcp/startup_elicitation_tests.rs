@@ -19,7 +19,7 @@ impl ServerRequestHandler for Consent {
     fn answer<'a>(
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
-        dispatch: Option<&'a grapt_form::global::CallDispatch>,
+        dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             assert!(dispatch.is_none());
@@ -134,7 +134,7 @@ impl ServerRequestHandler for HumanReply {
     fn answer<'a>(
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
-        dispatch: Option<&'a grapt_form::global::CallDispatch>,
+        dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             assert!(dispatch.is_none());

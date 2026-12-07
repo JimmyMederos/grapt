@@ -2,11 +2,11 @@ use crate::commit_fault;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use grapt_event::session_message::AssistantMessageOpenedFact;
-use grapt_event::session_step_ended::StepEndedFact;
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::Inbox;
 use grapt_session::SessionSeed;
+use grapt_store::event::session_message::AssistantMessageOpenedFact;
+use grapt_store::event::session_step_ended::StepEndedFact;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, EventId, IdAuthority, IdToken,

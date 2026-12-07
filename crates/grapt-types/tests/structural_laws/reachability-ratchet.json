@@ -467,74 +467,6 @@
     "crates/grapt-connections/src/store.rs": {
       "impl Store::fn migrate": 1
     },
-    "crates/grapt-event/src/envelope.rs": {
-      "const DOMAIN": 1,
-      "const FORMAT_VERSION": 1,
-      "enum EnvelopeDecodeError": 1,
-      "enum EnvelopeError": 1,
-      "enum EnvelopeKind": 1,
-      "fn decode_canonical": 1,
-      "fn write_bytes": 1,
-      "fn write_i64": 1,
-      "fn write_u64": 1,
-      "impl EnvelopeKind::fn kind_str": 1,
-      "impl EventEnvelopeDigest::fn as_bytes": 1,
-      "impl EventEnvelopeV2::fn aggregate": 1,
-      "impl EventEnvelopeV2::fn canonical_bytes": 1,
-      "impl EventEnvelopeV2::fn created": 1,
-      "impl EventEnvelopeV2::fn digest": 1,
-      "impl EventEnvelopeV2::fn epoch": 1,
-      "impl EventEnvelopeV2::fn fencing": 1,
-      "impl EventEnvelopeV2::fn id": 1,
-      "impl EventEnvelopeV2::fn kind": 1,
-      "impl EventEnvelopeV2::fn new": 1,
-      "impl EventEnvelopeV2::fn payload": 1,
-      "impl EventEnvelopeV2::fn seq": 1,
-      "impl From < ReadError > for EnvelopeDecodeError": 1,
-      "impl fmt :: Debug for EventEnvelopeDigest": 1,
-      "impl fmt :: Display for EnvelopeDecodeError": 1,
-      "impl fmt :: Display for EnvelopeError": 1,
-      "impl fmt :: Display for EventEnvelopeDigest": 1,
-      "impl std :: error :: Error for EnvelopeDecodeError": 1,
-      "impl std :: error :: Error for EnvelopeError": 1,
-      "struct EventEnvelopeDigest": 1,
-      "struct EventEnvelopeV2": 1
-    },
-    "crates/grapt-event/src/legacy.rs": {
-      "enum LegacyAggregateError": 1,
-      "fn decode_legacy_aggregate": 1,
-      "fn re_statement_key": 1,
-      "impl fmt :: Display for LegacyAggregateError": 1,
-      "impl fmt :: Display for MalformedKnownDefect": 1,
-      "impl std :: error :: Error for LegacyAggregateError": 1,
-      "impl std :: error :: Error for MalformedKnownDefect": 1,
-      "struct MalformedKnownDefect": 1,
-      "struct ReStatementKey": 1
-    },
-    "crates/grapt-event/src/session_compaction.rs": {
-      "fn canonical_bytes": 1
-    },
-    "crates/grapt-event/src/session_message.rs": {
-      "fn encode_canonical_appended": 1,
-      "fn encode_canonical_observed": 1,
-      "fn encode_canonical_opened": 1
-    },
-    "crates/grapt-event/src/session_step_ended.rs": {
-      "fn encode_canonical_bytes": 1
-    },
-    "crates/grapt-event/src/session_step_failed.rs": {
-      "fn encode_canonical_bytes": 1
-    },
-    "crates/grapt-event/src/session_tool_terminal.rs": {
-      "fn encode_canonical_bytes": 1
-    },
-    "crates/grapt-form/src/answer.rs": {
-      "const DATE_TIME_COMPATIBILITY": 1,
-      "const PATTERN_BOUNDS": 1
-    },
-    "crates/grapt-form/src/service/global.rs": {
-      "impl FormService::fn catch_up_global_on": 1
-    },
     "crates/grapt-login/src/chatgpt.rs": {
       "fn complete_sign_in": 1
     },
@@ -1440,7 +1372,6 @@
       "fn remote_mail_progress_acks": 1,
       "fn remote_mail_progress_page": 1,
       "fn require_v1_mail_context": 1,
-      "fn stream": 1,
       "fn validate_mail_progress_context": 1,
       "fn validate_references": 1,
       "struct MailProgressPage": 1,

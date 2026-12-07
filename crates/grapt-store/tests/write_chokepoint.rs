@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Domains whose durable writers use the store-owned transaction boundary.
 const CHOKEPOINT_SOURCES: &[&str] = &[
-    "grapt-form/src",
+    "grapt-store/src/form",
     "grapt-permission/src",
     "grapt-session/src",
     "grapt-session/src/inbox",
@@ -94,7 +94,7 @@ const AUTOCOMMIT_SITES: &[(&str, usize)] = &[
     // inside its one governed transaction (8 -> 7).
     // Presented-form rollback installs and removes one in-memory TEMP trigger.
     // Its exact test binding is checked with the inventory below.
-    ("grapt-form", 10),
+    ("grapt-store::form", 10),
     // N02 adds one named in-memory instruction-table corruption witness.
     // The product fixture gate below pins its exact path and test body.
     // RW adds one in-memory projected-kind corruption witness.
@@ -302,8 +302,9 @@ fn only_the_store_may_open_a_transaction() {
     let crates = workspace_crates();
     let mut escapes = Vec::new();
     for path in rust_sources(&crates) {
-        let owner = crate_of(&path, &crates);
-        if owner == "grapt-store" && path != crates.join("grapt-store/src/shell_schema.rs") {
+        if store_transaction_owner(&path, &crates)
+            && path != crates.join("grapt-store/src/shell_schema.rs")
+        {
             continue;
         }
         let source = read(&path);
@@ -708,7 +709,7 @@ fn session_form_corruption_write_belongs_only_to_disposable_recovery_fixture() {
 fn rollback_journal_overrides_belong_only_to_schema_atomicity_fixtures() {
     let crates = workspace_crates();
     for (owner, path) in [
-        ("form", "grapt-form/tests/schema_single_commit.rs"),
+        ("form", "grapt-store/tests/forms/schema_single_commit.rs"),
         ("inbox", "grapt-session/tests/inbox/schema_single_commit.rs"),
         ("shell", "grapt-store/tests/shell_schema.rs"),
     ] {
@@ -744,8 +745,25 @@ fn runtime_autocommit_is_limited_to_read_only_and_projection_fixtures() {
     }
 }
 
-/// Keep each Session domain's reviewed sites independently counted after consolidation.
+/// The store's persistence core owns raw transactions. Its artifact, event
+/// and form modules and their tests retain the same restrictions as callers.
+fn store_transaction_owner(path: &Path, crates: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(crates.join("grapt-store")) else {
+        return false;
+    };
+    !matches!(
+        relative.iter().nth(1).and_then(|part| part.to_str()),
+        Some("artifact" | "event" | "form" | "forms")
+    )
+}
+
+/// Keep each consolidated domain's reviewed sites independently counted.
 fn autocommit_owner(path: &Path, crates: &Path) -> String {
+    if path.starts_with(crates.join("grapt-store/src/form"))
+        || path.starts_with(crates.join("grapt-store/tests/forms"))
+    {
+        return "grapt-store::form".to_owned();
+    }
     let Ok(relative) = path.strip_prefix(crates.join("grapt-session")) else {
         return crate_of(path, crates);
     };
@@ -769,7 +787,7 @@ fn inventory_drift(
     let mut counts = BTreeMap::new();
     for file in rust_sources(crates) {
         let count = autocommit_hits(&read(&file));
-        if count > 0 && crate_of(&file, crates) != "grapt-store" {
+        if count > 0 && !store_transaction_owner(&file, crates) {
             *counts.entry(autocommit_owner(&file, crates)).or_insert(0) += count;
         }
     }
@@ -791,8 +809,8 @@ fn inventory_drift(
 #[test]
 fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     let crates = workspace_crates();
-    let form = crates.join("grapt-form");
-    let fixture = read(&form.join("tests/form_service.rs"));
+    let form = crates.join("grapt-store");
+    let fixture = read(&form.join("tests/forms/form_service.rs"));
     let rollback = named_test_body(
         &fixture,
         "fn presentation_metadata_is_bounded_and_creation_rolls_back_with_its_projection()",
@@ -801,7 +819,7 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     assert!(rollback.contains("EventStore::open_in_memory()?"));
     assert!(rollback.contains("CREATE TEMP TRIGGER refuse_presented"));
     assert!(rollback.contains("DROP TRIGGER refuse_presented"));
-    assert_eq!(autocommit_hits(&read(&form.join("src/service.rs"))), 0);
+    assert_eq!(autocommit_hits(&read(&form.join("src/form/service.rs"))), 0);
 
     let fixture = read(&crates.join("grapt-session/tests/inbox/inbox_gateway.rs"));
     let writer = named_test_body(

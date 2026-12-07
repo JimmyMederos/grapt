@@ -1,12 +1,12 @@
 use super::compaction_recovery::Cause;
 use super::summarization::{SummaryPreparation, SUMMARY_INSTRUCTION};
 use super::*;
-use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_provider::{PhysicalAttemptAuthoritySnapshot, ProtocolFamily, ProviderRequest};
 use grapt_runtime::{
     CompactionContext, CompactionError, CompactionFailure, PlannedAttempt, ProviderCompactionCall,
     StepOutcome,
 };
+use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
 use grapt_types::{
     ClockAuthority, CompactionDescriptor, CompactionDescriptorParts, CompactionId,
     CompactionSummary, CompactionTrigger, ContextWindowId, EventId, IdAuthority,

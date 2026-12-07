@@ -89,14 +89,14 @@ fn terminal(
     reason: StepTerminalReason,
 ) -> Result {
     let (_, step) = coordinates()?;
-    let fact = grapt_event::session_step_failed::StepFailedFact::new(step, reason)?;
+    let fact = grapt_store::event::session_step_failed::StepFailedFact::new(step, reason)?;
     append(
         store,
         source,
         session,
         "session.step.failed",
         2,
-        &grapt_event::session_step_failed::encode(&fact)?,
+        &grapt_store::event::session_step_failed::encode(&fact)?,
     )
 }
 fn invalid_usage() -> StepTerminalReason {

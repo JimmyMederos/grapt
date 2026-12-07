@@ -7,8 +7,8 @@
 //! accepted unchanged, and v3 is still refused. The middle two are what stop
 //! the new version from becoming a way to relax the old one.
 
-use grapt_event::session_compaction;
 use grapt_session::instruction::{InstructionService, RefreshInput, SourceObservation};
+use grapt_store::event::session_compaction;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CompactionDescriptor, CompactionDescriptorParts,

@@ -1,5 +1,5 @@
 //! Read durable nested effects which still need reconciliation.
-use grapt_event::session_tool_terminal::StoredTerminal;
+use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::EventStore;
 use grapt_types::{SessionId, ToolCallId};
 
@@ -75,7 +75,7 @@ pub(in crate::dogfood) fn orphaned_nested(
         if let Some(data) = nested {
             let value = serde_json::from_str(&data)
                 .map_err(|_| unsettleable("nested admission is not JSON"))?;
-            let fact = grapt_event::session_tool_nested::decode(&value)
+            let fact = grapt_store::event::session_tool_nested::decode(&value)
                 .map_err(|_| unsettleable("nested admission is corrupt"))?;
             let key = (fact.attempt().clone(), fact.call().clone());
             if pending.insert(key, seq).is_some() {

@@ -9,13 +9,13 @@
 use super::*;
 use crate::durable_owner::{DurableAttemptOwner, NoLiveSubscribers};
 use crate::owner::{AttemptOwner, DurableFact};
-use grapt_artifact::FilesystemArtifactStore;
 use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
 use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_session::{
     ParentFilter, SessionListCriteria, SessionListDirection, SessionListLimits, SessionListOrder,
     SessionListScope, StepTerminal,
 };
+use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;
 use grapt_types::{

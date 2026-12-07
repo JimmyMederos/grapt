@@ -115,7 +115,7 @@ impl ServerRequestHandler for RefuseStartupElicitation {
     fn answer<'a>(
         &'a mut self,
         _: &'a grapt_mcp::incoming::ServerRequest,
-        _: Option<&'a grapt_form::global::CallDispatch>,
+        _: Option<&'a grapt_store::form::global::CallDispatch>,
     ) -> grapt_runtime::BoxFuture<'a, Result<serde_json::Value, String>> {
         Box::pin(async { Err("fixture has no startup answer".into()) })
     }

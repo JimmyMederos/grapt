@@ -355,7 +355,8 @@ fn capture_secret_mcp_artifact(
         .map_err(|error| error.to_string())?;
     assert!(captured.disposition().is_complete());
     let read_budget =
-        grapt_artifact::ReadBudget::new(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES).ok_or("budget")?;
+        grapt_store::artifact::ReadBudget::new(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES)
+            .ok_or("budget")?;
     let fetched = artifacts
         .fetch(captured.reference(), 0, read_budget)
         .map_err(|error| error.to_string())?;

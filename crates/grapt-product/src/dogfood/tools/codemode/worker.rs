@@ -1,5 +1,5 @@
 use super::*;
-use grapt_artifact::{ArtifactStore, ReadBudget};
+use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_tools::codemode::{self, GuestResult, HostFailure, HostReply, HostResult, WorkerMessage};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};

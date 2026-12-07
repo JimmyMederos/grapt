@@ -1,6 +1,6 @@
 //! BR-H: selected-call batching retains the exact reader's truth and refusals.
-use grapt_event::session_message::{encode_appended, ContentAppendedFact};
 use grapt_session::{HistoryReadError, SessionHistoryStore, SessionToolCallPage};
+use grapt_store::event::session_message::{encode_appended, ContentAppendedFact};
 use grapt_store::EventStore;
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentKind, ContentOrdinal,

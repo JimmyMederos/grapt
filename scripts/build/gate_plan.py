@@ -36,15 +36,20 @@ def select(packages, paths, root):
     return sorted(result)
 
 
-def test_command(packages, workspace=False, *, nightly=False):
+def test_command(packages, workspace=False, *, nightly=False, staging=False):
     selectors = ["--workspace"] if workspace else [arg for name in packages for arg in ("-p", name)]
     features = test_features.arguments(None if workspace else packages)
     # Product journeys serialize their real processes. A valid long holder
     # can outlast another test's bounded custody wait, so do not queue waiters.
     threads = 1 if workspace or "grapt-product" in packages else 4
+    slow_packages = None if workspace else set(packages)
+    if staging and slow_packages is not None:
+        # Storage changes stage every store witness, including the bounded
+        # artifact carry and SQLite work-budget checks.
+        slow_packages.discard("grapt-store")
     return ["cargo", "test", "--locked", *selectors, *features,
             "--no-fail-fast", "--", f"--test-threads={threads}",
-            *([] if nightly else slow_tests.arguments(None if workspace else packages))]
+            *([] if nightly else slow_tests.arguments(slow_packages))]
 
 
 def full_commands(packages, *, nightly=False, tui=False, cli=False):
@@ -69,7 +74,7 @@ def full_commands(packages, *, nightly=False, tui=False, cli=False):
     ])
 
 
-def affected_commands(packages, *, libraries=None):
+def affected_commands(packages, *, libraries=None, staging=False):
     selectors = [arg for name in packages for arg in ("-p", name)]
     # Lint the same feature-gated test code that the affected test command runs.
     features = test_features.arguments(packages)
@@ -89,7 +94,7 @@ def affected_commands(packages, *, libraries=None):
          "--", "-D", "warnings"],
         *windows_gate.commands(packages),
         *prerequisites,
-        test_command(packages),
+        test_command(packages, staging=staging),
         *test_features.ordinary_commands(packages),
     ], libraries=libraries)
 
@@ -158,7 +163,7 @@ def commands(mode, packages, paths, root, python=sys.executable, base=None, *, n
         libraries = {package['name'] for package in packages
                      if any(target.get('doctest', True) and set(target['kind']) & {'lib','rlib','dylib','staticlib','cdylib','proc-macro'}
                             for target in package.get('targets', []))}
-        result.extend(affected_commands(selected, libraries=libraries))
+        result.extend(affected_commands(selected, libraries=libraries, staging=staging))
     if mode == "affected":
         for law, owner in zip(law_commands(), ("grapt-types", "grapt-store")):
             if owner not in selected:

@@ -50,7 +50,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
         .iter()
         .find(|(_, kind, _)| kind == "session.tool.input.started.2")
         .ok_or("hosted identity missing")?;
-    let identity = grapt_event::session_tool_identity::decode(2, identity)?;
+    let identity = grapt_store::event::session_tool_identity::decode(2, identity)?;
     assert_eq!(identity.call, call);
     assert_eq!(
         identity.execution,
@@ -63,7 +63,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
         .iter()
         .find(|(_, kind, _)| kind == "session.tool.terminal.1")
         .ok_or("hosted terminal missing")?;
-    let terminal = grapt_event::session_tool_terminal::decode(terminal)?;
+    let terminal = grapt_store::event::session_tool_terminal::decode(terminal)?;
     assert_eq!(
         terminal.outcome(),
         &ToolTerminalOutcome::Completed {
@@ -74,7 +74,7 @@ async fn hosted_identity_and_captured_terminal_survive_a_fresh_history_read(
     let bytes = artifacts.fetch(
         captured.reference(),
         0,
-        grapt_artifact::ReadBudget::new(65536).ok_or("read budget")?,
+        grapt_store::artifact::ReadBudget::new(65536).ok_or("read budget")?,
     )?;
     assert_eq!(bytes.bytes(), b"bounded hosted result");
     Ok(())

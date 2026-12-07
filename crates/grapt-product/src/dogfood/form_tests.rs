@@ -234,7 +234,7 @@ fn a_stale_session_writer_cannot_resurrect_by_replying_or_cancelling() -> TestRe
     assert_eq!(epoch(&app, &owner)?, i64::from(elected.value()));
     assert_eq!(facts(&app, &owner)?, ["form.created.1"]);
     assert_eq!(
-        grapt_form::FormService::answer_on(
+        grapt_store::form::FormService::answer_on(
             &mut winner,
             &"evt_winning_form_reply".parse()?,
             &form,

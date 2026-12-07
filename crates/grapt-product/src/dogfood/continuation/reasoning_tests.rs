@@ -1,8 +1,8 @@
 //! Responses reasoning replay in the continuation: kept in place before its
 //! call, bounded per request, and dropped once a summary covers it.
 use super::*;
-use grapt_event::session_message::AssistantSelection;
 use grapt_provider::BlockOrdinal;
+use grapt_store::event::session_message::AssistantSelection;
 
 /// One Step whose reasoning items precede a failed `read` call.
 async fn reasoning_exchange(fixture: &Fixture, items: &[String]) -> Result<(), String> {

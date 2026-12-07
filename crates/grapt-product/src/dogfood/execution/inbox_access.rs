@@ -82,7 +82,7 @@ impl InboxAccess {
     /// Whether the store durably records this instance as `session`'s
     /// writer at the epoch it holds; a cached token alone is not ownership.
     pub(super) async fn holds_writer(&self, session: &SessionId) -> Result<bool, String> {
-        let aggregate = grapt_event::AggregateId::Session(session.clone());
+        let aggregate = grapt_store::event::AggregateId::Session(session.clone());
         self.gateway
             .exclusive(move |inbox| inbox.store_mut().holds_current_writer(&aggregate))
             .await

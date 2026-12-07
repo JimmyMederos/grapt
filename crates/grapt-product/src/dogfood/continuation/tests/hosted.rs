@@ -46,7 +46,7 @@ async fn reopening_native_search_keeps_one_native_item_and_no_function_exchange(
         serde_json::json!({"kind":"openai-web-search-v1","item":native,"binding":vec![0u8;32]})
             .to_string(),
     )?;
-    let selection = grapt_event::session_message::AssistantSelection::new(
+    let selection = grapt_store::event::session_message::AssistantSelection::new(
         AgentId::new("agt_native_fixture").ok_or("agent")?,
         grapt_types::ProviderId::new("openai").ok_or("provider")?,
         grapt_types::ModelId::new("native-fixture").ok_or("model")?,

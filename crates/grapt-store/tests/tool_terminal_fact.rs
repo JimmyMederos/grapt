@@ -1,4 +1,4 @@
-use grapt_event::session_tool_terminal::{decode, ToolTerminalFact};
+use grapt_store::event::session_tool_terminal::{decode, ToolTerminalFact};
 use grapt_store::{AggregateId, Appended, EventStore, WriteError};
 use grapt_types::{
     EventId, PhysicalAttemptId, SessionId, ToolCallId, ToolFailureReason, ToolTerminalOutcome,

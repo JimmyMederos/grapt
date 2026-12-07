@@ -101,12 +101,14 @@ impl LiveSink {
     pub(super) fn open_block(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentBlockOpenedFact,
+        fact: &grapt_store::event::session_message::ContentBlockOpenedFact,
     ) -> Result<(), ExecutionRefusal> {
         let block = fact.block();
         let kind = match fact.kind() {
-            grapt_event::session_message::ContentBlockKind::Text => ContentKind::Text,
-            grapt_event::session_message::ContentBlockKind::Reasoning => ContentKind::Reasoning,
+            grapt_store::event::session_message::ContentBlockKind::Text => ContentKind::Text,
+            grapt_store::event::session_message::ContentBlockKind::Reasoning => {
+                ContentKind::Reasoning
+            }
         };
         if self.message.as_ref() != Some(fact.message())
             || self.attempt.as_ref() != Some(fact.attempt())
@@ -256,7 +258,7 @@ impl LiveSink {
     pub(super) fn publish_capture(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentAppendedFact,
+        fact: &grapt_store::event::session_message::ContentAppendedFact,
     ) -> Result<(), ExecutionRefusal> {
         if !matches!(
             fact.item().kind(),
@@ -284,7 +286,7 @@ impl LiveSink {
     fn publish_pending(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentAppendedFact,
+        fact: &grapt_store::event::session_message::ContentAppendedFact,
     ) -> Result<(), ExecutionRefusal> {
         match self.pending.pop_front().flatten() {
             Some(held) if held.opening.message() == fact.message() => {
@@ -300,7 +302,7 @@ impl LiveSink {
     fn publish_ended(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentAppendedFact,
+        fact: &grapt_store::event::session_message::ContentAppendedFact,
         held: LiveBlock,
     ) -> Result<(), ExecutionRefusal> {
         let Some((_, ordinal)) = held.public else {
@@ -460,12 +462,14 @@ impl CommittedFactSink for LiveSink {
     fn content_opened(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentBlockOpenedFact,
+        fact: &grapt_store::event::session_message::ContentBlockOpenedFact,
     ) {
         if let Err(error) = self.open_block(position, fact) {
             let kind = match fact.kind() {
-                grapt_event::session_message::ContentBlockKind::Text => ContentKind::Text,
-                grapt_event::session_message::ContentBlockKind::Reasoning => ContentKind::Reasoning,
+                grapt_store::event::session_message::ContentBlockKind::Text => ContentKind::Text,
+                grapt_store::event::session_message::ContentBlockKind::Reasoning => {
+                    ContentKind::Reasoning
+                }
             };
             self.refuse_block(fact.block(), kind, error);
         }
@@ -473,7 +477,7 @@ impl CommittedFactSink for LiveSink {
     fn content_captured(
         &mut self,
         position: &grapt_session::CommittedPosition,
-        fact: &grapt_event::session_message::ContentAppendedFact,
+        fact: &grapt_store::event::session_message::ContentAppendedFact,
     ) {
         if let ContentKind::Tool { call } = fact.item().kind() {
             if let Err(reason) = self.publish_tool_open(position, fact.message(), call) {

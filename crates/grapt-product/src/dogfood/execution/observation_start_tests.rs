@@ -93,7 +93,7 @@ impl Contested {
         &self,
         gateway: &InboxGateway,
     ) -> Result<Option<grapt_store::FencedWriter>, Box<dyn std::error::Error>> {
-        let aggregate = grapt_event::AggregateId::Session(self.session.clone());
+        let aggregate = grapt_store::event::AggregateId::Session(self.session.clone());
         Ok(gateway
             .exclusive(move |inbox| inbox.store().fencing_token(&aggregate).ok())
             .await?)

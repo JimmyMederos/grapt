@@ -208,8 +208,10 @@ fn gemini_replays_renamed_signed_calls_and_switches_with_portable_ids(
 // The previous writer renamed the typed Tool item and retained the original
 // ID in its adjacent signed Gemini artifact. Restore those durable bytes.
 fn seed_stale_gemini_replay(root: &Path, session: &str) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_artifact::{ArtifactKind, CaptureBound, Sensitivity};
-    use grapt_event::session_message::{decode_appended, encode_appended, ContentAppendedFact};
+    use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
+    use grapt_store::event::session_message::{
+        decode_appended, encode_appended, ContentAppendedFact,
+    };
 
     let db = rusqlite::Connection::open(root.join("database.sqlite3"))?;
     let (seq, data): (i64, String) = db.query_row(

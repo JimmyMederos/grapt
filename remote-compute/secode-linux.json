@@ -288,9 +288,9 @@
     },
     "retained-tui-focused": {
       "steps": [
-        {"id": "retained-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-api", "-p", "grapt-product", "-p", "grapt-runtime", "-p", "grapt-event", "-p", "grapt-store", "--check"], "timeout_ms": 600000},
-        {"id": "retained-clippy", "argv": ["cargo", "+1.97.1", "clippy", "-p", "grapt-api", "-p", "grapt-product", "-p", "grapt-runtime", "-p", "grapt-event", "-p", "grapt-store", "--all-targets", "--", "-D", "warnings"], "timeout_ms": 1200000},
-        {"id": "retained-event-store", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-event", "-p", "grapt-store", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
+        {"id": "retained-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-api", "-p", "grapt-product", "-p", "grapt-runtime", "-p", "grapt-store", "--check"], "timeout_ms": 600000},
+        {"id": "retained-clippy", "argv": ["cargo", "+1.97.1", "clippy", "-p", "grapt-api", "-p", "grapt-product", "-p", "grapt-runtime", "-p", "grapt-store", "--all-targets", "--", "-D", "warnings"], "timeout_ms": 1200000},
+        {"id": "retained-event-store", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-store", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
         {"id": "retained-runtime", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-runtime", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
         {"id": "retained-api", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-api", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
         {"id": "retained-product", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-product", "--lib", "--bin", "grapt-server", "--test", "product_root", "--test", "dependency_direction", "--no-fail-fast"], "timeout_ms": 1200000}
@@ -301,7 +301,7 @@
     },
     "smoke": {
       "steps": [
-        {"id": "fixture-root", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-event", "--test", "integration", "fixture_root::"], "timeout_ms": 600000}
+        {"id": "fixture-root", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-store", "--test", "integration", "fixture_root::"], "timeout_ms": 600000}
       ],
       "resource_class": "focused",
       "timeout_ms": 900000,
@@ -315,7 +315,7 @@
         {"id": "config-ledger-mutations", "argv": ["python3", "crates/grapt-config/mutations/igl/run.py"], "timeout_ms": 14400000},
         {"id": "runtime-mutations", "argv": ["python3", "crates/grapt-runtime/mutations/run.py"], "timeout_ms": 14400000},
         {"id": "store-mutations", "argv": ["python3", "crates/grapt-store/mutations/run.py"], "timeout_ms": 14400000},
-        {"id": "event-mutations", "argv": ["python3", "crates/grapt-event/mutations/run.py"], "timeout_ms": 14400000},
+        {"id": "event-mutations", "argv": ["python3", "crates/grapt-store/mutations/event/run.py"], "timeout_ms": 14400000},
         {"id": "platform-mutations", "argv": ["python3", "crates/grapt-platform/mutations/run.py", "--prefix", "IGPX"], "timeout_ms": 14400000},
         {"id": "product-mutation-census", "argv": ["python3", "-m", "unittest", "crates/grapt-product/mutations/test_run.py"], "timeout_ms": 600000},
         {"id": "product-mutations", "argv": ["python3", "crates/grapt-product/mutations/run.py"], "timeout_ms": 14400000}
@@ -376,7 +376,7 @@
     },
     "event-mutations": {
       "steps": [
-        {"id": "event-mutations", "argv": ["python3", "crates/grapt-event/mutations/run.py"], "timeout_ms": 14400000}
+        {"id": "event-mutations", "argv": ["python3", "crates/grapt-store/mutations/event/run.py"], "timeout_ms": 14400000}
       ],
       "resource_class": "mutation",
       "timeout_ms": 14400000,

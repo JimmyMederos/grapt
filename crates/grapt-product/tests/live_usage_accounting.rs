@@ -1,5 +1,5 @@
 //! Operate the shipped command against facts produced by the governed store.
-use grapt_event::session_message::{
+use grapt_store::event::session_message::{
     AssistantMessageOpenedFact, AssistantSelection, ContentBlockKind, ContentBlockOpenedFact,
     UsageObservedFact,
 };
@@ -57,7 +57,7 @@ fn fixture(path: &Path) -> TestResult {
             &mut [],
         )?;
     }
-    let ended = grapt_event::session_step_ended::StepEndedFact::new(
+    let ended = grapt_store::event::session_step_ended::StepEndedFact::new(
         step,
         ProviderCompletionDisposition::AssertedComplete,
     );
@@ -236,7 +236,7 @@ fn sc_acct01_terminal_unreported_attempts_complete_reconciliation_without_zero_t
         store.elect_writer(&AggregateId::Session(session.clone()))?;
         let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
         let tx = store.governed_transaction()?;
-        let ended = grapt_event::session_step_ended::StepEndedFact::new(
+        let ended = grapt_store::event::session_step_ended::StepEndedFact::new(
             StepNumber::new(2).ok_or("step")?,
             ProviderCompletionDisposition::AssertedComplete,
         );

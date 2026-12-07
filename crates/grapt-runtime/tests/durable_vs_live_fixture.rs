@@ -40,8 +40,8 @@
 //! for the tool terminal means durable-log replay plus strict decode into a
 //! fresh database, which is the ruled narrow reading.
 
-use grapt_event::session_tool_terminal::{self, ToolTerminalFact};
 use grapt_session::inbox::{InboxEvent, InboxFold};
+use grapt_store::event::session_tool_terminal::{self, ToolTerminalFact};
 use grapt_store::{
     AggregateId, AppendInput, Appended, CommittedNotices, DecodedEvent, DurableNotice, EventStore,
     Notifier, ProjectionId, Projector, WriteError, MAX_PENDING_NOTICES,

@@ -52,9 +52,9 @@
 //! projected row's effect.
 
 use crate::election::{family_of, identity_of};
+use crate::event::AggregateId;
 use crate::governed::{GovernedTable, GovernedTransaction};
 use crate::write_error::WriteError;
-use grapt_event::AggregateId;
 
 /// The durable identity of one authoritative projection.
 ///

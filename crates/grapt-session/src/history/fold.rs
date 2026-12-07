@@ -5,7 +5,7 @@ use super::model::{
     MessageContent, StepTerminal,
 };
 use super::omission::{HistoryOmission, HistoryOmissionClass};
-use grapt_event::{session_message, session_step_ended, session_step_failed};
+use grapt_store::event::{session_message, session_step_ended, session_step_failed};
 use grapt_types::{
     ContentKind, ContentOrdinal, MessageId, PhysicalAttemptId, RecordedAttemptUsage, StepNumber,
     ToolCallId,
@@ -28,7 +28,8 @@ pub struct MessageHistory {
     items: HashMap<MessageId, Vec<CapturedContentItem>>,
     terminals: HashMap<u32, StepTerminal>,
     terminal_positions: HashMap<u32, CommittedPosition>,
-    completion_observations: HashMap<u32, grapt_event::session_step_observed::CompletionObservedAt>,
+    completion_observations:
+        HashMap<u32, grapt_store::event::session_step_observed::CompletionObservedAt>,
     /// Content items whose opening fact is not in the folded range. A measured
     /// fact about head compaction, not a failure — see the module docs.
     orphaned_items: u64,
@@ -183,7 +184,7 @@ impl MessageHistory {
     /// another message is left alone. A corrupt terminal is absent evidence
     /// for every reader (`StoredTerminal`): here it leaves usage absent, not wrong.
     fn bind_tool_attempt(&mut self, row: HistoryRow<'_>) -> Result<(), HistoryError> {
-        let Ok(fact) = grapt_event::session_tool_terminal::decode(row.data) else {
+        let Ok(fact) = grapt_store::event::session_tool_terminal::decode(row.data) else {
             return Ok(());
         };
         let Some(message) = self.call_messages.get(fact.call()).cloned() else {
@@ -291,13 +292,11 @@ impl MessageHistory {
         committed: Option<CommittedPosition>,
     ) -> Result<(), HistoryError> {
         let (fact, completed_at) = if row.kind_version == 3 {
-            let observed =
-                grapt_event::session_step_observed::decode_ended(row.data).map_err(|source| {
-                    HistoryError::Payload {
-                        kind: "session.step.ended.3",
-                        seq: row.seq,
-                        reason: source.to_string(),
-                    }
+            let observed = grapt_store::event::session_step_observed::decode_ended(row.data)
+                .map_err(|source| HistoryError::Payload {
+                    kind: "session.step.ended.3",
+                    seq: row.seq,
+                    reason: source.to_string(),
                 })?;
             (*observed.fact(), Some(observed.completed_at()))
         } else {
@@ -326,13 +325,11 @@ impl MessageHistory {
         committed: Option<CommittedPosition>,
     ) -> Result<(), HistoryError> {
         let (fact, completed_at) = if row.kind_version == 3 {
-            let observed =
-                grapt_event::session_step_observed::decode_failed(row.data).map_err(|source| {
-                    HistoryError::Payload {
-                        kind: "session.step.failed.3",
-                        seq: row.seq,
-                        reason: source.to_string(),
-                    }
+            let observed = grapt_store::event::session_step_observed::decode_failed(row.data)
+                .map_err(|source| HistoryError::Payload {
+                    kind: "session.step.failed.3",
+                    seq: row.seq,
+                    reason: source.to_string(),
                 })?;
             (observed.fact().clone(), Some(observed.completed_at()))
         } else {
@@ -368,7 +365,7 @@ impl MessageHistory {
         terminal: StepTerminal,
         seq: u64,
         committed: Option<CommittedPosition>,
-        completed_at: Option<grapt_event::session_step_observed::CompletionObservedAt>,
+        completed_at: Option<grapt_store::event::session_step_observed::CompletionObservedAt>,
     ) -> Result<(), HistoryError> {
         if self.terminals.contains_key(&step.value()) {
             return Err(HistoryError::ResurrectedTerminal {
@@ -457,7 +454,7 @@ impl MessageHistory {
     pub(super) fn completion_at(
         &self,
         step: StepNumber,
-    ) -> Option<grapt_event::session_step_observed::CompletionObservedAt> {
+    ) -> Option<grapt_store::event::session_step_observed::CompletionObservedAt> {
         self.completion_observations.get(&step.value()).copied()
     }
 

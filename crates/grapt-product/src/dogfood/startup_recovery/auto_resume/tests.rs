@@ -514,14 +514,15 @@ fn append_process_loss_step(
     step_num: u32,
 ) -> Result<(), String> {
     let step = grapt_types::StepNumber::new(step_num).ok_or("step")?;
-    let fact = grapt_event::session_step_failed::StepFailedFact::new(
+    let fact = grapt_store::event::session_step_failed::StepFailedFact::new(
         step,
         grapt_types::StepTerminalReason::ProcessLoss {
             effect: grapt_types::ExternalEffectState::NoneInitiated,
         },
     )
     .map_err(|e| format!("{e:?}"))?;
-    let encoded = grapt_event::session_step_failed::encode(&fact).map_err(|e| format!("{e:?}"))?;
+    let encoded =
+        grapt_store::event::session_step_failed::encode(&fact).map_err(|e| format!("{e:?}"))?;
     let _ = append_event(
         store,
         ids,
@@ -579,7 +580,7 @@ fn real_serialized_process_loss_step_failed_blocks_auto_resume() -> Result<(), S
         grapt_types::UsageField::ABSENT,
         grapt_types::UsageObservationPhase::Terminal,
     );
-    let usage_fact = grapt_event::session_message::UsageObservedFact::new(attempt, usage);
+    let usage_fact = grapt_store::event::session_message::UsageObservedFact::new(attempt, usage);
     let _ = append_event(
         &mut store,
         &ids,
@@ -587,7 +588,7 @@ fn real_serialized_process_loss_step_failed_blocks_auto_resume() -> Result<(), S
         &session,
         "session.usage.observed",
         2,
-        grapt_event::session_message::encode_observed(&usage_fact),
+        grapt_store::event::session_message::encode_observed(&usage_fact),
     )?;
     append_process_loss_step(&mut store, &ids, &clock, &session, 3)?;
     assert!(!has_ambiguous_process_loss_step(

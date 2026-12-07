@@ -1,7 +1,7 @@
 use super::WriteError;
 use crate::election::WriterOwnerId;
+use crate::event::AggregateId;
 use crate::governed::WriteGate;
-use grapt_event::AggregateId;
 use grapt_types::{IdAuthority, WriterEpoch};
 use rusqlite::Connection;
 use std::collections::HashMap;

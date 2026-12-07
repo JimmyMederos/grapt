@@ -854,7 +854,7 @@ fn read_first_chunk(
         .ok_or_else(|| format!("{label} artifact read bound is zero"))?;
     let page = match artifacts.fetch(reference, 0, budget) {
         Ok(page) => page,
-        Err(grapt_artifact::FetchError::BudgetTooSmall { minimum }) => {
+        Err(grapt_store::artifact::FetchError::BudgetTooSmall { minimum }) => {
             if minimum > max_bytes as u64 {
                 return Err(format!("{label} artifact exceeds the continuation bound"));
             }

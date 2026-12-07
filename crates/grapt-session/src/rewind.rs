@@ -318,7 +318,7 @@ pub fn for_commit(
 }
 
 fn operation_id(selection: &RewindSelection) -> Result<EventId, RewindError> {
-    let digest = grapt_event::canonical_hash_hex(&serde_json::json!({
+    let digest = grapt_store::event::canonical_hash_hex(&serde_json::json!({
         "sessionID":selection.session.as_str(), "to":selection.before.as_str(), "tip":selection.tip.value(),
     }));
     format!("evt_rewind_{digest}")
@@ -359,12 +359,12 @@ pub fn commit(
             },
         )
         .optional()?;
-    let fact = grapt_event::session_revert::RevertCommittedFact::new(
+    let fact = grapt_store::event::session_revert::RevertCommittedFact::new(
         selection.session.clone(),
         selection.before.clone(),
     );
     let version = EventVersion::new(1).ok_or(RewindError::Identity)?;
-    let data = grapt_event::session_revert::encode(&fact);
+    let data = grapt_store::event::session_revert::encode(&fact);
     if let Some(existing) = existing {
         // This reconciles the original owner's fact. Re-appending under a new
         // epoch would correctly diverge at the store's full-identity boundary.
@@ -431,19 +431,19 @@ impl CommittedCut {
         self,
         id: &EventId,
         selection: &RewindSelection,
-        fact: &grapt_event::session_revert::RevertCommittedFact,
+        fact: &grapt_store::event::session_revert::RevertCommittedFact,
     ) -> Result<u64, RewindError> {
         let raw = self
             .data
             .ok_or(RewindError::Corrupt("rewind receipt exceeds 4096 bytes"))?;
-        let record = grapt_event::decode_for_replay(
+        let record = grapt_store::event::decode_for_replay(
             id.as_str(),
             &self.session,
             self.seq,
             self.created,
             &self.kind,
             &raw,
-            grapt_event::LegacyDataLimit::MEASURED_DEFAULT,
+            grapt_store::event::LegacyDataLimit::MEASURED_DEFAULT,
         )
         .map_err(|_| RewindError::Corrupt("the committed rewind receipt is invalid"))?;
         let original_epoch = self
@@ -451,9 +451,9 @@ impl CommittedCut {
             .and_then(|epoch| u32::try_from(epoch).ok());
         if self.family != "session"
             || record.aggregate() != &selection.session
-            || record.kind() != grapt_event::EventKind::SessionRevertCommittedV1
+            || record.kind() != grapt_store::event::EventKind::SessionRevertCommittedV1
             || !original_epoch.is_some_and(|epoch| epoch > 0)
-            || grapt_event::session_revert::decode(record.data()).as_ref() != Ok(fact)
+            || grapt_store::event::session_revert::decode(record.data()).as_ref() != Ok(fact)
         {
             return Err(RewindError::Identity);
         }

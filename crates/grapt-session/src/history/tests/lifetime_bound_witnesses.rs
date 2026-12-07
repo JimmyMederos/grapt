@@ -243,9 +243,9 @@ fn large_request_cache_row(
             "prefixes": vec![hash.clone(); grapt_types::request_cache::MAX_PREFIX_ITEMS]
         }
     });
-    grapt_event::request_cache::decode(&data)?;
+    grapt_store::event::request_cache::decode(&data)?;
     let raw = data.to_string();
-    assert!(raw.len() > 4096 && raw.len() < grapt_event::request_cache::MAX_RECORD_BYTES);
+    assert!(raw.len() > 4096 && raw.len() < grapt_store::event::request_cache::MAX_RECORD_BYTES);
     conn.execute(
         "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data)
          VALUES ('evt_diagnostic', 'session', 'ses_df0a', 3, 103, ?1, ?2)",

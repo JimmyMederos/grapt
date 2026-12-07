@@ -27,3 +27,9 @@ fn the_stores_type_level_laws_reject_their_counterexamples() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/probes/*.rs");
 }
+
+#[test]
+fn event_probes_are_rejected_for_their_stated_reason() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/probes/event/*.rs");
+}

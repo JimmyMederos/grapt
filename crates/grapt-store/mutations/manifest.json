@@ -9,8 +9,8 @@
       "law": "The store decodes through the accepted CLOSED vocabulary, so an unmodelled durable name cannot pass",
       "file": "crates/grapt-store/src/decode.rs",
       "test": "decode::tests::the_open_name_shapes_the_old_parse_admitted_are_now_refused",
-      "old": "    let record = grapt_event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        kind_raw,\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;",
-      "new": "    let record = grapt_event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        if kind_raw.starts_with(\"session.\") || kind_raw.starts_with(\"permission.\") || kind_raw.starts_with(\"form.\") { kind_raw } else { \"session.tool.success.1\" },\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;"
+      "old": "    let record = crate::event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        kind_raw,\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;",
+      "new": "    let record = crate::event::decode_for_replay(\n        id,\n        aggregate_id,\n        seq,\n        created_ms,\n        if kind_raw.starts_with(\"session.\") || kind_raw.starts_with(\"permission.\") || kind_raw.starts_with(\"form.\") { kind_raw } else { \"session.tool.success.1\" },\n        data_raw,\n        STORE_DATA_LIMIT,\n    )?;"
     },
     {
       "id": "S02",
@@ -34,7 +34,7 @@
       "file": "crates/grapt-store/src/decode.rs",
       "test": "decode::tests::a_real_durable_kind_still_decodes",
       "old": "        kind: record.kind(),",
-      "new": "        kind: grapt_event::EventKind::SessionCreatedV1,"
+      "new": "        kind: crate::event::EventKind::SessionCreatedV1,"
     },
     {
       "id": "S05",
@@ -1625,7 +1625,7 @@
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
       "test": "attempt_receipt::tests::an_event_that_is_not_a_step_terminal_cannot_prove_this_receipt",
       "old": "            other => {\n                return Err(unproven(format!(\n                    \"{other:?} is not a durable Step terminal fact\"\n                )))\n            }",
-      "new": "            _other => |value| {\n                grapt_event::session_step_failed::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            }"
+      "new": "            _other => |value| {\n                crate::event::session_step_failed::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            }"
     },
     {
       "id": "PS16",
@@ -1856,7 +1856,7 @@
       "law": "The terminal proof DISPATCHES the success contract, so a real session.step.ended.2 can prove its own receipt",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
       "test": "attempt_receipt::tests::a_receipt_is_proven_and_reclaimed_by_its_success_terminal",
-      "old": "            STEP_ENDED_TERMINAL => |value| {\n                grapt_event::session_step_ended::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            },",
+      "old": "            STEP_ENDED_TERMINAL => |value| {\n                crate::event::session_step_ended::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            },",
       "new": "            // MUTANT: the success terminal dispatch arm removed"
     },
     {
@@ -1864,8 +1864,8 @@
       "law": "The KIND selects the codec, so a success-named terminal carrying a failure payload cannot be read by the failure decoder and authorise a deletion",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
       "test": "attempt_receipt::tests::a_success_terminal_carrying_a_failure_payload_refuses",
-      "old": "                grapt_event::session_step_ended::decode(value)",
-      "new": "                grapt_event::session_step_failed::decode(value)"
+      "old": "                crate::event::session_step_ended::decode(value)",
+      "new": "                crate::event::session_step_failed::decode(value)"
     },
     {
       "id": "LB03",
@@ -1880,8 +1880,8 @@
       "law": "The dispatch is exact in BOTH directions: a failure-named terminal carrying a success payload is not read by the success decoder",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
       "test": "attempt_receipt::tests::a_failure_terminal_carrying_a_success_payload_refuses",
-      "old": "                grapt_event::session_step_failed::decode(value)",
-      "new": "                grapt_event::session_step_ended::decode(value)"
+      "old": "                crate::event::session_step_failed::decode(value)",
+      "new": "                crate::event::session_step_ended::decode(value)"
     },
     {
       "id": "LTS01",

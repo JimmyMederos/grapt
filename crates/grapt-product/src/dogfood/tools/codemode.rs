@@ -20,7 +20,7 @@ pub(super) fn prepare(
     let resource = format!(
         "{}:{}",
         request.catalog.as_str(),
-        grapt_event::canonical::canonical_hash_hex(&serde_json::Value::String(
+        grapt_store::event::canonical::canonical_hash_hex(&serde_json::Value::String(
             request.code.clone()
         ))
     );
@@ -148,7 +148,7 @@ fn catalog(
                 .transpose()
                 .map_err(|_| "CodeMode output schema is invalid JSON")?,
         });
-        let launch = grapt_event::canonical::canonical_hash_hex(&serde_json::json!({
+        let launch = grapt_store::event::canonical::canonical_hash_hex(&serde_json::json!({
             "program":route.launch.program,"arguments":route.launch.arguments,"cwd":route.launch.cwd,
             "incarnation":route.launch.incarnation}));
         identities.push(
@@ -156,7 +156,7 @@ fn catalog(
             "tool":route.tool.as_str(),"launch":launch,"outputSchema":route.output_schema}),
         );
     }
-    let hash = grapt_event::canonical::canonical_hash_hex(
+    let hash = grapt_store::event::canonical::canonical_hash_hex(
         &serde_json::json!({"tools":tools,"routes":identities}),
     );
     let request = ExecuteRequest {

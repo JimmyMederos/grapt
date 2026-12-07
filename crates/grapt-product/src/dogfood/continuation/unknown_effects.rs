@@ -132,8 +132,8 @@ fn bounded(identity: &str) -> std::borrow::Cow<'_, str> {
 fn nested_start(
     store: &EventStore,
     session: &SessionId,
-    fact: &grapt_event::session_tool_terminal::ToolTerminalFact,
-) -> Result<Option<grapt_event::session_tool_nested::NestedToolStartedFact>, String> {
+    fact: &grapt_store::event::session_tool_terminal::ToolTerminalFact,
+) -> Result<Option<grapt_store::event::session_tool_nested::NestedToolStartedFact>, String> {
     let data: Option<String> = store
         .connection()
         .query_row(
@@ -153,7 +153,7 @@ fn nested_start(
         .map_err(|error| format!("unknown effect nested lookup failed: {error}"))?;
     data.map(|data| {
         let value = serde_json::from_str(&data).map_err(|_| "nested start is not JSON")?;
-        grapt_event::session_tool_nested::decode(&value)
+        grapt_store::event::session_tool_nested::decode(&value)
             .map_err(|_| "nested start is corrupt".to_owned())
     })
     .transpose()

@@ -4,7 +4,7 @@ use crate::history::model::{
     CommittedPosition, DurableToolCall, SessionToolCallPage, MAX_TOOL_CALL_PAGE_ROWS,
 };
 use crate::history::read_contract::{HistoryReadError, CALL_BATCH_SIZE};
-use grapt_event::session_message;
+use grapt_store::event::session_message;
 use grapt_types::{ContentKind, EventId, SessionId, ToolCallId};
 use serde_json::Value;
 

@@ -94,19 +94,19 @@ fn an_older_reader_skips_an_unfamiliar_lifecycle_fact_and_still_answers_the_sess
 
     // 1. The unfamiliar kind is a SKIP whose cursor still advances, so rows
     // after it are not lost either.
-    match grapt_event::decode_for_read(
+    match grapt_store::event::decode_for_read(
         "evt_stage1",
         session.as_str(),
         1,
         1,
         "session.launched.future",
         &older_reader_saw,
-        grapt_event::LegacyDataLimit::MEASURED_DEFAULT,
+        grapt_store::event::LegacyDataLimit::MEASURED_DEFAULT,
     )? {
-        grapt_event::ReadOutcome::Decoded(_) => {
+        grapt_store::event::ReadOutcome::Decoded(_) => {
             panic!("an unnamed kind must not decode: that is the older-reader path this guards")
         }
-        grapt_event::ReadOutcome::SkippedUnknownKind { seq, .. } => {
+        grapt_store::event::ReadOutcome::SkippedUnknownKind { seq, .. } => {
             assert_eq!(seq.value(), 1, "the skip must still advance the cursor");
         }
     }

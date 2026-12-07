@@ -5,10 +5,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use grapt_artifact::{
-    ArtifactKind, ArtifactMetadata, ArtifactStore, CaptureBound, CaptureError, CapturedArtifact,
-    FetchError, ReadBudget, ReadPage, Sensitivity, StatError,
-};
 use grapt_provider::AttemptFragment;
 use grapt_runtime::{
     AttemptAdmissionRefusal, AttemptPreparation, AttemptSource, BoundedArtifactWriter,
@@ -19,6 +15,10 @@ use grapt_runtime::{
     ToolCancellation, ToolExecutionTerminal, ToolOutcome, ToolRunner,
 };
 use grapt_session::inbox::{AdmitRequest, InboxGateway, InboxGatewayOwner, LentInbox};
+use grapt_store::artifact::{
+    ArtifactKind, ArtifactMetadata, ArtifactStore, CaptureBound, CaptureError, CapturedArtifact,
+    FetchError, ReadBudget, ReadPage, Sensitivity, StatError,
+};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{

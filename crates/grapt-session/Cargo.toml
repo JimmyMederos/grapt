@@ -30,23 +30,15 @@ required-features = ["subagent"]
 
 [features]
 # The product opts in to artifact-backed subagent delivery.
-subagent = ["dep:grapt-artifact"]
+subagent = []
 # Tests that read the external frozen fixture corpus (SECODE_FIXTURES).
 frozen-fixture = []
 
 [dependencies]
-grapt-artifact = { path = "../grapt-artifact", optional = true }
 # The exclusion notice's identity is a digest of the complete original set:
 # names come from external servers, so only the whole set tells two sets apart.
 sha2 = { workspace = true }
 grapt-types = { path = "../grapt-types" }
-# Declared DIRECTLY rather than reached through `grapt-store`'s re-export.
-# The store re-exports `AggregateId` alone, and the history fold decodes three
-# payload contracts that live in `grapt-event`. Widening the store's
-# re-export surface to carry them would make the store the owner of a
-# vocabulary it does not own; the arrow below points DOWNWARD (store already
-# depends on event), so it adds no cycle and no upward reach.
-grapt-event = { path = "../grapt-event" }
 grapt-store = { path = "../grapt-store" }
 rusqlite = { workspace = true, features = ["blob", "bundled", "functions"] }
 serde_json = { workspace = true }

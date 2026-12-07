@@ -1,6 +1,6 @@
 //! Observe the actual raw-data ownership boundary, including discarded probes.
 use super::*;
-use grapt_event::session_message::{encode_appended, ContentAppendedFact};
+use grapt_store::event::session_message::{encode_appended, ContentAppendedFact};
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal, MessageId,
     NormalizedContentItem,

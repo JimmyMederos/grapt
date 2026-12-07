@@ -6,10 +6,10 @@ use super::{
     RemoteMailboxScope,
 };
 use crate::decode::DecodeError;
+use crate::event::{mail_progress::*, AggregateId};
 use crate::governed::GovernedTransaction;
 use crate::write_error::WriteError;
 use crate::write_model::FencedWriter;
-use grapt_event::{mail_progress::*, AggregateId};
 use grapt_types::remote_mail::{ack::DeliveryAdmissionAck, progress::*, *};
 use grapt_types::{EventId, EventSeq, EventVersion};
 use serde_json::Value;
@@ -104,10 +104,10 @@ pub(crate) fn decode_fact(
     let _: EventId = id.parse().map_err(|_| bad("event identity"))?;
     let text = data;
     let data: Value = serde_json::from_str(text).map_err(|_| bad("payload JSON"))?;
-    if grapt_event::canonical_string(&data) != text {
+    if crate::event::canonical_string(&data) != text {
         return Err(bad("noncanonical mail progress"));
     }
-    if id != format!("evt_{}", grapt_event::canonical_hash_hex(&data)) {
+    if id != format!("evt_{}", crate::event::canonical_hash_hex(&data)) {
         return Err(bad(
             "mail progress event identity does not match canonical payload",
         ));
@@ -300,7 +300,7 @@ pub(crate) fn prepare_mail_page_within(
         }
         return Ok(PreparedMailPage::Duplicate(acks));
     }
-    let event: EventId = format!("evt_{}", grapt_event::canonical_hash_hex(&data))
+    let event: EventId = format!("evt_{}", crate::event::canonical_hash_hex(&data))
         .parse()
         .map_err(|_| refusal("mail progress event identity"))?;
     let version = EventVersion::new(1).ok_or_else(|| refusal("event version"))?;

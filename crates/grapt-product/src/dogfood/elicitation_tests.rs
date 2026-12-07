@@ -1,7 +1,7 @@
 use super::super::mcp::channel::ServerRequestHandler;
 use super::*;
 use crate::dogfood::{session_config::tests::ingress::form_approver, test_gateway::TestGateway};
-use grapt_form::global_catalog::GlobalFormRecord;
+use grapt_store::form::global_catalog::GlobalFormRecord;
 use grapt_types::{CasOutcome, EventId, FormId};
 
 struct Fixture {
@@ -21,7 +21,7 @@ impl std::ops::Deref for Fixture {
 impl Fixture {
     fn pending(&self) -> Result<Vec<GlobalFormRecord>, String> {
         self.inbox.on_writer(|inbox| {
-            grapt_form::global_catalog::pending_global_forms(inbox.store())
+            grapt_store::form::global_catalog::pending_global_forms(inbox.store())
                 .map_err(|error| error.to_string())
         })?
     }

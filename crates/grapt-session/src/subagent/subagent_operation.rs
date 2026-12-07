@@ -13,7 +13,7 @@ use crate::subagent::{
     DeliverySettlement, OperationStatus, SubagentAdmission, SubagentCancelReason, SubagentError,
     SubagentMode, SubagentTerminal,
 };
-use grapt_artifact::{
+use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
 };
 use grapt_store::{AggregateId, EventStore};

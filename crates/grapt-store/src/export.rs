@@ -169,7 +169,7 @@ fn digest_table(conn: &Connection, table: &str) -> Result<TableDigest, ExportErr
     let mut count = 0u64;
     while let Some(row) = rows.next()? {
         hasher.update(
-            grapt_event::canonical_string(&row_to_canonical(row, &columns, table)?).as_bytes(),
+            crate::event::canonical_string(&row_to_canonical(row, &columns, table)?).as_bytes(),
         );
         hasher.update(
             b"

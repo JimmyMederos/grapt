@@ -4,12 +4,12 @@ use super::{
 };
 use crate::decode::{DecodeError, DecodedEvent};
 use crate::election::{Election, LostWriterState};
+use crate::event::{AggregateId, EventKind};
 use crate::form_fact::{decode_form_fact, DecodedFormFact};
 use crate::governed::{GovernedTable, GovernedTransaction};
 use crate::notify::{CommittedNotices, DurableNotice};
 use crate::projection::{ProjectionId, ProjectionStatus};
 use crate::write_model::StoredRow;
-use grapt_event::{AggregateId, EventKind};
 use grapt_types::EventSeq;
 use serde_json::Value;
 
@@ -579,8 +579,8 @@ impl EventStore {
 
         let versioned_type = format!("{}.{}", input.kind_name, input.version.value());
         validate_append_payload(&input)?;
-        let data_text = grapt_event::canonical_string(input.data);
-        let incoming_hash = grapt_event::canonical_hash_hex(input.data);
+        let data_text = crate::event::canonical_string(input.data);
+        let incoming_hash = crate::event::canonical_hash_hex(input.data);
 
         if let Some(replay) = Self::reconcile_append(tx, &input, &versioned_type, &incoming_hash)? {
             return Ok(replay);
@@ -718,7 +718,7 @@ impl EventStore {
                 && stored_type == versioned_type
                 && created == input.created_ms
                 && stored_epoch == Some(epoch_db)
-                && grapt_event::canonical_hash_hex(stored.data()) == incoming_hash
+                && crate::event::canonical_hash_hex(stored.data()) == incoming_hash
             {
                 return Ok(Some(Appended::Idempotent { seq }));
             }
@@ -741,7 +741,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported mail presentation version".into(),
             });
         }
-        grapt_event::mail_presented::MailPresented::decode(input.data)
+        crate::event::mail_presented::MailPresented::decode(input.data)
             .map_err(|reason| WriteError::RemoteMailbox { reason })?;
     }
     if matches!(input.aggregate, AggregateId::Mail(_)) {
@@ -753,7 +753,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported operation mail version".into(),
             });
         }
-        grapt_event::operation_mail_presented::OperationMailPresented::decode(input.data)
+        crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
             .map_err(|reason| WriteError::OperationMail { reason })?;
     }
     Ok(())

@@ -13,6 +13,7 @@ FEATURES = {
     "grapt-runtime": ("loopback-testkit",),
     "grapt-service": ("frozen-fixture",),
     "grapt-session": ("frozen-fixture", "subagent"),
+    "grapt-store": ("forms",),
     "grapt-tools": ("codemode", "web"),
 }
 

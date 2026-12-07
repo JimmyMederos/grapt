@@ -338,7 +338,7 @@ pub(super) fn completed(
     application: &ServerApplication,
     answer: &str,
 ) -> Result<grapt_session::subagent::SubagentTerminal, String> {
-    use grapt_artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
+    use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 
     let store = application.executor.artifacts();
     let bound = CaptureBound::new(super::ARTIFACT_READ_BYTES, 64 * 1_024)

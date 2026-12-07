@@ -142,13 +142,13 @@ async fn assert_tool_replay_commit(refuse: bool) -> Result<(), Box<dyn std::erro
             (contents[0], input, Sensitivity::Ordinary),
             (contents[1], replay, Sensitivity::SecretBearing),
         ] {
-            let fact = grapt_event::session_message::decode_appended(&row.2)?;
+            let fact = grapt_store::event::session_message::decode_appended(&row.2)?;
             let reference = fact.item().payload();
             assert_eq!(
                 owner.artifacts.stat(reference.id())?.sensitivity(),
                 sensitivity
             );
-            let budget = grapt_artifact::ReadBudget::new(4096).ok_or("read budget")?;
+            let budget = grapt_store::artifact::ReadBudget::new(4096).ok_or("read budget")?;
             assert_eq!(
                 owner.artifacts.fetch(reference, 0, budget)?.bytes(),
                 expected.as_bytes()
@@ -229,7 +229,7 @@ async fn tool_identity_and_input_commit_together_or_neither_is_published(
             .position(|(_, kind, _)| kind.starts_with("session.tool.input.started."))
             .ok_or("tool identity")?;
         assert_eq!(committed[identity].1, "session.tool.input.started.2");
-        let decoded = grapt_event::session_tool_identity::decode(2, &committed[identity].2)?;
+        let decoded = grapt_store::event::session_tool_identity::decode(2, &committed[identity].2)?;
         assert_eq!(decoded.execution, execution);
         assert_eq!(decoded.tool.as_str(), "shell");
         assert_eq!(committed[identity + 1].1, "session.content.appended.1");

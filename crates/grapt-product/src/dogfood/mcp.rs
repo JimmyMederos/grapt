@@ -156,7 +156,7 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     // carried down from the loop that owns it, and it is what makes the pair
     // (call, attempt) select a single dispatch rather than a session.
     let dispatch =
-        grapt_types::ToolCallId::new(call_id).map(|call| grapt_form::global::CallDispatch {
+        grapt_types::ToolCallId::new(call_id).map(|call| grapt_store::form::global::CallDispatch {
             call,
             generation,
             attempt: attempt.map(|attempt| attempt.as_str().to_owned()),

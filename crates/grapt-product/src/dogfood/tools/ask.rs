@@ -2,7 +2,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: bounded multi-select questions, session forms and live approvers.
 use super::*;
-use grapt_form::{
+use grapt_store::form::{
     catalog::{form_by_id, FormState},
     service::FormPresentation,
     FormService,
@@ -274,7 +274,7 @@ impl LiveQuestion {
         let fields = args.fields();
         serde_json::from_value::<grapt_api::u3a::FormFieldsDto>(fields.clone())
             .map_err(|e| format!("question field encoding refused before creation: {e}"))?;
-        if let Some(error) = grapt_form::answer::validate_fields(&fields) {
+        if let Some(error) = grapt_store::form::answer::validate_fields(&fields) {
             return Err(error);
         }
         let metadata = json!({"kind":TOOL,"callID":call.as_str()});
@@ -286,9 +286,9 @@ impl LiveQuestion {
         live.producer
             .gateway
             .exclusive_blocking(move |inbox| {
-                let pending =
-                    grapt_form::catalog::pending_forms(inbox.store()).map_err(|e| e.to_string())?;
-                if pending.len() >= grapt_form::catalog::MAX_FORM_CATALOG_ROWS {
+                let pending = grapt_store::form::catalog::pending_forms(inbox.store())
+                    .map_err(|e| e.to_string())?;
+                if pending.len() >= grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS {
                     return Err("pending form bound exhausted".into());
                 }
                 FormService::create_presented_on(
@@ -374,7 +374,7 @@ pub(in crate::dogfood) fn recover(
     clock: &dyn ClockAuthority,
 ) -> Result<Vec<String>, String> {
     let recoverable =
-        grapt_form::catalog::pending_forms_for_recovery(store).map_err(|e| e.to_string())?;
+        grapt_store::form::catalog::pending_forms_for_recovery(store).map_err(|e| e.to_string())?;
     let mut warnings: Vec<String> = recoverable
         .skipped
         .iter()
@@ -400,7 +400,7 @@ fn retire_lost(
     store: &mut grapt_store::EventStore,
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
-    row: &grapt_form::catalog::PendingForm,
+    row: &grapt_store::form::catalog::PendingForm,
 ) -> Result<(), Unsettled> {
     let event: EventId = format!("evt_{}", ids.mint().as_str())
         .parse()

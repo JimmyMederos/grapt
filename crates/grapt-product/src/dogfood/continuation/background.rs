@@ -144,7 +144,7 @@ fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>,
         let value =
             serde_json::from_str(&raw).map_err(|_| "terminal recovery identity is not JSON")?;
         if kind == "session.tool.nested.started.1" {
-            let fact = grapt_event::session_tool_nested::decode(&value)
+            let fact = grapt_store::event::session_tool_nested::decode(&value)
                 .map_err(|_| "nested terminal recovery identity is corrupt")?;
             calls.push(Candidate {
                 call: fact.call().clone(),
@@ -152,7 +152,7 @@ fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>,
             });
         } else {
             let version = if kind.ends_with(".2") { 2 } else { 1 };
-            let identity = grapt_event::session_tool_identity::decode(version, &value)
+            let identity = grapt_store::event::session_tool_identity::decode(version, &value)
                 .map_err(|_| "terminal recovery identity is corrupt")?;
             if identity.session != *session {
                 return Err("terminal recovery identity belongs to another session".into());
@@ -190,7 +190,7 @@ pub(in crate::dogfood::continuation) fn nested_output(
     for (_, raw) in starts {
         let value =
             serde_json::from_str(&raw).map_err(|_| "nested terminal admission is not JSON")?;
-        let fact = grapt_event::session_tool_nested::decode(&value)
+        let fact = grapt_store::event::session_tool_nested::decode(&value)
             .map_err(|_| "nested terminal admission is corrupt")?;
         if fact.call() != call || start.replace(fact).is_some() {
             return Err("nested terminal admission identity repeated or mismatched".into());

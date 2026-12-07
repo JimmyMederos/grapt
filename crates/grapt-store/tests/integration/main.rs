@@ -58,6 +58,22 @@ mod update_future_store;
 #[path = "../wal_policy.rs"]
 mod wal_policy;
 
+#[path = "../artifact/artifact_store.rs"]
+mod artifact_store;
+#[path = "../artifact/carry_structural.rs"]
+mod carry_structural;
+#[path = "../artifact/memory_store.rs"]
+mod memory_store;
+
+#[path = "../event/fixture_root.rs"]
+mod fixture_root;
+#[path = "../event/kind_fixture.rs"]
+mod kind_fixture;
+#[path = "../event/mail_progress.rs"]
+mod mail_progress;
+#[path = "../event/summary_restart_adversary.rs"]
+mod summary_restart_adversary;
+
 /// The libtest path of test `name` in the module whose `module_path!()` is
 /// `module`, for a test that re-runs itself in a child process.
 pub(crate) fn exact(module: &str, name: &str) -> String {

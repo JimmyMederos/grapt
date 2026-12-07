@@ -1,7 +1,7 @@
 //! Step allocation resumes from persisted terminal facts across event versions.
 use super::*;
-use grapt_event::session_step_ended::StepEndedFact;
-use grapt_event::session_step_failed::StepFailedFact;
+use grapt_store::event::session_step_ended::StepEndedFact;
+use grapt_store::event::session_step_failed::StepFailedFact;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
     InterruptionSource, ProviderCompletionDisposition, StepTerminalReason, Timestamp,
@@ -18,7 +18,7 @@ async fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn
             store.elect_writer(&aggregate)?;
             let writer = store.fencing_token(&aggregate)?;
             let step = StepNumber::new(7).ok_or("Step7")?;
-            let at = grapt_event::session_step_observed::CompletionObservedAt::new(
+            let at = grapt_store::event::session_step_observed::CompletionObservedAt::new(
                 Timestamp::from_millis(200),
             )
             .ok_or("completion observation")?;
@@ -26,11 +26,11 @@ async fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn
                 let fact =
                     StepEndedFact::new(step, ProviderCompletionDisposition::AssertedComplete);
                 if version == 3 {
-                    grapt_event::session_step_observed::encode_ended(
-                        &grapt_event::session_step_observed::ObservedStep::new(fact, at),
+                    grapt_store::event::session_step_observed::encode_ended(
+                        &grapt_store::event::session_step_observed::ObservedStep::new(fact, at),
                     )
                 } else {
-                    grapt_event::session_step_ended::encode(&fact)
+                    grapt_store::event::session_step_ended::encode(&fact)
                 }
             } else {
                 let fact = StepFailedFact::new(
@@ -40,11 +40,11 @@ async fn allocation_resumes_after_both_terminal_versions() -> Result<(), Box<dyn
                     },
                 )?;
                 if version == 3 {
-                    grapt_event::session_step_observed::encode_failed(
-                        &grapt_event::session_step_observed::ObservedStep::new(fact, at),
+                    grapt_store::event::session_step_observed::encode_failed(
+                        &grapt_store::event::session_step_observed::ObservedStep::new(fact, at),
                     )?
                 } else {
-                    grapt_event::session_step_failed::encode(&fact)?
+                    grapt_store::event::session_step_failed::encode(&fact)?
                 }
             };
             let (_, notices) = store.append(

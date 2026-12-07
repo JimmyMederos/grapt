@@ -23,7 +23,7 @@
 //!   reference never re-triggers the bound.
 //!
 //! Every payload is decoded by the single closed versioned decoder
-//! (grapt_event::session_message::decode_appended) - there is no second,
+//! (crate::event::session_message::decode_appended) - there is no second,
 //! looser decoder of the same contract in this store.
 //!
 //! Whole-carry inspection is an explicit offline operation. Product startup
@@ -275,7 +275,7 @@ fn decode_reference(event: &str, data: &str) -> Result<ArtifactRef, ContentRefsE
             event: event.to_owned(),
             reason: error.to_string(),
         })?;
-    let fact = grapt_event::session_message::decode_appended(&value).map_err(|error| {
+    let fact = crate::event::session_message::decode_appended(&value).map_err(|error| {
         ContentRefsError::MalformedPayload {
             event: event.to_owned(),
             reason: error.to_string(),

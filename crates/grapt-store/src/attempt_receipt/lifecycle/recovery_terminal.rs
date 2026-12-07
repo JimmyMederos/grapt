@@ -57,14 +57,14 @@ fn failure_reason_denies_send_permit(
         STEP_FAILED_TERMINAL => {
             let value = serde_json::from_str(data)
                 .map_err(|_| refusal(record, "the proven terminal payload became unreadable"))?;
-            let fact = grapt_event::session_step_failed::decode(&value)
+            let fact = crate::event::session_step_failed::decode(&value)
                 .map_err(|_| refusal(record, "the proven terminal payload became invalid"))?;
             fact.reason().clone()
         }
         STEP_FAILED_TERMINAL_V3 => {
             let value = serde_json::from_str(data)
                 .map_err(|_| refusal(record, "the proven terminal payload became unreadable"))?;
-            let observed = grapt_event::session_step_observed::decode_failed(&value)
+            let observed = crate::event::session_step_observed::decode_failed(&value)
                 .map_err(|_| refusal(record, "the proven terminal payload became invalid"))?;
             observed.fact().reason().clone()
         }

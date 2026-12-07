@@ -531,9 +531,9 @@
     {
       "id": "TD17",
       "law": "Replay yields a closed terminal and cannot resurrect a running tool",
-      "package": "grapt-event",
-      "file": "crates/grapt-event/src/session_tool_terminal.rs",
-      "test": "session_tool_terminal::tests::every_closed_terminal_round_trips_canonically",
+      "package": "grapt-store",
+      "file": "crates/grapt-store/src/event/session_tool_terminal.rs",
+      "test": "event::session_tool_terminal::tests::every_closed_terminal_round_trips_canonically",
       "old": "        \"result-missing\" => {\n            reject_unknown(out, AT_OUTCOME, &[\"kind\"])?;\n            ToolTerminalOutcome::ResultMissing\n        }",
       "new": "        \"result-missing\" => {\n            reject_unknown(out, AT_OUTCOME, &[\"kind\"])?;\n            ToolTerminalOutcome::Completed { output: None }\n        }"
     },
@@ -841,7 +841,7 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/settlement.rs",
       "test": "provider_source::tests::visible_output_then_rate_limit_fails_without_a_second_provider_call",
-      "old": "            // Every reserved attempt receipt settles in the SAME transaction\n            // as the terminal it names \u00e2\u20ac\u201d the store's atomic path. Custody is\n            // released only after the commit below succeeds.\n            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };",
+      "old": "            // Every reserved attempt receipt settles in the SAME transaction\n            // as the terminal it names â€” the store's atomic path. Custody is\n            // released only after the commit below succeeds.\n            let settled = match &self.receipts {\n                Some(receipts) => receipts\n                    .settle_within(&tx, self.context.writer, self.context.clock.now_ms())\n                    .map_err(|error| OwnerError {\n                        reason: format!(\"attempt receipt settlement refused: {error}\"),\n                    })?,\n                None => Vec::new(),\n            };",
       "new": "            let settled: Vec<PhysicalAttemptId> = Vec::new();"
     },
     {
@@ -896,7 +896,7 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/opener.rs",
       "test": "opener::tests::an_opener_configured_for_another_route_refuses_the_binding",
-      "old": "        // Issued from the opener's own CONFIGURED route \u00e2\u20ac\u201d the independent\n        // identity the carrier's route check compares against the target's.\n        let endpoint = self.issue_endpoint()?;",
+      "old": "        // Issued from the opener's own CONFIGURED route â€” the independent\n        // identity the carrier's route check compares against the target's.\n        let endpoint = self.issue_endpoint()?;",
       "new": "        let endpoint = {\n            let _ = Self::issue_endpoint;\n            match &self.base {\n                OpenerBase::Https(base) => EndpointConfig::new()\n                    .with_attempt_override(base)\n                    .resolve(self.family)?\n                    .bind(self.family, authority.model().route().clone()),\n                #[cfg(any(test, feature = \"loopback-testkit\"))]\n                OpenerBase::Loopback(base) => ProviderEndpoint::loopback(\n                    base,\n                    self.family,\n                    authority.model().route().clone(),\n                ),\n            }\n        };"
     },
     {

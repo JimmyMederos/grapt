@@ -429,7 +429,7 @@ fn contradictory_session_identity_refuses_the_chain() -> Result<(), String> {
              VALUES ('evt_srp_contradiction', 'session', ?1, 2, 1_788_220_800_001, 'session.compaction.ended.2', ?2, 1)",
             rusqlite::params![
                 fixture.session.as_str(),
-                grapt_event::session_compaction::encode(&descriptor).to_string()
+                grapt_store::event::session_compaction::encode(&descriptor).to_string()
             ],
         )
         .map_err(|error| error.to_string())?;

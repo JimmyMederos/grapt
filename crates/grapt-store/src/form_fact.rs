@@ -1,7 +1,7 @@
 //! Global form facts use the ordinary fenced append and projection transaction.
 //! The session-only legacy decoder remains unchanged.
 use crate::decode::DecodeError;
-use grapt_event::EventKind;
+use crate::event::EventKind;
 use grapt_types::{EventId, EventSeq, FormId};
 use serde_json::Value;
 

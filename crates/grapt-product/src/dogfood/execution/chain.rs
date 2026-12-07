@@ -71,7 +71,7 @@ impl LiveLocation {
             &first_target,
         )
         .map_err(refusal)?;
-        let selection = grapt_event::session_message::AssistantSelection::new(
+        let selection = grapt_store::event::session_message::AssistantSelection::new(
             principal.agent.clone(),
             first_target.provider().clone(),
             first_target.model().clone(),
@@ -528,7 +528,10 @@ impl LiveLocation {
         writer: grapt_runtime::SessionWriter,
         artifacts: FilesystemArtifactStore,
         sink: LiveSink,
-        (step, selection): (StepNumber, grapt_event::session_message::AssistantSelection),
+        (step, selection): (
+            StepNumber,
+            grapt_store::event::session_message::AssistantSelection,
+        ),
     ) -> Result<LiveOwner, LocationError> {
         DurableAttemptOwner::adopt(
             writer,

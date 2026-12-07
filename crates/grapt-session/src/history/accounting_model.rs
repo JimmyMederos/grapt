@@ -1,6 +1,6 @@
 //! The bounded accounting projection and its inputs.
 use super::model::{CommittedPosition, StepTerminal};
-use grapt_event::{request_cache::RequestCacheFact, session_message};
+use grapt_store::event::{request_cache::RequestCacheFact, session_message};
 use grapt_types::{PhysicalAttemptId, SessionId, StepNumber};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,7 @@ pub struct AccountingAttempt {
     pub opening: Option<CommittedPosition>,
     pub first_block: Option<CommittedPosition>,
     pub step_terminal: Option<StepTerminal>,
-    pub completed_at: Option<grapt_event::session_step_observed::CompletionObservedAt>,
+    pub completed_at: Option<grapt_store::event::session_step_observed::CompletionObservedAt>,
 }
 
 #[derive(Debug)]

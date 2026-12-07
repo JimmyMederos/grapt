@@ -158,11 +158,11 @@ use grapt_api::u3a::{
     SessionResponseDto, SseLimits, WireId,
 };
 use grapt_api::DogfoodEventHub;
-use grapt_artifact::{ArtifactStore, ReadBudget};
 use grapt_permission::{PermissionHttpState, ToolPermissionAuthority};
 use grapt_runtime::SessionPorts;
 use grapt_session::inbox::{Inbox, InboxGateway, InboxGatewayOwner};
 use grapt_session::{AssistantMessage, SessionSeed};
+use grapt_store::artifact::{ArtifactStore, ReadBudget};
 use grapt_store::{AggregateId, OsRandomIds, SystemClock, WriteError};
 #[cfg(test)]
 use grapt_types::ResolvedModelTarget;

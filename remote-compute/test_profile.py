@@ -13,7 +13,7 @@ BASE = json.loads((PROFILE_ROOT / "secode-linux.json").read_text(encoding="utf-8
 EVIDENCE = json.loads((PROFILE_ROOT / "secode-linux-evidence.json").read_text(encoding="utf-8"))
 QCU = json.loads((PROFILE_ROOT / "qualification-custody.json").read_text(encoding="utf-8"))
 FIXTURE_CALLERS = (
-    "crates/grapt-form/tests/form_service.rs",
+    "crates/grapt-store/tests/forms/form_service.rs",
     "crates/grapt-session/tests/instruction/f4a_corpus_rows.rs",
     "crates/grapt-permission/tests/permission_service.rs",
     "crates/grapt-provider/tests/d2_transcripts.rs",
@@ -527,7 +527,7 @@ class SeCodeRemoteProfileTests(unittest.TestCase):
             set(steps),
             {
                 "scoped-fmt", "workspace-clippy", "workspace-rustdoc", "workspace-test",
-                "dependency-direction", "compile-fail", "store-evidence", "event-evidence",
+                "dependency-direction", "compile-fail", "store-evidence",
                 "ambient-clock-negative", "ambient-randomness-negative",
             },
         )

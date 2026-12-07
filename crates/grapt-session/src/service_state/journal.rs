@@ -3,7 +3,7 @@ use super::reader::{read, Data};
 use super::{Kind, Reason, Snapshot, State};
 use crate::execution as observations;
 use crate::{CommittedPosition, SessionStore};
-use grapt_event::EventKind;
+use grapt_store::event::EventKind;
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
 };

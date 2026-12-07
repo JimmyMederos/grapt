@@ -93,7 +93,7 @@
       "claim": "Every action drives a real Responses, Codex, Anthropic or Compatible normalizer and compares the exact per-leaf values and provenance or typed refusal."
     },
     {
-      "path": "crates/grapt-event/src/session_message/tests.rs",
+      "path": "crates/grapt-store/src/event/session_message/tests.rs",
       "test": "legacy_v1_input_decodes_only_into_the_ambiguous_migration_slot",
       "claim": "Legacy v1 input remains readable without being relabeled as fresh or inclusive."
     }

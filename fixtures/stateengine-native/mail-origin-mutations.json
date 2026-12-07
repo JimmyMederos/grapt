@@ -64,31 +64,31 @@
     },
     {
       "id": "NMO13",
-      "path": "crates/grapt-event/src/mail_presented.rs",
+      "path": "crates/grapt-store/src/event/mail_presented.rs",
       "before": "        let mut local = std::collections::BTreeSet::new();\n        let mut previous = 0;\n        for message in &messages {\n            if message.local_admission.value() <= previous || !local.insert(&message.local_message)",
       "after": "        let mut local = std::collections::BTreeSet::new();\n        let mut source = std::collections::BTreeSet::new();\n        let mut previous = 0;\n        for message in &messages {\n            if message.local_admission.value() <= previous || !local.insert(&message.local_message) || !source.insert(&message.source_message)",
       "witness": "mail_presented::tests::equal_remote_ids_keep_distinct_local_admissions_and_duplicate_guards",
-      "crate": "grapt-event",
+      "crate": "grapt-store",
       "target": "lib",
       "law": "Equal remote IDs from distinct original projects may coexist under distinct canonical local identities"
     },
     {
       "id": "NMO14",
-      "path": "crates/grapt-event/src/mail_presented.rs",
+      "path": "crates/grapt-store/src/event/mail_presented.rs",
       "before": "!local.insert(&message.local_message)",
       "after": "{ let _ = local.insert(&message.local_message); false }",
       "witness": "mail_presented::tests::equal_remote_ids_keep_distinct_local_admissions_and_duplicate_guards",
-      "crate": "grapt-event",
+      "crate": "grapt-store",
       "target": "lib",
       "law": "Duplicate canonical local identities remain refused"
     },
     {
       "id": "NMO15",
-      "path": "crates/grapt-event/src/mail_presented.rs",
+      "path": "crates/grapt-store/src/event/mail_presented.rs",
       "before": "message.local_admission.value() <= previous",
       "after": "message.local_admission.value() < previous",
       "witness": "mail_presented::tests::equal_remote_ids_keep_distinct_local_admissions_and_duplicate_guards",
-      "crate": "grapt-event",
+      "crate": "grapt-store",
       "target": "lib",
       "law": "Capture admission order remains strictly ascending, never equal"
     }
