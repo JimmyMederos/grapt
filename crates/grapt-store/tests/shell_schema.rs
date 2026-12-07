@@ -24,17 +24,9 @@ fn the_shell_schema_is_created_in_one_commit_and_kept_in_none() -> TestResult {
         .execute_batch("PRAGMA journal_mode = DELETE")?;
     let fresh = change_counter(&database)?;
     shell_schema::initialize(&mut store)?;
-    assert_eq!(
-        change_counter(&database)?,
-        fresh + 1,
-        "PSF103 the shell created its schema in more than one durable commit"
-    );
+    assert_eq!(change_counter(&database)?, fresh + 1, "schema commit");
     shell_schema::initialize(&mut store)?;
-    assert_eq!(
-        change_counter(&database)?,
-        fresh + 1,
-        "a current shell schema committed again"
-    );
+    assert_eq!(change_counter(&database)?, fresh + 1, "a current schema");
     Ok(())
 }
 
@@ -64,11 +56,7 @@ fn initialize_under_a_held_write_lock(
 #[test]
 fn a_current_shell_schema_takes_no_write_lock() -> TestResult {
     let (root, mut store) = shell_store()?;
-    let result = initialize_under_a_held_write_lock(root.path(), &mut store)?;
-    assert!(
-        result.is_ok(),
-        "HYG102 an already-current shell schema took a write lock: {result:?}"
-    );
+    initialize_under_a_held_write_lock(root.path(), &mut store)??;
     Ok(())
 }
 

@@ -713,9 +713,13 @@ fn session_form_corruption_write_belongs_only_to_disposable_recovery_fixture() {
 
 #[test]
 fn rollback_journal_overrides_belong_only_to_schema_atomicity_fixtures() {
-    for owner in ["form", "inbox", "shell"] {
-        let source =
-            read(&workspace_crates().join(format!("grapt-{owner}/tests/schema_single_commit.rs")));
+    let crates = workspace_crates();
+    for (owner, path) in [
+        ("form", "grapt-form/tests/schema_single_commit.rs"),
+        ("inbox", "grapt-inbox/tests/schema_single_commit.rs"),
+        ("shell", "grapt-store/tests/shell_schema.rs"),
+    ] {
+        let source = read(&crates.join(path));
         let witness = named_test_body(
             &source,
             &format!("fn the_{owner}_schema_is_created_in_one_commit_and_kept_in_none()"),
@@ -790,14 +794,6 @@ fn autocommit_writes_through_the_read_accessor_are_exactly_inventoried() {
     let schema = read(&crates.join("grapt-store/src/shell_schema.rs"));
     assert_eq!(code_hits(&schema, CHOKEPOINT_CALL).len(), 1);
     assert_eq!(autocommit_hits(&schema), 0);
-    let fixture = read(&crates.join("grapt-store/tests/shell_schema.rs"));
-    assert_eq!(autocommit_hits(&fixture), 1);
-    let journal_mode = named_test_body(
-        &fixture,
-        "fn the_shell_schema_is_created_in_one_commit_and_kept_in_none()",
-    );
-    assert_eq!(autocommit_hits(journal_mode), 1);
-    assert!(journal_mode.contains("PRAGMA journal_mode = DELETE"));
     let drift = inventory_drift(&crates, AUTOCOMMIT_SITES);
     assert!(
         drift.is_empty(),
