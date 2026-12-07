@@ -178,20 +178,31 @@ fn a_replacement_refusal_names_what_was_approved_and_what_is_current() {
 /// Equal names in different projects retain separate healthy connections.
 #[tokio::test]
 async fn one_server_name_in_two_projects_is_two_connections_not_a_shared_one() {
-    let registry = registry_for_tests();
-    let alpha = declared("github", healthy_local("alpha"));
-    let beta = declared("github", healthy_local("beta"));
+    assert_project_connections_are_independent("github", "github").await;
+}
 
+/// Reading a disjoint declaration map must not evict another project's child.
+#[tokio::test]
+async fn one_projects_status_read_does_not_evict_another_projects_connections() {
+    assert_project_connections_are_independent("alpha-server", "beta-server").await;
+}
+
+async fn assert_project_connections_are_independent(alpha_name: &str, beta_name: &str) {
+    let registry = registry_for_tests();
+    let alpha = declared(alpha_name, healthy_local("alpha"));
+    let beta = declared(beta_name, healthy_local("beta"));
+    let check_live = |name: &str, entries: &BTreeMap<String, ServerEntry>| {
+        assert_eq!(entries[name].status_label(), "connected");
+        live_launch(&entries[name])
+    };
     let alpha_launch = registry
         .with_status("E:/projects/alpha", &alpha, |entries| {
-            assert_eq!(entries["github"].status_label(), "connected");
-            live_launch(&entries["github"])
+            check_live(alpha_name, entries)
         })
         .await;
     let beta_launch = registry
         .with_status("E:/projects/beta", &beta, |entries| {
-            assert_eq!(entries["github"].status_label(), "connected");
-            live_launch(&entries["github"])
+            check_live(beta_name, entries)
         })
         .await;
     assert_ne!(
@@ -200,45 +211,12 @@ async fn one_server_name_in_two_projects_is_two_connections_not_a_shared_one() {
     );
     assert_eq!(registry.connect_attempts(), 2);
 
-    registry
+    let retained = registry
         .with_status("E:/projects/alpha", &alpha, |entries| {
-            assert_eq!(entries["github"].status_label(), "connected");
-            assert_eq!(live_launch(&entries["github"]), alpha_launch);
+            check_live(alpha_name, entries)
         })
         .await;
-    assert_eq!(
-        registry.connect_attempts(),
-        2,
-        "beta evicted alpha's connection"
-    );
-}
-
-/// Reading a disjoint declaration map must not evict another project's child.
-#[tokio::test]
-async fn one_projects_status_read_does_not_evict_another_projects_connections() {
-    let registry = registry_for_tests();
-    let alpha = declared("alpha-server", healthy_local("alpha"));
-    let beta = declared("beta-server", healthy_local("beta"));
-
-    let alpha_launch = registry
-        .with_status("E:/projects/alpha", &alpha, |entries| {
-            assert_eq!(entries["alpha-server"].status_label(), "connected");
-            live_launch(&entries["alpha-server"])
-        })
-        .await;
-    registry
-        .with_status("E:/projects/beta", &beta, |entries| {
-            assert_eq!(entries["beta-server"].status_label(), "connected");
-        })
-        .await;
-    assert_eq!(registry.connect_attempts(), 2);
-
-    registry
-        .with_status("E:/projects/alpha", &alpha, |entries| {
-            assert_eq!(entries["alpha-server"].status_label(), "connected");
-            assert_eq!(live_launch(&entries["alpha-server"]), alpha_launch);
-        })
-        .await;
+    assert_eq!(retained, alpha_launch);
     assert_eq!(
         registry.connect_attempts(),
         2,
@@ -277,30 +255,8 @@ async fn a_changed_declaration_is_not_served_by_the_old_connection() {
     }
 }
 
-#[tokio::test]
-async fn only_connected_servers_offer_a_model_any_tools() {
-    let (stream, _received, server) = conformant(handshake_answering(PROTOCOL_VERSION));
-    let mut channel = channel(stream);
-    let mut session = session();
-    let started = match start(
-        &mut channel,
-        &mut session,
-        bounds(),
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
-    )
-    .await
-    {
-        Ok(started) => started,
-        Err(reason) => panic!("the fixture server did not start: {reason:?}"),
-    };
-    assert_eq!(
-        started.catalog.len(),
-        1,
-        "the discovered SCHEMA is retained, not just the name"
-    );
-
+#[test]
+fn only_connected_servers_offer_a_model_any_tools() {
     let mut entries = BTreeMap::new();
     entries.insert("disabled-one".to_owned(), ServerEntry::Disabled);
     entries.insert(
@@ -316,27 +272,24 @@ async fn only_connected_servers_offer_a_model_any_tools() {
     assert!(published.shadowed.is_empty());
     assert!(published.ambiguous.is_empty());
     assert!(published.unpublished.is_empty());
-    server.abort();
 }
 
 #[tokio::test]
 async fn a_connected_servers_schema_reaches_the_model_qualified_by_server() {
     let (stream, _received, server) = conformant(handshake_answering(PROTOCOL_VERSION));
-    let mut channel = channel(stream);
-    let mut session = session();
-    let started = match start(
-        &mut channel,
-        &mut session,
+    let started = start_fixture(
+        &mut channel(stream),
+        &mut session(),
         bounds(),
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
+        STARTUP_BUDGET,
     )
     .await
-    {
-        Ok(started) => started,
-        Err(reason) => panic!("the fixture server did not start: {reason:?}"),
-    };
+    .unwrap_or_else(|reason| panic!("the fixture server did not start: {reason:?}"));
+    assert_eq!(
+        started.catalog.len(),
+        1,
+        "the discovered schema is retained"
+    );
 
     let schema = started.catalog[0].input_schema().to_string();
     let connected: Vec<ConnectedCatalog<'_>> =
@@ -357,19 +310,28 @@ async fn a_connected_servers_schema_reaches_the_model_qualified_by_server() {
     server.abort();
 }
 
+const STARTUP_BUDGET: Duration = Duration::from_secs(5);
+
+async fn start_fixture<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    channel: &mut McpChannel<R, W>,
+    session: &mut McpSession,
+    bounds: McpBounds,
+    budget: Duration,
+) -> Result<StartedServer, StartFailure> {
+    start(channel, session, bounds, budget, budget, "0.1.0").await
+}
+
 #[tokio::test]
 async fn a_silent_server_times_out_and_is_not_reported_as_a_failure() {
     // The server reads the request and never answers.
     let (stream, server) = scripted(vec![String::new()]);
     let mut channel = channel(stream);
     let mut session = session();
-    let reason = start(
+    let reason = start_fixture(
         &mut channel,
         &mut session,
         bounds(),
         Duration::from_millis(150),
-        Duration::from_millis(150),
-        "0.1.0",
     )
     .await;
     assert!(
@@ -396,15 +358,7 @@ async fn a_server_that_hangs_up_is_disconnected_and_not_timed_out() {
     let (stream, server) = scripted(Vec::new());
     let mut channel = channel(stream);
     let mut session = session();
-    let reason = start(
-        &mut channel,
-        &mut session,
-        bounds(),
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
-    )
-    .await;
+    let reason = start_fixture(&mut channel, &mut session, bounds(), STARTUP_BUDGET).await;
     assert!(
         matches!(
             reason,
@@ -426,15 +380,7 @@ async fn an_unusable_answer_fails_with_the_reason_the_server_gave() {
     let (stream, server) = scripted(vec![wrong_version]);
     let mut channel = channel(stream);
     let mut session = session();
-    let reason = start(
-        &mut channel,
-        &mut session,
-        bounds(),
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
-    )
-    .await;
+    let reason = start_fixture(&mut channel, &mut session, bounds(), STARTUP_BUDGET).await;
     match reason {
         Err(StartFailure {
             reason: Unusable::Failed(detail),
@@ -472,15 +418,7 @@ async fn an_endless_line_is_refused_at_the_frame_bound_rather_than_absorbed() {
     let (read, write) = tokio::io::split(ours);
     let mut channel = McpChannel::new(read, write, small);
     let mut session = session();
-    let reason = start(
-        &mut channel,
-        &mut session,
-        small,
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
-    )
-    .await;
+    let reason = start_fixture(&mut channel, &mut session, small, STARTUP_BUDGET).await;
     match reason {
         Err(StartFailure {
             reason: Unusable::Failed(detail),
@@ -501,15 +439,7 @@ async fn a_reply_answering_the_wrong_request_is_refused() {
     let (stream, server) = scripted(vec![handshake(), stale]);
     let mut channel = channel(stream);
     let mut session = session();
-    let reason = start(
-        &mut channel,
-        &mut session,
-        bounds(),
-        Duration::from_secs(5),
-        Duration::from_secs(5),
-        "0.1.0",
-    )
-    .await;
+    let reason = start_fixture(&mut channel, &mut session, bounds(), STARTUP_BUDGET).await;
     match reason {
         Err(StartFailure {
             reason: Unusable::Failed(detail),
@@ -625,20 +555,9 @@ async fn an_observed_hangup_stops_the_server_reading_as_connected() {
         incarnation,
     );
 
+    let declaration = declared("srv", local("grapt-no-such-mcp-after-hangup"));
     let before = registry
-        .with_status(
-            "E:/projects/one",
-            &declared("srv", local("grapt-no-such-mcp-after-hangup")),
-            |entries| {
-                (
-                    entries["srv"].status_label(),
-                    entries["srv"].tool_count(),
-                    super::super::tool_definitions(entries, &["read", "edit", "shell"])
-                        .definitions
-                        .len(),
-                )
-            },
-        )
+        .with_status("E:/projects/one", &declaration, server_availability)
         .await;
     assert_eq!(
         before,
@@ -668,32 +587,14 @@ async fn an_observed_hangup_stops_the_server_reading_as_connected() {
         let locations = registry.entries.lock().await;
         let entries = &locations["E:/projects/one"].entries;
         assert_eq!(
-            (
-                entries["srv"].status_label(),
-                entries["srv"].tool_count(),
-                super::super::tool_definitions(entries, &["read", "edit", "shell"])
-                    .definitions
-                    .len(),
-            ),
+            server_availability(entries),
             ("disconnected", 0, 0),
             "the observed hangup immediately withdraws the dead connection's tools"
         );
     }
 
     let after = registry
-        .with_status(
-            "E:/projects/one",
-            &declared("srv", local("grapt-no-such-mcp-after-hangup")),
-            |entries| {
-                (
-                    entries["srv"].status_label(),
-                    entries["srv"].tool_count(),
-                    super::super::tool_definitions(entries, &["read", "edit", "shell"])
-                        .definitions
-                        .len(),
-                )
-            },
-        )
+        .with_status("E:/projects/one", &declaration, server_availability)
         .await;
     assert_eq!(
         after,
@@ -705,6 +606,16 @@ async fn an_observed_hangup_stops_the_server_reading_as_connected() {
         1,
         "the refresh must attempt recovery"
     );
+}
+
+fn server_availability(entries: &BTreeMap<String, ServerEntry>) -> (&'static str, usize, usize) {
+    let server = &entries["srv"];
+    let tools = tool_definitions(entries, &["read", "edit", "shell"]);
+    (
+        server.status_label(),
+        server.tool_count(),
+        tools.definitions.len(),
+    )
 }
 
 /// A TIMEOUT IS NOT A HANGUP. It says nothing about whether the server is

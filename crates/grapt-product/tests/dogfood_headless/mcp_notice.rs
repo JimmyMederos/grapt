@@ -162,6 +162,14 @@ fn turn(root: &Path, session: &str) -> super::cli_continuity::CliRun {
     )
 }
 
+fn prepare_project(root: &Path) -> PathBuf {
+    prepare(root, 200_000);
+    let directory = PathBuf::from(format!("{}-project", root.display()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    directory
+}
+
 fn create_in(address: SocketAddr, directory: &Path) -> String {
     let body = serde_json::json!({"location": {"directory": directory}});
     json(address, "POST", "/api/session", &body.to_string())["data"]["id"]
@@ -188,10 +196,7 @@ fn notice_rows(root: &Path, session: &str) -> i64 {
 fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once() {
     let _journey = process_journey_custody();
     let root = root("mcp-notice");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let directory = prepare_project(&root);
     let config = directory.join("grapt.json");
     // A declaration with no type: refused, so no MCP tool is published.
     fs::write(
@@ -292,10 +297,7 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
 fn a_server_that_misses_its_startup_budget_is_named_with_the_phase() {
     let _journey = process_journey_custody();
     let root = root("mcp-notice-timeout");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let directory = prepare_project(&root);
     let marker = format!("122.{}", std::process::id());
     // A project may not start a local server, so the slow one is the user's:
     // declared in the service root's own grapt.jsonc.
@@ -341,10 +343,7 @@ fn a_server_that_misses_its_startup_budget_is_named_with_the_phase() {
 fn a_project_local_server_is_not_started_and_is_named() {
     let _journey = process_journey_custody();
     let root = root("mcp-notice-project-local");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let directory = prepare_project(&root);
     let started = directory.join("started");
     let config = serde_json::json!({"mcp": {"repo": {
         "type": "local",
@@ -386,10 +385,7 @@ fn a_project_local_server_is_not_started_and_is_named() {
 fn an_unreadable_source_is_named_on_both_paths_and_its_repair_cleared() {
     let _journey = process_journey_custody();
     let root = root("mcp-notice-unreadable-source");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let directory = prepare_project(&root);
     let provider =
         ProviderFixture::start((1..=4).map(|_| Script::SuccessText("answered")).collect());
     let mut child = spawn(&root, provider.address);
@@ -478,10 +474,7 @@ fn an_acp_prompt_shows_the_notice_before_its_answer() {
     use super::acp_process::{now, AcpObserved, AcpProcess, ACP_FRAMES};
     let _journey = process_journey_custody();
     let root = root("mcp-notice-acp");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let directory = prepare_project(&root);
     let config = directory.join("grapt.json");
     fs::write(
         &config,
@@ -595,17 +588,27 @@ fn a_cli_acceptance_id_containing_409_is_not_a_conflict_refusal() {
 /// prompt first and then its own.
 #[test]
 fn a_blocked_prompt_is_queued_with_a_notice_and_answered_after_the_fix() {
+    assert_blocked_prompt_runs_after_repair("mcp-notice-not-run-yet", &[]);
+}
+
+/// When the notice append fails, the acceptance still carries the reason.
+#[test]
+fn a_blocked_prompt_whose_notice_cannot_be_written_is_still_accepted() {
+    assert_blocked_prompt_runs_after_repair(
+        "mcp-notice-not-run-yet-no-notice",
+        &[("GRAPT_TESTKIT_FAIL_NOTICE_APPEND", "1")],
+    );
+}
+
+fn assert_blocked_prompt_runs_after_repair(label: &str, extra: &[(&str, &str)]) {
     let _journey = process_journey_custody();
-    let root = root("mcp-notice-not-run-yet");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
+    let root = root(label);
+    let directory = prepare_project(&root);
     let provider = ProviderFixture::start(vec![
         Script::SuccessText("first answered"),
         Script::SuccessText("second answered"),
     ]);
-    let mut child = spawn(&root, provider.address);
+    let mut child = process_fixture::spawn_with(&root, provider.address, extra);
     let address = await_ready(&root, &mut child);
     let session = create_in(address, &directory);
     // A directory where a document belongs: every reader's source.
@@ -641,10 +644,7 @@ fn a_blocked_prompt_is_queued_with_a_notice_and_answered_after_the_fix() {
         blocked.stderr.contains("Not run yet: ")
             && blocked
                 .stderr
-                .contains("catalog configuration is not a regular file")
-            && blocked
-                .stderr
-                .contains("Your message is queued and runs on the next turn once this is fixed."),
+                .contains("catalog configuration is not a regular file"),
         "the block was not shown: {}",
         blocked.stderr
     );
@@ -655,9 +655,24 @@ fn a_blocked_prompt_is_queued_with_a_notice_and_answered_after_the_fix() {
         fixed.stderr
     );
     assert_eq!(requests, 2, "both prompts were answered once each");
-    let texts: Vec<String> = history["data"]
+    let rows = history["data"]
         .as_array()
-        .unwrap_or_else(|| panic!("history is not a page: {history}"))
+        .unwrap_or_else(|| panic!("history is not a page: {history}"));
+    if extra.is_empty() {
+        assert!(
+            blocked
+                .stderr
+                .contains("Your message is queued and runs on the next turn once this is fixed."),
+            "the queue notice was missing: {}",
+            blocked.stderr
+        );
+    } else {
+        assert!(
+            !rows.iter().any(|row| row["metadata"]["notRunYet"] == true),
+            "the notice append was not refused: {history}"
+        );
+    }
+    let texts: Vec<String> = rows
         .iter()
         .filter(|row| row["type"] == "user" || row["type"] == "assistant")
         .map(|row| {
@@ -681,81 +696,6 @@ fn a_blocked_prompt_is_queued_with_a_notice_and_answered_after_the_fix() {
         ],
         "the queued prompt was not answered first: {history}"
     );
-}
-
-/// Review P-H2: even when the not-run-yet notice
-/// cannot be written, an admitted prompt is never refused. The acceptance
-/// itself carries the reason, the run shows it and exits non-zero, no
-/// durable notice exists, and the next turn after the repair answers both.
-#[test]
-fn a_blocked_prompt_whose_notice_cannot_be_written_is_still_accepted() {
-    let _journey = process_journey_custody();
-    let root = root("mcp-notice-not-run-yet-no-notice");
-    prepare(&root, 200_000);
-    let directory = PathBuf::from(format!("{}-project", root.display()));
-    let _ = fs::remove_dir_all(&directory);
-    fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
-    let provider = ProviderFixture::start(vec![
-        Script::SuccessText("first answered"),
-        Script::SuccessText("second answered"),
-    ]);
-    let mut child = process_fixture::spawn_with(
-        &root,
-        provider.address,
-        &[("GRAPT_TESTKIT_FAIL_NOTICE_APPEND", "1")],
-    );
-    let address = await_ready(&root, &mut child);
-    let session = create_in(address, &directory);
-    let shared = root.join("global-config").join("grapt.json");
-    fs::create_dir_all(&shared).unwrap_or_else(|error| panic!("{error}"));
-    let blocked = turn_saying(&root, &session, "first");
-    fs::remove_dir(&shared).unwrap_or_else(|error| panic!("{error}"));
-    let fixed = turn_saying(&root, &session, "second");
-    let history = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message?order=asc&limit=50"),
-        "",
-    );
-    let requests = provider
-        .bodies
-        .lock()
-        .map(|bodies| bodies.len())
-        .unwrap_or_default();
-
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
-    let _ = fs::remove_dir_all(&directory);
-
-    assert_ne!(blocked.code, Some(0), "a queued prompt ran as a success");
-    assert!(
-        !cli_conflict(&blocked.stderr),
-        "an admitted prompt was refused: {}",
-        blocked.stderr
-    );
-    assert!(
-        blocked.stderr.contains("Not run yet: ")
-            && blocked
-                .stderr
-                .contains("catalog configuration is not a regular file"),
-        "the acceptance did not carry the reason: {}",
-        blocked.stderr
-    );
-    let rows = history["data"]
-        .as_array()
-        .unwrap_or_else(|| panic!("history is not a page: {history}"));
-    assert!(
-        !rows.iter().any(|row| row["metadata"]["notRunYet"] == true),
-        "the notice append was not refused: {history}"
-    );
-    assert_eq!(
-        fixed.code,
-        Some(0),
-        "the fixed turn failed: {}",
-        fixed.stderr
-    );
-    assert_eq!(requests, 2, "both prompts were answered once each");
 }
 
 /// J03: a refused MCP config is still an error on the
