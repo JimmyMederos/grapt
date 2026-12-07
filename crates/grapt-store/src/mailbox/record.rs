@@ -4,6 +4,7 @@
 //! Encoding is explicit and length-prefixed, and decoding is a refusal on any
 //! disagreement, never a guess.
 
+use super::MailboxRecordError;
 use grapt_types::{
     MailboxBody, MailboxIdentityError, MailboxMessageId, MailboxSourceCursor, ProtocolVersion,
     SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
@@ -58,9 +59,9 @@ pub(super) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Result<Self, String> {
+    fn new(bytes: &'a [u8]) -> Result<Self, MailboxRecordError> {
         if bytes.len() < RECORD_TAG.len() || &bytes[..RECORD_TAG.len()] != RECORD_TAG {
-            return Err("record does not begin with the canonical mailbox tag".to_owned());
+            return Err(MailboxRecordError::InvalidLocalTag);
         }
         Ok(Reader {
             bytes,
@@ -68,66 +69,68 @@ impl<'a> Reader<'a> {
         })
     }
 
-    pub(super) fn field(&mut self, name: &str) -> Result<String, String> {
+    pub(super) fn field(&mut self, name: &'static str) -> Result<String, MailboxRecordError> {
         let end = self
             .at
             .checked_add(4)
             .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| format!("{name} length is truncated"))?;
+            .ok_or(MailboxRecordError::TruncatedLength { name })?;
         let mut len_bytes = [0u8; 4];
         len_bytes.copy_from_slice(&self.bytes[self.at..end]);
         let len = u32::from_be_bytes(len_bytes) as usize;
         let stop = end
             .checked_add(len)
             .filter(|stop| *stop <= self.bytes.len())
-            .ok_or_else(|| format!("{name} is truncated"))?;
+            .ok_or(MailboxRecordError::TruncatedField { name })?;
         let raw = std::str::from_utf8(&self.bytes[end..stop])
-            .map_err(|error| format!("{name} is not UTF-8: {error}"))?
+            .map_err(|source| MailboxRecordError::Utf8 { name, source })?
             .to_owned();
         self.at = stop;
         Ok(raw)
     }
 
-    pub(super) fn bytes_field(&mut self, name: &str) -> Result<&'a [u8], String> {
+    pub(super) fn bytes_field(
+        &mut self,
+        name: &'static str,
+    ) -> Result<&'a [u8], MailboxRecordError> {
         let end = self
             .at
             .checked_add(4)
             .filter(|end| *end <= self.bytes.len())
-            .ok_or_else(|| format!("{name} length is truncated"))?;
+            .ok_or(MailboxRecordError::TruncatedLength { name })?;
         let mut size = [0; 4];
         size.copy_from_slice(&self.bytes[self.at..end]);
         let stop = end
             .checked_add(u32::from_be_bytes(size) as usize)
             .filter(|stop| *stop <= self.bytes.len())
-            .ok_or_else(|| format!("{name} is truncated"))?;
+            .ok_or(MailboxRecordError::TruncatedField { name })?;
         self.at = stop;
         Ok(&self.bytes[end..stop])
     }
 
-    pub(super) fn byte(&mut self, name: &str) -> Result<u8, String> {
+    pub(super) fn byte(&mut self, name: &'static str) -> Result<u8, MailboxRecordError> {
         let value = *self
             .bytes
             .get(self.at)
-            .ok_or_else(|| format!("{name} marker is missing"))?;
+            .ok_or(MailboxRecordError::MissingMarker { name })?;
         self.at += 1;
         Ok(value)
     }
 
     /// Trailing bytes are a refusal: a record with something appended is not
     /// the record it claims to be.
-    pub(super) fn finish(self) -> Result<(), String> {
+    pub(super) fn finish(self) -> Result<(), MailboxRecordError> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
-            Err(format!(
-                "{} trailing byte(s) after the record",
-                self.bytes.len() - self.at
-            ))
+            Err(MailboxRecordError::TrailingBytes {
+                count: self.bytes.len() - self.at,
+            })
         }
     }
 }
 
-pub(super) fn decode_record(bytes: &[u8]) -> Result<SeatMailboxMessage, String> {
+pub(super) fn decode_record(bytes: &[u8]) -> Result<SeatMailboxMessage, MailboxRecordError> {
     decode_record_checked(bytes, super::remote::Check::Full)
 }
 
@@ -135,7 +138,7 @@ pub(super) fn decode_record(bytes: &[u8]) -> Result<SeatMailboxMessage, String> 
 pub(super) fn decode_record_checked(
     bytes: &[u8],
     check: super::remote::Check,
-) -> Result<SeatMailboxMessage, String> {
+) -> Result<SeatMailboxMessage, MailboxRecordError> {
     if bytes.starts_with(super::remote::TAG) {
         return super::remote::decode_message_checked(bytes, check);
     }
@@ -150,18 +153,18 @@ pub(super) fn decode_record_checked(
     let supersedes = match reader.byte("supersedes")? {
         0 => None,
         1 => Some(reader.field("supersedes target")?),
-        other => return Err(format!("supersedes marker {other} is not 0 or 1")),
+        other => return Err(MailboxRecordError::InvalidSupersedesMarker { value: other }),
     };
     reader.finish()?;
 
     let message = SeatMailboxMessage::new(
-        ProtocolVersion::new(protocol).ok_or("protocol version is empty")?,
+        ProtocolVersion::new(protocol).ok_or(MailboxRecordError::EmptyProtocol)?,
         MailboxMessageId::try_new(id).map_err(|error| identity_refusal("message id", error))?,
         SeatRecipientId::try_new(sender).map_err(|error| identity_refusal("sender", error))?,
         SeatRecipientId::try_new(recipient)
             .map_err(|error| identity_refusal("recipient", error))?,
-        SeatMessageKind::parse(&kind).ok_or_else(|| format!("bad message kind {kind:?}"))?,
-        MailboxBody::received(body).map_err(|error| error.to_string())?,
+        SeatMessageKind::parse(&kind).ok_or(MailboxRecordError::InvalidKind { kind })?,
+        MailboxBody::received(body)?,
         match supersedes {
             Some(target) => Some(
                 MailboxMessageId::try_new(target)
@@ -169,18 +172,19 @@ pub(super) fn decode_record_checked(
             ),
             None => None,
         },
-        MailboxSourceCursor::new(source).ok_or("source cursor is empty")?,
-    )
-    .map_err(|error| error.to_string())?;
+        MailboxSourceCursor::new(source).ok_or(MailboxRecordError::EmptySourceCursor)?,
+    )?;
     Ok(message)
 }
 
-fn identity_refusal(field: &str, error: MailboxIdentityError) -> String {
-    match error {
-        MailboxIdentityError::Empty => format!("{field} is empty"),
-        MailboxIdentityError::TooLarge { bytes, max } => format!(
-            "{field} is {bytes} UTF-8 bytes, above the {max}-byte bound; \
-             the stored row is refused, never truncated"
-        ),
+fn identity_refusal(field: &'static str, cause: MailboxIdentityError) -> MailboxRecordError {
+    match cause {
+        MailboxIdentityError::Empty => MailboxRecordError::EmptyIdentity { field, cause },
+        MailboxIdentityError::TooLarge { bytes, max } => MailboxRecordError::IdentityBound {
+            field,
+            bytes,
+            max,
+            cause,
+        },
     }
 }

@@ -58,7 +58,7 @@
 //! Sequences are monotonic-with-GAPS in the real corpus — a measured `1053 ->
 //! 1075` jump — and gaps are carried, never compacted.
 
-use crate::persistence::migration_contract::{Migration, MigrationError};
+use crate::persistence::migration_contract::{Migration, MigrationError, MigrationStepError};
 use grapt_types::MigrationId;
 
 /// The aggregate family every oracle-era aggregate belongs to.
@@ -198,7 +198,7 @@ fn identity(literal: &'static str) -> Result<MigrationId, MigrationError> {
 struct SourceColumns(Vec<String>);
 
 impl SourceColumns {
-    fn read(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<Self, String> {
+    fn read(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<Self, MigrationStepError> {
         columns_of(tx, table).map(Self)
     }
 
@@ -224,28 +224,25 @@ impl SourceColumns {
     }
 }
 
-fn columns_of(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<Vec<String>, String> {
-    let mut statement = tx
-        .prepare(&format!("PRAGMA table_info(\"{table}\")"))
-        .map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(|e| e.to_string())?;
+fn columns_of(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+) -> Result<Vec<String>, MigrationStepError> {
+    let mut statement = tx.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
+    let rows = statement.query_map([], |r| r.get::<_, String>(1))?;
     let mut names = Vec::new();
     for row in rows {
-        names.push(row.map_err(|e| e.to_string())?);
+        names.push(row?);
     }
     Ok(names)
 }
 
-fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool, String> {
-    let count: i64 = tx
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [table],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?;
+fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool, MigrationStepError> {
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |r| r.get(0),
+    )?;
     Ok(count != 0)
 }
 
@@ -254,7 +251,7 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
         self.id.clone()
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
         if !table_exists(tx, "event")? {
             // Nothing to carry forward. The store's own `ensure_schema` builds
             // the target tables on first open, and a second copy of that DDL
@@ -266,8 +263,7 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
 
         // 1. The target tables, under temporary names, so both old tables stay
         //    readable until every row has been copied out of them.
-        tx.execute_batch(REBUILT_TABLES)
-            .map_err(|e| e.to_string())?;
+        tx.execute_batch(REBUILT_TABLES)?;
 
         // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves
         //    against these rows, so copying the child first fails loudly.
@@ -275,8 +271,7 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
             "INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)
              SELECT {}, aggregate_id, seq, owner_id FROM event_sequence",
             parent.family_expr()
-        ))
-        .map_err(|e| e.to_string())?;
+        ))?;
 
         // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are
         //    copied verbatim: no re-encode, no re-hash, no normalisation.
@@ -291,8 +286,7 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
             source.column_or_null("writer_epoch"),
             source.column_or_null("envelope_bytes"),
             source.column_or_null("campaign_transition_id"),
-        ))
-        .map_err(|e| e.to_string())?;
+        ))?;
 
         interrupt_between_rebuild_steps()?;
 
@@ -302,21 +296,19 @@ impl Migration for RebuildEventTablesForFamilyTaggedRows {
              DROP TABLE event_sequence;
              ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;
              ALTER TABLE event_rebuilt RENAME TO event;",
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
 
         // 5. The target indexes. The old family-blind namesakes went with the
         //    table they belonged to, so these names are free and these column
         //    lists are the ones that survive.
-        tx.execute_batch(REBUILT_INDEXES)
-            .map_err(|e| e.to_string())?;
+        tx.execute_batch(REBUILT_INDEXES)?;
 
         // 6. LAST: the no-new-v1 gate. Every row copied above is
         //    `LegacyUnfenced` with a NULL `writer_epoch`, which is precisely
         //    what this trigger aborts. It may only exist once the import is
         //    already durable.
         tx.execute_batch(NO_NEW_V1_TRIGGER)
-            .map_err(|e| e.to_string())
+            .map_err(MigrationStepError::from)
     }
 }
 
@@ -325,13 +317,13 @@ impl Migration for CreateRustEraTables {
         self.id.clone()
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
         // The store's OWN schema functions, called rather than restated: a
         // second copy of this DDL here would be a redundant carrier, and no
         // single edit could then attribute either one.
-        crate::persistence::election::ensure_schema(tx).map_err(|e| e.to_string())?;
-        crate::projection::ensure_schema(tx).map_err(|e| e.to_string())?;
-        crate::persistence::retired_campaign::ensure_phase_table(tx).map_err(|e| e.to_string())?;
+        crate::persistence::election::ensure_schema(tx)?;
+        crate::projection::ensure_schema(tx)?;
+        crate::persistence::retired_campaign::ensure_phase_table(tx)?;
         Ok(())
     }
 }
@@ -341,12 +333,12 @@ impl Migration for CreateSessionListProjection {
         self.id.clone()
     }
 
-    fn validate(&self, conn: &rusqlite::Connection) -> Result<(), String> {
-        crate::session_list::validate_legacy_source(conn)
+    fn validate(&self, conn: &rusqlite::Connection) -> Result<(), MigrationStepError> {
+        crate::session_list::validate_legacy_source(conn).map_err(MigrationStepError::from)
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        crate::session_list::import_legacy(tx)
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
+        crate::session_list::import_legacy(tx).map_err(MigrationStepError::from)
     }
 }
 
@@ -355,11 +347,11 @@ impl Migration for CreatePermissionHttpState {
         self.id.clone()
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
         migrate_permission_http_primary(tx)?;
         interrupt_between_permission_http_steps()?;
         tx.execute_batch(PERMISSION_HTTP_ADJUNCT_SCHEMA)
-            .map_err(|error| error.to_string())
+            .map_err(MigrationStepError::from)
     }
 }
 
@@ -368,8 +360,8 @@ impl Migration for CreatePluginCompatibilityState {
         self.id.clone()
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        crate::plugin_compatibility::ensure_schema(tx).map_err(|error| error.to_string())
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
+        crate::plugin_compatibility::ensure_schema(tx).map_err(MigrationStepError::from)
     }
 }
 
@@ -378,7 +370,7 @@ impl Migration for CreateEventTypeIndex {
         self.id.clone()
     }
 
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), MigrationStepError> {
         if !table_exists(tx, "event")? {
             // A brand-new file: the rebuild migration found nothing to carry
             // forward, so the event table does not exist yet - the store's
@@ -395,7 +387,7 @@ impl Migration for CreateEventTypeIndex {
         // open by the REQUIRED_INDEXES shape check before this migration can
         // matter, so no silent namesake is honoured here either.
         tx.execute_batch("CREATE INDEX IF NOT EXISTS event_type_id_idx ON event (type, id);")
-            .map_err(|error| error.to_string())
+            .map_err(MigrationStepError::from)
     }
 }
 
@@ -471,22 +463,20 @@ fn exact_columns(observed: &[String], expected: &[&str]) -> bool {
         .eq(expected.iter().copied())
 }
 
-fn migrate_permission_http_primary(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+fn migrate_permission_http_primary(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), MigrationStepError> {
     let columns = columns_of(tx, "permission_request")?;
     if columns.is_empty() || exact_columns(&columns, CURRENT_PERMISSION_REQUEST_COLUMNS) {
         return tx
             .execute_batch(PERMISSION_HTTP_PRIMARY_SCHEMA)
-            .map_err(|error| error.to_string());
+            .map_err(MigrationStepError::from);
     }
     if !exact_columns(&columns, TYPESCRIPT_PERMISSION_REQUEST_COLUMNS) {
-        return Err(format!(
-            "permission_request has an unsupported pre-migration shape: {columns:?}"
-        ));
+        return Err(MigrationStepError::PermissionRequestShape { columns });
     }
-    tx.execute_batch("ALTER TABLE permission_request RENAME TO permission_request_ts_legacy;")
-        .map_err(|error| error.to_string())?;
-    tx.execute_batch(PERMISSION_HTTP_PRIMARY_SCHEMA)
-        .map_err(|error| error.to_string())?;
+    tx.execute_batch("ALTER TABLE permission_request RENAME TO permission_request_ts_legacy;")?;
+    tx.execute_batch(PERMISSION_HTTP_PRIMARY_SCHEMA)?;
     tx.execute_batch(
         "INSERT INTO permission_request
            (id, session_id, action, status, suspended_reason, reply)
@@ -494,7 +484,7 @@ fn migrate_permission_http_primary(tx: &rusqlite::Transaction<'_>) -> Result<(),
            FROM permission_request_ts_legacy;
          DROP TABLE permission_request_ts_legacy;",
     )
-    .map_err(|error| error.to_string())
+    .map_err(MigrationStepError::from)
 }
 
 #[cfg(test)]
@@ -503,15 +493,17 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn interrupt_between_permission_http_steps() -> Result<(), String> {
+fn interrupt_between_permission_http_steps() -> Result<(), MigrationStepError> {
     if INTERRUPT_PERMISSION_HTTP.with(std::cell::Cell::get) {
-        return Err("interrupted between permission HTTP migration steps".to_owned());
+        return Err(MigrationStepError::Interrupted(
+            "interrupted between permission HTTP migration steps",
+        ));
     }
     Ok(())
 }
 
 #[cfg(not(test))]
-fn interrupt_between_permission_http_steps() -> Result<(), String> {
+fn interrupt_between_permission_http_steps() -> Result<(), MigrationStepError> {
     Ok(())
 }
 
@@ -680,7 +672,7 @@ mod permission_http_migration_tests {
         assert!(
             matches!(
                 &result,
-                Err(message) if message.contains("interrupted between permission HTTP")
+                Err(message) if message.to_string().contains("interrupted between permission HTTP")
             ),
             "the named interruption must fire, got {result:?}"
         );
@@ -724,15 +716,17 @@ pub(in crate::persistence) fn disarm_interrupt_between_rebuild_steps() {
 }
 
 #[cfg(test)]
-fn interrupt_between_rebuild_steps() -> Result<(), String> {
+fn interrupt_between_rebuild_steps() -> Result<(), MigrationStepError> {
     if INTERRUPT_BETWEEN_STEPS.with(std::cell::Cell::get) {
-        return Err("interrupted between rebuild steps".to_owned());
+        return Err(MigrationStepError::Interrupted(
+            "interrupted between rebuild steps",
+        ));
     }
     Ok(())
 }
 
 #[cfg(not(test))]
-fn interrupt_between_rebuild_steps() -> Result<(), String> {
+fn interrupt_between_rebuild_steps() -> Result<(), MigrationStepError> {
     Ok(())
 }
 

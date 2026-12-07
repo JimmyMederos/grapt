@@ -163,33 +163,35 @@ fn is_hot_journal_error(error: &rusqlite::Error) -> bool {
 /// change beyond those rolled back), the transaction ends in ROLLBACK: its
 /// durable effect is empty either way, and a COMMIT of the probe's journaled
 /// pages would cost a full journal and database sync on every open.
-pub fn stamp_and_prepare(
+pub fn stamp_and_prepare<E: From<EpochError>>(
     conn: &mut Connection,
     engine_version: &str,
-    prepare: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<u64, rusqlite::Error>,
-) -> Result<EpochOutcome, EpochError> {
+    prepare: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<u64, E>,
+) -> Result<EpochOutcome, E> {
     // BEGIN IMMEDIATE FIRST, then validate ON the transaction: two concurrent
     // first-openers serialize here, and the loser re-observes the winner's
     // stamp instead of racing it (review round 2, item A).
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(EpochError::from)?;
     let outcome = match validate_read_only(&tx)? {
         Some(_) => EpochOutcome::AlreadyRust,
         None => {
-            stamp_within(&tx, engine_version)?;
+            stamp_within(&tx, engine_version).map_err(EpochError::from)?;
             EpochOutcome::Stamped
         }
     };
-    let schema_before = schema_version(&tx)?;
+    let schema_before = schema_version(&tx).map_err(EpochError::from)?;
     let changes_before = tx.total_changes();
     let rolled_back = prepare(&tx)?;
     let persisted = tx.total_changes() - changes_before - rolled_back;
     if outcome == EpochOutcome::AlreadyRust
-        && schema_version(&tx)? == schema_before
+        && schema_version(&tx).map_err(EpochError::from)? == schema_before
         && persisted == 0
     {
-        tx.rollback()?;
+        tx.rollback().map_err(EpochError::from)?;
     } else {
-        tx.commit()?;
+        tx.commit().map_err(EpochError::from)?;
     }
     Ok(outcome)
 }
@@ -239,11 +241,11 @@ mod tests {
     fn stamps_once_then_recognizes_ownership() -> TestResult {
         let mut conn = fresh()?;
         assert_eq!(
-            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok(0))?,
+            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok::<_, EpochError>(0))?,
             EpochOutcome::Stamped
         );
         assert_eq!(
-            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok(0))?,
+            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok::<_, EpochError>(0))?,
             EpochOutcome::AlreadyRust
         );
         let rows: i64 = conn.query_row("SELECT COUNT(*) FROM engine_epoch", [], |r| r.get(0))?;
@@ -258,6 +260,7 @@ mod tests {
             // Simulates an incompatible preexisting schema: preparation fails.
             tx.execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY)")
                 .map(|()| 0)
+                .map_err(EpochError::from)
         });
         assert!(out.is_err(), "prepare failure must fail the open");
         let v: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -285,11 +288,10 @@ mod tests {
         for _ in 0..2 {
             let path = db.clone();
             handles.push(std::thread::spawn(
-                move || -> Result<EpochOutcome, String> {
-                    let mut conn = Connection::open(&path).map_err(|e| e.to_string())?;
-                    conn.busy_timeout(std::time::Duration::from_secs(10))
-                        .map_err(|e| e.to_string())?;
-                    stamp_and_prepare(&mut conn, "0.0.1", |_| Ok(0)).map_err(|e| e.to_string())
+                move || -> Result<EpochOutcome, EpochError> {
+                    let mut conn = Connection::open(&path)?;
+                    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+                    stamp_and_prepare(&mut conn, "0.0.1", |_| Ok::<_, EpochError>(0))
                 },
             ));
         }
@@ -316,7 +318,7 @@ mod tests {
         let mut conn = fresh()?;
         conn.execute_batch("PRAGMA user_version = 7")?;
         assert!(matches!(
-            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok(0)),
+            stamp_and_prepare(&mut conn, "0.0.1", |_| Ok::<_, EpochError>(0)),
             Err(EpochError::ForeignEpoch { found: 7 })
         ));
 
@@ -324,7 +326,7 @@ mod tests {
         let mut missing = fresh()?;
         missing.execute_batch("PRAGMA user_version = 2")?;
         assert!(matches!(
-            stamp_and_prepare(&mut missing, "0.0.1", |_| Ok(0)),
+            stamp_and_prepare(&mut missing, "0.0.1", |_| Ok::<_, EpochError>(0)),
             Err(EpochError::CorruptAttribution { .. })
         ));
 
@@ -336,7 +338,7 @@ mod tests {
              INSERT INTO engine_epoch VALUES (2, 'secode-rust', 'a', 0), (2, 'secode-rust', 'b', 0);",
         )?;
         assert!(matches!(
-            stamp_and_prepare(&mut dup, "0.0.1", |_| Ok(0)),
+            stamp_and_prepare(&mut dup, "0.0.1", |_| Ok::<_, EpochError>(0)),
             Err(EpochError::CorruptAttribution { .. })
         ));
 
@@ -347,7 +349,7 @@ mod tests {
              CREATE TABLE engine_epoch (epoch INTEGER NOT NULL, engine TEXT NOT NULL, version TEXT NOT NULL, time INTEGER NOT NULL);
              INSERT INTO engine_epoch VALUES (2, 'someone-else', 'x', 0);",
         )?;
-        let err = stamp_and_prepare(&mut wrong, "0.0.1", |_| Ok(0));
+        let err = stamp_and_prepare(&mut wrong, "0.0.1", |_| Ok::<_, EpochError>(0));
         assert!(matches!(err, Err(EpochError::CorruptAttribution { .. })));
         // Refusal never repaired or mutated the corrupt state.
         let rows: i64 = wrong.query_row("SELECT COUNT(*) FROM engine_epoch", [], |r| r.get(0))?;
@@ -363,7 +365,7 @@ mod tests {
             None,
             "a TS-era database carries no attribution version"
         );
-        stamp_and_prepare(&mut conn, "build-abc-123", |_| Ok(0))?;
+        stamp_and_prepare(&mut conn, "build-abc-123", |_| Ok::<_, EpochError>(0))?;
         assert_eq!(
             attribution_version_read_only(&conn)?,
             Some("build-abc-123".to_owned())
@@ -408,7 +410,7 @@ mod tests {
         let db = dir.join("database.sqlite3");
         {
             let mut conn = Connection::open(&db)?;
-            stamp_and_prepare(&mut conn, "build-file-1", |_| Ok(0))?;
+            stamp_and_prepare(&mut conn, "build-file-1", |_| Ok::<_, EpochError>(0))?;
         }
         let before = std::fs::read(&db)?;
         let conn = Connection::open(&db)?;
@@ -434,7 +436,7 @@ mod tests {
         let db = dir.join("database.sqlite3");
         {
             let mut conn = Connection::open(&db)?;
-            stamp_and_prepare(&mut conn, "build-file-2", |_| Ok(0))?;
+            stamp_and_prepare(&mut conn, "build-file-2", |_| Ok::<_, EpochError>(0))?;
         }
         let before = std::fs::read(&db)?;
         assert_eq!(

@@ -87,7 +87,7 @@ pub(in crate::persistence) fn bound_input(value: &Value) -> Result<(), DecodeErr
         }
     }
     serde_json::to_writer(Counter(0), value)
-        .map_err(|_| DecodeError::MailProgress("payload byte bound".into()))
+        .map_err(|_| DecodeError::MailProgress("payload byte bound"))
 }
 pub(in crate::persistence) fn decode_fact(
     id: &str,
@@ -97,13 +97,13 @@ pub(in crate::persistence) fn decode_fact(
     kind: &str,
     data: &str,
 ) -> Result<DecodedMailProgress, DecodeError> {
-    let bad = |reason: &str| DecodeError::MailProgress(reason.into());
+    let bad = DecodeError::MailProgress;
     if kind != "mail.page.recorded.1" || data.len() > MAX_MAIL_PROGRESS_BYTES {
         return Err(bad("unsupported kind or byte bound"));
     }
-    let _: EventId = id.parse().map_err(|_| bad("event identity"))?;
+    let _: EventId = id.parse().map_err(DecodeError::MailProgressIdentity)?;
     let text = data;
-    let data: Value = serde_json::from_str(text).map_err(|_| bad("payload JSON"))?;
+    let data: Value = serde_json::from_str(text).map_err(DecodeError::MailProgressJson)?;
     if crate::event::canonical_string(&data) != text {
         return Err(bad("noncanonical mail progress"));
     }
@@ -112,7 +112,7 @@ pub(in crate::persistence) fn decode_fact(
             "mail progress event identity does not match canonical payload",
         ));
     }
-    let fact = MailPageRecorded::decode(&data).map_err(DecodeError::MailProgress)?;
+    let fact = MailPageRecorded::decode(&data).map_err(DecodeError::MailProgressFact)?;
     let scope = RemoteMailboxScope {
         projects: fact.stream.projects.clone(),
         principal: fact.stream.principal.clone(),
@@ -289,7 +289,7 @@ pub(in crate::persistence) fn prepare_mail_page_within(
         input.gaps.to_vec(),
         input.decode_failures.to_vec(),
     )
-    .map_err(refusal)?;
+    .map_err(WriteError::RemoteMailProgressFact)?;
     let data = fact.encode();
     bound_input(&data)?;
     if duplicate {
@@ -417,3 +417,23 @@ fn read_head(
 
 #[cfg(test)]
 mod aux_tests;
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn malformed_progress_json_keeps_the_parser_cause_and_diagnostic() -> Result<(), Box<dyn Error>>
+    {
+        let error = decode_fact("evt_progress", "mailbox", 1, 0, "mail.page.recorded.1", "{")
+            .err()
+            .ok_or("invalid JSON was admitted")?;
+        assert!(matches!(error, DecodeError::MailProgressJson(_)));
+        assert_eq!(error.to_string(), "mail progress is invalid: payload JSON");
+        assert!(error
+            .source()
+            .is_some_and(|source| source.is::<serde_json::Error>()));
+        Ok(())
+    }
+}

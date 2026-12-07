@@ -1,7 +1,7 @@
 use super::{
     decode_row, encode_record, fence_against_election, read_row, verify_marker_order,
     AttemptReceiptRecord, AttemptRecordCeiling, QuarantineReason, RecoveryRow, RecoveryStep,
-    StoredRow,
+    StoredRow, TerminalEvidenceError, TerminalPayloadError,
 };
 use crate::persistence::governed::{GovernedTable, GovernedTransaction};
 use crate::persistence::write_error::WriteError;
@@ -144,8 +144,10 @@ pub(in crate::persistence) fn settle_process_loss_within(
             .ok_or_else(|| WriteError::ReceiptTerminalUnproven {
                 attempt: attempt.as_str().to_owned(),
                 terminal: record.terminal.event.as_str().to_owned(),
-                detail: "the ambiguity description was empty, so no evidence could be recorded"
-                    .to_owned(),
+                detail: Box::new(TerminalEvidenceError::Refused(
+                    "the ambiguity description was empty, so no evidence could be recorded"
+                        .to_owned(),
+                )),
             })?,
         },
     };
@@ -157,7 +159,7 @@ pub(in crate::persistence) fn settle_process_loss_within(
     .map_err(|error| WriteError::ReceiptTerminalUnproven {
         attempt: attempt.as_str().to_owned(),
         terminal: record.terminal.event.as_str().to_owned(),
-        detail: format!("the process-loss terminal could not be constructed: {error}"),
+        detail: Box::new(TerminalEvidenceError::ProcessLoss(error)),
     })?;
 
     // CLAIM-2: the streamed text of the block still open precedes its terminal.
@@ -360,11 +362,12 @@ fn prove_terminal_within(
 ) -> Result<(), WriteError> {
     let terminal = &record.terminal.event;
     let attempt = record.receipt.attempt().as_str().to_owned();
-    let unproven = |detail: String| WriteError::ReceiptTerminalUnproven {
+    let failure = |detail| WriteError::ReceiptTerminalUnproven {
         attempt: attempt.clone(),
         terminal: terminal.as_str().to_owned(),
-        detail,
+        detail: Box::new(detail),
     };
+    let unproven = |detail: String| failure(TerminalEvidenceError::Refused(detail));
     let found: Option<(String, String, String, Option<String>, i64)> = conn
         .query_row(
             "SELECT aggregate_family, aggregate_id, type, data, created FROM event WHERE id = ?1",
@@ -411,46 +414,47 @@ fn prove_terminal_within(
     // naming the contract that reads it: a third terminal cannot be recognized
     // by adding a string. The match is closed and no arm accepts a terminal it
     // cannot decode.
-    let decode_step: fn(&serde_json::Value) -> Result<grapt_types::StepNumber, String> =
-        match kind.as_str() {
-            STEP_FAILED_TERMINAL => |value| {
-                crate::event::session_step_failed::decode(value)
-                    .map(|fact| fact.step())
-                    .map_err(|error| error.to_string())
-            },
-            STEP_ENDED_TERMINAL => |value| {
-                crate::event::session_step_ended::decode(value)
-                    .map(|fact| fact.step())
-                    .map_err(|error| error.to_string())
-            },
-            "session.step.ended.3" => |value| {
-                crate::event::session_step_observed::decode_ended(value)
-                    .map(|observed| observed.fact().step())
-                    .map_err(|error| error.to_string())
-            },
-            STEP_FAILED_TERMINAL_V3 => |value| {
-                crate::event::session_step_observed::decode_failed(value)
-                    .map(|observed| observed.fact().step())
-                    .map_err(|error| error.to_string())
-            },
-            other => {
-                return Err(unproven(format!(
-                    "{other:?} is not a durable Step terminal fact"
-                )))
-            }
-        };
+    let decode_step: fn(
+        &serde_json::Value,
+    ) -> Result<grapt_types::StepNumber, TerminalPayloadError> = match kind.as_str() {
+        STEP_FAILED_TERMINAL => |value| {
+            crate::event::session_step_failed::decode(value)
+                .map(|fact| fact.step())
+                .map_err(TerminalPayloadError::Failed)
+        },
+        STEP_ENDED_TERMINAL => |value| {
+            crate::event::session_step_ended::decode(value)
+                .map(|fact| fact.step())
+                .map_err(TerminalPayloadError::Ended)
+        },
+        "session.step.ended.3" => |value| {
+            crate::event::session_step_observed::decode_ended(value)
+                .map(|observed| observed.fact().step())
+                .map_err(TerminalPayloadError::Observed)
+        },
+        STEP_FAILED_TERMINAL_V3 => |value| {
+            crate::event::session_step_observed::decode_failed(value)
+                .map(|observed| observed.fact().step())
+                .map_err(TerminalPayloadError::Observed)
+        },
+        other => {
+            return Err(unproven(format!(
+                "{other:?} is not a durable Step terminal fact"
+            )))
+        }
+    };
     let Some(data) = data else {
         return Err(unproven(
             "the named Step terminal carries no payload".to_owned(),
         ));
     };
-    let value: serde_json::Value = serde_json::from_str(&data)
-        .map_err(|error| unproven(format!("the terminal payload is not JSON: {error}")))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&data).map_err(|error| failure(TerminalEvidenceError::Json(error)))?;
     // Decoded by the contract the KIND names, so a payload of the other shape
     // refuses here rather than being read by a codec that was not written for
     // it. This is the binding a name-only roster could not make.
-    let step = decode_step(&value)
-        .map_err(|error| unproven(format!("the terminal payload does not decode: {error}")))?;
+    let step =
+        decode_step(&value).map_err(|error| failure(TerminalEvidenceError::Payload(error)))?;
     if created != record.terminal.created_ms {
         return Err(unproven(format!(
             "the named terminal was created at {created}, not the reserved instant {}",

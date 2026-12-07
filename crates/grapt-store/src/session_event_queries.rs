@@ -7,6 +7,47 @@ pub mod batch;
 pub mod boundary;
 pub mod bounds;
 
+#[derive(Debug, thiserror::Error)]
+pub enum SessionQueryError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{operation}: {source}")]
+    SqliteProbe {
+        operation: &'static str,
+        source: rusqlite::Error,
+    },
+    #[error("durable session head is unreadable: {0}")]
+    Head(#[source] crate::WriteError),
+    #[error("{0}")]
+    Visibility(#[from] crate::history_visibility::VisibilityError),
+    #[error("{0}")]
+    NumericConversion(#[from] std::num::TryFromIntError),
+    #[error("{detail}")]
+    PositionRange {
+        detail: &'static str,
+        source: std::num::TryFromIntError,
+    },
+    #[error("invalid selected-call batch bound")]
+    BatchBound,
+    #[error("{kind} exceeds the continuation row bound")]
+    RowBound { kind: String },
+    #[error("{0}")]
+    TargetEncoding(#[source] serde_json::Error),
+    #[error("unpreviewed tool list encoding failed: {0}")]
+    PreviewEncoding(#[source] serde_json::Error),
+    #[error("{probe} boundary probe failed: {source}")]
+    BoundaryProbe {
+        probe: &'static str,
+        source: rusqlite::Error,
+    },
+}
+
+impl From<SessionQueryError> for String {
+    fn from(error: SessionQueryError) -> Self {
+        error.to_string()
+    }
+}
+
 #[derive(Debug)]
 pub enum Scope<'a> {
     Call(Option<&'a ToolCallId>, &'static str),
@@ -24,7 +65,7 @@ pub fn scoped_rows(
     until: Option<grapt_types::EventSeq>,
     scope: Scope<'_>,
     max_rows: usize,
-) -> Result<Vec<(u64, String)>, String> {
+) -> Result<Vec<(u64, String)>, SessionQueryError> {
     let window = Window {
         from,
         until,
@@ -54,7 +95,7 @@ pub fn scoped_terminals(
     until: Option<grapt_types::EventSeq>,
     scope: Scope<'_>,
     max_rows: usize,
-) -> Result<Vec<ScopedTerminal>, String> {
+) -> Result<Vec<ScopedTerminal>, SessionQueryError> {
     let window = Window {
         from,
         until,
@@ -100,7 +141,7 @@ fn scoped<T>(
     data: &str,
     window: Window<'_>,
     read: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> Result<Vec<(u64, T)>, String> {
+) -> Result<Vec<(u64, T)>, SessionQueryError> {
     let Window {
         from,
         until,
@@ -109,13 +150,19 @@ fn scoped<T>(
     } = window;
     let from = match from {
         Some(from) => {
-            i64::try_from(from.value()).map_err(|_| "continuation cut exceeds SQLite range")?
+            i64::try_from(from.value()).map_err(|source| SessionQueryError::PositionRange {
+                detail: "continuation cut exceeds SQLite range",
+                source,
+            })?
         }
         None => i64::MIN,
     };
     let until = until
         .map(|until| {
-            i64::try_from(until.value()).map_err(|_| "continuation window exceeds SQLite range")
+            i64::try_from(until.value()).map_err(|source| SessionQueryError::PositionRange {
+                detail: "continuation window exceeds SQLite range",
+                source,
+            })
         })
         .transpose()?;
     // Unclassifiable rows remain selected so the owning strict decoder refuses
@@ -123,29 +170,38 @@ fn scoped<T>(
     // tool terminal that is not JSON is the exception: it is no evidence for
     // any call (`StoredTerminal`), so no scope can claim it.
     let (target, path, predicate) = scope_selection(scope);
-    let visible = crate::history_visibility::HistoryVisibility::read(store.connection(), session)
-        .map_err(|error| error.to_string())?
+    let visible = crate::history_visibility::HistoryVisibility::read(store.connection(), session)?
         .sql("e.seq");
     let sql = scoped_sql(data, &predicate, "", &visible);
-    let limit = i64::try_from(max_rows.saturating_add(1)).map_err(|_| "invalid row bound")?;
-    let mut statement = store
-        .connection()
-        .prepare(&sql)
-        .map_err(|e| e.to_string())?;
+    let limit = i64::try_from(max_rows.saturating_add(1)).map_err(|source| {
+        SessionQueryError::PositionRange {
+            detail: "invalid row bound",
+            source,
+        }
+    })?;
+    let mut statement = store.connection().prepare(&sql)?;
     let mapped = statement
         .query_map(
             (session.as_str(), kind, limit, from, target, path, until),
             |row| Ok((row.get::<_, i64>(0)?, read(row)?)),
         )
-        .map_err(|e| format!("continuation query failed: {e}"))?;
+        .map_err(|source| SessionQueryError::SqliteProbe {
+            operation: "continuation query failed",
+            source,
+        })?;
     let mut rows = Vec::new();
     for row in mapped {
-        let (seq, data) = row.map_err(|e| e.to_string())?;
-        let seq = u64::try_from(seq).map_err(|_| "continuation row has negative sequence")?;
+        let (seq, data) = row?;
+        let seq = u64::try_from(seq).map_err(|source| SessionQueryError::PositionRange {
+            detail: "continuation row has negative sequence",
+            source,
+        })?;
         rows.push((seq, data));
     }
     if rows.len() > max_rows {
-        return Err(format!("{kind} exceeds the continuation row bound"));
+        return Err(SessionQueryError::RowBound {
+            kind: kind.to_owned(),
+        });
     }
     Ok(rows)
 }

@@ -33,19 +33,19 @@ impl core::fmt::Debug for MemoryStore {
 }
 
 impl MemoryStore {
-    fn lock(&self) -> io::Result<MutexGuard<'_, Contents>> {
+    fn lock(&self) -> Result<MutexGuard<'_, Contents>, CaptureError> {
         self.contents
             .lock()
-            .map_err(|_| io::Error::other("memory artifact store is unavailable"))
+            .map_err(|_| CaptureError::VolatileUnavailable)
     }
 
-    fn reserve(&self, bound: CaptureBound) -> io::Result<Reservation<'_>> {
-        let bytes = usize::try_from(bound.max_bytes()).map_err(io::Error::other)?;
+    fn reserve(&self, bound: CaptureBound) -> Result<Reservation<'_>, CaptureError> {
+        let bytes = usize::try_from(bound.max_bytes()).map_err(CaptureError::CapacityRange)?;
         let mut contents = self.lock()?;
         if bytes > MAX_PAYLOAD_BYTES.saturating_sub(contents.used)
             || contents.objects.len() + contents.pending >= MAX_ARTIFACTS
         {
-            return Err(io::Error::other("memory artifact store capacity exceeded"));
+            return Err(CaptureError::VolatileCapacity);
         }
         contents.used += bytes;
         contents.pending += 1;
@@ -60,7 +60,7 @@ impl MemoryStore {
         kind: ArtifactKind,
         sensitivity: Sensitivity,
     ) -> Result<CapturedArtifact, CaptureError> {
-        let reservation = self.reserve(bound).map_err(CaptureError::Store)?;
+        let reservation = self.reserve(bound)?;
         let key = sensitivity.is_secret_bearing().then(|| owner.key.clone());
         let mut rolling = RollingDigest::new(key.clone());
         let mut bytes = Vec::new();
@@ -68,22 +68,13 @@ impl MemoryStore {
             bytes: &mut bytes,
             rolling: &mut rolling,
             limit: reservation.bytes,
-            failed: false,
         };
         let read_bound = CaptureBound::new(
             bound.max_bytes(),
             bound.read_buffer_bytes().min(MAX_READ_BUFFER_BYTES),
         )
         .ok_or(CaptureError::UnusableIdentity)?;
-        let result = drain_bounded(&mut source, &mut sink, read_bound);
-        let storage_failed = sink.failed;
-        let (length, disposition) = result.map_err(|error| {
-            if storage_failed {
-                CaptureError::Store(error)
-            } else {
-                CaptureError::Source(error)
-            }
-        })?;
+        let (length, disposition) = drain_bounded(&mut source, &mut sink, read_bound)?;
         let Streamed {
             whole: digest,
             chunks,
@@ -91,7 +82,7 @@ impl MemoryStore {
         let chunk_size = chunk_size_for(length);
         let chunk_digests = match chunks {
             Some(chunks) => chunks,
-            None => chunk_map_of(bytes.as_slice(), length, key).map_err(CaptureError::Store)?,
+            None => chunk_map_of(bytes.as_slice(), length, key)?,
         };
         let id = ArtifactId::new(identity_of(kind, disposition, length, &digest))
             .ok_or(CaptureError::UnusableIdentity)?;
@@ -107,14 +98,13 @@ impl MemoryStore {
             captured_at: owner.clock.now(),
         };
         let captured = CapturedArtifact::new(metadata.reference(), disposition);
-        reservation
-            .publish(metadata, bytes)
-            .map_err(CaptureError::Store)?;
+        reservation.publish(metadata, bytes)?;
         Ok(captured)
     }
 
     pub(super) fn metadata(&self, id: &ArtifactId) -> io::Result<ArtifactMetadata> {
-        self.lock()?
+        self.lock()
+            .map_err(io::Error::other)?
             .objects
             .get(id)
             .map(|object| object.metadata.clone())
@@ -127,7 +117,7 @@ impl MemoryStore {
         offset: u64,
         take: u64,
     ) -> io::Result<Vec<u8>> {
-        let contents = self.lock()?;
+        let contents = self.lock().map_err(io::Error::other)?;
         let object = contents.objects.get(id).ok_or(io::ErrorKind::NotFound)?;
         let start = usize::try_from(offset).map_err(io::Error::other)?;
         let take = usize::try_from(take).map_err(io::Error::other)?;
@@ -210,12 +200,10 @@ struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
-    fn publish(mut self, metadata: ArtifactMetadata, bytes: Vec<u8>) -> io::Result<()> {
+    fn publish(mut self, metadata: ArtifactMetadata, bytes: Vec<u8>) -> Result<(), CaptureError> {
         let mut contents = self.store.lock()?;
         if bytes.capacity() > self.bytes {
-            return Err(io::Error::other(
-                "memory capture allocation exceeded reservation",
-            ));
+            return Err(CaptureError::AllocationExceeded);
         }
         contents.used -= self.bytes;
         contents.pending -= 1;
@@ -252,34 +240,29 @@ struct MemorySink<'a> {
     bytes: &'a mut Vec<u8>,
     rolling: &'a mut RollingDigest,
     limit: usize,
-    failed: bool,
 }
 
 impl CaptureSink for MemorySink<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.failed = true;
+    fn write(&mut self, bytes: &[u8]) -> Result<(), CaptureError> {
         let needed = self
             .bytes
             .len()
             .checked_add(bytes.len())
             .filter(|needed| *needed <= self.limit)
-            .ok_or_else(|| io::Error::other("memory capture capacity exceeded"))?;
+            .ok_or(CaptureError::CaptureCapacity)?;
         if needed > self.bytes.capacity() {
             let capacity = needed
                 .max(self.bytes.capacity().saturating_mul(2))
                 .min(self.limit);
             self.bytes
                 .try_reserve_exact(capacity - self.bytes.len())
-                .map_err(io::Error::other)?;
+                .map_err(CaptureError::Allocation)?;
             if self.bytes.capacity() > self.limit {
-                return Err(io::Error::other(
-                    "memory capture allocation exceeded reservation",
-                ));
+                return Err(CaptureError::AllocationExceeded);
             }
         }
         self.bytes.extend_from_slice(bytes);
         self.rolling.update(bytes);
-        self.failed = false;
         Ok(())
     }
 }

@@ -35,6 +35,7 @@ const LEGACY_SOURCE: &str = "typescript-session-v1@42e4888cc0";
 
 mod budget;
 mod migration;
+pub use migration::SessionListImportError;
 mod schema;
 
 pub(in crate::persistence) use budget::DeferredVmBudget;
@@ -119,7 +120,8 @@ mod tests {
             panic!("a one-row projection cannot satisfy a two-row source domain");
         };
         assert!(
-            message.contains("postcondition failed") && message.contains("2"),
+            message.to_string().contains("postcondition failed")
+                && message.to_string().contains("2"),
             "the failure must name the recorded source domain: {message}"
         );
         Ok(())

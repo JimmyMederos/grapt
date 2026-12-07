@@ -12,7 +12,7 @@
 //! refuses the job as a storage failure; only an absent WAL beside the bound
 //! file counts as empty.
 use super::checkpoint::State;
-use super::GatewayError;
+use super::{GatewayError, WriterStop};
 use crate::read_pool::ReadPool;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub(super) enum Refusal {
     /// The job is answered with this; nothing began.
     Refused(GatewayError),
     /// The writer's busy wait could not be put back; it must stop.
-    Stop(String),
+    Stop(WriterStop),
 }
 
 impl WalCap {
@@ -65,9 +65,9 @@ impl WalCap {
         if self.within(files)? {
             return Ok(());
         }
-        let pass = state.pass().ok_or_else(|| {
-            Refusal::Stop("a WAL checkpoint panicked under the checkpoint lock".into())
-        })?;
+        let pass = state
+            .pass()
+            .ok_or_else(|| Refusal::Stop(WriterStop::CheckpointLockPoisoned))?;
         let reset = truncate(connection);
         drop(pass);
         let reset = reset?;
@@ -118,9 +118,9 @@ fn truncate(connection: &Connection) -> Result<bool, Refusal> {
         row.get::<_, i64>(0)
     });
     connection.busy_timeout(waited).map_err(|error| {
-        Refusal::Stop(format!(
-            "the writer's busy wait could not be restored: {error}"
-        ))
+        Refusal::Stop(WriterStop::RestoreBusyWait {
+            error: std::sync::Arc::new(error),
+        })
     })?;
     match row {
         Ok(busy) => Ok(busy == 0),

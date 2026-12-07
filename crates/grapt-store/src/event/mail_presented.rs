@@ -9,6 +9,40 @@ use grapt_types::{
 };
 use serde_json::{json, Value};
 
+#[derive(Debug, thiserror::Error)]
+pub enum MailPresentationError {
+    #[error("mail presentation attempt identity exceeds its bound")]
+    AttemptBound,
+    #[error("mail presentation requires 1..8 messages")]
+    MessageCount,
+    #[error("mail presentation repeats or reorders an admission")]
+    AdmissionOrder,
+    #[error("mail presentation message bound")]
+    MessageArrayBound,
+    #[error("zero mail admission")]
+    ZeroAdmission,
+    #[error("invalid mail attempt")]
+    InvalidAttempt,
+    #[error("invalid mail Step")]
+    InvalidStep,
+    #[error("mail presentation must be an object")]
+    NotObject,
+    #[error("mail presentation has missing or unknown fields")]
+    InvalidFields,
+    #[error("invalid mail presentation {key}")]
+    InvalidField { key: String },
+    #[error("{0}")]
+    RemoteIdentity(#[from] grapt_types::remote_mail::IdentityError),
+    #[error("{0}")]
+    MailboxIdentity(#[from] grapt_types::mailbox::MailboxIdentityError),
+}
+
+impl From<MailPresentationError> for String {
+    fn from(error: MailPresentationError) -> Self {
+        error.to_string()
+    }
+}
+
 pub const MAX_PRESENTED_MAIL: usize = 8;
 // 29 bounded strings at their worst JSON escape width, plus keys/integers.
 pub const MAX_PRESENTATION_BYTES: usize = 49_152;
@@ -36,19 +70,19 @@ impl MailPresented {
         principal: SourcePrincipalId,
         recipient: SeatRecipientId,
         messages: Vec<PresentedMail>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MailPresentationError> {
         if attempt.as_str().len() > grapt_types::remote_mail::MAX_TRANSPORT_IDENTITY_BYTES {
-            return Err("mail presentation attempt identity exceeds its bound".into());
+            return Err(MailPresentationError::AttemptBound);
         }
         if messages.is_empty() || messages.len() > MAX_PRESENTED_MAIL {
-            return Err("mail presentation requires 1..8 messages".into());
+            return Err(MailPresentationError::MessageCount);
         }
         let mut local = std::collections::BTreeSet::new();
         let mut previous = 0;
         for message in &messages {
             if message.local_admission.value() <= previous || !local.insert(&message.local_message)
             {
-                return Err("mail presentation repeats or reorders an admission".into());
+                return Err(MailPresentationError::AdmissionOrder);
             }
             previous = message.local_admission.value();
         }
@@ -73,7 +107,7 @@ impl MailPresented {
             "projects":{"source":self.projects.source().as_str(),"target":self.projects.target().as_str()},
             "principal":self.principal.as_str(),"recipient":self.recipient.as_str(),"messages":messages})
     }
-    pub fn decode(v: &Value) -> Result<Self, String> {
+    pub fn decode(v: &Value) -> Result<Self, MailPresentationError> {
         exact(
             v,
             &[
@@ -89,7 +123,7 @@ impl MailPresented {
         let rows = v["messages"]
             .as_array()
             .filter(|rows| !rows.is_empty() && rows.len() <= MAX_PRESENTED_MAIL)
-            .ok_or("mail presentation message bound")?;
+            .ok_or(MailPresentationError::MessageArrayBound)?;
         let mut messages = Vec::with_capacity(rows.len());
         for row in rows {
             exact(
@@ -102,58 +136,58 @@ impl MailPresented {
                 ],
             )?;
             messages.push(PresentedMail {
-                local_message: MailboxMessageId::try_new(text(row, "local_message")?)
-                    .map_err(|e| e.to_string())?,
-                source_message: RemoteMailboxMessageId::try_new(text(row, "source_message")?)
-                    .map_err(|e| e.to_string())?,
+                local_message: MailboxMessageId::try_new(text(row, "local_message")?)?,
+                source_message: RemoteMailboxMessageId::try_new(text(row, "source_message")?)?,
                 local_admission: MailboxAdmissionSeq::new(integer(row, "local_admission")?)
-                    .ok_or("zero mail admission")?,
-                digest: MailboxMessageDigest::try_new(text(row, "digest")?)
-                    .map_err(|e| e.to_string())?,
+                    .ok_or(MailPresentationError::ZeroAdmission)?,
+                digest: MailboxMessageDigest::try_new(text(row, "digest")?)?,
             });
         }
         Self::new(
-            PhysicalAttemptId::new(text(v, "attempt")?).ok_or("invalid mail attempt")?,
+            PhysicalAttemptId::new(text(v, "attempt")?)
+                .ok_or(MailPresentationError::InvalidAttempt)?,
             u32::try_from(integer(v, "step")?)
                 .ok()
                 .and_then(StepNumber::new)
-                .ok_or("invalid mail Step")?,
+                .ok_or(MailPresentationError::InvalidStep)?,
             ProjectPair::new(
-                SourceProjectId::try_new(text(&v["projects"], "source")?)
-                    .map_err(|e| e.to_string())?,
-                TargetProjectId::try_new(text(&v["projects"], "target")?)
-                    .map_err(|e| e.to_string())?,
+                SourceProjectId::try_new(text(&v["projects"], "source")?)?,
+                TargetProjectId::try_new(text(&v["projects"], "target")?)?,
             ),
-            SourcePrincipalId::try_new(text(v, "principal")?).map_err(|e| e.to_string())?,
-            SeatRecipientId::try_new(text(v, "recipient")?).map_err(|e| e.to_string())?,
+            SourcePrincipalId::try_new(text(v, "principal")?)?,
+            SeatRecipientId::try_new(text(v, "recipient")?)?,
             messages,
         )
     }
 }
-fn exact(v: &Value, fields: &[&str]) -> Result<(), String> {
-    let object = v.as_object().ok_or("mail presentation must be an object")?;
+fn exact(v: &Value, fields: &[&str]) -> Result<(), MailPresentationError> {
+    let object = v.as_object().ok_or(MailPresentationError::NotObject)?;
     if object.len() != fields.len() || fields.iter().any(|key| !object.contains_key(*key)) {
-        return Err("mail presentation has missing or unknown fields".into());
+        return Err(MailPresentationError::InvalidFields);
     }
     Ok(())
 }
-fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, MailPresentationError> {
     v[key]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)
-        .ok_or_else(|| format!("invalid mail presentation {key}"))
+        .ok_or_else(|| MailPresentationError::InvalidField {
+            key: key.to_owned(),
+        })
 }
-fn integer(v: &Value, key: &str) -> Result<u64, String> {
+fn integer(v: &Value, key: &str) -> Result<u64, MailPresentationError> {
     v[key]
         .as_u64()
-        .ok_or_else(|| format!("invalid mail presentation {key}"))
+        .ok_or_else(|| MailPresentationError::InvalidField {
+            key: key.to_owned(),
+        })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn equal_remote_ids_keep_distinct_local_admissions_and_duplicate_guards() -> Result<(), String>
-    {
+    fn equal_remote_ids_keep_distinct_local_admissions_and_duplicate_guards(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let value = json!({"attempt":"attempt-origins","step":1,
         "projects":{"source":"receiving-floor","target":"secode"},
         "principal":"coder","recipient":"coder","messages":[
@@ -181,7 +215,7 @@ mod tests {
     }
     #[test]
     fn mail_capture_codec_preserves_scope_order_and_refuses_unknown_or_missing_fields(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let v = json!({"attempt":"attempt-mail","step":1,"projects":{"source":"source","target":"target"},"principal":"coder","recipient":"coder","messages":[{"local_message":"mail-one","source_message":"source-one","local_admission":1,"digest":"digest-one"}]});
         assert_eq!(MailPresented::decode(&v)?.encode(), v);
         for field in [

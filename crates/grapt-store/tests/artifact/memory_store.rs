@@ -99,7 +99,7 @@ fn volatile_clones_share_verified_bounded_artifacts_without_persistence(
             ArtifactKind::Diagnostic,
             Sensitivity::Ordinary
         ),
-        Err(CaptureError::Store(_))
+        Err(CaptureError::VolatileCapacity)
     ));
     drop(store);
     assert!(shared.fetch(reference, 0, page_budget).is_ok());

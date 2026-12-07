@@ -6,6 +6,26 @@ use rusqlite::{Connection, Statement};
 use std::cell::Cell;
 use std::time::Duration;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ReadSnapshotError {
+    #[error("Invalid parameter name: read snapshot exceeds SQL or statement budget")]
+    StatementBudget,
+    #[error("{0}")]
+    Prepare(#[source] rusqlite::Error),
+    #[error("read snapshot is already active")]
+    AlreadyActive,
+    #[error("accounting requires an active read-only snapshot")]
+    NotReadOnly,
+    #[error("{0}")]
+    Configure(#[from] rusqlite::Error),
+    #[error("read snapshot begin failed: {0}")]
+    Begin(#[source] rusqlite::Error),
+    #[error("read snapshot hook cleanup failed: {0}")]
+    Cleanup(#[source] rusqlite::Error),
+    #[error("read snapshot release failed: {0}")]
+    Release(#[source] rusqlite::Error),
+}
+
 /// Only prepared reads escape to the history reader, never the connection or
 /// transaction handle. The owner ends the snapshot when its callback returns.
 #[derive(Debug)]
@@ -32,13 +52,30 @@ enum Prior<'a> {
 
 impl ReadSnapshot<'_> {
     pub fn prepare(&self, sql: &str) -> rusqlite::Result<Statement<'_>> {
-        if sql.len() > 4096 || self.statements.get() == 128 {
+        // Existing callers use the SQLite statement API and diagnostic.
+        if !self.reserve_statement(sql) {
             return Err(rusqlite::Error::InvalidParameterName(
                 "read snapshot exceeds SQL or statement budget".into(),
             ));
         }
-        self.statements.set(self.statements.get() + 1);
         self.connection.prepare(sql)
+    }
+
+    pub fn prepare_read(&self, sql: &str) -> Result<Statement<'_>, ReadSnapshotError> {
+        if !self.reserve_statement(sql) {
+            return Err(ReadSnapshotError::StatementBudget);
+        }
+        self.connection
+            .prepare(sql)
+            .map_err(ReadSnapshotError::Prepare)
+    }
+
+    fn reserve_statement(&self, sql: &str) -> bool {
+        if sql.len() > 4096 || self.statements.get() == 128 {
+            return false;
+        }
+        self.statements.set(self.statements.get() + 1);
+        true
     }
 
     fn release_hooks(&mut self) -> rusqlite::Result<()> {
@@ -71,61 +108,67 @@ impl Drop for ReadSnapshot<'_> {
 }
 
 impl EventLog {
-    /// Zero busy wait; at most 128 statements, 4096 SQL bytes per statement and
-    /// ten million SQLite VM operations in one synchronous callback. The caller
-    /// separately bounds returned rows/data; no cursor or transaction escapes.
+    /// Compatibility for callers whose callback returns a string diagnostic.
     pub fn with_read_snapshot<T>(
         &self,
         read: impl FnOnce(&ReadSnapshot<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.read_snapshot(read)
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Zero busy wait; at most 128 statements, 4096 SQL bytes per statement and
+    /// ten million SQLite VM operations in one synchronous callback. The caller
+    /// separately bounds returned rows/data; no cursor or transaction escapes.
+    /// The callback's value is returned after the snapshot releases cleanly.
+    pub fn read_snapshot<T>(
+        &self,
+        read: impl FnOnce(&ReadSnapshot<'_>) -> T,
+    ) -> Result<T, ReadSnapshotError> {
         let mut connection = self
             .conn
             .try_borrow_mut()
-            .map_err(|_| "read snapshot is already active".to_owned())?;
+            .map_err(|_| ReadSnapshotError::AlreadyActive)?;
         if !connection.is_autocommit() {
-            return Err("read snapshot is already active".into());
+            return Err(ReadSnapshotError::AlreadyActive);
         }
-        connection
-            .busy_timeout(Duration::ZERO)
-            .map_err(|e| e.to_string())?;
+        connection.busy_timeout(Duration::ZERO)?;
         connection
             .execute_batch("BEGIN DEFERRED")
-            .map_err(|e| format!("read snapshot begin failed: {e}"))?;
+            .map_err(ReadSnapshotError::Begin)?;
         let mut snapshot = ReadSnapshot::new(&mut connection, true, Prior::Unguarded)?;
         let result = read(&snapshot);
         let cleanup = snapshot.release_hooks();
         let rollback = snapshot.connection.execute_batch("ROLLBACK");
         snapshot.active = rollback.is_err();
         drop(snapshot);
-        cleanup.map_err(|e| format!("read snapshot hook cleanup failed: {e}"))?;
-        rollback.map_err(|e| format!("read snapshot release failed: {e}"))?;
-        result
+        cleanup.map_err(ReadSnapshotError::Cleanup)?;
+        rollback.map_err(ReadSnapshotError::Release)?;
+        Ok(result)
     }
 }
 
 impl<'a> ReadSnapshot<'a> {
-    fn new(connection: &'a mut Connection, active: bool, prior: Prior<'a>) -> Result<Self, String> {
+    fn new(
+        connection: &'a mut Connection,
+        active: bool,
+        prior: Prior<'a>,
+    ) -> Result<Self, ReadSnapshotError> {
         let snapshot = Self {
             connection,
             statements: Cell::new(0),
             active,
             prior,
         };
-        snapshot
-            .connection
-            .authorizer(Some(read_authorization))
-            .map_err(|error| error.to_string())?;
+        snapshot.connection.authorizer(Some(read_authorization))?;
         let mut callbacks_left = 10_000_u32;
-        snapshot
-            .connection
-            .progress_handler(
-                1000,
-                Some(move || {
-                    callbacks_left = callbacks_left.saturating_sub(1);
-                    callbacks_left == 0
-                }),
-            )
-            .map_err(|error| error.to_string())?;
+        snapshot.connection.progress_handler(
+            1000,
+            Some(move || {
+                callbacks_left = callbacks_left.saturating_sub(1);
+                callbacks_left == 0
+            }),
+        )?;
         Ok(snapshot)
     }
 
@@ -134,13 +177,9 @@ impl<'a> ReadSnapshot<'a> {
     pub(in crate::persistence) fn pooled(
         connection: &'a mut Connection,
         gate: &'a WriteGate,
-    ) -> Result<Self, String> {
-        if connection.is_autocommit()
-            || !connection
-                .is_readonly(rusqlite::MAIN_DB)
-                .map_err(|error| error.to_string())?
-        {
-            return Err("accounting requires an active read-only snapshot".into());
+    ) -> Result<Self, ReadSnapshotError> {
+        if connection.is_autocommit() || !connection.is_readonly(rusqlite::MAIN_DB)? {
+            return Err(ReadSnapshotError::NotReadOnly);
         }
         Self::new(connection, false, Prior::Gate(gate))
     }

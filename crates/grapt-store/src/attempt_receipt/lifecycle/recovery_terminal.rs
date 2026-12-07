@@ -4,7 +4,9 @@ fn refusal(record: &AttemptReceiptRecord, detail: &str) -> WriteError {
     WriteError::ReceiptTerminalUnproven {
         attempt: record.receipt.attempt().as_str().to_owned(),
         terminal: record.terminal.event.as_str().to_owned(),
-        detail: detail.to_owned(),
+        detail: Box::new(crate::attempt_receipt::TerminalEvidenceError::Refused(
+            detail.to_owned(),
+        )),
     }
 }
 

@@ -105,7 +105,8 @@ pub(in crate::persistence) fn prepare_and_consume_presentation_within(
     let AggregateId::Session(session) = &input.aggregate else {
         return Err(refusal("mail capture requires a Session aggregate"));
     };
-    let presentation = MailPresented::decode(input.data).map_err(refusal)?;
+    let presentation =
+        MailPresented::decode(input.data).map_err(WriteError::RemoteMailPresentation)?;
     validate_scope(expected, &presentation)?;
     binding.validate(tx, session)?;
     let receipt = crate::attempt_receipt::read_one(tx, &presentation.attempt, ceiling)?
@@ -213,7 +214,7 @@ fn presented_facts(
         let value: serde_json::Value =
             serde_json::from_str(&raw.ok_or_else(|| refusal("oversized prior mail capture"))?)
                 .map_err(|_| refusal("invalid prior mail capture JSON"))?;
-        let prior = MailPresented::decode(&value).map_err(refusal)?;
+        let prior = MailPresented::decode(&value).map_err(WriteError::RemoteMailPresentation)?;
         count = count.saturating_add(prior.messages().len());
         if count > crate::event::mail_presented::MAX_PRESENTED_MAIL {
             return Err(refusal("prior mail captures exceed the per-Step bound"));

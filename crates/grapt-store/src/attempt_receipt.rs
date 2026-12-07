@@ -107,9 +107,11 @@ use grapt_types::{
 #[cfg(test)]
 use std::num::NonZeroU32;
 
+pub(in crate::persistence) mod decode_error;
 mod lifecycle;
 mod record;
 
+pub use decode_error::{AttemptReceiptDecodeError, TerminalEvidenceError, TerminalPayloadError};
 pub(in crate::persistence) use lifecycle::{
     next_recovery_row, read_one, reclaim_within, settle_ordinary_terminal_within,
     settle_process_loss_within,
@@ -319,7 +321,7 @@ fn decode_row(
     let record = decode_record(&stored.record_bytes, ceiling).map_err(|reason| {
         WriteError::ReceiptUndecodable {
             attempt: stored.attempt_id.clone(),
-            reason,
+            reason: Box::new(reason),
         }
     })?;
     let mismatch = |detail: String| WriteError::ReceiptRecordMismatch {

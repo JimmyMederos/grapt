@@ -25,7 +25,7 @@ fn scope_bytes(scope: &RemoteMailboxScope) -> Vec<u8> {
 pub(super) fn local_id(
     scope: &RemoteMailboxScope,
     source: &RemoteMailboxMessageId,
-) -> Result<MailboxMessageId, WriteError> {
+) -> Result<MailboxMessageId, MailboxIdentityError> {
     let mut bytes = b"secode-remote-mail-identity-v1".to_vec();
     bytes.extend_from_slice(&scope_bytes(scope));
     push_field(&mut bytes, source.as_str().as_bytes());
@@ -33,12 +33,11 @@ pub(super) fn local_id(
         "remote-mail:{}",
         hexadecimal(&Sha256::digest(bytes))
     ))
-    .map_err(|error| refusal(error.to_string()))
 }
 pub(super) fn sender_address(
     scope: &RemoteMailboxScope,
     sender: &SourcePrincipalId,
-) -> Result<SeatRecipientId, WriteError> {
+) -> Result<SeatRecipientId, MailboxIdentityError> {
     let mut bytes = b"secode-remote-sender-address-v1".to_vec();
     bytes.extend_from_slice(&scope_bytes(scope));
     push_field(&mut bytes, sender.as_str().as_bytes());
@@ -46,7 +45,6 @@ pub(super) fn sender_address(
         "remote-sender:{}",
         hexadecimal(&Sha256::digest(bytes))
     ))
-    .map_err(|error| refusal(error.to_string()))
 }
 fn optional(out: &mut Vec<u8>, value: Option<&RemoteMailboxMessageId>) {
     match value {
@@ -77,11 +75,10 @@ pub(super) fn immutable_bytes(message: &SeatMailboxMessage, metadata: &Metadata)
 pub(super) fn digest(
     message: &SeatMailboxMessage,
     metadata: &Metadata,
-) -> Result<MailboxMessageDigest, WriteError> {
+) -> Result<MailboxMessageDigest, IdentityError> {
     MailboxMessageDigest::try_new(hexadecimal(&Sha256::digest(immutable_bytes(
         message, metadata,
     ))))
-    .map_err(|error| refusal(error.to_string()))
 }
 pub(super) fn encode(message: &SeatMailboxMessage, metadata: &Metadata) -> Vec<u8> {
     let mut bytes = TAG.to_vec();
@@ -128,13 +125,13 @@ pub(super) fn encode(message: &SeatMailboxMessage, metadata: &Metadata) -> Vec<u
     });
     bytes
 }
-fn edge(reader: &mut Reader<'_>) -> Result<Option<RemoteMailboxMessageId>, String> {
+fn edge(reader: &mut Reader<'_>) -> Result<Option<RemoteMailboxMessageId>, MailboxRecordError> {
     match reader.byte("edge")? {
         0 => Ok(None),
         1 => RemoteMailboxMessageId::try_new(reader.field("edge")?)
             .map(Some)
-            .map_err(|e| e.to_string()),
-        _ => Err("unknown remote edge marker".into()),
+            .map_err(MailboxRecordError::from),
+        _ => Err(MailboxRecordError::UnknownRemoteEdge),
     }
 }
 /// How much of a stored record a read re-derives.
@@ -152,9 +149,9 @@ pub(in crate::persistence::mailbox) enum Check {
 pub(super) fn decode_checked(
     bytes: &[u8],
     check: Check,
-) -> Result<(SeatMailboxMessage, Metadata), String> {
+) -> Result<(SeatMailboxMessage, Metadata), MailboxRecordError> {
     if bytes.len() > MAX_REMOTE_MAIL_RECORD_BYTES || !bytes.starts_with(TAG) {
-        return Err("unsupported or oversized remote mailbox record".into());
+        return Err(MailboxRecordError::RemoteRecordBoundOrTag);
     }
     let mut reader = Reader {
         bytes,
@@ -162,11 +159,11 @@ pub(super) fn decode_checked(
     };
     let local_bytes = reader.bytes_field("local message")?;
     if !local_bytes.starts_with(crate::mailbox::record::RECORD_TAG) {
-        return Err("remote body must use the canonical legacy tag".into());
+        return Err(MailboxRecordError::NonCanonicalLocalBody);
     }
     let message = decode_record(local_bytes)?;
     if message.protocol().as_str() != "remote-seat-mail-transport/v1" {
-        return Err("unsupported stored remote protocol".into());
+        return Err(MailboxRecordError::UnsupportedProtocol);
     }
     let metadata = read_metadata(reader, &message)?;
     let full = check == Check::Full;
@@ -174,75 +171,67 @@ pub(super) fn decode_checked(
         || message.source().as_str() != metadata.ack.source_cursor().as_str()
         || (full && hashed_addresses_disagree(&message, &metadata)?)
     {
-        return Err("remote scope or original cursor disagrees with local record".into());
+        return Err(MailboxRecordError::MismatchedScope);
     }
     if full
-        && (local_id(&metadata.scope, metadata.ack.source_message()).map_err(|e| e.to_string())?
-            != *message.id()
-            || digest(&message, &metadata).map_err(|e| e.to_string())?
-                != *metadata.ack.canonical_message_digest())
+        && (local_id(&metadata.scope, metadata.ack.source_message())? != *message.id()
+            || digest(&message, &metadata)? != *metadata.ack.canonical_message_digest())
     {
-        return Err("remote identity or immutable digest disagrees with its record".into());
+        return Err(MailboxRecordError::MismatchedDigest);
     }
     if metadata.ack.ack_id().as_str() != format!("delivery:{}", message.id().as_str()) {
-        return Err("remote ACK identity disagrees with local admission".into());
+        return Err(MailboxRecordError::MismatchedAdmission);
     }
     if !metadata.primary_witnessed && metadata.projection.is_some() {
-        return Err("secondary projection lacks primary delivery proof".into());
+        return Err(MailboxRecordError::MissingPrimaryWitness);
     }
     validate_edges(&metadata)?;
     Ok((message, metadata))
 }
 
-fn read_metadata(mut reader: Reader<'_>, message: &SeatMailboxMessage) -> Result<Metadata, String> {
+fn read_metadata(
+    mut reader: Reader<'_>,
+    message: &SeatMailboxMessage,
+) -> Result<Metadata, MailboxRecordError> {
     let scope = RemoteMailboxScope {
         projects: ProjectPair::new(
-            SourceProjectId::try_new(reader.field("source project")?).map_err(|e| e.to_string())?,
-            TargetProjectId::try_new(reader.field("target project")?).map_err(|e| e.to_string())?,
+            SourceProjectId::try_new(reader.field("source project")?)?,
+            TargetProjectId::try_new(reader.field("target project")?)?,
         ),
-        principal: SourcePrincipalId::try_new(reader.field("principal")?)
-            .map_err(|e| e.to_string())?,
-        recipient: SeatRecipientId::try_new(reader.field("recipient")?)
-            .map_err(|e| e.to_string())?,
+        principal: SourcePrincipalId::try_new(reader.field("principal")?)?,
+        recipient: SeatRecipientId::try_new(reader.field("recipient")?)?,
     };
-    let sender =
-        SourcePrincipalId::try_new(reader.field("source sender")?).map_err(|e| e.to_string())?;
-    let ack_id =
-        DeliveryAdmissionAckId::try_new(reader.field("ack id")?).map_err(|e| e.to_string())?;
-    let source_binding =
-        SourceBindingId::try_new(reader.field("binding")?).map_err(|e| e.to_string())?;
-    let source_message = RemoteMailboxMessageId::try_new(reader.field("source message")?)
-        .map_err(|e| e.to_string())?;
-    let source_cursor = ExclusiveSourceCursor::try_new(reader.field("source cursor")?)
-        .map_err(|e| e.to_string())?;
-    let canonical_message_digest =
-        MailboxMessageDigest::try_new(reader.field("digest")?).map_err(|e| e.to_string())?;
-    let source_created =
-        SourceTimestamp::try_new(reader.field("created")?).map_err(|e| e.to_string())?;
+    let sender = SourcePrincipalId::try_new(reader.field("source sender")?)?;
+    let ack_id = DeliveryAdmissionAckId::try_new(reader.field("ack id")?)?;
+    let source_binding = SourceBindingId::try_new(reader.field("binding")?)?;
+    let source_message = RemoteMailboxMessageId::try_new(reader.field("source message")?)?;
+    let source_cursor = ExclusiveSourceCursor::try_new(reader.field("source cursor")?)?;
+    let canonical_message_digest = MailboxMessageDigest::try_new(reader.field("digest")?)?;
+    let source_created = SourceTimestamp::try_new(reader.field("created")?)?;
     let mut seq = [0; 8];
     for byte in &mut seq {
         *byte = reader.byte("admission sequence")?;
     }
-    let local_admission =
-        MailboxAdmissionSeq::new(u64::from_be_bytes(seq)).ok_or("zero remote admission")?;
+    let local_admission = MailboxAdmissionSeq::new(u64::from_be_bytes(seq))
+        .ok_or(MailboxRecordError::ZeroRemoteAdmission)?;
     let refs = read_references(&mut reader)?;
     let supersedes = edge(&mut reader)?;
     let superseded_by = edge(&mut reader)?;
     let archive = match reader.field("archive")?.as_str() {
         "active" => SourceArchiveDisposition::Active,
         value => SourceArchiveDisposition::Archived(
-            SourceArchiveReason::parse(value).ok_or("unknown archive reason")?,
+            SourceArchiveReason::parse(value).ok_or(MailboxRecordError::UnknownArchiveReason)?,
         ),
     };
     let attention = match reader.byte("attention")? {
         0 => MailAttention::Quiet,
         1 => MailAttention::Wake,
-        _ => return Err("unknown remote attention".into()),
+        _ => return Err(MailboxRecordError::UnknownAttention),
     };
     let primary_witnessed = match reader.byte("primary delivery")? {
         0 => false,
         1 => true,
-        _ => return Err("unknown primary delivery marker".into()),
+        _ => return Err(MailboxRecordError::UnknownPrimaryMarker),
     };
     let projection = match reader.byte("projection")? {
         0 => None,
@@ -251,7 +240,7 @@ fn read_metadata(mut reader: Reader<'_>, message: &SeatMailboxMessage) -> Result
         3 => Some(SecondaryProjectionState::Unarmed),
         4 => Some(SecondaryProjectionState::Refused),
         5 => Some(SecondaryProjectionState::Unreadable),
-        _ => return Err("unknown remote projection".into()),
+        _ => return Err(MailboxRecordError::UnknownProjection),
     };
     reader.finish()?;
     let ack = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
@@ -281,20 +270,20 @@ fn read_metadata(mut reader: Reader<'_>, message: &SeatMailboxMessage) -> Result
     })
 }
 
-fn read_references(reader: &mut Reader<'_>) -> Result<Vec<String>, String> {
+fn read_references(reader: &mut Reader<'_>) -> Result<Vec<String>, MailboxRecordError> {
     let mut count = [0; 4];
     for byte in &mut count {
         *byte = reader.byte("reference count")?;
     }
     let count = u32::from_be_bytes(count) as usize;
     if count > reader.bytes.len().saturating_sub(reader.at) / 5 {
-        return Err("remote reference count exceeds its record".into());
+        return Err(MailboxRecordError::ReferenceCount);
     }
     let mut refs = Vec::new();
     for _ in 0..count {
         let value = reader.field("reference")?;
         if value.is_empty() {
-            return Err("empty remote reference".into());
+            return Err(MailboxRecordError::EmptyReference);
         }
         refs.push(value);
     }
@@ -306,32 +295,30 @@ fn read_references(reader: &mut Reader<'_>) -> Result<Vec<String>, String> {
 fn hashed_addresses_disagree(
     message: &SeatMailboxMessage,
     metadata: &Metadata,
-) -> Result<bool, String> {
+) -> Result<bool, MailboxRecordError> {
     Ok(
-        sender_address(&metadata.scope, &metadata.sender).map_err(|e| e.to_string())?
-            != *message.sender()
+        sender_address(&metadata.scope, &metadata.sender)? != *message.sender()
             || message.supersedes().cloned()
                 != metadata
                     .supersedes
                     .as_ref()
                     .map(|source| local_id(&metadata.scope, source))
-                    .transpose()
-                    .map_err(|e| e.to_string())?,
+                    .transpose()?,
     )
 }
-pub(super) fn validate_edges(metadata: &Metadata) -> Result<(), String> {
+pub(super) fn validate_edges(metadata: &Metadata) -> Result<(), MailboxRecordError> {
     let id = metadata.ack.source_message();
     if metadata.supersedes.as_ref() == Some(id)
         || metadata.superseded_by.as_ref() == Some(id)
         || metadata.supersedes.is_some() && metadata.supersedes == metadata.superseded_by
     {
-        return Err("invalid remote supersession edge".into());
+        return Err(MailboxRecordError::InvalidSupersession);
     }
     Ok(())
 }
 pub(super) fn decode_message_checked(
     bytes: &[u8],
     check: Check,
-) -> Result<SeatMailboxMessage, String> {
+) -> Result<SeatMailboxMessage, MailboxRecordError> {
     decode_checked(bytes, check).map(|(message, _)| message)
 }

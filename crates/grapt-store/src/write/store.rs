@@ -115,7 +115,8 @@ impl EventStore {
     /// Accounting shares the enclosing pooled pin and owns its query budget.
     pub fn pooled_read_snapshot(
         &mut self,
-    ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, String> {
+    ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, crate::read_snapshot::ReadSnapshotError>
+    {
         crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn, &self.gate)
     }
 }

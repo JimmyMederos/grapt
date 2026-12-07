@@ -33,6 +33,8 @@ pub enum WriteError {
         "foreign-key enforcement could not be enabled on this connection (PRAGMA foreign_keys read back {read_back}); refusing to open a store whose event -> event_sequence constraint would be inert"
     )]
     ForeignKeysUnavailable { read_back: i64 },
+    #[error("sqlite: {table} has an unsupported shape")]
+    PermissionRevocationShape { table: &'static str },
     #[error("store journal policy unavailable (journal={journal}, synchronous={synchronous})")]
     JournalUnavailable { journal: String, synchronous: i64 },
     /// The database is mid-migration: a run entered quarantine and never left.
@@ -92,6 +94,11 @@ pub enum WriteError {
     SequenceExhausted { aggregate: String },
     #[error("projector {name} failed: {message}")]
     Projector { name: String, message: String },
+    #[error("projector {name} failed: {source}")]
+    ProjectorFact {
+        name: String,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// The database failed under a projector, which is not the projector
     /// refusing the fact.
     #[error("projector {name} failed: {source}")]
@@ -162,7 +169,11 @@ pub enum WriteError {
     /// that silently drops a message it cannot read is worse than one that says
     /// it cannot read it.
     #[error("mailbox row {message} is unreadable: {reason}")]
-    MailboxUndecodable { message: String, reason: String },
+    MailboxUndecodable {
+        message: String,
+        #[source]
+        reason: Box<crate::mailbox::MailboxRecordError>,
+    },
     /// Acknowledging or consuming a message this seat never durably admitted.
     /// Local admission comes FIRST, and this refusal is that ordering.
     #[error("mailbox message {message} was never admitted here")]
@@ -192,8 +203,23 @@ pub enum WriteError {
     RemoteMailProgressBudget,
     #[error("remote mailbox refuses: {reason}")]
     RemoteMailbox { reason: String },
+    #[error("remote mailbox refuses: {0}")]
+    RemoteMailboxRecord(#[source] crate::mailbox::MailboxRecordError),
     #[error("agent result mail refuses: {reason}")]
     OperationMail { reason: String },
+    #[error("remote mailbox refuses: {0}")]
+    RemoteMailPresentation(#[source] crate::event::mail_presented::MailPresentationError),
+    #[error("remote mailbox refuses: {0}")]
+    RemoteMailProgressFact(#[source] crate::event::mail_progress::MailProgressError),
+    #[error("agent result mail refuses: {0}")]
+    OperationMailCapture(
+        #[source] crate::event::operation_mail_presented::OperationMailDecodeError,
+    ),
+    #[error("agent result mail refuses: {0}")]
+    OperationMailSource(#[source] crate::event::agent_message::AgentMessageError),
+    #[error("agent result mail refuses: operation mail source is not JSON")]
+    OperationMailJson(#[source] serde_json::Error),
+
     // -- attempt receipt (R2C5A1). Seven distinct arms because a reconciler
     // behaves differently for each; a collapsed refusal would not say what to
     // do next. Decode and column/record disagreement are deliberately SEPARATE:
@@ -202,7 +228,11 @@ pub enum WriteError {
     /// A stored receipt's bytes did not decode through this crate's canonical
     /// decoder, or exceeded the injected record ceiling before parsing began.
     #[error("attempt receipt {attempt} is undecodable: {reason}")]
-    ReceiptUndecodable { attempt: String, reason: String },
+    ReceiptUndecodable {
+        attempt: String,
+        #[source]
+        reason: Box<crate::attempt_receipt::AttemptReceiptDecodeError>,
+    },
     /// A stored receipt's indexed columns disagree with its decoded bytes.
     /// Every indexed column has a bytes counterpart, so this covers all seven.
     #[error("attempt receipt {attempt} disagrees with its own bytes: {detail}")]
@@ -250,7 +280,8 @@ pub enum WriteError {
     ReceiptTerminalUnproven {
         attempt: String,
         terminal: String,
-        detail: String,
+        #[source]
+        detail: Box<crate::attempt_receipt::TerminalEvidenceError>,
     },
     /// The whole record exceeds the injected byte ceiling. Raised at RESERVE,
     /// before any I/O and before any external call — never by a marker write,
@@ -301,7 +332,71 @@ impl WriteError {
         match self {
             Self::Sqlite(error) => sqlite_storage_failure(error),
             Self::Election(ElectionError::Sqlite(_)) | Self::ProjectorStorage { .. } => true,
-            _ => false,
+            Self::Decode(_)
+            | Self::Epoch(_)
+            | Self::AggregateClaimed { .. }
+            | Self::InstanceSeed(_)
+            | Self::ForeignKeysUnavailable { .. }
+            | Self::PermissionRevocationShape { .. }
+            | Self::JournalUnavailable { .. }
+            | Self::MigrationQuarantined { .. }
+            | Self::Quarantine(_)
+            | Self::IndexShapeMismatch { .. }
+            | Self::NotElected { .. }
+            | Self::Divergence { .. }
+            | Self::CorruptSequence { .. }
+            | Self::SequenceExhausted { .. }
+            | Self::Projector { .. }
+            | Self::ProjectorFact { .. }
+            | Self::UnnamedProjection
+            | Self::WatermarkNotMonotonic { .. }
+            | Self::CorruptWatermark { .. }
+            | Self::WatermarkLeads { .. }
+            | Self::ReceiptQuarantineConflict { .. }
+            | Self::MailboxWrongRecipient { .. }
+            | Self::MailboxConflict { .. }
+            | Self::MailboxUndecodable { .. }
+            | Self::MailboxNotAdmitted { .. }
+            | Self::MailboxSupersedesMissing { .. }
+            | Self::MailboxSupersedesCrossRecipient { .. }
+            | Self::MailboxCorruptSequence { .. }
+            | Self::MailboxSequenceExhausted { .. }
+            | Self::MailboxPageLimitZero
+            | Self::RemoteMailProgressBudget
+            | Self::RemoteMailbox { .. }
+            | Self::RemoteMailboxRecord(_)
+            | Self::OperationMail { .. }
+            | Self::RemoteMailPresentation(_)
+            | Self::RemoteMailProgressFact(_)
+            | Self::OperationMailCapture(_)
+            | Self::OperationMailSource(_)
+            | Self::OperationMailJson(_)
+            | Self::ReceiptUndecodable { .. }
+            | Self::ReceiptRecordMismatch { .. }
+            | Self::ReceiptMarkerOrder { .. }
+            | Self::ReceiptConflict { .. }
+            | Self::ReceiptNotReserved { .. }
+            | Self::ReceiptStaleEpoch { .. }
+            | Self::ReceiptUnsettledDelete { .. }
+            | Self::ReceiptTerminalUnproven { .. }
+            | Self::ReceiptRecordTooLarge { .. }
+            | Self::StepFailedPayloadRefused(_)
+            | Self::PluginCompatibilityInput { .. }
+            | Self::PluginCompatibilityConflict { .. }
+            | Self::PluginCompatibilityCorrupt { .. }
+            | Self::McpCredentialInput
+            | Self::McpCredentialConflict
+            | Self::McpCredentialCorrupt
+            | Self::McpCredentialExhausted
+            | Self::ElectionWitness(_)
+            | Self::ElectionOutcomeUnknown
+            | Self::Election(
+                ElectionError::UnknownWriter { .. }
+                | ElectionError::RowRefused(_)
+                | ElectionError::StaleWriter { .. }
+                | ElectionError::CorruptEpoch { .. }
+                | ElectionError::EpochExhausted { .. },
+            ) => false,
         }
     }
 }
@@ -313,8 +408,10 @@ impl WriteError {
 pub enum ProjectorError {
     #[error("{0}")]
     Refused(String),
+    #[error("{0}")]
+    Fact(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("sqlite: {0}")]
-    Storage(rusqlite::Error),
+    Storage(#[source] rusqlite::Error),
 }
 
 impl From<String> for ProjectorError {
@@ -334,7 +431,7 @@ impl From<rusqlite::Error> for ProjectorError {
         if sqlite_storage_failure(&error) {
             Self::Storage(error)
         } else {
-            Self::Refused(error.to_string())
+            Self::Fact(Box::new(error))
         }
     }
 }

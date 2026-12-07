@@ -70,6 +70,8 @@
 //! this workspace and this module fabricates none. Those are R3b/R3c and the
 //! separately admitted versioned adapter.
 
+mod decode_error;
+pub use decode_error::MailboxRecordError;
 mod record;
 pub mod remote;
 
@@ -405,17 +407,18 @@ fn decode_row_checked(
     stored: &StoredRow,
     check: remote::Check,
 ) -> Result<(SeatMailboxMessage, MailboxAdmissionSeq), WriteError> {
-    let undecodable = |reason: String| WriteError::MailboxUndecodable {
+    let record_error = |reason| WriteError::MailboxUndecodable {
         message: stored.message_id.clone(),
-        reason,
+        reason: Box::new(reason),
     };
+    let undecodable = |reason: String| record_error(MailboxRecordError::IndexedRow(reason));
     // A wrong storage class is refused before the bytes are even attempted:
     // no record exists whose columns those values could be, so the bytes are
     // not worth guessing at.
     if let Some(reason) = &stored.shape_error {
         return Err(undecodable(reason.clone()));
     }
-    let message = decode_record_checked(&stored.record_bytes, check).map_err(undecodable)?;
+    let message = decode_record_checked(&stored.record_bytes, check).map_err(record_error)?;
     if message.id().as_str() != stored.message_id {
         return Err(undecodable(format!(
             "stored bytes decode to message {:?}, not the row's own id",
@@ -866,7 +869,7 @@ pub(in crate::persistence) fn read_actionable(
                         message: stored.message_id,
                         kind: stored.kind,
                         seq,
-                        reason,
+                        reason: reason.to_string(),
                     }));
                 }
                 Err(other) => return Err(other),

@@ -45,7 +45,7 @@ impl<T> ObservedStep<T> {
 pub enum PayloadError {
     NotAnObject,
     InvalidObservation,
-    Terminal(String),
+    Terminal(TerminalError),
 }
 
 impl std::fmt::Display for PayloadError {
@@ -60,7 +60,22 @@ impl std::fmt::Display for PayloadError {
     }
 }
 
-impl std::error::Error for PayloadError {}
+impl std::error::Error for PayloadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Terminal(error) => Some(error),
+            Self::NotAnObject | Self::InvalidObservation => None,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[error("{0}")]
+    Ended(#[source] session_step_ended::PayloadError),
+    #[error("{0}")]
+    Failed(#[source] session_step_failed::PayloadError),
+}
 
 pub fn encode_ended(fact: &ObservedStep<session_step_ended::StepEndedFact>) -> Value {
     encode(session_step_ended::encode(fact.fact()), fact.completed_at())
@@ -88,7 +103,7 @@ pub fn decode_ended(
 ) -> Result<ObservedStep<session_step_ended::StepEndedFact>, PayloadError> {
     let (terminal, at) = decode(value)?;
     let fact = session_step_ended::decode(&terminal)
-        .map_err(|error| PayloadError::Terminal(error.to_string()))?;
+        .map_err(|error| PayloadError::Terminal(TerminalError::Ended(error)))?;
     Ok(ObservedStep::new(fact, at))
 }
 
@@ -97,7 +112,7 @@ pub fn decode_failed(
 ) -> Result<ObservedStep<session_step_failed::StepFailedFact>, PayloadError> {
     let (terminal, at) = decode(value)?;
     let fact = session_step_failed::decode(&terminal)
-        .map_err(|error| PayloadError::Terminal(error.to_string()))?;
+        .map_err(|error| PayloadError::Terminal(TerminalError::Failed(error)))?;
     Ok(ObservedStep::new(fact, at))
 }
 

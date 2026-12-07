@@ -4,6 +4,58 @@ use grapt_types::remote_mail::{progress::*, *};
 use grapt_types::{MailboxAdmissionSeq, MailboxMessageId, SeatRecipientId};
 use serde_json::{json, Value};
 
+#[derive(Debug, thiserror::Error)]
+pub enum MailProgressError {
+    #[error("mail page progress bounds or context")]
+    BoundsOrContext,
+    #[error("mail page repeats admissions or integrity coordinates")]
+    RepeatedAdmissionsOrGaps,
+    #[error("duplicate page position")]
+    DuplicatePosition,
+    #[error("checkpoint is not a final emitted page position")]
+    MisplacedCheckpoint,
+    #[error("mail transport context")]
+    InvalidTransport,
+    #[error("admission")]
+    ZeroAdmission,
+    #[error("empty local decode failure extension")]
+    EmptyDecodeFailures,
+    #[error("unknown local decode failure")]
+    UnknownDecodeFailure,
+    #[error("local decode failure cursor bound")]
+    DecodeFailureCursorBound,
+    #[error("gap range")]
+    GapRange,
+    #[error("gap start")]
+    GapStart,
+    #[error("gap end")]
+    GapEnd,
+    #[error("gap cause")]
+    GapCause,
+    #[error("gap bounds")]
+    GapBounds,
+    #[error("mail progress object")]
+    NotObject,
+    #[error("mail progress shape")]
+    InvalidFields,
+    #[error("mail progress text")]
+    InvalidText,
+    #[error("mail progress integer")]
+    InvalidInteger,
+    #[error("mail progress count")]
+    ArrayBound,
+    #[error("{0}")]
+    RemoteIdentity(#[from] grapt_types::remote_mail::IdentityError),
+    #[error("{0}")]
+    MailboxIdentity(#[from] grapt_types::mailbox::MailboxIdentityError),
+}
+
+impl From<MailProgressError> for String {
+    fn from(error: MailProgressError) -> Self {
+        error.to_string()
+    }
+}
+
 pub const MAX_MAIL_PROGRESS_BYTES: usize = 262_144;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailStream {
@@ -35,7 +87,7 @@ impl MailPageRecorded {
         checkpoint: ExclusiveSourceCursor,
         messages: Vec<RecordedMail>,
         gaps: Vec<RefusedMailRow>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MailProgressError> {
         Self::new_with_decode_failures(stream, previous, checkpoint, messages, gaps, Vec::new())
     }
     pub fn new_with_decode_failures(
@@ -45,7 +97,7 @@ impl MailPageRecorded {
         messages: Vec<RecordedMail>,
         gaps: Vec<RefusedMailRow>,
         decode_failures: Vec<MailDecodeFailure>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, MailProgressError> {
         let count = messages
             .len()
             .saturating_add(gaps.len())
@@ -58,13 +110,13 @@ impl MailPageRecorded {
             || (stream.protocol == MailTransportVersion::V1
                 && (!gaps.is_empty() || !decode_failures.is_empty()))
         {
-            return Err("mail page progress bounds or context".into());
+            return Err(MailProgressError::BoundsOrContext);
         }
         let mut local = std::collections::BTreeSet::new();
         if messages.iter().any(|m| !local.insert(&m.local_message))
             || gaps.windows(2).any(|rows| rows[0].end() > rows[1].start())
         {
-            return Err("mail page repeats admissions or integrity coordinates".into());
+            return Err(MailProgressError::RepeatedAdmissionsOrGaps);
         }
         let mut cursors = std::collections::BTreeSet::new();
         for cursor in messages
@@ -74,14 +126,14 @@ impl MailPageRecorded {
             .chain(decode_failures.iter().map(|f| f.cursor()))
         {
             if !cursors.insert(cursor) {
-                return Err("duplicate page position".into());
+                return Err(MailProgressError::DuplicatePosition);
             }
         }
         if messages.last().map(|m| &m.enumerated_at) != Some(&checkpoint)
             && gaps.last().map(|g| g.cursor()) != Some(&checkpoint)
             && decode_failures.last().map(|f| f.cursor()) != Some(&checkpoint)
         {
-            return Err("checkpoint is not a final emitted page position".into());
+            return Err(MailProgressError::MisplacedCheckpoint);
         }
         Ok(Self {
             stream,
@@ -116,7 +168,7 @@ impl MailPageRecorded {
         }
         value
     }
-    pub fn decode(value: &Value) -> Result<Self, String> {
+    pub fn decode(value: &Value) -> Result<Self, MailProgressError> {
         exact(
             value,
             if value.get("decode_failures").is_some() {
@@ -144,37 +196,29 @@ impl MailPageRecorded {
         exact(scope, &["source", "target", "principal", "recipient"])?;
         let stream = MailStream {
             projects: ProjectPair::new(
-                SourceProjectId::try_new(text(scope, "source")?).map_err(|e| e.to_string())?,
-                TargetProjectId::try_new(text(scope, "target")?).map_err(|e| e.to_string())?,
+                SourceProjectId::try_new(text(scope, "source")?)?,
+                TargetProjectId::try_new(text(scope, "target")?)?,
             ),
-            principal: SourcePrincipalId::try_new(text(scope, "principal")?)
-                .map_err(|e| e.to_string())?,
-            recipient: SeatRecipientId::try_new(text(scope, "recipient")?)
-                .map_err(|e| e.to_string())?,
+            principal: SourcePrincipalId::try_new(text(scope, "principal")?)?,
+            recipient: SeatRecipientId::try_new(text(scope, "recipient")?)?,
             protocol: MailTransportVersion::parse(text(value, "transport")?)
-                .ok_or("mail transport context")?,
+                .ok_or(MailProgressError::InvalidTransport)?,
         };
         let previous = if value["previous"].is_null() {
             None
         } else {
-            Some(
-                ExclusiveSourceCursor::try_new(text(value, "previous")?)
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(ExclusiveSourceCursor::try_new(text(value, "previous")?)?)
         };
-        let checkpoint = ExclusiveSourceCursor::try_new(text(value, "checkpoint")?)
-            .map_err(|e| e.to_string())?;
+        let checkpoint = ExclusiveSourceCursor::try_new(text(value, "checkpoint")?)?;
         let mut messages = Vec::new();
         for v in array(value, "admissions")? {
             exact(v, &["local_message", "admission", "digest", "position"])?;
             messages.push(RecordedMail {
-                local_message: MailboxMessageId::try_new(text(v, "local_message")?)
-                    .map_err(|e| e.to_string())?,
-                admission: MailboxAdmissionSeq::new(number(v, "admission")?).ok_or("admission")?,
-                digest: MailboxMessageDigest::try_new(text(v, "digest")?)
-                    .map_err(|e| e.to_string())?,
-                enumerated_at: ExclusiveSourceCursor::try_new(text(v, "position")?)
-                    .map_err(|e| e.to_string())?,
+                local_message: MailboxMessageId::try_new(text(v, "local_message")?)?,
+                admission: MailboxAdmissionSeq::new(number(v, "admission")?)
+                    .ok_or(MailProgressError::ZeroAdmission)?,
+                digest: MailboxMessageDigest::try_new(text(v, "digest")?)?,
+                enumerated_at: ExclusiveSourceCursor::try_new(text(v, "position")?)?,
             });
         }
         let gaps = decode_integrity_gaps(value)?;
@@ -182,72 +226,69 @@ impl MailPageRecorded {
         if value.get("decode_failures").is_some() {
             let rows = array(value, "decode_failures")?;
             if rows.is_empty() {
-                return Err("empty local decode failure extension".into());
+                return Err(MailProgressError::EmptyDecodeFailures);
             }
             for row in rows {
                 exact(row, &["cause", "position"])?;
                 if text(row, "cause")? != "unknown-kind" {
-                    return Err("unknown local decode failure".into());
+                    return Err(MailProgressError::UnknownDecodeFailure);
                 }
                 failures.push(
-                    MailDecodeFailure::unknown_kind(
-                        ExclusiveSourceCursor::try_new(text(row, "position")?)
-                            .map_err(|e| e.to_string())?,
-                    )
-                    .ok_or("local decode failure cursor bound")?,
+                    MailDecodeFailure::unknown_kind(ExclusiveSourceCursor::try_new(text(
+                        row, "position",
+                    )?)?)
+                    .ok_or(MailProgressError::DecodeFailureCursorBound)?,
                 );
             }
         }
         Self::new_with_decode_failures(stream, previous, checkpoint, messages, gaps, failures)
     }
 }
-fn decode_integrity_gaps(value: &Value) -> Result<Vec<RefusedMailRow>, String> {
+fn decode_integrity_gaps(value: &Value) -> Result<Vec<RefusedMailRow>, MailProgressError> {
     let mut gaps = Vec::new();
     for v in array(value, "integrity_gaps")? {
         exact(v, &["indexed_label", "byte_range", "cause", "position"])?;
         let id = if v["indexed_label"].is_null() {
             None
         } else {
-            Some(
-                RefusedIndexId::new(text(v, "indexed_label")?.to_owned())
-                    .map_err(|e| e.to_string())?,
-            )
+            Some(RefusedIndexId::new(text(v, "indexed_label")?.to_owned())?)
         };
         let range = v["byte_range"]
             .as_array()
             .filter(|a| a.len() == 2)
-            .ok_or("gap range")?;
-        let start = range[0].as_u64().ok_or("gap start")?;
-        let end = range[1].as_u64().ok_or("gap end")?;
-        let reason = RefusedRowReason::parse(text(v, "cause")?).ok_or("gap cause")?;
-        let cursor =
-            ExclusiveSourceCursor::try_new(text(v, "position")?).map_err(|e| e.to_string())?;
-        gaps.push(RefusedMailRow::new(id, start, end, reason, cursor).ok_or("gap bounds")?);
+            .ok_or(MailProgressError::GapRange)?;
+        let start = range[0].as_u64().ok_or(MailProgressError::GapStart)?;
+        let end = range[1].as_u64().ok_or(MailProgressError::GapEnd)?;
+        let reason =
+            RefusedRowReason::parse(text(v, "cause")?).ok_or(MailProgressError::GapCause)?;
+        let cursor = ExclusiveSourceCursor::try_new(text(v, "position")?)?;
+        gaps.push(
+            RefusedMailRow::new(id, start, end, reason, cursor)
+                .ok_or(MailProgressError::GapBounds)?,
+        );
     }
     Ok(gaps)
 }
-fn exact(value: &Value, fields: &[&str]) -> Result<(), String> {
-    let object = value.as_object().ok_or("mail progress object")?;
+fn exact(value: &Value, fields: &[&str]) -> Result<(), MailProgressError> {
+    let object = value.as_object().ok_or(MailProgressError::NotObject)?;
     if object.len() != fields.len() || fields.iter().any(|key| !object.contains_key(*key)) {
-        return Err("mail progress shape".into());
+        return Err(MailProgressError::InvalidFields);
     }
     Ok(())
 }
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    value[key]
-        .as_str()
-        .ok_or_else(|| "mail progress text".into())
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, MailProgressError> {
+    value[key].as_str().ok_or(MailProgressError::InvalidText)
 }
-fn number(value: &Value, key: &str) -> Result<u64, String> {
+fn number(value: &Value, key: &str) -> Result<u64, MailProgressError> {
     value[key]
         .as_u64()
         .filter(|n| *n > 0 && *n <= 9_007_199_254_740_991)
-        .ok_or_else(|| "mail progress integer".into())
+        .ok_or(MailProgressError::InvalidInteger)
 }
-fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
+fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], MailProgressError> {
     value[key]
         .as_array()
         .filter(|a| a.len() <= 64)
         .map(Vec::as_slice)
-        .ok_or_else(|| "mail progress count".into())
+        .ok_or(MailProgressError::ArrayBound)
 }

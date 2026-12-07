@@ -1,22 +1,26 @@
 //! Structural history evidence, without continuation limits or compaction policy.
+use super::SessionQueryError;
 use crate::write::EventStore;
 use grapt_types::{EventSeq, SessionId};
 
 mod probes;
 pub use probes::Probe;
 
-fn from_sql(from: Option<EventSeq>) -> Result<i64, String> {
+fn from_sql(from: Option<EventSeq>) -> Result<i64, SessionQueryError> {
     from.map(|from| i64::try_from(from.value()))
         .transpose()
         .map(|from| from.unwrap_or(i64::MIN))
-        .map_err(|_| "continuation cut exceeds SQLite range".to_owned())
+        .map_err(|source| SessionQueryError::PositionRange {
+            detail: "continuation cut exceeds SQLite range",
+            source,
+        })
 }
 
-fn decoded(seq: Option<i64>, reason: &str) -> Result<Option<EventSeq>, String> {
+fn decoded(seq: Option<i64>, detail: &'static str) -> Result<Option<EventSeq>, SessionQueryError> {
     seq.map(|seq| {
         u64::try_from(seq)
             .map(EventSeq::new)
-            .map_err(|_| reason.to_owned())
+            .map_err(|source| SessionQueryError::PositionRange { detail, source })
     })
     .transpose()
 }
@@ -29,15 +33,21 @@ pub fn first_over(
     from: Option<EventSeq>,
     probe: Probe,
     limit: usize,
-) -> Result<Option<EventSeq>, String> {
+) -> Result<Option<EventSeq>, SessionQueryError> {
     let from = from_sql(from)?;
-    let limit = i64::try_from(limit).map_err(|_| "probe bound exceeds SQLite range")?;
+    let limit = i64::try_from(limit).map_err(|source| SessionQueryError::PositionRange {
+        detail: "probe bound exceeds SQLite range",
+        source,
+    })?;
     let seq = store
         .connection()
         .query_row(probe.sql(), (session.as_str(), from, limit), |row| {
             row.get(0)
         })
-        .map_err(|error| format!("{} boundary probe failed: {error}", probe.label()))?;
+        .map_err(|source| SessionQueryError::BoundaryProbe {
+            probe: probe.label(),
+            source,
+        })?;
     decoded(seq, "structural boundary has a negative sequence")
 }
 
@@ -48,8 +58,11 @@ pub fn exchange_start_at_or_after(
     store: &EventStore,
     session: &SessionId,
     seq: EventSeq,
-) -> Result<Option<EventSeq>, String> {
-    let seq = i64::try_from(seq.value()).map_err(|_| "window start exceeds SQLite range")?;
+) -> Result<Option<EventSeq>, SessionQueryError> {
+    let seq = i64::try_from(seq.value()).map_err(|source| SessionQueryError::PositionRange {
+        detail: "window start exceeds SQLite range",
+        source,
+    })?;
     let found: Option<i64> = store
         .connection()
         .query_row(
@@ -63,7 +76,7 @@ pub fn exchange_start_at_or_after(
             (session.as_str(), seq),
             |row| row.get(0),
         )
-        .map_err(|error| format!("window start probe failed: {error}"))?;
+        .map_err(|source| SessionQueryError::SqliteProbe { operation: "window start probe failed", source })?;
     decoded(found, "window start has a negative sequence")
 }
 
@@ -71,9 +84,12 @@ pub fn is_promoted(
     store: &EventStore,
     session: &SessionId,
     boundary: EventSeq,
-) -> Result<bool, String> {
+) -> Result<bool, SessionQueryError> {
     let boundary =
-        i64::try_from(boundary.value()).map_err(|_| "promoted boundary exceeds SQLite range")?;
+        i64::try_from(boundary.value()).map_err(|source| SessionQueryError::PositionRange {
+            detail: "promoted boundary exceeds SQLite range",
+            source,
+        })?;
     store
         .connection()
         .query_row(
@@ -82,7 +98,10 @@ pub fn is_promoted(
             (session.as_str(), boundary),
             |row| row.get(0),
         )
-        .map_err(|error| format!("promoted boundary check failed: {error}"))
+        .map_err(|source| SessionQueryError::SqliteProbe {
+            operation: "promoted boundary check failed",
+            source,
+        })
 }
 
 pub fn latest_assistant_opening(
@@ -90,12 +109,15 @@ pub fn latest_assistant_opening(
     session: &SessionId,
     from: Option<EventSeq>,
     before: Option<EventSeq>,
-) -> Result<Option<EventSeq>, String> {
+) -> Result<Option<EventSeq>, SessionQueryError> {
     let from = from_sql(from)?;
     let before = before
         .map(|before| i64::try_from(before.value()))
         .transpose()
-        .map_err(|_| "continuation window exceeds SQLite range")?
+        .map_err(|source| SessionQueryError::PositionRange {
+            detail: "continuation window exceeds SQLite range",
+            source,
+        })?
         .unwrap_or(i64::MAX);
     let seq = store
         .connection()
@@ -108,7 +130,10 @@ pub fn latest_assistant_opening(
             (session.as_str(), from, before),
             |row| row.get(0),
         )
-        .map_err(|error| format!("assistant boundary probe failed: {error}"))?;
+        .map_err(|source| SessionQueryError::SqliteProbe {
+            operation: "assistant boundary probe failed",
+            source,
+        })?;
     decoded(seq, "summary cut has a negative sequence")
 }
 
@@ -118,10 +143,13 @@ pub fn split_exchange_opening(
     session: &SessionId,
     from: Option<EventSeq>,
     until: EventSeq,
-) -> Result<Option<EventSeq>, String> {
+) -> Result<Option<EventSeq>, SessionQueryError> {
     let from = from_sql(from)?;
     let until =
-        i64::try_from(until.value()).map_err(|_| "structural boundary exceeds SQLite range")?;
+        i64::try_from(until.value()).map_err(|source| SessionQueryError::PositionRange {
+            detail: "structural boundary exceeds SQLite range",
+            source,
+        })?;
     let seq = store
         .connection()
         .query_row(
@@ -143,7 +171,10 @@ pub fn split_exchange_opening(
             (session.as_str(), from, until),
             |row| row.get(0),
         )
-        .map_err(|error| format!("split exchange probe failed: {error}"))?;
+        .map_err(|source| SessionQueryError::SqliteProbe {
+            operation: "split exchange probe failed",
+            source,
+        })?;
     decoded(seq, "exchange opening has a negative sequence")
 }
 
@@ -156,6 +187,18 @@ pub struct PreviewBudget<'a> {
 }
 
 /// First position past a declared-payload budget. No artifact is opened.
+fn preview_limits(
+    cap: usize,
+    preview: Option<PreviewBudget<'_>>,
+) -> Result<(usize, Option<String>), SessionQueryError> {
+    let Some(preview) = preview else {
+        return Ok((cap, None));
+    };
+    let tools = serde_json::to_string(preview.unpreviewed_tools)
+        .map_err(SessionQueryError::PreviewEncoding)?;
+    Ok((preview.cap, Some(tools)))
+}
+
 /// The caller owns both the per-item charge cap and the total byte ceiling.
 /// Candidate terminal rows are validated through the shared
 /// `crate::event::session_tool_terminal` decoder so only decodable terminals
@@ -168,23 +211,20 @@ pub fn declared_bytes_over(
     cap: usize,
     limit: usize,
     preview: Option<PreviewBudget<'_>>,
-) -> Result<Option<EventSeq>, String> {
+) -> Result<Option<EventSeq>, SessionQueryError> {
     // Match the payload reader's saturated range for an out-of-range cut.
     let at = |seq: EventSeq| i64::try_from(seq.value()).unwrap_or(i64::MAX);
     let from = from.map_or(i64::MIN, at);
     let until = until.map(at);
-    let cap_sql = i64::try_from(cap).map_err(|_| "artifact bound")?;
-    let (preview_cap, unpreviewed_json) = match preview {
-        Some(preview) => (
-            preview.cap,
-            Some(
-                serde_json::to_string(preview.unpreviewed_tools)
-                    .map_err(|error| format!("unpreviewed tool list encoding failed: {error}"))?,
-            ),
-        ),
-        None => (cap, None),
+    let cap_sql = i64::try_from(cap).map_err(|source| SessionQueryError::PositionRange {
+        detail: "artifact bound",
+        source,
+    })?;
+    let (preview_cap, unpreviewed_json) = preview_limits(cap, preview)?;
+    let probe = |source| SessionQueryError::SqliteProbe {
+        operation: "declared content boundary probe failed",
+        source,
     };
-    let probe = |error: rusqlite::Error| format!("declared content boundary probe failed: {error}");
     // Messages and content declare their clamped length in SQL. A terminal
     // declares only what its decoded fact names: an undecodable one is no
     // evidence of any output and charges nothing.
@@ -301,7 +341,9 @@ mod tests {
         }
     }
 
-    fn open_fixture() -> Result<(EventStore, rusqlite::Connection, SessionId, ScratchDir), String> {
+    fn open_fixture(
+    ) -> Result<(EventStore, rusqlite::Connection, SessionId, ScratchDir), Box<dyn std::error::Error>>
+    {
         static ORDINAL: AtomicUsize = AtomicUsize::new(0);
         let root = loop {
             let candidate = std::env::temp_dir().join(format!(
@@ -312,7 +354,7 @@ mod tests {
             match std::fs::create_dir(&candidate) {
                 Ok(()) => break candidate,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.into()),
             }
         };
         let scratch = ScratchDir(root.clone());
@@ -340,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn undecodable_terminal_rows_charge_zero_bytes() -> Result<(), String> {
+    fn undecodable_terminal_rows_charge_zero_bytes() -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
         let corrupt_rows = [
             r#"{"outcome":{"output":{"length":1000000}}}"#,
@@ -378,7 +420,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_terminals_missing_reason_charge_zero_bytes() -> Result<(), String> {
+    fn failed_terminals_missing_reason_charge_zero_bytes() -> Result<(), Box<dyn std::error::Error>>
+    {
         let (store, raw, session, _scratch) = open_fixture()?;
         for seq in 1i64..=5 {
             let payload = format!(
@@ -411,8 +454,8 @@ mod tests {
     }
 
     #[test]
-    fn malformed_terminal_alongside_valid_nested_start_does_not_abort_query() -> Result<(), String>
-    {
+    fn malformed_terminal_alongside_valid_nested_start_does_not_abort_query(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
         raw.execute(
             "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
@@ -447,7 +490,8 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_terminal_text_charges_zero_bytes_without_aborting() -> Result<(), String> {
+    fn invalid_utf8_terminal_text_charges_zero_bytes_without_aborting(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
         raw.execute(
             "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
@@ -482,7 +526,8 @@ mod tests {
     }
 
     #[test]
-    fn fractional_real_content_length_below_budget_does_not_abort() -> Result<(), String> {
+    fn fractional_real_content_length_below_budget_does_not_abort(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (store, raw, session, _scratch) = open_fixture()?;
         raw.execute(
             "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)

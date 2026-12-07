@@ -1,3 +1,4 @@
+use super::AttemptReceiptDecodeError;
 use crate::persistence::write_error::WriteError;
 use crate::persistence::write_model::FencedWriter;
 use grapt_types::{
@@ -332,9 +333,9 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Result<Self, String> {
+    fn new(bytes: &'a [u8]) -> Result<Self, AttemptReceiptDecodeError> {
         if bytes.len() < RECORD_TAG.len() || &bytes[..RECORD_TAG.len()] != RECORD_TAG {
-            return Err("record does not begin with the canonical attempt-receipt tag".to_owned());
+            return Err(AttemptReceiptDecodeError::InvalidTag);
         }
         Ok(Reader {
             bytes,
@@ -342,36 +343,42 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn take(&mut self, len: usize, name: &str) -> Result<&'a [u8], String> {
+    fn take(&mut self, len: usize, name: &str) -> Result<&'a [u8], AttemptReceiptDecodeError> {
         let stop = self
             .at
             .checked_add(len)
             .filter(|stop| *stop <= self.bytes.len())
-            .ok_or_else(|| format!("{name} is truncated"))?;
+            .ok_or_else(|| AttemptReceiptDecodeError::Truncated {
+                name: name.to_owned(),
+            })?;
         let slice = &self.bytes[self.at..stop];
         self.at = stop;
         Ok(slice)
     }
 
-    fn field(&mut self, name: &str) -> Result<String, String> {
-        let raw_len = self.take(4, &format!("{name} length"))?;
+    fn field(&mut self, name: &'static str) -> Result<String, AttemptReceiptDecodeError> {
+        let raw_len = self
+            .take(4, name)
+            .map_err(|_| AttemptReceiptDecodeError::Truncated {
+                name: format!("{name} length"),
+            })?;
         let mut len_bytes = [0u8; 4];
         len_bytes.copy_from_slice(raw_len);
         let len = u32::from_be_bytes(len_bytes) as usize;
         let raw = self.take(len, name)?;
         std::str::from_utf8(raw)
             .map(str::to_owned)
-            .map_err(|error| format!("{name} is not UTF-8: {error}"))
+            .map_err(|source| AttemptReceiptDecodeError::Utf8 { name, source })
     }
 
-    fn u32(&mut self, name: &str) -> Result<u32, String> {
+    fn u32(&mut self, name: &str) -> Result<u32, AttemptReceiptDecodeError> {
         let raw = self.take(4, name)?;
         let mut bytes = [0u8; 4];
         bytes.copy_from_slice(raw);
         Ok(u32::from_be_bytes(bytes))
     }
 
-    fn i64(&mut self, name: &str) -> Result<i64, String> {
+    fn i64(&mut self, name: &str) -> Result<i64, AttemptReceiptDecodeError> {
         let raw = self.take(8, name)?;
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(raw);
@@ -383,29 +390,33 @@ impl<'a> Reader<'a> {
     /// A non-zero value behind a zero presence byte is REFUSED rather than
     /// ignored: silently dropping it would let two different byte strings decode
     /// to one record, and exact-retry reconciliation compares bytes.
-    fn marker(&mut self, name: &str) -> Result<Option<Timestamp>, String> {
-        let present = self.take(1, &format!("{name} presence"))?[0];
+    fn marker(
+        &mut self,
+        name: &'static str,
+    ) -> Result<Option<Timestamp>, AttemptReceiptDecodeError> {
+        let present = self
+            .take(1, name)
+            .map_err(|_| AttemptReceiptDecodeError::Truncated {
+                name: format!("{name} presence"),
+            })?[0];
         let value = self.i64(name)?;
         match present {
             0 if value == 0 => Ok(None),
-            0 => Err(format!(
-                "{name} is marked absent but carries the value {value}"
-            )),
+            0 => Err(AttemptReceiptDecodeError::ValuedAbsentMarker { name, value }),
             1 => Ok(Some(Timestamp::from_millis(value))),
-            other => Err(format!("{name} presence byte {other} is not 0 or 1")),
+            other => Err(AttemptReceiptDecodeError::InvalidPresence { name, value: other }),
         }
     }
 
     /// Trailing bytes are a refusal: a record with something appended is not the
     /// record it claims to be.
-    fn finish(self) -> Result<(), String> {
+    fn finish(self) -> Result<(), AttemptReceiptDecodeError> {
         if self.at == self.bytes.len() {
             Ok(())
         } else {
-            Err(format!(
-                "{} trailing byte(s) after the record",
-                self.bytes.len() - self.at
-            ))
+            Err(AttemptReceiptDecodeError::TrailingBytes {
+                count: self.bytes.len() - self.at,
+            })
         }
     }
 }
@@ -418,13 +429,12 @@ impl<'a> Reader<'a> {
 pub fn decode_record(
     bytes: &[u8],
     ceiling: AttemptRecordCeiling,
-) -> Result<AttemptReceiptRecord, String> {
+) -> Result<AttemptReceiptRecord, AttemptReceiptDecodeError> {
     if bytes.len() > ceiling.as_bytes() {
-        return Err(format!(
-            "record is {} bytes, above the {}-byte ceiling",
-            bytes.len(),
-            ceiling.get()
-        ));
+        return Err(AttemptReceiptDecodeError::RecordBound {
+            bytes: bytes.len(),
+            ceiling: ceiling.get(),
+        });
     }
     let mut reader = Reader::new(bytes)?;
     let attempt = reader.field("attempt id")?;
@@ -439,21 +449,21 @@ pub fn decode_record(
     let settled = reader.marker("settled")?;
     reader.finish()?;
 
-    let attempt = PhysicalAttemptId::new(attempt).ok_or("attempt id is empty")?;
+    let attempt = PhysicalAttemptId::new(attempt).ok_or(AttemptReceiptDecodeError::EmptyAttempt)?;
     let attempt = BoundedAttemptId::new(attempt, ceiling.0)
-        .map_err(|error| format!("attempt id exceeds the record ceiling: {error:?}"))?;
+        .map_err(AttemptReceiptDecodeError::AttemptBound)?;
     let session: SessionId = session
         .parse()
-        .map_err(|_| "session id is not a well-formed session identity".to_owned())?;
+        .map_err(AttemptReceiptDecodeError::InvalidSession)?;
     let session = BoundedSessionId::new(session, ceiling.0)
-        .map_err(|error| format!("session id exceeds the record ceiling: {error:?}"))?;
-    let step = StepNumber::new(step).ok_or("step is zero, which is not a step")?;
-    let ordinal = AttemptOrdinal::new(ordinal).ok_or("ordinal is zero, which is not an ordinal")?;
+        .map_err(AttemptReceiptDecodeError::SessionBound)?;
+    let step = StepNumber::new(step).ok_or(AttemptReceiptDecodeError::ZeroStep)?;
+    let ordinal = AttemptOrdinal::new(ordinal).ok_or(AttemptReceiptDecodeError::ZeroOrdinal)?;
     let writer_epoch =
-        WriterEpoch::new(writer_epoch).ok_or("writer epoch is zero, which is not elected")?;
+        WriterEpoch::new(writer_epoch).ok_or(AttemptReceiptDecodeError::ZeroWriterEpoch)?;
     let terminal_event: EventId = terminal_event
         .parse()
-        .map_err(|_| "terminal event id is not a well-formed event identity".to_owned())?;
+        .map_err(AttemptReceiptDecodeError::InvalidTerminal)?;
 
     let receipt = DurableAttemptReceipt::reserved(
         attempt,

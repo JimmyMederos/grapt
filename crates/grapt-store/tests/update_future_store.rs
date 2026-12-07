@@ -24,10 +24,13 @@ impl Migration for Forward {
         self.0.clone()
     }
 
-    fn up(&self, transaction: &rusqlite::Transaction<'_>) -> std::result::Result<(), String> {
+    fn up(
+        &self,
+        transaction: &rusqlite::Transaction<'_>,
+    ) -> std::result::Result<(), grapt_store::MigrationStepError> {
         transaction
             .execute_batch("CREATE TABLE upr_forward_fixture (value INTEGER NOT NULL)")
-            .map_err(|error| error.to_string())
+            .map_err(grapt_store::MigrationStepError::from)
     }
 }
 

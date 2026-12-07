@@ -199,21 +199,26 @@ fn concurrent_close_and_reopen_never_lose_the_lock() -> TestResult {
     let workers: Vec<_> = (0..4)
         .map(|_| {
             let path = path.clone();
-            std::thread::spawn(move || -> Result<(), String> {
-                for round in 0..40 {
-                    let store =
-                        EventStore::open(&path, "lock-retention").map_err(|e| e.to_string())?;
-                    if !held(&path).map_err(|e| e.to_string())? {
-                        return Err(format!("round {round}: an open store held no lock"));
+            std::thread::spawn(
+                move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                    for round in 0..40 {
+                        let store =
+                            EventStore::open(&path, "lock-retention").map_err(|e| e.to_string())?;
+                        if !held(&path).map_err(|e| e.to_string())? {
+                            return Err(format!("round {round}: an open store held no lock").into());
+                        }
+                        drop(store);
                     }
-                    drop(store);
-                }
-                Ok(())
-            })
+                    Ok(())
+                },
+            )
         })
         .collect();
     for worker in workers {
-        worker.join().map_err(|_| "a worker panicked")??;
+        worker
+            .join()
+            .map_err(|_| "a worker panicked")?
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     }
     Ok(())
 }

@@ -137,36 +137,39 @@ fn concurrent_reply_and_cancel_commit_exactly_one_terminal() -> TestResult {
         let barrier = std::sync::Arc::clone(&barrier);
         let id = id.clone();
         let owner = owner.clone();
-        workers.push(std::thread::spawn(move || -> Result<CasOutcome, String> {
-            barrier.wait();
-            let mut store = store.lock().map_err(|_| "store poisoned")?;
-            let event = if cancel {
-                "evt_concurrent_cancel"
-            } else {
-                "evt_concurrent_reply"
-            }
-            .parse()
-            .map_err(|_| "event identity")?;
-            if cancel {
-                FormService::cancel_global_on(&mut store, &event, &id, &owner, 2)
-            } else {
-                FormService::answer_global_on(
-                    &mut store,
-                    &event,
-                    &id,
-                    &owner,
-                    &json!({"name":"Ada"}),
-                    2,
-                )
-            }
-            .map_err(|error| error.to_string())
-        }));
+        workers.push(std::thread::spawn(
+            move || -> Result<CasOutcome, Box<dyn std::error::Error + Send + Sync>> {
+                barrier.wait();
+                let mut store = store.lock().map_err(|_| "store poisoned")?;
+                let event = if cancel {
+                    "evt_concurrent_cancel"
+                } else {
+                    "evt_concurrent_reply"
+                }
+                .parse()
+                .map_err(|_| "event identity")?;
+                if cancel {
+                    FormService::cancel_global_on(&mut store, &event, &id, &owner, 2)
+                } else {
+                    FormService::answer_global_on(
+                        &mut store,
+                        &event,
+                        &id,
+                        &owner,
+                        &json!({"name":"Ada"}),
+                        2,
+                    )
+                }
+                .map_err(Into::into)
+            },
+        ));
     }
     barrier.wait();
     let outcomes = workers
         .into_iter()
         .map(|worker| worker.join().map_err(|_| "worker panicked".to_string())?)
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error + Send + Sync>>>()
+        .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     assert_eq!(
         outcomes
             .iter()

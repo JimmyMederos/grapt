@@ -56,9 +56,21 @@ pub enum DecodeError {
     #[error("global form fact is invalid: {0}")]
     Form(&'static str),
     #[error("mail presentation is invalid: {0}")]
-    MailPresented(String),
+    MailPresentedBound(&'static str),
+    #[error("mail presentation is invalid: {0}")]
+    MailPresented(#[source] crate::event::mail_presented::MailPresentationError),
+    #[error("mail presentation is invalid: {0}")]
+    OperationMailPresented(
+        #[source] crate::event::operation_mail_presented::OperationMailDecodeError,
+    ),
     #[error("mail progress is invalid: {0}")]
-    MailProgress(String),
+    MailProgress(&'static str),
+    #[error("mail progress is invalid: payload JSON")]
+    MailProgressJson(#[source] serde_json::Error),
+    #[error("mail progress is invalid: event identity")]
+    MailProgressIdentity(#[source] grapt_types::IdError),
+    #[error("mail progress is invalid: {0}")]
+    MailProgressFact(#[source] crate::event::mail_progress::MailProgressError),
 }
 
 impl DecodeError {
@@ -109,15 +121,15 @@ pub fn decode_row(
     if kind_raw == "session.mail.presented.1"
         && data_raw.len() > crate::event::mail_presented::MAX_PRESENTATION_BYTES
     {
-        return Err(DecodeError::MailPresented(
-            "presentation exceeds its bounded codec".into(),
+        return Err(DecodeError::MailPresentedBound(
+            "presentation exceeds its bounded codec",
         ));
     }
     if kind_raw == "session.subagent-mail.presented.1"
         && data_raw.len() > crate::operation_mail::MAX_PRESENTATION_BYTES
     {
-        return Err(DecodeError::MailPresented(
-            "operation mail presentation exceeds its codec bound".into(),
+        return Err(DecodeError::MailPresentedBound(
+            "operation mail presentation exceeds its codec bound",
         ));
     }
     let record = crate::event::decode_for_replay(
@@ -134,8 +146,8 @@ pub fn decode_row(
             .map_err(DecodeError::MailPresented)?;
     }
     if record.kind() == crate::event::EventKind::SessionOperationMailPresentedV1 {
-        crate::operation_mail::OperationMailPresented::decode(record.data())
-            .map_err(DecodeError::MailPresented)?;
+        crate::operation_mail::OperationMailPresented::decode_typed(record.data())
+            .map_err(DecodeError::OperationMailPresented)?;
     }
     Ok(DecodedEvent {
         id: record.id().clone(),

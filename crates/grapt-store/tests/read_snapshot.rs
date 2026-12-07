@@ -63,13 +63,11 @@ fn lua_read_snapshot_is_stable_and_failure_releases_it() -> TestResult {
     let writer = Connection::open(&path)?;
     writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES(1);")?;
     let log = EventLog::open_read_only(&path)?;
-    let failure: Result<(), String> = log.with_read_snapshot(|snapshot| {
-        let count = || -> Result<i64, String> {
+    let failure = log.read_snapshot(|snapshot| -> TestResult {
+        let count = || -> rusqlite::Result<i64> {
             snapshot
-                .prepare("SELECT count(*) FROM sample")
-                .map_err(|e| e.to_string())?
+                .prepare("SELECT count(*) FROM sample")?
                 .query_row([], |row| row.get(0))
-                .map_err(|e| e.to_string())
         };
         assert_eq!(count()?, 1);
         writer
@@ -81,8 +79,11 @@ fn lua_read_snapshot_is_stable_and_failure_releases_it() -> TestResult {
             "nested snapshot admitted"
         );
         Err("injected reader failure".into())
-    });
-    assert_eq!(failure, Err("injected reader failure".into()));
+    })?;
+    assert_eq!(
+        failure.err().map(|error| error.to_string()).as_deref(),
+        Some("injected reader failure")
+    );
     log.with_read_snapshot(|snapshot| {
         let count: i64 = snapshot
             .prepare("SELECT count(*) FROM sample")

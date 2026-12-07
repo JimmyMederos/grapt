@@ -57,7 +57,7 @@ fn a_none_initiated_terminal_denies_a_permitted_receipt_in_every_version() -> Te
         match refused {
             Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
                 assert!(
-                    detail.contains("denies a surviving attempt's send permit"),
+                    detail.to_string().contains("denies a surviving attempt's send permit"),
                     "{versioned_type}: the known contradiction must fire: {detail}"
                 );
             }

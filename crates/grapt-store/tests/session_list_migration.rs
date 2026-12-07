@@ -159,7 +159,10 @@ fn corrupt_source_refuses_before_any_backup_or_schema_mutation() -> TestResult {
     match outcome {
         Err(MigrationError::Failed { id, message }) => {
             assert_eq!(id.as_str(), "20260813_create_session_list_projection");
-            assert!(message.contains("negative updated_ms"), "{message}");
+            assert!(
+                message.to_string().contains("negative updated_ms"),
+                "{message}"
+            );
         }
         other => panic!("corrupt source must refuse in read-only preflight, got {other:?}"),
     }

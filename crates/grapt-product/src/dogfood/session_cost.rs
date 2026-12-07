@@ -53,6 +53,7 @@ pub(crate) fn accounting(
         let result = read
             .store_mut()
             .pooled_read_snapshot()
+            .map_err(|error| error.to_string())
             .and_then(|source| SessionHistoryStore::accounting_snapshot(&source, session));
         // A read that produced no value closes its reader instead of idling a
         // connection that may no longer reach the database; only a completed
@@ -68,6 +69,7 @@ pub(crate) fn accounting(
     let result = inbox
         .store_mut()
         .pooled_read_snapshot()
+        .map_err(|error| error.to_string())
         .and_then(|source| SessionHistoryStore::accounting_snapshot(&source, session));
     result
 }

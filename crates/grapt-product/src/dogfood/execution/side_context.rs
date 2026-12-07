@@ -67,4 +67,5 @@ fn head<S: grapt_session::inbox::ExposedStore>(
 ) -> Result<Option<u64>, String> {
     grapt_store::session_event_queries::bounds::head(inbox.store(), session)
         .map(|head| head.map(grapt_types::EventSeq::value))
+        .map_err(String::from)
 }

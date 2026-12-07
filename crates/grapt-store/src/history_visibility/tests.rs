@@ -7,58 +7,58 @@ const SESSION: &str = "ses_a";
 /// The per-cut reader this module had before promotions were batched: each
 /// cut asks [`promotion_sequence`] on its own. Batched reads must agree with it
 /// on every cut and every refusal.
-fn per_cut(conn: &Connection, session: &SessionId) -> std::result::Result<Vec<(u64, u64)>, String> {
-    let mut statement = conn
-        .prepare(
-            "SELECT seq, type, CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END
+fn per_cut(
+    conn: &Connection,
+    session: &SessionId,
+) -> std::result::Result<Vec<(u64, u64)>, VisibilityError> {
+    let mut statement = conn.prepare(
+        "SELECT seq, type, CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END
              FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type LIKE 'session.revert.committed.%' ORDER BY seq LIMIT ?2",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map((session.as_str(), (MAX_REWINDS + 1) as i64), |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .map_err(|error| error.to_string())?;
+    )?;
+    let rows = statement.query_map((session.as_str(), (MAX_REWINDS + 1) as i64), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
     let mut cuts = HistoryVisibility::default();
     for row in rows {
         if cuts.cuts.len() == MAX_REWINDS {
-            return Err(VisibilityError::TooLong.to_string());
+            return Err(VisibilityError::TooLong);
         }
-        let (end, kind, raw) = row.map_err(|error| error.to_string())?;
+        let (end, kind, raw) = row?;
         if kind != "session.revert.committed.1" {
-            return Err(format!(
-                "rewind history is corrupt: unsupported boundary {kind}"
+            return Err(VisibilityError::Corrupt(format!(
+                "unsupported boundary {kind}"
+            )));
+        }
+        let raw =
+            raw.ok_or_else(|| VisibilityError::Corrupt("boundary exceeds 4096 bytes".into()))?;
+        let fact = boundary(&raw)?;
+        if fact.session() != session {
+            return Err(VisibilityError::Corrupt(
+                "boundary names another session".into(),
             ));
         }
-        let raw = raw.ok_or("rewind history is corrupt: boundary exceeds 4096 bytes")?;
-        let fact = boundary(&raw).map_err(|error| error.to_string())?;
-        if fact.session() != session {
-            return Err("rewind history is corrupt: boundary names another session".into());
-        }
-        let end = sequence(end).map_err(|error| error.to_string())?;
-        let from = promotion_sequence(conn, session, fact.before())
-            .map_err(|error| error.to_string())?
-            .value();
+        let end = sequence(end)?;
+        let from = promotion_sequence(conn, session, fact.before())?.value();
         if from >= end || !cuts.contains(from) {
-            return Err(
-                "rewind history is corrupt: boundary does not select a surviving earlier prompt"
-                    .into(),
-            );
+            return Err(VisibilityError::Corrupt(
+                "boundary does not select a surviving earlier prompt".into(),
+            ));
         }
         cuts.cuts.push((from, end));
     }
     Ok(cuts.cuts)
 }
 
-fn batched(conn: &Connection, session: &SessionId) -> std::result::Result<Vec<(u64, u64)>, String> {
-    HistoryVisibility::read(conn, session)
-        .map(|visible| visible.cuts)
-        .map_err(|error| error.to_string())
+fn batched(
+    conn: &Connection,
+    session: &SessionId,
+) -> std::result::Result<Vec<(u64, u64)>, VisibilityError> {
+    HistoryVisibility::read(conn, session).map(|visible| visible.cuts)
 }
 
 struct Log {
@@ -103,10 +103,15 @@ impl Log {
         )
     }
 
-    fn agree(&self) -> Result<std::result::Result<Vec<(u64, u64)>, String>> {
+    fn agree(&self) -> Result<std::result::Result<Vec<(u64, u64)>, VisibilityError>> {
         let session: SessionId = SESSION.parse()?;
         let expected = per_cut(&self.conn, &session);
-        assert_eq!(batched(&self.conn, &session), expected);
+        assert_eq!(
+            batched(&self.conn, &session)
+                .as_ref()
+                .map_err(ToString::to_string),
+            expected.as_ref().map_err(ToString::to_string)
+        );
         Ok(expected)
     }
 }
@@ -124,11 +129,8 @@ fn batched_cuts_match_the_per_cut_reader() -> Result {
     let last = log.rewind("msg_c")?;
     log.promote("msg_d")?;
     assert_eq!(
-        log.agree()?,
-        Ok(vec![
-            (second as u64, cut as u64),
-            (third as u64, last as u64)
-        ])
+        log.agree()??,
+        vec![(second as u64, cut as u64), (third as u64, last as u64)]
     );
     assert!(first < second);
     Ok(())
@@ -144,7 +146,7 @@ fn many_cuts_still_resolve_each_prompt() -> Result {
         log.work()?;
         log.rewind(&input)?;
     }
-    assert_eq!(log.agree()?.map(|cuts| cuts.len()), Ok(40));
+    assert_eq!(log.agree()??.len(), 40);
     Ok(())
 }
 

@@ -42,10 +42,9 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
     let reason: Option<String> = row.get(1)?;
     let binding: String = row.get(2)?;
     let binding = GlobalFormBinding::decode(
-        &serde_json::from_str::<Value>(&binding)
-            .map_err(|error| FormError::Global(error.to_string()))?,
+        &serde_json::from_str::<Value>(&binding).map_err(FormError::GlobalJson)?,
     )
-    .map_err(FormError::Global)?;
+    .map_err(FormError::GlobalBinding)?;
     let answer: Option<String> = row.get(3)?;
     let answer_len: Option<i64> = row.get(4)?;
     if answer_len.is_some_and(|size| size > 262144) {
@@ -68,7 +67,7 @@ pub fn global_form(store: &EventStore, id: &FormId) -> Result<Option<GlobalFormR
                     .as_deref()
                     .ok_or_else(|| FormError::Global("answer absent".into()))?,
             )
-            .map_err(|error| FormError::Global(error.to_string()))?,
+            .map_err(FormError::GlobalJson)?,
         ),
         "cancelled" if answer.is_none() => FormState::Cancelled,
         _ => return Err(FormError::Global("invalid state/answer pair".into())),
@@ -103,15 +102,14 @@ fn read_creation_info(
         .next()?
         .ok_or_else(|| FormError::Global("creation fact missing".into()))?;
     let raw: String = event.get(0)?;
-    let data: Value =
-        serde_json::from_str(&raw).map_err(|error| FormError::Global(error.to_string()))?;
+    let data: Value = serde_json::from_str(&raw).map_err(FormError::GlobalJson)?;
     if events.next()?.is_some() {
         return Err(FormError::Global("duplicate creation facts".into()));
     }
     if data["formID"].as_str() != Some(id.as_str())
         || data["form"]["id"].as_str() != Some(id.as_str())
         || !GlobalFormBinding::decode(&data["owner"])
-            .map_err(FormError::Global)?
+            .map_err(FormError::GlobalBinding)?
             .compatible_with(binding)
     {
         return Err(FormError::Global(

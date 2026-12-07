@@ -4,6 +4,55 @@
 use crate::EventStore;
 use grapt_types::{EventId, FormId, SessionId, StepNumber, ToolCallId};
 
+#[derive(Debug, thiserror::Error)]
+pub enum PublicationReadError {
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("{0}")]
+    InvalidRow(#[source] rusqlite::Error),
+    #[error("{0}")]
+    MissingFact(#[source] rusqlite::Error),
+    #[error("{0}")]
+    SequenceRange(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    InvalidEventIdentity(#[from] grapt_types::IdError),
+    #[error("Step has no committed assistant opening")]
+    MissingAssistantOpening,
+    #[error("Step has multiple assistant openings")]
+    DuplicateAssistantOpening,
+    #[error("tool commit is missing")]
+    MissingToolCommit,
+    #[error("tool commit has invalid time or duplicate identity")]
+    DuplicateToolCommit,
+    #[error("tool commit has invalid time or duplicate identity")]
+    NegativeToolCommitTime,
+}
+
+impl From<rusqlite::Error> for PublicationReadError {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::Error;
+        if matches!(&error, Error::QueryReturnedNoRows) {
+            return Self::MissingFact(error);
+        }
+        if matches!(
+            &error,
+            Error::InvalidColumnType(..)
+                | Error::FromSqlConversionFailure(..)
+                | Error::IntegralValueOutOfRange(..)
+                | Error::Utf8Error(..)
+        ) {
+            return Self::InvalidRow(error);
+        }
+        Self::Sqlite(error)
+    }
+}
+
+impl From<PublicationReadError> for String {
+    fn from(error: PublicationReadError) -> Self {
+        error.to_string()
+    }
+}
+
 /// The bounded input fact at one durable session position.
 #[derive(Debug)]
 pub struct InputFact {
@@ -13,26 +62,27 @@ pub struct InputFact {
     pub data: String,
 }
 
-pub fn input_fact(store: &EventStore, session: &SessionId, seq: u64) -> Result<InputFact, String> {
-    let stored_seq = i64::try_from(seq).map_err(|error| error.to_string())?;
-    store
-        .connection()
-        .query_row(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
+pub fn input_fact(
+    store: &EventStore,
+    session: &SessionId,
+    seq: u64,
+) -> Result<InputFact, PublicationReadError> {
+    let stored_seq = i64::try_from(seq)?;
+    Ok(store.connection().query_row(
+        "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
                 CASE WHEN length(CAST(type AS BLOB)) <= 128 THEN type END,
                 created, CASE WHEN length(CAST(data AS BLOB)) <= 1048576 THEN data END
          FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND seq = ?2",
-            (session.as_str(), stored_seq),
-            |row| {
-                Ok(InputFact {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    created: row.get(2)?,
-                    data: row.get(3)?,
-                })
-            },
-        )
-        .map_err(|error| error.to_string())
+        (session.as_str(), stored_seq),
+        |row| {
+            Ok(InputFact {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                created: row.get(2)?,
+                data: row.get(3)?,
+            })
+        },
+    )?)
 }
 
 /// Missing is legal when a configured permission emits no new ask.
@@ -56,24 +106,25 @@ pub struct FormFact {
     pub data: String,
 }
 
-pub fn form_fact(store: &EventStore, form: &FormId, event: &EventId) -> Result<FormFact, String> {
-    store
-        .connection()
-        .query_row(
-            "SELECT seq, created, CASE WHEN length(type) <= 128 THEN type END,
+pub fn form_fact(
+    store: &EventStore,
+    form: &FormId,
+    event: &EventId,
+) -> Result<FormFact, PublicationReadError> {
+    Ok(store.connection().query_row(
+        "SELECT seq, created, CASE WHEN length(type) <= 128 THEN type END,
             CASE WHEN length(CAST(data AS BLOB)) <= 262144 THEN data END
          FROM event WHERE aggregate_family='form' AND aggregate_id=?1 AND id=?2",
-            (form.as_str(), event.as_str()),
-            |row| {
-                Ok(FormFact {
-                    seq: row.get(0)?,
-                    created: row.get(1)?,
-                    kind: row.get(2)?,
-                    data: row.get(3)?,
-                })
-            },
-        )
-        .map_err(|error| error.to_string())
+        (form.as_str(), event.as_str()),
+        |row| {
+            Ok(FormFact {
+                seq: row.get(0)?,
+                created: row.get(1)?,
+                kind: row.get(2)?,
+                data: row.get(3)?,
+            })
+        },
+    )?)
 }
 
 /// One assistant opening, with the original duplicate and missing-row refusals.
@@ -90,33 +141,27 @@ pub fn assistant_opening(
     store: &EventStore,
     session: &SessionId,
     step: StepNumber,
-) -> Result<AssistantOpening, String> {
-    let mut statement = store
-        .connection()
-        .prepare(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
+) -> Result<AssistantOpening, PublicationReadError> {
+    let mut statement = store.connection().prepare(
+        "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
             created, seq, CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END, type
          FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
            AND type IN ('session.assistant-message.opened.1', 'session.assistant-message.opened.2')
            AND json_extract(data, '$.step') = ?2 ORDER BY seq LIMIT 2",
-        )
-        .map_err(|error| error.to_string())?;
-    let mut rows = statement
-        .query((session.as_str(), i64::from(step.value())))
-        .map_err(|error| error.to_string())?;
+    )?;
+    let mut rows = statement.query((session.as_str(), i64::from(step.value())))?;
     let row = rows
-        .next()
-        .map_err(|error| error.to_string())?
-        .ok_or("Step has no committed assistant opening")?;
+        .next()?
+        .ok_or(PublicationReadError::MissingAssistantOpening)?;
     let opening = AssistantOpening {
-        id: row.get(0).map_err(|error| error.to_string())?,
-        created: row.get(1).map_err(|error| error.to_string())?,
-        seq: row.get(2).map_err(|error| error.to_string())?,
-        data: row.get(3).map_err(|error| error.to_string())?,
-        kind: row.get(4).map_err(|error| error.to_string())?,
+        id: row.get(0)?,
+        created: row.get(1)?,
+        seq: row.get(2)?,
+        data: row.get(3)?,
+        kind: row.get(4)?,
     };
-    if rows.next().map_err(|error| error.to_string())?.is_some() {
-        return Err("Step has multiple assistant openings".into());
+    if rows.next()?.is_some() {
+        return Err(PublicationReadError::DuplicateAssistantOpening);
     }
     Ok(opening)
 }
@@ -136,22 +181,19 @@ pub fn tool_position(
     kind: &str,
     second_kind: Option<&str>,
     path: &str,
-) -> Result<ToolPosition, String> {
+) -> Result<ToolPosition, PublicationReadError> {
     let terminal = crate::stored_terminal::bounded_column("data");
     let mut statement = store.connection().prepare(&format!(
         "SELECT CASE WHEN length(id) <= 256 THEN id ELSE NULL END, seq, created,
                 CASE WHEN type = 'session.tool.terminal.1' THEN {terminal} END FROM event WHERE aggregate_family = 'session'
              AND aggregate_id = ?1 AND type IN (?2, ?3) AND json_valid(data) AND json_extract(data, ?4) = ?5 ORDER BY seq"
-    )).map_err(|e|e.to_string())?;
-    let mut rows = statement
-        .query((session.as_str(), kind, second_kind, path, call.as_str()))
-        .map_err(|e| e.to_string())?;
+    ))?;
+    let mut rows = statement.query((session.as_str(), kind, second_kind, path, call.as_str()))?;
     // A terminal row the decoder refuses is no commit of this call: it is
     // neither the position nor a duplicate of it.
     let mut found = None;
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let terminal =
-            crate::stored_terminal::classify_optional(row, 3).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next()? {
+        let terminal = crate::stored_terminal::classify_optional(row, 3)?;
         if matches!(
             terminal,
             Some(crate::event::session_tool_terminal::StoredTerminal::Unreadable { .. })
@@ -159,22 +201,20 @@ pub fn tool_position(
             continue;
         }
         if found.is_some() {
-            return Err("tool commit has invalid time or duplicate identity".into());
+            return Err(PublicationReadError::DuplicateToolCommit);
         }
-        let id: String = row.get(0).map_err(|e| e.to_string())?;
-        let seq: i64 = row.get(1).map_err(|e| e.to_string())?;
-        let created: i64 = row.get(2).map_err(|e| e.to_string())?;
+        let id: String = row.get(0)?;
+        let seq: i64 = row.get(1)?;
+        let created: i64 = row.get(2)?;
         found = Some((id, seq, created));
     }
-    let (id, seq, created) = found.ok_or("tool commit is missing")?;
+    let (id, seq, created) = found.ok_or(PublicationReadError::MissingToolCommit)?;
     if created < 0 {
-        return Err("tool commit has invalid time or duplicate identity".into());
+        return Err(PublicationReadError::NegativeToolCommitTime);
     }
     Ok(ToolPosition {
-        event: id
-            .parse()
-            .map_err(|e: grapt_types::IdError| e.to_string())?,
-        seq: u64::try_from(seq).map_err(|e| e.to_string())?,
+        event: id.parse()?,
+        seq: u64::try_from(seq)?,
         created_ms: created,
     })
 }

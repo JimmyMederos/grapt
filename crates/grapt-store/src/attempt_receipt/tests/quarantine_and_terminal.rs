@@ -307,7 +307,7 @@ fn reclaim_refusal(store: &mut EventStore, expect: &str) -> TestResult {
     match reclaim_within(&tx, &attempt_id(ATTEMPT), writer, wide()) {
         Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
             assert!(
-                detail.contains(expect),
+                detail.to_string().contains(expect),
                 "the refusal must name the {expect:?} binding, got: {detail}"
             );
             Ok(())

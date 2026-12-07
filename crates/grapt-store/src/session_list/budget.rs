@@ -61,11 +61,11 @@ impl VmBudgetGuard<'_> {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
     }
 
-    pub(in crate::persistence) fn stamp_and_prepare(
+    pub(in crate::persistence) fn stamp_and_prepare<E: From<crate::epoch::EpochError>>(
         &mut self,
         engine_version: &str,
-        prepare: impl FnOnce(&Transaction<'_>) -> rusqlite::Result<u64>,
-    ) -> Result<crate::epoch::EpochOutcome, crate::epoch::EpochError> {
+        prepare: impl FnOnce(&Transaction<'_>) -> Result<u64, E>,
+    ) -> Result<crate::epoch::EpochOutcome, E> {
         crate::epoch::stamp_and_prepare(self.conn, engine_version, prepare)
     }
 

@@ -89,7 +89,7 @@ impl EventStore {
                 .and_then(|()| migration.up(&tx))
                 .map_err(|message| MigrationError::Failed {
                     id: migration.id(),
-                    message,
+                    message: Box::new(message),
                 })?;
             tx.execute(
                 "INSERT INTO rust_migration (id, time_completed) VALUES (?1, ?2)",

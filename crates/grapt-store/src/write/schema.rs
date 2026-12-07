@@ -291,7 +291,7 @@ impl EventStore {
     pub(super) fn ensure_schema(
         conn: &rusqlite::Transaction<'_>,
         budget: &crate::session_list::DeferredVmBudget,
-    ) -> Result<u64, rusqlite::Error> {
+    ) -> Result<u64, WriteError> {
         Self::create_fact_and_operational_tables(conn)?;
         // CREATE IF NOT EXISTS silently accepts a preexisting INCOMPATIBLE
         // table; verify the shape so an alien schema refuses the open inside
@@ -564,7 +564,7 @@ impl EventStore {
 
     fn install_fact_guards_and_auxiliary_tables(
         conn: &rusqlite::Transaction<'_>,
-    ) -> Result<(), rusqlite::Error> {
+    ) -> Result<(), WriteError> {
         // The no-new-v1 gate, enforced by SQLite rather than by convention.
         //
         // `writer_epoch IS NULL` is exactly `EventFencing::LegacyUnfenced`, and

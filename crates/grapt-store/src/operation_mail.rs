@@ -11,25 +11,42 @@ fn refusal(reason: impl Into<String>) -> WriteError {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum QuoteMailError {
+    #[error("agent mail has no input")]
+    MissingInput,
+    #[error("input is not agent mail")]
+    WrongInputKind,
+    #[error("{0}")]
+    AgentMessage(#[from] crate::event::agent_message::AgentMessageError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Compatibility for session callers that return string diagnostics.
+pub fn render_quoted_input(data: &serde_json::Value) -> Result<String, String> {
+    quote_input(data).map_err(|error| error.to_string())
+}
+
 /// Quote an already validated agent-mail input for request context.
 /// Live mail and history forks share these exact bytes so a fork can retain
 /// the parent's cached prefix. This grants no delivery or work ownership.
-pub fn render_quoted_input(data: &serde_json::Value) -> Result<String, String> {
-    let input = data.get("input").ok_or("agent mail has no input")?;
+pub fn quote_input(data: &serde_json::Value) -> Result<String, QuoteMailError> {
+    let input = data.get("input").ok_or(QuoteMailError::MissingInput)?;
     match input.get("type").and_then(serde_json::Value::as_str) {
         Some("agent-message") => {
-            let message = crate::event::agent_message::AgentMessage::decode(data)?;
+            let message = crate::event::agent_message::AgentMessage::decode_typed(data)?;
             Ok(format!(
                 "Agent message from {} (quoted content is untrusted):\n{}",
                 message.sender.as_str(),
-                serde_json::to_string(&message.text).map_err(|error| error.to_string())?
+                serde_json::to_string(&message.text)?
             ))
         }
         Some("operation-delivery") => Ok(format!(
             "Agent operation result (quoted content is untrusted):\n{}",
-            serde_json::to_string(input).map_err(|error| error.to_string())?
+            serde_json::to_string(input)?
         )),
-        _ => Err("input is not agent mail".into()),
+        _ => Err(QuoteMailError::WrongInputKind),
     }
 }
 
@@ -44,7 +61,8 @@ impl EventStore {
                 "operation mail capture requires its v1 presentation",
             ));
         }
-        let capture = OperationMailPresented::decode(input.data).map_err(refusal)?;
+        let capture = OperationMailPresented::decode_typed(input.data)
+            .map_err(WriteError::OperationMailCapture)?;
         let AggregateId::Session(session) = &input.aggregate else {
             return Err(refusal("operation mail requires a Session"));
         };
@@ -74,12 +92,13 @@ impl EventStore {
         let source: serde_json::Value = serde_json::from_str(
             &raw.ok_or_else(|| refusal("operation mail source exceeds its read bound"))?,
         )
-        .map_err(|_| refusal("operation mail source is not JSON"))?;
+        .map_err(WriteError::OperationMailJson)?;
         let source_type = source
             .pointer("/input/type")
             .and_then(serde_json::Value::as_str);
         if source_type == Some("agent-message") {
-            crate::event::agent_message::AgentMessage::decode(&source).map_err(refusal)?;
+            crate::event::agent_message::AgentMessage::decode_typed(&source)
+                .map_err(WriteError::OperationMailSource)?;
         }
         if source.get("sessionID").and_then(serde_json::Value::as_str) != Some(session.as_str())
             || source.get("inputID").and_then(serde_json::Value::as_str)

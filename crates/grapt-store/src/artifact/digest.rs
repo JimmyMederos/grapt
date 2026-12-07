@@ -148,20 +148,22 @@ pub(in crate::artifact) fn chunk_map_of(
     mut reader: impl std::io::Read,
     length: u64,
     key: Option<Vec<u8>>,
-) -> Result<Vec<String>, std::io::Error> {
+) -> Result<Vec<String>, super::CaptureError> {
     let mut rolling = RollingDigest::with_chunk_size(chunk_size_for(length), key);
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut remaining = length;
     while remaining > 0 {
         let want = core::cmp::min(remaining, buffer.len() as u64) as usize;
-        reader.read_exact(&mut buffer[..want])?;
+        reader
+            .read_exact(&mut buffer[..want])
+            .map_err(super::CaptureError::Store)?;
         rolling.update(&buffer[..want]);
         remaining -= want as u64;
     }
     rolling
         .finish()
         .chunks
-        .ok_or_else(|| std::io::Error::other("chunk map exceeded its cap"))
+        .ok_or(super::CaptureError::ChunkMapBound)
 }
 
 /// Domain-separate the keyed form so a keyed digest can never collide with
@@ -299,7 +301,8 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_past_the_streamed_cap_is_rechunked_from_its_bytes() -> std::io::Result<()> {
+    fn a_stream_past_the_streamed_cap_is_rechunked_from_its_bytes(
+    ) -> Result<(), crate::artifact::CaptureError> {
         // One byte past MIN * MAX needs a larger chunk than the stream used.
         let length = MIN_CHUNK_BYTES * MAX_CHUNKS + 1;
         let body = vec![3_u8; length as usize];

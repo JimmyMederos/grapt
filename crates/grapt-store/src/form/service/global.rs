@@ -94,7 +94,8 @@ impl FormService {
         created_ms: i64,
     ) -> Result<(), FormError> {
         bound_payload(info)?;
-        let validated = GlobalFormBinding::decode(&binding.wire()).map_err(FormError::Global)?;
+        let validated =
+            GlobalFormBinding::decode(&binding.wire()).map_err(FormError::GlobalBinding)?;
         if &validated != binding {
             return Err(FormError::Global(
                 "global form binding changed during validation".into(),

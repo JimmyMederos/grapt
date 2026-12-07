@@ -38,6 +38,7 @@ mod job;
 mod read;
 mod wal_cap;
 mod writer;
+mod writer_stop;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ pub(in crate::persistence) use job::savepoint_name;
 use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::AdmittedReaders;
 use read::Readers;
+pub use writer_stop::{RollbackContext, TransactionCleanupError, WriterStop};
 
 /// How a write's transaction commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,7 +136,7 @@ pub enum GatewayError {
     /// stopped. What earlier jobs committed stays committed; queued work
     /// is answered with [`GatewayError::Closed`].
     #[error("the store writer stopped: {0}")]
-    WriterStopped(String),
+    WriterStopped(#[source] WriterStop),
     /// The writer finished but could not hand the store back as it arrived.
     #[error("the store could not be handed back: {0}")]
     Close(String),

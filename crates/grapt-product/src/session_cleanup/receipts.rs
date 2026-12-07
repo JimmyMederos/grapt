@@ -31,7 +31,7 @@ pub(super) fn protect(
           AND e.aggregate_family='session' AND e.aggregate_id=r.session_id
           AND e.created=r.terminal_created_ms LIMIT 100001",
         |[session, attempt, step, ordinal, epoch, terminal, terminal_ms, reserved, sent, settled, kind, data], bytes| {
-            let record = decode_record(&bytes.ok_or("missing or oversized receipt bytes")?, ceiling)?;
+            let record = decode_record(&bytes.ok_or("missing or oversized receipt bytes")?, ceiling).map_err(|error| error.to_string())?;
             let receipt = record.receipt();
             if required(session)? != receipt.session().as_str()
                 || required(attempt)? != receipt.attempt().as_str()
