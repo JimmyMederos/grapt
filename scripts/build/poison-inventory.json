@@ -2437,7 +2437,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 189,
+   "line": 190,
    "function": "stop",
    "guard": "self.pause",
    "kind": "std-lock",
@@ -2454,7 +2454,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 213,
+   "line": 214,
    "function": "current",
    "guard": "self.current",
    "kind": "std-lock",
@@ -2471,7 +2471,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 253,
+   "line": 254,
    "function": "pause",
    "guard": "self.pause",
    "kind": "std-lock",
