@@ -162,8 +162,21 @@ async fn a_root_staged_before_429_rechecks_cooldown_at_dispatch() -> Result<(), 
     server.await.map_err(|e| e.to_string())??;
     tokio::time::pause();
     let before = clock.0.load(Ordering::SeqCst);
-    let mut next = Box::pin(reader.next_fragment());
+    let signals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let activity: crate::ProviderActivityObserver = {
+        let signals = Arc::clone(&signals);
+        Arc::new(move |activity| {
+            if let Ok(mut signals) = signals.lock() {
+                signals.push(activity);
+            }
+        })
+    };
+    let mut next = Box::pin(reader.next_fragment_observing(Some(&activity)));
     assert!(poll(next.as_mut()).is_pending());
+    assert_eq!(
+        *signals.lock().map_err(|error| error.to_string())?,
+        [crate::ProviderActivity::WaitingForCooldown]
+    );
     assert_eq!(
         clock.0.load(Ordering::SeqCst),
         before,
@@ -185,5 +198,12 @@ async fn a_root_staged_before_429_rechecks_cooldown_at_dispatch() -> Result<(), 
     )
     .await
     .map_err(|_| "staged root did not resume after cooldown".to_owned())?;
+    assert_eq!(
+        *signals.lock().map_err(|error| error.to_string())?,
+        [
+            crate::ProviderActivity::WaitingForCooldown,
+            crate::ProviderActivity::CooldownFinished
+        ]
+    );
     Ok(())
 }

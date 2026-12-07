@@ -34,7 +34,15 @@ pub(crate) fn body(request: &GoogleGeminiRequest) -> Result<Value, &'static str>
     let mut body = json!({"contents":contents});
     if !system.is_empty() {
         if request.model.model().as_str().starts_with("gemma-") {
-            contents.insert(0, json!({"role":"user", "parts":system}));
+            if let Some(parts) = contents
+                .first_mut()
+                .filter(|first| first["role"] == "user")
+                .and_then(|first| first["parts"].as_array_mut())
+            {
+                parts.splice(..0, system);
+            } else {
+                contents.insert(0, json!({"role":"user", "parts":system}));
+            }
             body["contents"] = json!(contents);
         } else {
             body["systemInstruction"] = json!({"parts":system});

@@ -9,7 +9,7 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
         let result = json!({"type":"web_search_tool_result", "tool_use_id":"srvtoolu_search",
             "content":if failed { json!({"type":"web_search_tool_result_error","error_code":"max_uses_exceeded"}) }
             else { json!([{"type":"web_search_result","url":"https://example.com/source",
-                "title":"Source", "encrypted_content":"OPAQUE_RESULT", "page_age":"recent"}]) }});
+                "title":"Source", "encrypted_content":format!("OPAQUE_RESULT{}", "R".repeat(350 * 1024)), "page_age":"recent"}]) }});
         let cited = json!({"type":"text","text":"An answer.","citations":[{
             "type":"web_search_result_location","url":"https://example.com/source","title":"Source",
             "encrypted_index":"OPAQUE_INDEX","cited_text":"A fact."}]});
@@ -59,7 +59,11 @@ async fn anthropic_search_round_trips_server_blocks_and_citations_without_local_
                 .await?,
         )
         .await;
-        assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+        assert_eq!(
+            finish_of(&fragments),
+            Some(FinishReason::Stop),
+            "{fragments:?}"
+        );
         assert_eq!(
             fragments
                 .iter()
@@ -130,6 +134,14 @@ async fn verify_search_replay(
     let ProviderRequest::AnthropicMessages(native) = &mut request else {
         return Err("protocol".into());
     };
+    let foreign = replayed.clone();
+    let ProviderRequest::OpenAiResponses(mut switched) = responses_request() else {
+        return Err("missing Responses route".into());
+    };
+    switched.input.extend(foreign);
+    let mut switched = ProviderRequest::OpenAiResponses(switched);
+    assert_eq!(crate::drop_foreign_replays(&mut switched).len(), 1);
+
     native.messages.extend(replayed);
     native.messages.push(user("continue").into());
     let second = adapter(1)
@@ -159,5 +171,55 @@ async fn verify_search_replay(
     assert!(!content
         .iter()
         .any(|b| b["type"] == "tool_result" || b["type"] == "tool_use"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_escaped_thinking_block_round_trips_above_the_old_frame_and_replay_caps(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let signature = "fixture-signature";
+    let text = format!("\"\n{}", "\0".repeat(174_700));
+    let frames = [
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":text}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+        json!({"type":"message_stop"}),
+    ].map(|frame| frame.to_string());
+    let wire = sse(&frames.iter().map(String::as_str).collect::<Vec<_>>());
+    let fixture = serve(200, &[], wire.chunks(8191).map(<[u8]>::to_vec).collect()).await;
+    let request = anthropic_request();
+    let model = request.model().clone();
+    let fragments = drain(
+        adapter(1)
+            .open(input(
+                "large-thinking",
+                &fixture.base,
+                ProtocolFamily::AnthropicMessages,
+                request,
+            ))
+            .await?,
+    )
+    .await;
+    assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+    let state = fragments
+        .iter()
+        .find_map(|fragment| match fragment {
+            AttemptFragment::ReasoningClosed { state, .. } => state.capture_bytes(),
+            _ => None,
+        })
+        .ok_or("signed thinking replay missing")?;
+    let bound = crate::AdapterState::MAX_BYTES;
+    assert!((bound - 512..=bound).contains(&state.len()));
+    let replay = ProviderReplay::restore(
+        model.provider().clone(),
+        model.model().clone(),
+        None,
+        std::str::from_utf8(state)?,
+    )?;
+    let block = replay.anthropic_block().ok_or("replay block missing")?;
+    assert_eq!(block["thinking"], text);
+    assert_eq!(block["signature"], signature);
     Ok(())
 }

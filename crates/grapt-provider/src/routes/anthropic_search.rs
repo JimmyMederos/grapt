@@ -128,7 +128,7 @@ impl SearchTurn {
         if self.use_open || block["tool_use_id"] != pending["id"] {
             return Err("Anthropic search result does not match its closed call");
         }
-        if block.to_string().len() > MAX_BYTES {
+        if block.to_string().len() > crate::replay::MAX_ANTHROPIC_SEARCH_BYTES {
             return Err("Anthropic search result exceeds its byte bound");
         }
         Ok(())

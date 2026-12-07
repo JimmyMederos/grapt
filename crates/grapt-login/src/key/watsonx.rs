@@ -53,6 +53,7 @@ pub async fn verify_watsonx(
     }
     let secret = VaultSecret::watsonx(key.0, token).map_err(|_| KeyError::Invalid)?;
     Ok(VerifiedKey {
+        metadata_placement: None,
         cloudflare: None,
         base: base.to_owned(),
         secret,

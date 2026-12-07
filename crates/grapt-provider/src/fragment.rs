@@ -53,11 +53,8 @@ pub use grapt_types::ToolExecution;
 /// owner may capture its bytes as an opaque artifact; interpretation stays at
 /// the adapter boundary. The capture accessor does not confer authority.
 ///
-/// RULED: the inline retention cap is 256 KiB (2026-08-08),
-/// set together with the provider-to-owner channel
-/// capacity and the attempt tool budget. Metadata above the cap spills to an
-/// artifact rather than riding inline — that spill path is a named residual
-/// and is NOT implemented here, so oversize metadata is refused for now.
+/// Replay metadata is bounded before it enters the provider-to-owner channel
+/// and is captured by the owner under the same byte ceiling.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct AdapterState(Option<Box<str>>);
 
@@ -68,10 +65,8 @@ impl std::fmt::Debug for AdapterState {
 }
 
 impl AdapterState {
-    /// Ruled inline retention cap (2026-08-08). Above this, the intended
-    /// behaviour is artifact spill; until that path exists,
-    /// [`AdapterState::retain`] refuses rather than silently truncating.
-    pub const MAX_BYTES: usize = 256 * 1024;
+    /// Replay envelope ceiling, including JSON escaping and binding metadata.
+    pub const MAX_BYTES: usize = 1024 * 1024;
 
     pub fn none() -> Self {
         Self(None)
@@ -146,8 +141,8 @@ pub struct BoundedDetail {
 }
 
 impl BoundedDetail {
-    /// The same ruled inline ceiling [`AdapterState`] uses (2026-08-08).
-    pub const MAX_BYTES: usize = AdapterState::MAX_BYTES;
+    /// Diagnostic capture ceiling.
+    pub const MAX_BYTES: usize = 256 * 1024;
 
     /// Appended when input was cut, so a reader can never mistake a truncated
     /// diagnostic for a complete one.

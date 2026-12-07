@@ -735,7 +735,7 @@ fn unsettled_tool_outcome<O: AttemptOwner>(
     } else {
         match cancelled {
             Some(AttemptCancelCause::Interrupted { by }) => cancelled_tool_outcome(by),
-            Some(AttemptCancelCause::NoProgress) => {
+            Some(AttemptCancelCause::NoProgress | AttemptCancelCause::ProviderDeadline) => {
                 cancelled_tool_outcome(InterruptionSource::ManagedShutdown)
             }
             None if known_unexecuted => ToolOutcome::Failed {

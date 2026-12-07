@@ -63,6 +63,16 @@ fn overflow_bodies() -> Vec<OverflowBody> {
             expected: true,
         },
         OverflowBody {
+            server: "vllm-prompt-count",
+            body: serde_json::json!({
+                "object":"error",
+                "message":"This model's maximum context length is 128000 tokens. However, you requested 0 output tokens and your prompt contains at least 140000 input tokens.",
+                "code":400,
+            }),
+            reason: None,
+            expected: true,
+        },
+        OverflowBody {
             // LM Studio and llama.cpp chat-completions wording.
             server: "lm-studio",
             body: serde_json::json!({

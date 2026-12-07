@@ -64,6 +64,7 @@ pub struct VerifiedKey {
     base: String,
     binding: DestinationBinding,
     listing: Vec<u8>,
+    metadata_placement: Option<KeyPlacement>,
     cloudflare: Option<grapt_types::cloudflare::CloudflareGatewayScope>,
     watsonx_project: Option<grapt_types::WatsonxProjectId>,
 }
@@ -282,7 +283,16 @@ pub async fn verify_model_listing(
     }
     let binding =
         DestinationBinding::key(ApiDestination::parse(api_base).map_err(|_| KeyError::Invalid)?);
+    let metadata_placement = match protocol {
+        KeyProtocol::Messages => KeyPlacement::Anthropic,
+        KeyProtocol::Responses
+        | KeyProtocol::BearerMessages
+        | KeyProtocol::Chat
+        | KeyProtocol::GroqChat
+        | KeyProtocol::CompletionChat => KeyPlacement::Bearer,
+    };
     let verified = VerifiedKey {
+        metadata_placement: Some(metadata_placement),
         watsonx_project: None,
         base: api_base.to_owned(),
         secret,
@@ -322,15 +332,7 @@ pub async fn verify(
     let CredentialView::ApiKey(key) = secret.expose() else {
         return Err(KeyError::Invalid);
     };
-    let request = match placement {
-        KeyPlacement::Bearer => client.get(&url).bearer_auth(key),
-        KeyPlacement::Google => return Err(KeyError::Invalid),
-        KeyPlacement::Cohere => return Err(KeyError::Invalid),
-        KeyPlacement::Anthropic => client
-            .get(&url)
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01"),
-    };
+    let request = catalogue_request(client.get(&url), placement, key).ok_or(KeyError::Invalid)?;
     let mut response = request.send().await.map_err(|_| KeyError::Unreachable)?;
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(KeyError::Refused);
@@ -376,6 +378,7 @@ pub async fn verify(
         listing
     };
     Ok(VerifiedKey {
+        metadata_placement: Some(placement),
         base: api_base.to_owned(),
         secret,
         binding,
@@ -383,6 +386,22 @@ pub async fn verify(
         cloudflare: None,
         watsonx_project: None,
     })
+}
+
+fn catalogue_request(
+    request: reqwest::RequestBuilder,
+    placement: KeyPlacement,
+    key: &str,
+) -> Option<reqwest::RequestBuilder> {
+    match placement {
+        KeyPlacement::Bearer => Some(request.bearer_auth(key)),
+        KeyPlacement::Anthropic => Some(
+            request
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01"),
+        ),
+        KeyPlacement::Google | KeyPlacement::Cohere => None,
+    }
 }
 
 #[cfg(test)]

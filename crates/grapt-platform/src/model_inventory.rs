@@ -264,14 +264,14 @@ impl ModelInventory {
 
     fn load_with_public(
         root: &Path,
-        mut public: Value,
+        public: Value,
         accounts: &[InventoryAccount],
         window: Option<u64>,
     ) -> Result<Self, String> {
         check_account_count(accounts.len())?;
         // A refreshed public catalog describes the connected providers' models
         // published since the profile's own catalog was written.
-        Self::merge_refreshed(root, &mut public, accounts);
+        let refreshed = Self::refreshed_listings(root, &public, accounts);
         let mut discovered = Vec::with_capacity(accounts.len());
         for account in accounts {
             discovered.push((
@@ -293,7 +293,7 @@ impl ModelInventory {
                 )
             })
             .collect();
-        Self::compose_with_aliases(public, discovered, window, &aliases)
+        Self::compose_with_aliases(public, discovered, window, &aliases, refreshed)
     }
 
     #[cfg(test)]
@@ -321,7 +321,7 @@ impl ModelInventory {
         accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
     ) -> Result<Self, String> {
-        Self::compose_with_aliases(public, accounts, window, &BTreeMap::new())
+        Self::compose_with_aliases(public, accounts, window, &BTreeMap::new(), BTreeMap::new())
     }
 
     /// Decode one account's discovery snapshot against that account's own

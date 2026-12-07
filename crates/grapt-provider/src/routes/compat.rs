@@ -52,7 +52,7 @@
 //! visible model output; none is required, because a server without them is
 //! fully conformant.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use grapt_types::ToolCallId;
 
@@ -76,7 +76,7 @@ pub(crate) struct CompatibleDecoder {
     /// [`CompatibleDecoder::settle_tool_calls`]. The indices are retained so a
     /// `finish_reason` can settle them as COMPLETE, which is the only signal
     /// the protocol gives that they are.
-    open_tools: BTreeSet<u64>,
+    open_tools: BTreeMap<u64, ToolCallId>,
 }
 
 impl CompatibleDecoder {
@@ -118,16 +118,12 @@ impl CompatibleDecoder {
 
         // A vendor error object delivered in-band instead of by status code.
         // Preserve its typed failure instead of losing the error at stream EOF.
-        if let Some(error) = value.get("error") {
+        if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
             let classification = crate::classify::compat_context_classification(error);
             let class = if classification.is_some() {
                 ProviderFailureClass::InvalidRequest
             } else {
-                error
-                    .get("type")
-                    .and_then(|kind| kind.as_str())
-                    .map(compat_error_class)
-                    .unwrap_or(ProviderFailureClass::InvalidProviderOutput)
+                compat_error_class(error)
             };
             // The vendor's message is NOT interpolated: it is provider-
             // controlled text on an error path, and the contract requires a
@@ -171,6 +167,10 @@ impl CompatibleDecoder {
             return;
         };
 
+        if self.pending_finish.is_some() {
+            sink.unmodeled();
+            return;
+        }
         if let Some(delta) = choice.get("delta") {
             self.apply_delta(delta, sink);
         }
@@ -181,18 +181,25 @@ impl CompatibleDecoder {
             .get("finish_reason")
             .and_then(|reason| reason.as_str())
         {
-            // The provider has said this response is complete, which is the
-            // ONLY completion signal this protocol gives a tool call. Settle
-            // them here, while the accumulations are still open.
             let native_tool_stop =
                 self.watsonx.is_some() && reason == "stop" && !self.open_tools.is_empty();
-            self.settle_tool_calls(sink);
+            let finish = finish_reason_for(reason);
+            match finish {
+                FinishReason::Stop | FinishReason::ToolCalls => self.settle_tool_calls(sink),
+                FinishReason::Length
+                | FinishReason::ContentFilter
+                | FinishReason::Error
+                | FinishReason::Unknown => {
+                    self.open_tools.clear();
+                    sink.close_dangling_tool_inputs();
+                }
+            }
             // RETAINED, not emitted. The terminal carries the usage, and the
             // usage-only chunk has not arrived yet.
             self.pending_finish = Some(if native_tool_stop {
                 FinishReason::ToolCalls
             } else {
-                finish_reason_for(reason)
+                finish
             });
             // IBM reports usage with the finishing chunk and may keep SSE open.
             if self.watsonx.is_some() {
@@ -227,7 +234,7 @@ impl CompatibleDecoder {
     /// calls this, the terminal never runs, and the shared stream reports the
     /// typed "ended without a terminal event" transport failure.
     fn settle_tool_calls(&mut self, sink: &mut DecodeSink<'_>) {
-        for index in std::mem::take(&mut self.open_tools) {
+        for index in std::mem::take(&mut self.open_tools).into_keys() {
             sink.tool_input_closed(&key(index));
         }
     }
@@ -272,7 +279,28 @@ impl CompatibleDecoder {
             return;
         }
         for call in tool_calls {
-            self.apply_tool_call(call, sink);
+            let index = if !call["index"].is_null() {
+                call["index"].as_u64()
+            } else if self.watsonx.is_some() {
+                Some(0)
+            } else if let Some(id) = call["id"].as_str() {
+                self.open_tools
+                    .iter()
+                    .find_map(|(&index, open_id)| (open_id.as_str() == id).then_some(index))
+                    .or_else(|| {
+                        (0..=self.open_tools.len() as u64)
+                            .find(|index| !self.open_tools.contains_key(index))
+                    })
+            } else if call["id"].is_null() && tool_calls.len() == 1 && self.open_tools.len() <= 1 {
+                self.open_tools.first_key_value().map(|(&index, _)| index)
+            } else {
+                sink.fail(
+                    ProviderFailureClass::InvalidProviderOutput,
+                    "a compatible tool delta has no unambiguous tool index",
+                );
+                return;
+            };
+            self.apply_tool_call(call, index, sink);
         }
     }
 
@@ -282,11 +310,12 @@ impl CompatibleDecoder {
     /// across chunks for one call. The `id` and `function.name` appear on the
     /// first chunk for that index and are absent afterwards, so the opening is
     /// keyed on their presence rather than on the chunk being the first.
-    fn apply_tool_call(&mut self, call: &serde_json::Value, sink: &mut DecodeSink<'_>) {
-        let index = match call.get("index") {
-            Some(value) => value.as_u64(),
-            None => self.watsonx.as_ref().map(|_| 0),
-        };
+    fn apply_tool_call(
+        &mut self,
+        call: &serde_json::Value,
+        index: Option<u64>,
+        sink: &mut DecodeSink<'_>,
+    ) {
         let Some(index) = index else {
             if self.watsonx.is_some() {
                 sink.fail(
@@ -327,8 +356,18 @@ impl CompatibleDecoder {
             .and_then(|name| name.as_str());
 
         if let (Some(id), Some(name)) = (id, name) {
-            sink.tool_input_opened(&key, id, name, ToolExecution::Local);
-            self.open_tools.insert(index);
+            if let Some(open_id) = self.open_tools.get(&index) {
+                if open_id != &id {
+                    sink.fail(
+                        ProviderFailureClass::InvalidProviderOutput,
+                        "a compatible tool index was reused for a different call",
+                    );
+                    return;
+                }
+            } else {
+                sink.tool_input_opened(&key, id.clone(), name, ToolExecution::Local);
+                self.open_tools.insert(index, id);
+            }
         }
 
         if let Some(arguments) = function
@@ -352,10 +391,11 @@ impl CompatibleDecoder {
 /// what actually keeps the Step honest.
 fn finish_reason_for(reason: &str) -> FinishReason {
     match reason {
-        "stop" => FinishReason::Stop,
+        "stop" | "eos" | "end_turn" => FinishReason::Stop,
         "length" => FinishReason::Length,
         "tool_calls" | "function_call" => FinishReason::ToolCalls,
         "content_filter" => FinishReason::ContentFilter,
+        "error" | "abort" | "cancelled" | "canceled" => FinishReason::Error,
         _ => FinishReason::Unknown,
     }
 }
@@ -364,9 +404,13 @@ fn key(index: u64) -> String {
     format!("compat:{index}")
 }
 
-/// Map a vendor error `type` string onto the closed failure vocabulary.
-fn compat_error_class(kind: &str) -> ProviderFailureClass {
-    match kind {
+/// OpenRouter uses numeric HTTP codes for in-band failures. Other compatible
+/// servers use an error type string.
+fn compat_error_class(error: &serde_json::Value) -> ProviderFailureClass {
+    if let Some(status @ (429 | 502 | 503)) = error["code"].as_u64() {
+        return crate::classify::classify_status(status as u16, None);
+    }
+    match error["type"].as_str().unwrap_or_default() {
         "rate_limit_error" | "rate_limit_exceeded" => {
             ProviderFailureClass::RateLimit { retry_after: None }
         }

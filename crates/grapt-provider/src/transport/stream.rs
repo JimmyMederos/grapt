@@ -57,15 +57,16 @@ pub(crate) enum RouteDecoder {
 }
 
 impl RouteDecoder {
-    fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
+    fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) -> bool {
         match self {
+            Self::Anthropic(decoder) => return decoder.decode(payload, sink),
             Self::Responses(decoder) => decoder.decode(payload, sink),
-            Self::Anthropic(decoder) => decoder.decode(payload, sink),
             Self::Compatible(decoder) => decoder.decode(payload, sink),
             Self::Bedrock(decoder) => decoder.decode(payload, sink),
             Self::Gemini(decoder) => decoder.decode(payload, sink),
             Self::Cohere(decoder) => decoder.decode(payload, sink),
         }
+        false
     }
 
     fn usage_paths(&self) -> &'static [&'static str] {
@@ -244,6 +245,13 @@ impl ProviderStream {
 
     /// The next fragment, or `None` once the stream is over.
     pub async fn next_fragment(&mut self) -> Option<AttemptFragment> {
+        self.next_fragment_observing(None).await
+    }
+
+    pub(crate) async fn next_fragment_observing(
+        &mut self,
+        activity: Option<&crate::ProviderActivityObserver>,
+    ) -> Option<AttemptFragment> {
         loop {
             if let Some(fragment) = self.pending.pop_front() {
                 return Some(fragment);
@@ -256,7 +264,13 @@ impl ProviderStream {
                 return None;
             };
             match response.chunk().await {
-                Ok(Some(chunk)) => self.feed_chunk(&chunk),
+                Ok(Some(chunk)) => {
+                    if self.feed_chunk(&chunk) {
+                        if let Some(activity) = activity {
+                            activity(crate::ProviderActivity::Heartbeat);
+                        }
+                    }
+                }
                 Ok(None) => {
                     // EOF. An outstanding partial code point is its own typed
                     // refusal, distinct from the ordinary "ended without a
@@ -303,7 +317,7 @@ impl ProviderStream {
 
     /// The exact socket read enters one shared framing/route path. Keeping
     /// this separate lets chunk-boundary witnesses drive that same path.
-    fn feed_chunk(&mut self, chunk: &[u8]) {
+    fn feed_chunk(&mut self, chunk: &[u8]) -> bool {
         if !chunk.is_empty() {
             if let Some(timing) = self.timing.as_mut() {
                 timing.first_stream_byte();
@@ -312,12 +326,15 @@ impl ProviderStream {
         self.capture_chunk(chunk);
         match self.framing.feed(chunk) {
             Ok(payloads) => {
+                let mut heartbeat = self.framing.take_heartbeat();
                 for payload in payloads {
-                    self.decode(&payload);
+                    heartbeat |= self.decode(&payload);
                 }
+                heartbeat
             }
             Err(error) => {
-                self.finish_with(failure(ProviderFailureClass::InvalidProviderOutput, error))
+                self.finish_with(failure(ProviderFailureClass::InvalidProviderOutput, error));
+                false
             }
         }
     }
@@ -326,9 +343,9 @@ impl ProviderStream {
     ///
     /// The terminal latch lives in the sink, so a route cannot emit two; this
     /// is where the stream learns the latch closed and stops reading.
-    fn decode(&mut self, payload: &str) {
+    fn decode(&mut self, payload: &str) -> bool {
         if self.finished {
-            return;
+            return false;
         }
         let warned = self.usage_warning.is_some();
         let pending = self.pending.len();
@@ -343,7 +360,7 @@ impl ProviderStream {
             &mut self.usage_warning,
             &mut self.usage_invalid,
         );
-        self.route.decode(payload, &mut sink);
+        let heartbeat = self.route.decode(payload, &mut sink);
         if !warned {
             if let Some(warning) = self.usage_warning {
                 grapt_diagnostics::report(format!(
@@ -381,6 +398,7 @@ impl ProviderStream {
             self.redactor = super::terminal_detail::ErrorRedactor::new(None);
             self.capture_finish(CaptureOutcome::Terminal);
         }
+        heartbeat
     }
 
     fn observe_capacity(&self, pending: usize) {

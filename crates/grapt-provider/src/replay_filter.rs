@@ -185,7 +185,9 @@ fn sendable(
         }
         // A thinking signature is valid only for the model, endpoint, route,
         // account and credential version that produced it.
-        crate::CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_thinking() => {
+        crate::CodexInputItem::ProviderReplay(replay)
+            if replay.is_anthropic_thinking() || replay.is_anthropic_search() =>
+        {
             bound(replay, Kind::Anthropic)
         }
         crate::CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking() => {
