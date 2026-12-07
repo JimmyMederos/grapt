@@ -597,8 +597,12 @@ fn open_list_reports_truncation_and_get_does_not_inherit_its_page_limit() -> Tes
 fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
     use super::{AggregateId, AppendInput, EventVersion};
 
-    let dir = tempfile::tempdir()?;
-    let source = dir.path().join("legacy.db");
+    let dir = std::env::temp_dir().join(format!(
+        "grapt-permission-legacy-replay-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir)?;
+    let source = dir.join("legacy.db");
     let session: SessionId = "ses_legacy_action".parse()?;
     let aggregate = AggregateId::Session(session.clone());
     let action = "é".repeat(513);
@@ -653,6 +657,8 @@ fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
         PermissionHttpState::rebuild_from_event_log(&mut target, &log)?,
         2
     );
+    drop(log);
+    std::fs::remove_dir_all(&dir)?;
     let restored: (String, String, String) = target.connection().query_row(
         "SELECT project_id, action, resource FROM permission_http_rule",
         [],
