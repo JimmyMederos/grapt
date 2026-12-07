@@ -1,6 +1,7 @@
 //! Secret-free status observed under the profile's connection writer.
 use crate::store::{AuthMethod, Connection, CredentialFormat, Store};
 use grapt_login::{
+    chatgpt::SignInError,
     profile_security,
     vault::{BackendKind, CredentialVault, CredentialView, SealedFileVault, VaultKey},
 };
@@ -12,25 +13,38 @@ use zeroize::Zeroizing;
 /// Why a connection's status could not be observed. Every variant carries
 /// the exact diagnostic its stage produced, so the user-facing text is
 /// preserved verbatim and the stage never has to be guessed from the message.
+/// A causal variant also keeps the typed failure that produced it, reachable
+/// through [`std::error::Error::source`].
 ///
 /// - [`StatusError::Io`] — the store or a credential/sign-in file could not
-///   be opened or read.
+///   be opened or read; the failure is kept as the cause.
 /// - [`StatusError::Auth`] — the credential vault or the sign-in state
-///   refused observation.
+///   refused observation; a typed refusal is kept as the cause, and an
+///   absence carries none.
+/// - [`StatusError::Parse`] — metadata that was read promised a JSON shape
+///   and did not keep it: a damaged connections document or sign-in state;
+///   the failure is kept as the cause.
 /// - [`StatusError::Refused`] — what was read violated its shape: absent
 ///   metadata, an absent state reference, or a malformed legacy key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum StatusError {
-    Io(String),
-    Auth(String),
+    Io(String, Cause),
+    Auth(String, Option<Cause>),
+    Parse(String, Cause),
     Refused(String),
 }
+
+/// The typed failure behind a causal variant, kept for [`std::error::Error::source`].
+type Cause = Box<dyn std::error::Error + Send + Sync>;
 
 impl StatusError {
     /// The exact user-facing diagnostic, preserved from the original string.
     pub fn message(&self) -> &str {
         match self {
-            Self::Io(message) | Self::Auth(message) | Self::Refused(message) => message,
+            Self::Io(message, _)
+            | Self::Auth(message, _)
+            | Self::Parse(message, _)
+            | Self::Refused(message) => message,
         }
     }
 }
@@ -41,7 +55,27 @@ impl std::fmt::Display for StatusError {
     }
 }
 
-impl std::error::Error for StatusError {}
+/// Equality is the diagnostic contract: the stage and its exact message. The
+/// kept causes are opaque typed failures, not part of the message identity.
+impl PartialEq for StatusError {
+    fn eq(&self, other: &Self) -> bool {
+        self.message() == other.message()
+            && std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+impl Eq for StatusError {}
+
+impl std::error::Error for StatusError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(_) => None,
+            Self::Io(_, cause) | Self::Parse(_, cause) => Some(cause.as_ref()),
+            Self::Auth(_, Some(cause)) => Some(cause.as_ref()),
+            Self::Auth(_, None) => None,
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct ConnectionStatus {
@@ -60,10 +94,20 @@ pub fn read(
     now: Timestamp,
     environment: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<ConnectionStatus>, StatusError> {
-    let store = Store::open(root).map_err(|error| StatusError::Io(error.to_string()))?;
+    let store =
+        Store::open(root).map_err(|error| StatusError::Io(error.to_string(), Box::new(error)))?;
     let records = store
         .load()
-        .map_err(|error| StatusError::Io(error.to_string()))?
+        .map_err(|error| {
+            let message = error.to_string();
+            // The store marks a shape or bound violation as InvalidData;
+            // every other kind is a failure to read the document at all.
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                StatusError::Parse(message, Box::new(error))
+            } else {
+                StatusError::Io(message, Box::new(error))
+            }
+        })?
         .ok_or_else(|| StatusError::Refused("connection metadata is absent".into()))?;
     let mut result = Vec::with_capacity(records.connections.len());
     for record in records.connections {
@@ -133,21 +177,21 @@ fn describe(
             _ => &record.credential_file,
         };
         let key = VaultKey::new(record.id.clone(), file)
-            .map_err(|error| StatusError::Auth(error.to_string()))?;
-        let vault =
-            SealedFileVault::open(root).map_err(|error| StatusError::Io(error.to_string()))?;
+            .map_err(|error| StatusError::Auth(error.to_string(), Some(Box::new(error))))?;
+        let vault = SealedFileVault::open(root)
+            .map_err(|error| StatusError::Io(error.to_string(), Box::new(error)))?;
         let description = vault
             .describe(&key, binding)
-            .map_err(|error| StatusError::Auth(error.to_string()))?
-            .ok_or_else(|| StatusError::Auth("connected credential is absent".into()))?;
+            .map_err(|error| StatusError::Auth(error.to_string(), Some(Box::new(error))))?
+            .ok_or_else(|| StatusError::Auth("connected credential is absent".into(), None))?;
         let status = if matches!(
             record.credential_format,
             CredentialFormat::VaultedOAuth { .. }
         ) {
             let secret = vault
                 .get(&key, binding)
-                .map_err(|error| StatusError::Auth(error.to_string()))?
-                .ok_or_else(|| StatusError::Auth("connected credential is absent".into()))?;
+                .map_err(|error| StatusError::Auth(error.to_string(), Some(Box::new(error))))?
+                .ok_or_else(|| StatusError::Auth("connected credential is absent".into(), None))?;
             match secret.expose() {
                 CredentialView::OAuth { expires_at, .. } => expiry(expires_at, now),
                 CredentialView::AzureCli
@@ -158,6 +202,7 @@ fn describe(
                 | CredentialView::WatsonxIam { .. } => {
                     return Err(StatusError::Auth(
                         "OAuth credential contains an API key".into(),
+                        None,
                     ))
                 }
             }
@@ -168,17 +213,17 @@ fn describe(
     }
     if let Some(state) = &record.oauth_file {
         let files = grapt_login::chatgpt::SignInFiles::new(state, &record.credential_file)
-            .map_err(|error| StatusError::Auth(error.to_string()))?;
+            .map_err(|error| StatusError::Auth(error.to_string(), Some(Box::new(error))))?;
         let tokens = files
             .load(root)
-            .map_err(|error| StatusError::Io(error.to_string()))?
-            .ok_or_else(|| StatusError::Auth("connected OAuth state is absent".into()))?;
+            .map_err(sign_in_failure)?
+            .ok_or_else(|| StatusError::Auth("connected OAuth state is absent".into(), None))?;
         let stored = Zeroizing::new(
             profile_security::read_owner_only_file(
                 &root.join(state),
                 profile_security::stored_bound(32 * 1024),
             )
-            .map_err(|error| StatusError::Io(error.to_string()))?,
+            .map_err(|error| StatusError::Io(error.to_string(), Box::new(error)))?,
         );
         let kind = stored_kind(&stored);
         return Ok((kind, None, expiry(tokens.expires_at, now)));
@@ -188,12 +233,12 @@ fn describe(
             &root.join(&record.credential_file),
             profile_security::stored_bound(4096),
         )
-        .map_err(|error| StatusError::Io(error.to_string()))?,
+        .map_err(|error| StatusError::Io(error.to_string(), Box::new(error)))?,
     );
     let kind = stored_kind(&stored);
     let plaintext = Zeroizing::new(
         profile_security::open(&stored, 4096)
-            .map_err(|error| StatusError::Auth(error.to_string()))?,
+            .map_err(|error| StatusError::Auth(error.to_string(), Some(Box::new(error))))?,
     );
     let value = std::str::from_utf8(&plaintext)
         .map_err(|_| StatusError::Refused("legacy API key is malformed".into()))?
@@ -209,6 +254,30 @@ fn describe(
         None
     };
     Ok((kind, last4, "ok"))
+}
+
+/// How a sign-in state failure maps onto observation: stored state that was
+/// read but is damaged is a parse failure; every other refusal is an I/O
+/// failure. Every variant is named so a new one forces this decision.
+fn sign_in_failure(error: SignInError) -> StatusError {
+    let damaged = match &error {
+        SignInError::Damaged(_) => true,
+        SignInError::Request(_)
+        | SignInError::Refused { .. }
+        | SignInError::Malformed(_)
+        | SignInError::TimedOut
+        | SignInError::AccountChanged
+        | SignInError::ProfileChanged
+        | SignInError::Expired(_)
+        | SignInError::Unfinished
+        | SignInError::Store(_) => false,
+    };
+    let message = error.to_string();
+    if damaged {
+        StatusError::Parse(message, Box::new(error))
+    } else {
+        StatusError::Io(message, Box::new(error))
+    }
 }
 
 #[cfg(test)]

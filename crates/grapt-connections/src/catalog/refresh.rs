@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::CatalogError;
 
@@ -85,8 +86,11 @@ impl Cached {
                 "fetched model catalog exceeds its byte bound".into(),
             ));
         }
-        let catalog = serde_json::from_slice(body).map_err(|_| {
-            CatalogError::Parse("fetched model catalog does not have the catalog's shape".into())
+        let catalog = serde_json::from_slice(body).map_err(|error| {
+            CatalogError::Parse(
+                "fetched model catalog does not have the catalog's shape".into(),
+                Some(Arc::new(error)),
+            )
         })?;
         validate(&catalog)?;
         let etag = etag.filter(|tag| usable_etag(tag)).map(str::to_owned);
@@ -129,15 +133,17 @@ impl Cached {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
-                return Err(CatalogError::Io(format!(
-                    "{CACHE_FILE} is unreadable ({error}); delete it to fetch again"
-                )))
+                return Err(CatalogError::Io(
+                    format!("{CACHE_FILE} is unreadable ({error}); delete it to fetch again"),
+                    Arc::new(error),
+                ))
             }
         };
         let file: CacheFile = serde_json::from_slice(&bytes).map_err(|error| {
-            CatalogError::Parse(format!(
-                "{CACHE_FILE} is not a catalog cache ({error}); delete it to fetch again"
-            ))
+            CatalogError::Parse(
+                format!("{CACHE_FILE} is not a catalog cache ({error}); delete it to fetch again"),
+                Some(Arc::new(error)),
+            )
         })?;
         drop(bytes);
         let etag = match file.etag {
@@ -173,7 +179,12 @@ impl Cached {
             ));
         }
         grapt_login::profile_security::replace_private_snapshot(root, CACHE_FILE, &bytes).map_err(
-            |error| CatalogError::Io(format!("{CACHE_FILE} could not be written: {error}")),
+            |error| {
+                CatalogError::Io(
+                    format!("{CACHE_FILE} could not be written: {error}"),
+                    Arc::new(error),
+                )
+            },
         )
     }
 

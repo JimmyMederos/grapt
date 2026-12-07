@@ -36,12 +36,13 @@ pub(crate) enum HoldError {
     /// or the release path.
     #[error("{0}")]
     Refused(String),
-    /// The marker could not be written.
+    /// The marker could not be written; the io failure is kept as the cause.
     #[error("{0}")]
-    Io(String),
-    /// The release never arrived within the response-head budget.
+    Io(String, #[source] std::io::Error),
+    /// The release never arrived within the response-head budget; the
+    /// elapsed timeout is kept as the cause.
     #[error("{0}")]
-    Timeout(String),
+    Timeout(String, #[source] tokio::time::error::Elapsed),
 }
 
 /// Hold this attempt when the environment selects it, then return once the
@@ -88,20 +89,45 @@ pub(crate) async fn hold(
     // The marker carries the real attempt identity, so the witness can assert
     // WHICH attempt was held rather than inferring it.
     std::fs::write(&marker, attempt.as_str())
-        .map_err(|error| HoldError::Io(format!("hold marker is unwritable: {error}")))?;
+        .map_err(|error| HoldError::Io(format!("hold marker is unwritable: {error}"), error))?;
     let released = tokio::time::timeout(bound, wait_for(&release)).await;
     let _ = std::fs::remove_file(&marker);
-    released.map_err(|_| {
-        HoldError::Timeout(format!(
-            "held attempt {} was never released within its response-head budget of {}ms",
-            attempt.as_str(),
-            bound.as_millis()
-        ))
+    released.map_err(|elapsed| {
+        HoldError::Timeout(
+            format!(
+                "held attempt {} was never released within its response-head budget of {}ms",
+                attempt.as_str(),
+                bound.as_millis()
+            ),
+            elapsed,
+        )
     })
 }
 
 async fn wait_for(release: &Path) {
     while !release.exists() {
         tokio::time::sleep(POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hold_failures_keep_their_causes() {
+        let marker = HoldError::Io(
+            "hold marker is unwritable: nope".to_owned(),
+            std::io::Error::other("nope"),
+        );
+        assert_eq!(marker.to_string(), "hold marker is unwritable: nope");
+        assert!(std::error::Error::source(&marker).is_some());
+        let elapsed = match tokio::time::timeout(Duration::ZERO, std::future::pending::<()>()).await
+        {
+            Ok(()) => panic!("a zero bound must elapse"),
+            Err(elapsed) => elapsed,
+        };
+        let timeout = HoldError::Timeout("never released".to_owned(), elapsed);
+        assert!(std::error::Error::source(&timeout).is_some());
     }
 }

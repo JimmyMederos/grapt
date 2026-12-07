@@ -29,9 +29,9 @@ impl KeyProvider {
             .cloudflare
             .ok_or_else(|| CatalogError::Refused("choose a Cloudflare model provider".into()))?;
         let prefix = format!("{}/", provider.as_str());
-        let models = snapshot()?[self.id]["models"]
-            .as_object()
-            .ok_or_else(|| CatalogError::Parse("Cloudflare model catalog is unavailable".into()))?;
+        let models = snapshot()?[self.id]["models"].as_object().ok_or_else(|| {
+            CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
+        })?;
         let rows: Vec<Value> = models
             .iter()
             .filter_map(|(id, metadata)| {

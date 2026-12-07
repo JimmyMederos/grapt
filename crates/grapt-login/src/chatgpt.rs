@@ -103,6 +103,9 @@ pub enum SignInError {
     Unfinished,
     #[error("profile sign-in state {0}")]
     Store(String),
+    /// The stored state was read, but its contents are damaged.
+    #[error("profile sign-in state {0} is damaged")]
+    Damaged(&'static str),
 }
 
 /// A device code waiting for a person to approve it in a browser.
@@ -460,10 +463,10 @@ fn encode(tokens: &Tokens) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8]) -> Result<Tokens, SignInError> {
-    let malformed = || SignInError::Store(format!("{STATE_FILE} is damaged"));
-    let state: Value = serde_json::from_slice(bytes).map_err(|_| malformed())?;
+    let damaged = || SignInError::Damaged(STATE_FILE);
+    let state: Value = serde_json::from_slice(bytes).map_err(|_| damaged())?;
     if state.get("schema").and_then(Value::as_str) != Some("secode.chatgpt-oauth.v2") {
-        return Err(malformed());
+        return Err(damaged());
     }
     let text = |name: &str| {
         state
@@ -471,7 +474,7 @@ fn decode(bytes: &[u8]) -> Result<Tokens, SignInError> {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= TOKEN_MAX)
             .map(str::to_owned)
-            .ok_or_else(malformed)
+            .ok_or_else(damaged)
     };
     Ok(Tokens {
         access: text("access_token")?,
@@ -480,7 +483,7 @@ fn decode(bytes: &[u8]) -> Result<Tokens, SignInError> {
             state
                 .get("expires_at_ms")
                 .and_then(Value::as_i64)
-                .ok_or_else(malformed)?,
+                .ok_or_else(damaged)?,
         ),
         account: text("account")?,
     })

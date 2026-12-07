@@ -17,7 +17,7 @@ pub use supplement::{absent_from as supplement_absent_from, merge_into as merge_
 
 use crate::store::Family;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 pub mod cloudflare;
 
 /// The bundled public catalog, gzip-compressed by the build script.
@@ -34,9 +34,10 @@ pub fn bundled() -> Result<Vec<u8>, CatalogError> {
         .take(MAX_BUNDLED_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| {
-            CatalogError::Io(format!(
-                "bundled model catalog cannot be decompressed: {error}"
-            ))
+            CatalogError::Io(
+                format!("bundled model catalog cannot be decompressed: {error}"),
+                Arc::new(error),
+            )
         })?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BUNDLED_BYTES {
         return Err(CatalogError::Refused(
@@ -47,31 +48,37 @@ pub fn bundled() -> Result<Vec<u8>, CatalogError> {
 }
 
 fn snapshot() -> Result<&'static Value, CatalogError> {
-    let parsed = SNAPSHOT.get_or_init(|| {
-        let mut value: Value = serde_json::from_slice(&bundled()?)
-            .map_err(|_| CatalogError::Parse("bundled model catalog is invalid".into()))?;
-        supplement::merge_into(&mut value)?;
-        let providers = value
-            .as_object()
-            .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into()))?;
-        if providers.len() > 256
-            || providers
-                .values()
-                .map(|provider| {
-                    provider["models"]
-                        .as_object()
-                        .map_or(0, |models| models.len())
-                })
-                .sum::<usize>()
-                > 16384
-        {
-            return Err(CatalogError::Refused(
-                "bundled model catalog exceeds its row bound".into(),
-            ));
-        }
-        Ok(value)
-    });
+    let parsed = SNAPSHOT.get_or_init(build_snapshot);
     parsed.as_ref().map_err(Clone::clone)
+}
+
+fn build_snapshot() -> Result<Value, CatalogError> {
+    let mut value: Value = serde_json::from_slice(&bundled()?).map_err(|error| {
+        CatalogError::Parse(
+            "bundled model catalog is invalid".into(),
+            Some(Arc::new(error)),
+        )
+    })?;
+    supplement::merge_into(&mut value)?;
+    let providers = value
+        .as_object()
+        .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into(), None))?;
+    if providers.len() > 256
+        || providers
+            .values()
+            .map(|provider| {
+                provider["models"]
+                    .as_object()
+                    .map_or(0, |models| models.len())
+            })
+            .sum::<usize>()
+            > 16384
+    {
+        return Err(CatalogError::Refused(
+            "bundled model catalog exceeds its row bound".into(),
+        ));
+    }
+    Ok(value)
 }
 
 #[derive(Debug)]
@@ -84,7 +91,7 @@ pub struct CatalogIntegration {
 pub fn integrations() -> Result<Vec<CatalogIntegration>, CatalogError> {
     let providers = snapshot()?
         .as_object()
-        .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into()))?;
+        .ok_or_else(|| CatalogError::Parse("bundled provider catalog is invalid".into(), None))?;
     let mut rows: Vec<_> = providers
         .iter()
         .map(|(id, row)| {
@@ -493,11 +500,15 @@ impl KeyProvider {
         if self.id == "custom" || endpoint_provider(self.id).is_some() {
             let messages = self.family == Family::AnthropicMessages;
             let models = &snapshot()?[self.id]["models"];
-            let mut listing: Value = serde_json::from_slice(bytes)
-                .map_err(|_| CatalogError::Parse("provider model list is invalid".into()))?;
+            let mut listing: Value = serde_json::from_slice(bytes).map_err(|error| {
+                CatalogError::Parse(
+                    "provider model list is invalid".into(),
+                    Some(Arc::new(error)),
+                )
+            })?;
             listing["data"]
                 .as_array_mut()
-                .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into()))?
+                .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into(), None))?
                 .retain(|row| {
                     row["id"].as_str().is_some_and(|id| {
                         self.id == "custom" || self.messages_model(id) == messages
@@ -506,12 +517,16 @@ impl KeyProvider {
             return serde_json::to_vec(&listing)
                 .map_err(|_| CatalogError::Encode("provider model list cannot be encoded".into()));
         }
-        let mut listing: Value = serde_json::from_slice(bytes)
-            .map_err(|_| CatalogError::Parse("provider model list is invalid".into()))?;
+        let mut listing: Value = serde_json::from_slice(bytes).map_err(|error| {
+            CatalogError::Parse(
+                "provider model list is invalid".into(),
+                Some(Arc::new(error)),
+            )
+        })?;
         let models = &snapshot()?[self.id]["models"];
         listing["data"]
             .as_array_mut()
-            .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into()))?
+            .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into(), None))?
             .retain(|row| {
                 let identity = if self.is_azure() {
                     "catalog_model_id"
@@ -649,7 +664,7 @@ impl KeyProvider {
             let mut levels = Vec::new();
             for option in options.iter().filter(|option| option["type"] == "effort") {
                 for value in option["values"].as_array().ok_or_else(|| {
-                    CatalogError::Parse("watsonx effort options are invalid".into())
+                    CatalogError::Parse("watsonx effort options are invalid".into(), None)
                 })? {
                     let effort = value
                         .as_str()
@@ -677,11 +692,15 @@ impl KeyProvider {
 
     pub fn default_model(self, listing: &[u8]) -> Result<String, CatalogError> {
         validate_listing(listing)?;
-        let listing: Value = serde_json::from_slice(listing)
-            .map_err(|_| CatalogError::Parse("provider model list is invalid".into()))?;
+        let listing: Value = serde_json::from_slice(listing).map_err(|error| {
+            CatalogError::Parse(
+                "provider model list is invalid".into(),
+                Some(Arc::new(error)),
+            )
+        })?;
         let rows = listing["data"]
             .as_array()
-            .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into()))?;
+            .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into(), None))?;
         let models = &snapshot()?[self.id]["models"];
         if self.id == "openai" {
             // Old Chat Completions-only models can still appear in /models.
@@ -713,8 +732,12 @@ impl KeyProvider {
     /// limit, text output and tool calls.
     pub fn runs(self, listing: &[u8], model: &str) -> Result<bool, CatalogError> {
         validate_listing(listing)?;
-        let listing: Value = serde_json::from_slice(listing)
-            .map_err(|_| CatalogError::Parse("provider model list is invalid".into()))?;
+        let listing: Value = serde_json::from_slice(listing).map_err(|error| {
+            CatalogError::Parse(
+                "provider model list is invalid".into(),
+                Some(Arc::new(error)),
+            )
+        })?;
         let models = &snapshot()?[self.id]["models"];
         Ok(listing["data"].as_array().is_some_and(|rows| {
             rows.iter()
@@ -769,11 +792,15 @@ fn validate_listing(bytes: &[u8]) -> Result<(), CatalogError> {
             "provider model list exceeds its byte bound".into(),
         ));
     }
-    let listing: Value = serde_json::from_slice(bytes)
-        .map_err(|_| CatalogError::Parse("provider model list is invalid".into()))?;
+    let listing: Value = serde_json::from_slice(bytes).map_err(|error| {
+        CatalogError::Parse(
+            "provider model list is invalid".into(),
+            Some(Arc::new(error)),
+        )
+    })?;
     let rows = listing["data"]
         .as_array()
-        .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into()))?;
+        .ok_or_else(|| CatalogError::Parse("provider model list is invalid".into(), None))?;
     if rows.len() > 1024
         || rows.iter().any(|row| {
             row["id"]

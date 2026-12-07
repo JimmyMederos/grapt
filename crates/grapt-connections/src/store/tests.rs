@@ -634,7 +634,36 @@ fn status_observes_live_environment_without_projecting_values_or_creating_a_key(
     assert!(!serde_json::to_string(&present)?.contains("private-status-fixture"));
     assert!(!profile.0.join("provider.credential").exists());
     profile_security::replace_private_file(&profile.0, FILE, b"corrupt")?;
-    assert!(crate::status::read(&profile.0, now, |_| None).is_err());
+    match crate::status::read(&profile.0, now, |_| None) {
+        Err(error) => {
+            assert!(matches!(&error, crate::status::StatusError::Parse(_, _)));
+            assert_eq!(error.message(), "invalid connections document");
+            assert!(std::error::Error::source(&error).is_some());
+        }
+        Ok(_) => panic!("corrupt metadata must be refused"),
+    }
+    Ok(())
+}
+
+#[test]
+fn status_reports_damaged_sign_in_state_as_parse() -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::Timestamp;
+    let profile = Profile::new("status-damaged-sign-in")?;
+    let mut store = Store::open(&profile.0)?;
+    store.migrate(&legacy("chatgpt-codex", None))?;
+    drop(store);
+    profile_security::replace_private_file(&profile.0, "chatgpt.oauth.json", b"damaged")?;
+    match crate::status::read(&profile.0, Timestamp::from_millis(1), |_| None) {
+        Err(error) => {
+            assert!(matches!(&error, crate::status::StatusError::Parse(_, _)));
+            assert_eq!(
+                error.message(),
+                "profile sign-in state chatgpt.oauth.json is damaged"
+            );
+            assert!(std::error::Error::source(&error).is_some());
+        }
+        Ok(_) => panic!("damaged sign-in state must be refused"),
+    }
     Ok(())
 }
 

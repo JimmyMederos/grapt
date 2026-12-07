@@ -77,15 +77,14 @@ impl Source {
         if let Some(tag) = etag {
             request = request.header("if-none-match", tag);
         }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|_| CatalogError::Fetch("models.dev could not be reached".into()))?;
+        let mut response = request.send().await.map_err(|error| {
+            CatalogError::Fetch("models.dev could not be reached".into(), Arc::new(error))
+        })?;
         match response.status().as_u16() {
             304 => return Ok(Answer::Unchanged),
             200 => (),
             status => {
-                return Err(CatalogError::Fetch(format!(
+                return Err(CatalogError::Refused(format!(
                     "models.dev answered HTTP {status}"
                 )));
             }
@@ -96,13 +95,11 @@ impl Source {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| CatalogError::Fetch("models.dev stopped answering".into()))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            CatalogError::Fetch("models.dev stopped answering".into(), Arc::new(error))
+        })? {
             if chunk.len() > self.byte_cap.saturating_sub(bytes.len()) {
-                return Err(CatalogError::Fetch(
+                return Err(CatalogError::Refused(
                     "models.dev catalog exceeds its byte bound".into(),
                 ));
             }

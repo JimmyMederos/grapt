@@ -11,13 +11,13 @@ use std::io::{self, Write};
 ///   validation, not I/O.
 /// - [`RequestEncodingError::Io`] — the sizing writer failed: the encoded
 ///   request exceeded its byte bound, or serialization failed against the
-///   writer.
+///   writer. The serde failure is kept as the cause.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestEncodingError {
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
-    Io(String),
+    Io(#[source] serde_json::Error),
 }
 
 #[derive(Debug, Clone)]
@@ -54,8 +54,7 @@ impl RequestEncoding {
             .body(&request)
             .map_err(|reason| RequestEncodingError::Refused(reason.to_owned()))?;
         let mut count = Counter(0);
-        serde_json::to_writer(&mut count, &body)
-            .map_err(|error| RequestEncodingError::Io(error.to_string()))?;
+        serde_json::to_writer(&mut count, &body).map_err(RequestEncodingError::Io)?;
         let items = match &request {
             ProviderRequest::OpenAiResponses(r) => &r.input,
             ProviderRequest::ChatGptCodex(r) => &r.input,
@@ -119,5 +118,22 @@ impl Write for Counter {
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RequestEncodingError;
+
+    #[test]
+    fn a_sizing_failure_keeps_its_cause_and_message() {
+        let cause = match serde_json::from_slice::<serde_json::Value>(b"not json") {
+            Ok(_) => panic!("non-JSON must not parse"),
+            Err(error) => error,
+        };
+        let message = cause.to_string();
+        let error = RequestEncodingError::Io(cause);
+        assert_eq!(error.to_string(), message);
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

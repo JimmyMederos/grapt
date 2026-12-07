@@ -3,6 +3,7 @@
 //! always wins; only absent models of providers already described are added.
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::CatalogError;
 
@@ -13,11 +14,16 @@ type Models = serde_json::Map<String, Value>;
 
 /// The supplement's providers, each with its models.
 fn records() -> Result<Vec<(String, Models)>, CatalogError> {
-    let Value::Object(providers) = serde_json::from_slice(SUPPLEMENT)
-        .map_err(|_| CatalogError::Parse("model catalog supplement is invalid".into()))?
+    let Value::Object(providers) = serde_json::from_slice(SUPPLEMENT).map_err(|error| {
+        CatalogError::Parse(
+            "model catalog supplement is invalid".into(),
+            Some(Arc::new(error)),
+        )
+    })?
     else {
         return Err(CatalogError::Parse(
             "model catalog supplement is invalid".into(),
+            None,
         ));
     };
     providers
@@ -26,6 +32,7 @@ fn records() -> Result<Vec<(String, Models)>, CatalogError> {
             let Value::Object(mut row) = row else {
                 return Err(CatalogError::Parse(
                     "model catalog supplement is invalid".to_owned(),
+                    None,
                 ));
             };
             let Some(Value::Object(models)) = row.remove("models") else {
