@@ -316,6 +316,7 @@ impl TerminalLoop<'_> {
     }
 
     fn refresh_after_input(&mut self) {
+        self.dirty |= self.ui.settle_deferred_receipt();
         self.dirty |= crate::ui_ops::clipboard::poll(
             &mut self.clipboard,
             &mut self.ui,

@@ -244,6 +244,21 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
         text.contains("Search: dif"),
         "the filter was clobbered: {text}"
     );
+    // A confirmed effect is never dropped behind the palette: its receipt
+    // waits, and surfaces when the user's modal closes.
+    let rows = vec!["PRESET author".to_owned()];
+    let mut receipt = completion("/permissions", true, None, Some(View::Text(rows)));
+    receipt.effect = crate::backend::commands::Effect::Applied;
+    ui.command_update(receipt);
+    assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    crate::command_palette::key(esc, None, &mut ui);
+    assert!(ui.modal.is_none());
+    assert!(ui.settle_deferred_receipt());
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
+    terminal.draw(|frame| ui.draw(frame))?;
+    let text = crate::test_support::screen(&terminal);
+    assert!(text.contains("PRESET author"), "{text}");
     // With the slot free, the same results still open their views.
     ui.modal = None;
     ui.command_update(completion(

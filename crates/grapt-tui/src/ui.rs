@@ -61,6 +61,8 @@ pub struct Ui {
     failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
     deferred_safety: Option<(String, Vec<String>)>,
+    /// A confirmed effect's receipt, waiting for the user's modal to close.
+    deferred_receipt: Option<(String, Vec<String>)>,
     pub title: String,
     pub palette: Palette,
     pub model: Option<grapt_client::wire::ModelRow>,
@@ -181,6 +183,7 @@ impl Ui {
             failed_draft: crate::recovery::FailedDraft::default(),
             usage: grapt_client::view::status::Snapshot::default(),
             deferred_safety: None,
+            deferred_receipt: None,
             title: "Grapt".into(),
             palette: Palette::new(light),
             model: None,
@@ -331,6 +334,21 @@ impl Ui {
         });
     }
 
+    /// A confirmed effect's receipt deferred behind the user's modal
+    /// surfaces the moment that modal closes; the frame loop settles it
+    /// every pass, and a modal opened meanwhile keeps it waiting.
+    pub fn settle_deferred_receipt(&mut self) -> bool {
+        let Some((notice, rows)) = self.deferred_receipt.take() else {
+            return false;
+        };
+        if self.modal.is_some() {
+            self.deferred_receipt = Some((notice, rows));
+            return false;
+        }
+        self.show_notice_text(notice, rows);
+        true
+    }
+
     /// Whether the open modal is one the user is working in — the palette
     /// search or the settings picker. A late backend result never displaces
     /// it; the panes a result opens replace one another instead.
@@ -341,7 +359,7 @@ impl Ui {
         )
     }
 
-    pub fn command_update(&mut self, done: crate::backend::commands::Completion) {
+    pub fn command_update(&mut self, mut done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
         self.pending = None;
         if done.consume || done.replacement.is_some() {
@@ -355,10 +373,11 @@ impl Ui {
         }
         match done.view {
             // A status-only notice is a footer line, never a modal: it
-            // retires just the panes a result replaces, keeping the palette
-            // or settings the user is working in.
+            // retires just the panes a result replaces, keeping the palette,
+            // settings, or an open result or help pane the user is reading.
             Some(View::Notice(message)) => {
-                if !self.user_working() {
+                if !self.user_working() && !matches!(self.modal, Some(ActiveModal::Command { .. }))
+                {
                     self.modal = None;
                 }
                 self.command_notice = Some(message);
@@ -370,8 +389,16 @@ impl Ui {
             }
             // The palette and settings are the user's while open: a result
             // view arriving late is dropped rather than clobbering their
-            // filter or choices.
-            Some(_) if self.user_working() => {}
+            // filter or choices. A confirmed effect is the exception: its
+            // receipt waits as safety details until the modal closes, so a
+            // write the service confirmed is never lost behind the palette.
+            Some(_) if self.user_working() => {
+                if done.keep_as_safety() {
+                    if let Some(View::NoticeText { notice, rows }) = done.view {
+                        self.deferred_receipt = Some((notice, rows));
+                    }
+                }
+            }
             Some(View::Grants(snapshot)) => {
                 self.modal = Some(ActiveModal::Grants(crate::grants::Pane::new(snapshot)))
             }
