@@ -158,7 +158,10 @@ impl PermissionHttpState {
             event,
             created_ms,
         } = command;
-        if rule.action.is_empty() || rule.action.len() > 1024 || rule.resource.len() > 8192 {
+        if validate_rule_coordinates(rule.project.as_str(), &rule.action, ProjectionSource::Live)
+            .is_err()
+            || rule.resource.len() > MAX_RULE_RESOURCE_BYTES
+        {
             return Err(PermissionHttpError::Replay(
                 "Saved rule coordinates exceed their bounds".into(),
             ));

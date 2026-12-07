@@ -61,7 +61,7 @@ impl PermissionToolRunner {
         };
         hook_decision::layers(&mut layers, &checks, hook);
         sandbox_access::consent_layers(&mut layers, &checks);
-        let save = if prepared.action == grapt_permission::SANDBOX_WRITE_ACTION {
+        let mut save = if prepared.action == grapt_permission::SANDBOX_WRITE_ACTION {
             checks
                 .iter()
                 .filter(|check| check.action == grapt_permission::SANDBOX_WRITE_ACTION)
@@ -70,6 +70,11 @@ impl PermissionToolRunner {
         } else {
             resources.clone()
         };
+        save.retain(|resource| {
+            !resource.is_empty()
+                && !resource.contains('\0')
+                && resource.len() <= grapt_permission::MAX_HTTP_SAVE_RESOURCE_BYTES
+        });
         let mut metadata =
             approval_preview::metadata(&self.root, prepared, input, consequences.as_deref());
         if !msys.is_empty() {

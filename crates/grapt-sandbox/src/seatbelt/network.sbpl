@@ -4,6 +4,9 @@
 ; proxy-specific allow rules are injected by the host based on environment.
 ; Ref https://source.chromium.org/chromium/chromium/src/+/main:sandbox/policy/mac/network.sb;drc=f8f264d5e4e7509c913f4c60c2639d15905a07e4
 
+(allow network-outbound (remote ip))
+(allow network-bind network-inbound (local ip))
+
 ; allow only safe AF_SYSTEM sockets used for local platform services.
 (allow system-socket
   (require-all

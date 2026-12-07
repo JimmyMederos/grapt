@@ -1,4 +1,11 @@
 use super::*;
+use std::collections::BTreeMap;
+
+static LEGACY_SESSION_LOCATIONS: Mutex<BTreeMap<SocketAddr, PathBuf>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn legacy_session_location(address: SocketAddr) -> Option<PathBuf> {
+    locked(&LEGACY_SESSION_LOCATIONS).get(&address).cloned()
+}
 
 #[path = "process_fixture/scenario_lifetime.rs"]
 pub(super) mod scenario_lifetime;
@@ -74,6 +81,7 @@ pub(super) fn spawn_controlled_with(
 ) -> ManagedChild {
     spawn_service(
         root,
+        None,
         provider,
         environment,
         "serve-terminal",
@@ -88,7 +96,7 @@ pub(super) fn spawn_held_with(
     provider: SocketAddr,
     environment: &[(&str, &str)],
 ) -> ManagedChild {
-    spawn_service(root, provider, environment, "serve", Stdio::piped())
+    spawn_service(root, None, provider, environment, "serve", Stdio::piped())
 }
 
 /// Spawn the product with extra environment, for a witness that needs the
@@ -104,7 +112,51 @@ pub(super) fn spawn_with(
     provider: SocketAddr,
     environment: &[(&str, &str)],
 ) -> ManagedChild {
-    spawn_service(root, provider, environment, "serve", Stdio::inherit())
+    spawn_service(root, None, provider, environment, "serve", Stdio::inherit())
+}
+
+/// Service state and the workspace admitted for location-less sessions.
+pub(super) struct SiblingWorkspace {
+    pub(super) service: PathBuf,
+    pub(super) workspace: PathBuf,
+}
+
+impl SiblingWorkspace {
+    pub(super) fn prepare(base: &Path, window_ms: u64) -> Self {
+        let service = base.join("service");
+        let workspace = base.join("workspace");
+        force_cleanup(base);
+        super::prepare(&service, window_ms);
+        fs::create_dir(&workspace)
+            .unwrap_or_else(|error| panic!("fixture workspace creation failed: {error}"));
+        Self { service, workspace }
+    }
+
+    pub(super) fn spawn(&self, provider: SocketAddr) -> ManagedChild {
+        spawn_service(
+            &self.service,
+            Some(&self.workspace),
+            provider,
+            &[],
+            "serve",
+            Stdio::inherit(),
+        )
+    }
+
+    pub(super) fn spawn_controlled_with(
+        &self,
+        provider: SocketAddr,
+        environment: &[(&str, &str)],
+    ) -> ManagedChild {
+        spawn_service(
+            &self.service,
+            Some(&self.workspace),
+            provider,
+            environment,
+            "serve-terminal",
+            Stdio::piped(),
+        )
+    }
 }
 
 /// Owned private single-link copy (`nlink == 1`) of Cargo's hard-linked test
@@ -139,6 +191,7 @@ pub(super) fn installed_product_binary() -> InstalledProductBinary {
 
 fn spawn_service(
     root: &Path,
+    workspace: Option<&Path>,
     provider: SocketAddr,
     environment: &[(&str, &str)],
     operation: &str,
@@ -174,7 +227,11 @@ fn spawn_service(
     }
     let installed_binary = installed_product_binary();
     let mut command = grapt_service::launcher_environment::command(installed_binary.path());
-    command.env("GRAPT_TEST_CATALOG_ROOT", root);
+    if let Some(workspace) = workspace {
+        command.current_dir(workspace);
+    }
+    let catalog_root = workspace.and_then(Path::parent).unwrap_or(root);
+    command.env("GRAPT_TEST_CATALOG_ROOT", catalog_root);
     for (name, value) in &environment {
         command.env(name, value);
     }
@@ -189,6 +246,9 @@ fn spawn_service(
     // Valid service launches scrub after fixture overrides, just as the launcher does.
     grapt_service::launcher_environment::scrub(&mut command);
     let mut managed = spawn_captured(root, &mut command);
+    if workspace.is_none() {
+        managed.legacy_session_location = Some(root.to_owned());
+    }
     managed._installed_binary = Some(installed_binary);
     managed
 }
@@ -204,6 +264,8 @@ pub(super) fn spawn_captured(root: &Path, command: &mut Command) -> ManagedChild
                 .unwrap_or_else(|error| panic!("product spawn failed: {error}")),
         ),
         _installed_binary: None,
+        legacy_session_location: None,
+        registered_address: None,
     }
 }
 
@@ -272,6 +334,10 @@ pub(super) fn await_ready(root: &Path, child: &mut ManagedChild) -> SocketAddr {
         }
         None
     }) {
+        if let Some(location) = child.legacy_session_location.take() {
+            locked(&LEGACY_SESSION_LOCATIONS).insert(address, location);
+            child.registered_address = Some(address);
+        }
         return address;
     }
     #[cfg(target_os = "linux")]
@@ -298,6 +364,8 @@ pub(super) struct ManagedChild {
     output: CapturedOutput,
     diagnosing: bool,
     _installed_binary: Option<InstalledProductBinary>,
+    legacy_session_location: Option<PathBuf>,
+    registered_address: Option<SocketAddr>,
 }
 
 impl std::ops::Deref for ManagedChild {
@@ -365,6 +433,9 @@ impl ManagedChild {
 }
 impl Drop for ManagedChild {
     fn drop(&mut self) {
+        if let Some(address) = self.registered_address {
+            locked(&LEGACY_SESSION_LOCATIONS).remove(&address);
+        }
         if let Some(child) = &mut self.child {
             let diagnosing = self.diagnosing || std::thread::panicking();
             let prior_status = child.try_wait();

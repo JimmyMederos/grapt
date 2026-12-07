@@ -5,11 +5,12 @@ use super::*;
 fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("native-failure-causes");
-    let _cleanup = terminal_coordination::RootCleanup(root.clone());
-    prepare(&root, 30_000);
-    unattended(&root);
-    fs::write(root.join("binary.rs"), b"binary\0data")?;
+    let base = root("native-failure-causes");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 30_000);
+    let root = layout.service.as_path();
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    unattended(root);
+    fs::write(layout.workspace.join("binary.rs"), b"binary\0data")?;
     let command = if cfg!(windows) {
         "echo NATIVE_STDERR 1>&2 & echo api_key=PRIVATE_STDERR_KEY 1>&2 & ping -n 6 127.0.0.1 >nul"
     } else {
@@ -33,8 +34,8 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
         )),
         Script::Success,
     ]);
-    let mut service = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut service);
+    let mut service = layout.spawn(provider.address);
+    let address = await_ready(root, &mut service);
     let session = create(address);
     json(
         address,
@@ -59,7 +60,7 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
     assert!(description.contains("Available shells: "), "{description}");
     assert!(description.len() <= 512, "{description}");
     assert_native_failure_evidence(address, session, bodies)?;
-    service.stop_after_witness(&root);
+    service.stop_after_witness(root);
     Ok(())
 }
 

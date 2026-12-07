@@ -59,19 +59,7 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
             vec![SeccompRule::new(conditions).map_err(|e| e.to_string())?],
         );
     }
-    // Local socketpairs remain usable by toolchains and their children; they
-    // cannot connect to a pre-existing host endpoint.
-    let condition = SeccompCondition::new(
-        0,
-        SeccompCmpArgLen::Dword,
-        SeccompCmpOp::Ne,
-        libc::AF_UNIX as u64,
-    )
-    .map_err(|e| e.to_string())?;
-    rules.insert(
-        libc::SYS_socketpair,
-        vec![SeccompRule::new(vec![condition]).map_err(|e| e.to_string())?],
-    );
+    rules.insert(libc::SYS_socketpair, socketpair_denials()?);
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
@@ -112,6 +100,24 @@ pub(super) fn program(network: bool) -> Result<BpfProgram, String> {
     Ok(program)
 }
 
+// Keep stream pairs available for local toolchain IPC. Match the base
+// socket type independently of the NONBLOCK and CLOEXEC flags.
+fn socketpair_denials() -> Result<Vec<SeccompRule>, String> {
+    let mask = u64::from(!(libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) as u32);
+    [
+        (0, SeccompCmpOp::Ne, libc::AF_UNIX),
+        (1, SeccompCmpOp::MaskedEq(mask), libc::SOCK_DGRAM),
+    ]
+    .into_iter()
+    .map(|(arg, operation, value)| {
+        let condition =
+            SeccompCondition::new(arg, SeccompCmpArgLen::Dword, operation, value as u64)?;
+        SeccompRule::new(vec![condition])
+    })
+    .collect::<Result<_, _>>()
+    .map_err(|error| error.to_string())
+}
+
 pub(super) fn install(network: bool) -> Result<(), String> {
     let program = program(network)?;
     nix::sys::prctl::set_no_new_privs()
@@ -136,7 +142,7 @@ mod tests {
         let status = std::process::Command::new("python3")
             .args([
                 "-c",
-                "import ctypes, errno, socket, sys\na, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)\ntry:\n    a.sendmsg([b'probe'])\n    sendmsg_code = 0\nexcept OSError as exc:\n    sendmsg_code = 77 if exc.errno == errno.EPERM else 78\nlibc = ctypes.CDLL(None, use_errno=True)\nlibc.syscall.restype = ctypes.c_long\nres = libc.syscall(ctypes.c_long(int(sys.argv[1])), ctypes.c_int(a.fileno()), ctypes.c_void_p(0), ctypes.c_uint(0), ctypes.c_int(0))\nif res == -1:\n    err = ctypes.get_errno()\n    sendmmsg_code = 77 if err == errno.EPERM else 79\nelse:\n    sendmmsg_code = 0\nif sendmsg_code != sendmmsg_code:\n    sys.exit(80)\nsys.exit(sendmsg_code)\n",
+                "import ctypes, errno, socket, sys\na, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)\ntry:\n    a.sendmsg([b'probe'])\n    sendmsg_code = 0\nexcept OSError as exc:\n    sendmsg_code = 77 if exc.errno == errno.EPERM else 78\nlibc = ctypes.CDLL(None, use_errno=True)\nlibc.syscall.restype = ctypes.c_long\nres = libc.syscall(ctypes.c_long(int(sys.argv[1])), ctypes.c_int(a.fileno()), ctypes.c_void_p(0), ctypes.c_uint(0), ctypes.c_int(0))\nif res == -1:\n    err = ctypes.get_errno()\n    sendmmsg_code = 77 if err == errno.EPERM else 79\nelse:\n    sendmmsg_code = 0\nif sendmsg_code != sendmmsg_code:\n    sys.exit(80)\nsys.exit(sendmsg_code)\n",
                 &libc::SYS_sendmmsg.to_string(),
             ])
             .status()?;

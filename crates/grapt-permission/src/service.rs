@@ -14,6 +14,7 @@
 //! and `grant_always` (a durable, project-scoped rule that REFUSES with zero
 //! writes when no project resolves — never degrading to Once).
 
+use crate::event::{MAX_RULE_ACTION_BYTES, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES};
 use crate::policy::{UnresolvedAction, UnresolvedApproval};
 use grapt_store::{
     AggregateId, AppendInput, EventStore, GovernedTransaction, HeldWriters, ProjectionId,
@@ -191,10 +192,41 @@ fn project_http_asked(
     Ok(())
 }
 
+fn validate_rule_coordinates(
+    project: &str,
+    action: &str,
+    source: ProjectionSource,
+) -> Result<(), &'static str> {
+    if !(1..=MAX_RULE_PROJECT_BYTES).contains(&project.len()) {
+        return Err("saved permission project exceeds its byte bound");
+    }
+    if !(1..=source.max_saved_action_bytes()).contains(&action.len()) {
+        return Err("saved permission action exceeds its byte bound");
+    }
+    Ok(())
+}
+
+fn validate_rule_save(
+    project: &str,
+    action: &str,
+    patterns: &[String],
+    source: ProjectionSource,
+) -> Result<(), &'static str> {
+    validate_rule_coordinates(project, action, source)?;
+    if patterns
+        .iter()
+        .any(|pattern| pattern.len() > MAX_RULE_RESOURCE_BYTES)
+    {
+        return Err("saved permission resource exceeds its byte bound");
+    }
+    Ok(())
+}
+
 fn project_always_rule(
     tx: &Transaction<'_>,
     request: &PermissionId,
     created_ms: i64,
+    source: ProjectionSource,
 ) -> Result<(), String> {
     let row = tx
         .query_row(
@@ -222,6 +254,10 @@ fn project_always_rule(
             "permission {request}: saved resources exceed the replay bound"
         ));
     }
+    if !patterns.is_empty() {
+        validate_rule_save(&project, &action, &patterns, source)
+            .map_err(|reason| format!("permission {request}: {reason}"))?;
+    }
     for pattern in patterns {
         tx.execute(
             "INSERT INTO permission_http_rule_origin(project_id,action,resource,permission_id)
@@ -245,6 +281,24 @@ fn project_always_rule(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ProjectionSource {
+    Live,
+    // Previously committed coordinates predate the current live-write limits.
+    Historical,
+}
+
+impl ProjectionSource {
+    fn max_saved_action_bytes(self) -> usize {
+        match self {
+            Self::Live => MAX_RULE_ACTION_BYTES,
+            // Before live saves had an action limit, the whole HTTP request
+            // was bounded to 64 KiB. Keep that ceiling for replay and reads.
+            Self::Historical => 64 * 1024,
+        }
+    }
+}
+
 /// Projects permission decisions and saved-rule withdrawals. The service
 /// decides legality BEFORE the append; the projector applies the already-legal
 /// transition and enforces session-scoped, exactly-one-row writes.
@@ -259,6 +313,16 @@ impl Projector for PermissionProjector {
         &mut self,
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
+    ) -> Result<(), grapt_store::ProjectorError> {
+        Self::project_event(tx, event, ProjectionSource::Live)
+    }
+}
+
+impl PermissionProjector {
+    fn project_event(
+        tx: &Transaction<'_>,
+        event: &grapt_store::DecodedEvent,
+        source: ProjectionSource,
     ) -> Result<(), grapt_store::ProjectorError> {
         let decoded = crate::PermissionEvent::decode(
             event.kind.name(),
@@ -308,7 +372,7 @@ impl Projector for PermissionProjector {
                     &request,
                 )?;
                 if reply == PermissionReply::Always {
-                    project_always_rule(tx, &request, event.created_ms)?;
+                    project_always_rule(tx, &request, event.created_ms, source)?;
                 }
             }
             Some(crate::PermissionEvent::Suspended {
@@ -369,6 +433,7 @@ pub use http::{
     PermissionHttpSnapshot, PermissionHttpSource, PermissionHttpState, PermissionOwner,
     PermissionReplyCommand, PermissionReplyEffect, PermissionRevokeRuleCommand,
     PermissionRuleWithdrawal, SavedPermissionRule, SessionPermissionRule,
+    MAX_HTTP_SAVE_RESOURCE_BYTES,
 };
 
 #[cfg(test)]

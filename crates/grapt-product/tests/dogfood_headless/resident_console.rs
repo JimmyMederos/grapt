@@ -131,7 +131,7 @@ fn resident_in_private_console(break_event: bool) -> TestResult {
     let _release = Release(release);
     let mut product = start_isolated_product(&root, provider.address);
     let address = await_ready(&root, &mut product);
-    let session = create(address);
+    let session = create_in(address, &root);
     let mut resident = start_resident_client(&root, address, &session, &provider)?;
     let path = format!("/api/session/{session}/prompt");
     let later = thread::spawn(move || {

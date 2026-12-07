@@ -9,9 +9,10 @@ const FILE_KEY: &str = "sk-J01-S1b-FILE-STORED-KEY-4e1d9a";
 fn a_file_stored_key_never_reaches_a_shell_tools_environment(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("credential-children");
-    prepare(&root, 120_000);
-    unattended(&root);
+    let base = root("credential-children");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = layout.service.as_path();
+    unattended(root);
     fs::write(root.join("provider.credential"), FILE_KEY)?;
     let provider = ProviderFixture::start(vec![
         Script::ToolShell {
@@ -20,8 +21,8 @@ fn a_file_stored_key_never_reaches_a_shell_tools_environment(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
     let session = create(address);
     json(
         address,
@@ -47,9 +48,9 @@ fn a_file_stored_key_never_reaches_a_shell_tools_environment(
         !bodies[1].contains(FILE_KEY),
         "a spawned shell tool's environment carried the file-stored key"
     );
-    child.stop_after_witness(&root);
+    child.stop_after_witness(root);
     drop(child);
-    process_fixture::cleanup(&root);
+    process_fixture::cleanup(&base);
     Ok(())
 }
 

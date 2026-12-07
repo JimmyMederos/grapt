@@ -389,7 +389,7 @@ impl ShellLaunch<'_> {
             .env_clear()
             .envs(environment.iter());
         let pending = if let Some(plan) = environment.sandbox() {
-            use sandbox::windows::{quote, Pending};
+            use sandbox::windows::{broker_directory, broker_environment, quote, Pending};
             let line = format!(
                 "{} /D /S /C \"{text}\"",
                 quote(terminal::launch_path(program)?.as_os_str())?,
@@ -401,14 +401,14 @@ impl ShellLaunch<'_> {
                 environment,
                 timeout_ms,
             )?;
-            command = windows_spawn::Command::new(
-                std::env::current_exe().map_err(|e| format!("sandbox helper unavailable: {e}"))?,
-            );
+            let image =
+                std::env::current_exe().map_err(|e| format!("sandbox helper unavailable: {e}"))?;
+            command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
-                .current_dir(terminal::shell_cwd(root, true)?)
+                .current_dir(broker_directory(&image)?)
                 .env_clear()
-                .envs(environment.iter());
+                .envs(broker_environment());
             Some(pending)
         } else {
             None

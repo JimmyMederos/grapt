@@ -11,6 +11,7 @@ const MAX_READINGS: usize = 128;
 #[derive(Debug)]
 pub struct CommandReading {
     commands: Vec<Vec<String>>,
+    restrictions: Vec<Vec<String>>,
     complete: bool,
     exhausted: bool,
     bytes: usize,
@@ -21,6 +22,11 @@ impl CommandReading {
     /// Original program spelling and argument text after shell quote removal.
     pub fn commands(&self) -> &[Vec<String>] {
         &self.commands
+    }
+
+    /// Alternate reads that can narrow the decision without granting a call.
+    pub fn restriction_commands(&self) -> &[Vec<String>] {
+        &self.restrictions
     }
 
     /// Every interpretation was read completely within the declared bounds.
@@ -54,10 +60,18 @@ impl CommandReading {
     }
 
     pub(super) fn record(&mut self, words: &[Word]) {
+        self.capture(words, false);
+    }
+
+    pub(super) fn restrict(&mut self, words: &[Word]) {
+        self.capture(words, true);
+    }
+
+    fn capture(&mut self, words: &[Word], restriction_only: bool) {
         let bytes = words
             .iter()
             .fold(0usize, |total, word| total.saturating_add(word.text.len()));
-        if self.commands.len() >= MAX_COMMANDS
+        if self.commands.len() + self.restrictions.len() >= MAX_COMMANDS
             || words.len() > MAX_WORDS
             || bytes > MAX_CAPTURE_BYTES.saturating_sub(self.bytes)
         {
@@ -66,8 +80,12 @@ impl CommandReading {
         }
         self.complete &= !words.iter().any(|word| word.dynamic);
         self.bytes += bytes;
-        self.commands
-            .push(words.iter().map(|word| word.text.clone()).collect());
+        let out = if restriction_only {
+            &mut self.restrictions
+        } else {
+            &mut self.commands
+        };
+        out.push(words.iter().map(|word| word.text.clone()).collect());
     }
 }
 
@@ -82,6 +100,7 @@ pub fn simple_commands(resource: &str) -> CommandReading {
         outside_cwd: false,
         reading: Some(CommandReading {
             commands: Vec::new(),
+            restrictions: Vec::new(),
             complete: true,
             exhausted: false,
             bytes: 0,
@@ -106,6 +125,7 @@ pub fn simple_commands(resource: &str) -> CommandReading {
     }
     analyzer.reading.take().unwrap_or_else(|| CommandReading {
         commands: Vec::new(),
+        restrictions: Vec::new(),
         complete: false,
         exhausted: true,
         bytes: 0,
@@ -118,7 +138,7 @@ pub fn simple_commands(resource: &str) -> CommandReading {
 /// restrictions, but cannot supply a complete positive reading.
 pub(super) fn wrapper_options_known(name: &str, args: &[Word], rest: &[Word]) -> bool {
     // The lockfile is an additional write, not argv forwarding.
-    if name == "flock" {
+    if matches!(name, "flock" | "chroot" | "wsl") {
         return false;
     }
     let consumed = &args[..args.len().saturating_sub(rest.len())];

@@ -106,6 +106,9 @@ pub(super) fn admit_rule_patterns(
     action: &str,
     proposed: &[String],
 ) -> Result<(), PermissionHttpError> {
+    if !proposed.is_empty() {
+        validate_http_rule_save(project, action, proposed)?;
+    }
     let existing = {
         let mut statement = tx.prepare(
             "SELECT resource FROM permission_http_rule

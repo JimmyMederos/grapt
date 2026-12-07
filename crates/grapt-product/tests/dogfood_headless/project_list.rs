@@ -147,7 +147,7 @@ fn projects_are_where_sessions_live_and_never_the_service_root() {
     // A fresh profile lists nothing; a Session placed in the service root
     // still makes no project of it.
     let fresh = projects(address, &root);
-    let _in_root = create(address);
+    let _in_root = create_at(address, &root);
     let after_root = projects(address, &root);
 
     create_at(address, &a);
