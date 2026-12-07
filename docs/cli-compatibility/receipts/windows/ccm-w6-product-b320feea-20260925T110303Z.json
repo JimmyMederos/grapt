@@ -4,7 +4,6 @@
   "mode": "witness",
   "witness": "cli_compatibility::",
   "history_bytes": null,
-  "root": "E:\\cli-matrix\\runs\\ccm-w6-product-b320feea-20260925T110303Z",
   "platform": "win32",
   "started_utc": "20260925T110303Z",
   "bounds_s": {

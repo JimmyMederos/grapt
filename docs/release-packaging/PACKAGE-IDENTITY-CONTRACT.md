@@ -1,7 +1,6 @@
 # Release package identity — the minimal shared contract
 
-Version 1. Defined by R6-RELEASE-PACKAGING-01. Consumed by
-R6-MIGRATION-RECOVERY-01, which reads identity and returns the existing
+Version 1. Migration recovery reads package identity and returns the existing
 migration eligibility receipt.
 
 **Every field below already exists in the tree.** Nothing here is a proposed
@@ -81,9 +80,7 @@ can attach to — nothing about the shape or era of the database underneath it.
 
 Store compatibility is a SEPARATE identity, bound through the migration
 eligibility evidence below: `PRAGMA user_version`, the `engine_epoch`
-attribution row, and the source/candidate fingerprints. R6-MIGRATION-RECOVERY-01
-owns establishing it; this campaign carries it as a distinct field when a package needs it and
-never substitutes a protocol version for it.
+attribution row, and the source/candidate fingerprints. Package identity carries store compatibility separately from the protocol version.
 
 ### 4. Declared entry points
 
@@ -169,7 +166,7 @@ DO NOT RELY ON YET, because it is measured absent rather than assumed present:
   same commit that adopts a new accepted product, exactly as the pin's own
   `how_to_update` requires.
 
-## What this campaign CONSUMES from R6-MIGRATION-RECOVERY-01
+## Migration eligibility receipt
 
 The migration eligibility receipt, which already exists and which I read at the
 pinned base rather than taking on report —

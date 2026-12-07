@@ -1,8 +1,7 @@
 //! Process-local Session execution coordinator.
 //!
-//! Law: `SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md`
-//! §"Session lifecycle", and the four laws the seed fixture proves
-//! (`fixtures/rust-reconstruction/README.md`).
+//! The session fixture documents the lifecycle invariants in
+//! `fixtures/rust-reconstruction/README.md`.
 //!
 //! # No clustering fiction
 //!

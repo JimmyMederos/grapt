@@ -1,8 +1,6 @@
 //! The verified tool-binary activation boundary (security-continuity row 1).
 //!
-//! Law consumed, by name: section 8 row 1 of
-//! `SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md` — a tool binary
-//! activates only when its archive sha256, source URL and per-target pin all
+//! A tool binary activates only when its archive sha256, source URL and per-target pin all
 //! match; a revoked or re-cut pin at the same version refuses; identity write
 //! failure rolls back activation. The disposition names this crate as the
 //! Rust owner. The complete typed contract, bounds and refusal taxonomy are

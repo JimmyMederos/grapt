@@ -19,7 +19,7 @@ use super::*;
 
 /// Ceiling on observing ONE child event: readiness, an announcement or an
 /// exit. A correct startup was still running at 5.5 s under measured I/O
-/// pressure (trace 20260924192435-4327654641e44b51); this value is a
+/// pressure; this value is a
 /// diagnostic choice pending measured distributions, not a startup SLO.
 pub(super) const OBSERVATION_BUDGET: Duration = Duration::from_secs(120);
 

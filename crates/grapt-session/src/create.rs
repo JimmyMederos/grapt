@@ -1,8 +1,7 @@
 //! Durable session create: the one route that seeds a Session.
 //!
-//! Law: `SECODE_RUST_FOUNDATIONAL_TYPES_AND_LIFECYCLES_2026-08-07.md`
-//! §"Session lifecycle" (`prompt admission writes a durable pending record`
-//! presupposes a Session that durably exists); the R1 determinism row
+//! Prompt admission requires a durable session before it writes a pending
+//! record. The determinism witness
 //! (`ClockAuthority`/`IdAuthority` are injected at durable and lifecycle
 //! boundaries, ambient calls are adapter-only); and the store's
 //! commit-before-notify law — the seed event, every projector row and every

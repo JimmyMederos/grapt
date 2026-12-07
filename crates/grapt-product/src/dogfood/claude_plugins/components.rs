@@ -21,7 +21,7 @@ pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, S
             || ["settings.json", ".mcp.json", ".lsp.json"].contains(&path.as_str())
         {
             return Err(format!(
-                "Claude plugin component {} is not supported in this slice",
+                "Claude plugin component {} is not supported by Grapt",
                 first.escape_debug()
             ));
         }

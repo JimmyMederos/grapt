@@ -70,8 +70,7 @@ pub enum GapReason {
     /// This REPLACED a `SequenceGap` variant that fired whenever a durable
     /// sequence was not exactly one greater than the last. That invariant was
     /// invented here and the contract contradicts it outright: within-aggregate
-    /// sequences are monotonic-WITH-GAPS and must never be assumed contiguous
-    /// (SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md:175-179), `Seq` is
+    /// sequences are monotonic and can have gaps. `Seq` is
     /// a position in the aggregate's DURABLE LOG rather than a delivery counter
     /// (packages/schema/src/event.ts:15-19), and `/api/event` is volatile by
     /// contract with overflow and disconnection losing events outright

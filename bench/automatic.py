@@ -79,7 +79,7 @@ def main():
     parser.add_argument('--trigger-profile', default='c04-32k',
                         help='c04-32k (default) or grapt-only c04-long-128k')
     parser.add_argument('--server-side', choices=['off', 'on'], default='off',
-                        help='SE provider compaction arm; off uses SE summary')
+                        help='Use provider compaction when supported')
     parser.add_argument('--weekly-budget-ledger', type=Path)
     parser.add_argument('--allocation-ledger', type=Path,
                         default=Path.home()/'.cache/grapt/bench-private/C04-paid-allocation.json')

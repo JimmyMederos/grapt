@@ -66,12 +66,12 @@ available, otherwise Windows PowerShell. Native user hooks keep their existing s
 
 Command hooks retain the native metadata, decision, permission and timeout contract:
 at most 16 commands per event, 60 seconds per command, and bounded input/output.
-Tool events require a Claude tool payload adapter and refuse activation in this slice.
+Tool events require a Claude tool payload adapter and cannot be activated in Grapt.
 Non-empty lifecycle matchers, async hooks, exec-form `args`, alternate `shell` declarations and
 non-command handlers refuse activation. Hook configuration uses the catalog's 64 KiB
 limit. Prompt text, transcripts and provider credentials are absent from hook input.
 Claude tool input/output schema adapters and additional lifecycle payload fields remain
-follow-up compatibility work; this slice does not claim the full upstream hook contract.
+follow-up compatibility work; Grapt implements the hook events documented above.
 
 Install is idempotent. An existing name with changed contents requires update
 support, which is not available yet. Project/local installation scopes, update,

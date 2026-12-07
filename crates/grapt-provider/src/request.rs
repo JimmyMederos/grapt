@@ -1,8 +1,5 @@
 //! Provider request boundary — one named request type per protocol family.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Provider request boundary".
-//!
 //! # The defect this closes
 //!
 //! The oracle builds one generic body and then *removes* fields the route

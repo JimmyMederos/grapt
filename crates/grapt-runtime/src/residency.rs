@@ -1,10 +1,8 @@
 //! Proof that a drain's spawned work is *gone*, not merely told to stop.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Cancellation ownership", whose shutdown sequence ends "join every task
-//! with a bounded supervised shutdown policy" and "release handles only after
-//! terminal commit" — and which then says plainly: *"If the process dies, Rust
-//! does not pretend `Drop` completed this work."*
+//! During shutdown, join each supervised task within the shutdown bound.
+//! Release handles after the terminal commit. Process loss can interrupt
+//! cleanup and is handled by the durable receipt.
 //!
 //! # The gap this closes
 //!

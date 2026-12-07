@@ -575,7 +575,7 @@ fn promotion_rejects_unknown_pending_delivery_instead_of_stranding_it() -> TestR
 
 #[test]
 fn contending_admitters_serialize_inside_the_transaction() -> TestResult {
-    // Review A witness: bounded start signals place both callers in the same window;
+    // Bounded start signals place both callers in the same window;
     // BEGIN IMMEDIATE serializes them and the loser deterministically
     // reconciles inside its own transaction — never a projector PK error.
     let dir = scratch_dir("barrier")?;
@@ -746,7 +746,7 @@ fn malformed_admission_history_is_scoped_to_its_session() -> TestResult {
 
 #[test]
 fn promotion_never_moves_an_input_across_sessions() -> TestResult {
-    // Review C witness: the projector consumes a pending row only when the
+    // The projector consumes a pending row only when the
     // promoted event's session matches; a cross-session promotion attempt
     // fails and rolls back, leaving the pending row where it belongs.
     let (mut inbox, session) = fresh()?;

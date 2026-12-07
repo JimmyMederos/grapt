@@ -1,10 +1,5 @@
 //! Normalized provider-stream vocabulary for one physical attempt.
 //!
-//! Law: `docs/reports/SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! in the `grapt` repository, binding for this crate.
-//! Every deviation from it is a **disclosed** behaviour
-//! change, marked `DISCLOSED` at the point of departure — never silent.
-//!
 //! # Scope
 //!
 //! This crate owns three things:

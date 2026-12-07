@@ -282,7 +282,7 @@ fn unsupported_implicit_components_and_untrusted_registry_never_activate() -> Re
             .operation(json!({"action":"install","plugin":"one@local"}))
             .err()
             .ok_or("implicit component activated")?;
-        assert!(error.contains("not supported"), "{error}");
+        assert!(error.contains("is not supported by Grapt"), "{error}");
         std::fs::remove_dir(directory).map_err(io)?;
     }
     for name in ["settings.json", ".mcp.json", ".lsp.json"] {

@@ -1,6 +1,5 @@
 # PLUGIN-LINUX-REAP-01: contract
 
-- Charter: `docs/campaigns/PLUGIN-LINUX-REAP-01.md` (blob `da95368c`, byte-verified from the controller).
 - Base: dev `3ac2fb5ec0f05a3bea845214ee3c348ba1ccdfde`, branch `plugin-linux-reap`.
 - Admitted with scope additions (RSS case in J01), a memory-side ruling and a W2 seam ruling.
 
@@ -277,8 +276,7 @@ so per-supervisor bounds do not compose into an aggregate guarantee.
   `crates/grapt-plugin/src/protocol.rs`). At the base the ceiling equaled
   the threshold, and the watchdog evaluates its OOM branch before its
   threshold branch, so any ceiling hit became the first attributable cause of
-  death and preempted the observed threshold. Field: the CCM battery (run
-  20260926000830-85b6f235c07245de) red the rss witness at its explicit
+  death and preempted the observed threshold. Field: the CCM battery failed the RSS test at its explicit
   128 MiB limit with the boundary message, and a PSF battery at
   loadavg ~10 hit the default 256 MiB threshold-as-ceiling on 22/27 spawns.
 - The **headroom** is the stated margin between threshold and ceiling.

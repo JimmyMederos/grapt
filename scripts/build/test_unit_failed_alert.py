@@ -1,4 +1,4 @@
-"""A failed SE Code unit produces exactly one coordinator alert naming it.
+"""A failed Grapt unit produces exactly one coordinator alert naming it.
 
 The mail carries only what systemd passed the OnFailure handler as
 MONITOR_* variables, so an unavailable journal, journal content, and a
@@ -61,7 +61,7 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(recipient, 'agt-alpha-1', 'the coordinator')
         self.assertEqual(
             sent,
-            'secode-unit-failed: SE Code unit secode-retention.service failed: '
+            'secode-unit-failed: Grapt unit secode-retention.service failed: '
             'result=exit, exit 1.\n'
             f'Invocation: {INVOKE}\n'
             f'Read locally: journalctl _SYSTEMD_INVOCATION_ID={INVOKE}',
@@ -128,7 +128,7 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(len(sends), 1)
         self.assertEqual(
             sends[0][2],
-            f'secode-unit-failed: SE Code unit {UNIT} failed: result=timeout.\n'
+            f'secode-unit-failed: Grapt unit {UNIT} failed: result=timeout.\n'
             f'Invocation: {INVOKE}\n'
             f'Read locally: journalctl _SYSTEMD_INVOCATION_ID={INVOKE}')
 

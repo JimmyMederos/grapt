@@ -10,7 +10,7 @@ param(
     [string]$ReceiptRoot = $env:GRAPT_RECEIPT_ROOT
 )
 
-# R6-RELEASE-PACKAGING-01 Linux ARTIFACT BUILD on the governed carrier.
+# release packaging Linux ARTIFACT BUILD on the governed carrier.
 #
 # This mirrors scripts/run-linux.ps1 and scripts/daily-use/run-j01-mutations.ps1
 # rather than replacing either. Why a campaign-local launcher exists at all:

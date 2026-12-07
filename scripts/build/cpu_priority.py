@@ -20,7 +20,7 @@ def units():
     # No dash in the slice name: it must be a sibling of app.slice, rather
     # than a child of an implicitly created, equally weighted parent slice.
     return {SLICE: f'''[Unit]
-Description=SE Code gate CPU priority
+Description=Grapt gate CPU priority
 [Slice]
 CPUWeight={WEIGHT}
 '''}

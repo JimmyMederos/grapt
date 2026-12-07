@@ -1,9 +1,6 @@
 //! Strict, bounded decoding for user-authored configuration documents.
 //!
-//! Law: master `docs/reports/SECODE_RUST_RECONSTRUCTION_DISPOSITION_2026-08-07.md`
-//! Config row — "PRESERVE-CONTRACT + REDESIGN" — and the constitution's rule that
-//! "User-authored configuration and public request decoding preserve structured
-//! paths through a `serde_path_to_error`-class boundary."
+//! Decode errors preserve the structured path to the invalid value.
 //!
 //! # What this crate owns TODAY
 //!

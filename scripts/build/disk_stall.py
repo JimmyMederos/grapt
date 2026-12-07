@@ -139,7 +139,7 @@ def capacity_warning(cache, actor, now=None, notify=None):
         if ((row['attempted'] is not None and now-row['attempted'] < 300)
                 or (row['sent'] is not None and now-row['sent'] < REPEAT_SECONDS)):
             return None
-        body = (f'SE Code disk pressure: root has {root_free/1024**3:.1f} GiB free; '
+        body = (f'Grapt disk pressure: root has {root_free/1024**3:.1f} GiB free; '
                 f'cache/NVMe has {free/1024**3:.1f} GiB free. '
                 'An alert requires less than 80 GiB free or a change greater than 5 GiB '
                 'on a disk below 100 GiB; '

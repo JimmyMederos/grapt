@@ -16,7 +16,7 @@ import time
 import cargo_observation
 
 
-# Binding cap for the shared SE Code cache. One 1.9 TB disk is shared with
+# Binding cap for the shared Grapt cache. One 1.9 TB disk is shared with
 # StateEngine, so the cache keeps a ceiling far below the disk rather than the
 # 300 GiB it used to advertise: three admissions to the 60 GiB floor happened
 # in one day with the old number.

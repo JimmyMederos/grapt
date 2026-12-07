@@ -1,9 +1,8 @@
 //! Serialized attempt owner and supervisor — the first `grapt-runtime`
 //! vertical.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Bounded handoff and backpressure", §"Attempt lifecycle, tools, and
-//! durable order", §"Cancellation ownership". Budgets ruled in the
+//! Runtime boundaries cover bounded handoff, durable attempt ordering, and cancellation.
+//! Budgets are documented in the
 //! provider-stream review of 2026-08-08 and measured over the frozen clone.
 //!
 //! # What this crate owns

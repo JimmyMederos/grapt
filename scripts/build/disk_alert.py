@@ -126,7 +126,7 @@ def deliver(cache, actor, now=None, send=None, registry=None):
         streak_id = hygiene_outcomes.streak_id(latest)
         if state.get('announced') == streak_id:
             return None
-        body = (f'SE Code cleanup has refused {latest["streak_len"]} passes in a row (threshold '
+        body = (f'Grapt cleanup has refused {latest["streak_len"]} passes in a row (threshold '
                 f'{hygiene_outcomes.ALERT_STREAK}). Last reason: {latest["detail"] or "no detail recorded"}. '
                 'The hourly cleaner is not reclaiming disk. Inspect journalctl --user '
                 '-u secode-disk-hygiene.service and the cache census before the floor.')
