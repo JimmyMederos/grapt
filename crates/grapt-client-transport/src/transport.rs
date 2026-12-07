@@ -317,12 +317,11 @@ impl SseFramer {
                 return Err(SseFrameTooLarge { bound: self.bound });
             }
             self.buffer.extend_from_slice(line);
-            let delimiter = if self.buffer.ends_with(b"\r\n\r\n") {
-                4
-            } else if self.buffer.ends_with(b"\n\n") {
-                2
-            } else {
-                continue;
+            let delimiter = match self.buffer.as_slice() {
+                [.., b'\r', b'\n', b'\r', b'\n'] => 4,
+                [.., b'\r', b'\n', b'\n'] | [.., b'\n', b'\r', b'\n'] => 3,
+                [.., b'\n', b'\n'] => 2,
+                _ => continue,
             };
             self.buffer.truncate(self.buffer.len() - delimiter);
             self.complete = true;
