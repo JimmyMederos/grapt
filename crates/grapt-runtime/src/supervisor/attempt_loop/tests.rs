@@ -34,6 +34,7 @@ pub(super) fn quiet_step() -> watch::Receiver<Option<grapt_types::InterruptionSo
     receiver
 }
 
+mod interrupt_refusal;
 mod nonclean_exit;
 mod reader_cancellation;
 
@@ -897,20 +898,21 @@ mod ending_precedence {
         )
     }
 
+    /// A refusal keeps its seat, and an interrupt observed before it stays
+    /// a fact the report must still name — exactly as the parallel fields
+    /// the algebra replaced did.
     #[test]
-    fn a_refusal_outranks_every_other_ending() {
+    fn a_refusal_never_erases_an_observed_interrupt() {
+        let interrupt = AttemptCancelCause::Interrupted {
+            by: InterruptionSource::User,
+        };
         let mut ending = Ending::Streaming;
-        ending.finish(FinishReason::Stop);
+        ending.cancel(interrupt);
         ending.refuse(OwnerError {
             reason: "the store refused".into(),
         });
-        // A later cancellation can never displace a recorded refusal.
-        ending.cancel(AttemptCancelCause::Interrupted {
-            by: InterruptionSource::User,
-        });
-        assert!(ending.is_refused());
-        assert!(!ending.is_cancelled());
-        assert_eq!(ending.cause(), None);
+        assert!(ending.is_refused() && ending.is_cancelled());
+        assert_eq!(ending.cause(), Some(interrupt));
     }
 
     #[test]

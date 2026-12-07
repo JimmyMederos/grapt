@@ -1,7 +1,6 @@
 use super::*;
 use crate::owner::{Observation, RecordingOwner};
 use crate::residency::DrainResidency;
-use crate::supervisor::attempt_loop::CallPhase;
 use crate::supervisor::{AttemptReport, BoxFuture, ProviderReader, StepOutcome};
 use grapt_provider::{AdapterState, AttemptFragment, FinishReason, ToolExecution};
 use std::collections::BTreeSet;
@@ -224,7 +223,7 @@ async fn abandoned_child_has_one_unknown_effect_terminal() {
                 reply,
             },
             &mut owner,
-            &BTreeMap::new(),
+            |_| false,
             &DefaultRunner,
         )
         .await
@@ -235,7 +234,7 @@ async fn abandoned_child_has_one_unknown_effect_terminal() {
                 call: child.clone(),
             },
             &mut owner,
-            &BTreeMap::new(),
+            |_| false,
             &DefaultRunner,
         )
         .await
@@ -274,7 +273,7 @@ async fn admit(
                 reply,
             },
             owner,
-            &BTreeMap::new(),
+            |_| false,
             &DefaultRunner,
         )
         .await
@@ -343,7 +342,7 @@ async fn nested_fanout_parent_scope_and_terminal_replay_are_bounded() {
                 reply,
             },
             &mut owner,
-            &BTreeMap::new(),
+            |_| false,
             &DefaultRunner,
         )
         .await
@@ -442,7 +441,6 @@ async fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
     let mut state = NestedState::default();
     state.register(parent.clone());
     let mut owner = RecordingOwner::new();
-    let top_level = BTreeMap::from([(parent.clone(), CallPhase::Observed)]);
     for child in [&unexecuted_child, &dispatched_child] {
         let (reply_tx, _reply_rx) = tokio::sync::oneshot::channel();
         assert!(state
@@ -456,7 +454,7 @@ async fn abandoned_nested_approval_reports_effect_failed_and_clears_tracker() {
                     reply: reply_tx,
                 },
                 &mut owner,
-                &top_level,
+                |call| *call == parent,
                 &runner,
             )
             .await

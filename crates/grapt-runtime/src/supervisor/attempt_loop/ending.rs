@@ -22,7 +22,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             // one, or an outside force ended the attempt first. A
             // cancellation or an owner refusal settles the attempt before
             // this Err is ever committed.
-            Ending::Streaming | Ending::Cancelled(_) | Ending::Refused(_) => {
+            Ending::Streaming | Ending::Cancelled(_) | Ending::Refused { .. } => {
                 Err(AttemptFailure::new(
                     AttemptTerminalReason::ProviderFailure {
                         class: TerminalClass::InvalidProviderOutput,
@@ -46,7 +46,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         // whatever the stream or a cancellation had reached, so it settles
         // first and commits nothing.
         let (fact, outcome) = match &self.ending {
-            Ending::Refused(error) => {
+            Ending::Refused { error, .. } => {
                 return StepOutcome::OwnerRejected {
                     error: error.clone(),
                 };

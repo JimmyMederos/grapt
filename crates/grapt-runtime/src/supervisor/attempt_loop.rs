@@ -146,7 +146,9 @@ struct AttemptState<O> {
 /// cancellation, an owner refusal — could all be `Some` at once, and every
 /// reader re-derived which one won. Here exactly one ending is held, and
 /// the transitions state the precedence once: an owner refusal outranks a
-/// cancellation, which outranks the stream's own terminal.
+/// cancellation, which outranks the stream's own terminal. A refusal does
+/// not erase an interrupt already observed: it is carried inside the
+/// refusal, so the report still names the cancellation.
 #[derive(Debug)]
 enum Ending {
     /// Nothing terminal has been observed; the stream is still live.
@@ -158,8 +160,13 @@ enum Ending {
     Failed(AttemptFailure),
     /// A cancellation was observed; it outranks the stream's own terminal.
     Cancelled(AttemptCancelCause),
-    /// The durable owner refused a fact; it outranks everything.
-    Refused(OwnerError),
+    /// The durable owner refused a fact; it outranks everything. The
+    /// cancellation observed before the refusal rides along: the attempt
+    /// stops on the refusal, but the interrupt stays a fact.
+    Refused {
+        error: OwnerError,
+        cancelled: Option<AttemptCancelCause>,
+    },
 }
 
 impl Ending {
@@ -176,34 +183,52 @@ impl Ending {
         *self = Self::Failed(failure);
     }
 
-    /// A cancellation was observed. It outranks the stream's ending but
-    /// never an owner refusal, which is recorded over everything.
+    /// A cancellation was observed. It outranks the stream's ending; an
+    /// owner refusal keeps its seat, but the interrupt is still recorded
+    /// inside it.
     fn cancel(&mut self, cause: AttemptCancelCause) {
-        if !matches!(self, Self::Refused(_)) {
-            *self = Self::Cancelled(cause);
+        match self {
+            Self::Refused { cancelled, .. } => *cancelled = Some(cause),
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) | Self::Cancelled(_) => {
+                *self = Self::Cancelled(cause)
+            }
         }
     }
 
     /// The durable owner refused a fact: recorded over everything, because
-    /// the attempt stops rather than proceeding on unwritten state.
+    /// the attempt stops rather than proceeding on unwritten state. An
+    /// interrupt observed before the refusal is carried into the refusal.
     fn refuse(&mut self, error: OwnerError) {
-        *self = Self::Refused(error);
+        let cancelled = match self {
+            Self::Cancelled(cause) => Some(*cause),
+            Self::Refused { cancelled, .. } => *cancelled,
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => None,
+        };
+        *self = Self::Refused { error, cancelled };
     }
 
-    /// The cancellation's cause, when this ending is a cancellation.
+    /// The cancellation's cause, when an interrupt was observed: as the
+    /// ending itself, or carried inside a refusal.
     fn cause(&self) -> Option<AttemptCancelCause> {
         match self {
             Self::Cancelled(cause) => Some(*cause),
-            Self::Streaming | Self::Finished(_) | Self::Failed(_) | Self::Refused(_) => None,
+            Self::Refused { cancelled, .. } => *cancelled,
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => None,
         }
     }
 
+    /// Whether an interrupt was observed, whether or not a later refusal
+    /// took the ending's seat.
     fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled(_))
+        match self {
+            Self::Cancelled(_) => true,
+            Self::Refused { cancelled, .. } => cancelled.is_some(),
+            Self::Streaming | Self::Finished(_) | Self::Failed(_) => false,
+        }
     }
 
     fn is_refused(&self) -> bool {
-        matches!(self, Self::Refused(_))
+        matches!(self, Self::Refused { .. })
     }
 }
 
@@ -273,7 +298,7 @@ impl<O: AttemptOwner> AttemptState<O> {
 
                 // Nested commits must acknowledge before their parent finishes.
                 Some(request) = io.nested_rx.recv() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.calls, io.tools.as_ref()).await {
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, |call| self.calls.contains_key(call), io.tools.as_ref()).await {
                         self.ending.refuse(error);
                         break;
                     }
@@ -288,11 +313,11 @@ impl<O: AttemptOwner> AttemptState<O> {
                         self.ending.refuse(error);
                         break;
                     }
-                    self.calls.insert(call.clone(), CallPhase::Settled);
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call: call.clone(), outcome }).await {
                         self.ending.refuse(error);
                         break;
                     }
+                    self.calls.insert(call, CallPhase::Settled);
                 }
 
                 _ = io.cancel_rx.changed() => {
@@ -537,7 +562,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             io.tasks.abort_all();
         }
 
-        if let Ending::Cancelled(cause) = self.ending {
+        if let Some(cause) = self.ending.cause() {
             let _ = io.cancel_tx.send(Some(cause));
         }
         let timing = self.owner.timing_context();
@@ -600,7 +625,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 biased;
 
                 Some(request) = io.nested_rx.recv(), if !self.ending.is_refused() => {
-                    if let Err(error) = self.nested.handle(request, &mut self.owner, &self.calls, io.tools.as_ref()).await {
+                    if let Err(error) = self.nested.handle(request, &mut self.owner, |call| self.calls.contains_key(call), io.tools.as_ref()).await {
                         self.ending.refuse(error);
                         self.nested.stop_admission();
                         io.tasks.abort_all();
@@ -617,10 +642,11 @@ impl<O: AttemptOwner> AttemptState<O> {
                         io.tasks.abort_all();
                         continue;
                     }
-                    self.calls.insert(call.clone(), CallPhase::Settled);
-                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await {
+                    if let Err(error) = commit(&mut self.owner, DurableFact::ToolTerminal { call: call.clone(), outcome }).await {
                         self.ending.refuse(error);
                         io.tasks.abort_all();
+                    } else {
+                        self.calls.insert(call, CallPhase::Settled);
                     }
                 }
 
@@ -652,23 +678,32 @@ impl<O: AttemptOwner> AttemptState<O> {
 
         // Anything that landed after the last task joined.
         while let Ok(ToolMessage::Terminal { call, outcome }) = io.tool_rx.try_recv() {
-            if matches!(self.calls.get(&call), Some(CallPhase::Settled)) {
+            if matches!(self.calls.get(&call), Some(CallPhase::Settled)) || self.ending.is_refused()
+            {
                 continue;
             }
-            self.calls.insert(call.clone(), CallPhase::Settled);
-            if !self.ending.is_refused() {
-                if let Err(error) =
-                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
-                {
-                    self.ending.refuse(error);
-                }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
             }
+            self.calls.insert(call, CallPhase::Settled);
         }
 
         // Classify anything that produced no terminal message as aborted, never as
         // success.
         let cancelled = self.ending.cause();
         for call in self.unsettled(CallPhase::Started) {
+            if self.ending.is_refused() {
+                continue;
+            }
             let known_unexecuted = io.tools.known_unexecuted(&call);
             let outcome = unsettled_tool_outcome(
                 &mut self.owner,
@@ -676,30 +711,37 @@ impl<O: AttemptOwner> AttemptState<O> {
                 cancelled,
                 known_unexecuted,
             );
-            self.calls.insert(call.clone(), CallPhase::Settled);
-            if !self.ending.is_refused() {
-                if let Err(error) =
-                    commit(&mut self.owner, DurableFact::ToolTerminal { call, outcome }).await
-                {
-                    self.ending.refuse(error);
-                }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
             }
+            self.calls.insert(call, CallPhase::Settled);
         }
         for call in self.unsettled(CallPhase::Hosted) {
-            self.calls.insert(call.clone(), CallPhase::Settled);
-            if !self.ending.is_refused() {
-                if let Err(error) = commit(
-                    &mut self.owner,
-                    DurableFact::ToolTerminal {
-                        call,
-                        outcome: ToolOutcome::ResultMissing,
-                    },
-                )
-                .await
-                {
-                    self.ending.refuse(error);
-                }
+            if self.ending.is_refused() {
+                continue;
             }
+            if let Err(error) = commit(
+                &mut self.owner,
+                DurableFact::ToolTerminal {
+                    call: call.clone(),
+                    outcome: ToolOutcome::ResultMissing,
+                },
+            )
+            .await
+            {
+                self.ending.refuse(error);
+                continue;
+            }
+            self.calls.insert(call, CallPhase::Settled);
         }
     }
 
@@ -724,7 +766,12 @@ impl<O: AttemptOwner> AttemptState<O> {
             if !self.ending.is_refused() {
                 if let Err(error) = self
                     .nested
-                    .handle(request, &mut self.owner, &self.calls, tools)
+                    .handle(
+                        request,
+                        &mut self.owner,
+                        |call| self.calls.contains_key(call),
+                        tools,
+                    )
                     .await
                 {
                     self.ending.refuse(error);

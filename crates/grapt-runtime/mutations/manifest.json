@@ -607,8 +607,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::over_limit_tool_call_is_refused_before_durable_opening",
-      "old": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.failure = Some(failure);\n                return Ok(true);\n            }\n        };",
-      "new": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.failure = Some(failure);\n                None\n            }\n        };"
+      "old": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.ending.fail(failure);\n                return Ok(true);\n            }\n        };",
+      "new": "        let launch = match self.prepare_tool(&fragment) {\n            Ok(launch) => launch,\n            Err(failure) => {\n                self.ending.fail(failure);\n                None\n            }\n        };"
     },
     {
       "id": "TD28",
@@ -616,8 +616,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop.rs",
       "test": "supervisor::attempt_loop::tests::provider_failure_aborts_never_returning_tool_before_attempt_failure",
-      "old": "        if self.cancelled.is_some() || refused || provider_ending.is_err() || queued_violation {",
-      "new": "        if self.cancelled.is_some() || refused {"
+      "old": "        if self.ending.is_cancelled() || refused || provider_ending.is_err() || queued_violation {",
+      "new": "        if self.ending.is_cancelled() || refused {"
     },
     {
       "id": "PA01",
@@ -796,8 +796,8 @@
       "package": "grapt-runtime",
       "file": "crates/grapt-runtime/src/supervisor/attempt_loop/ending.rs",
       "test": "supervisor::attempt_loop::tests::a_content_policy_finish_settles_as_failure_not_as_an_ending",
-      "old": "                Some(finish) => match finish.normalize() {\n                    NormalizedFinish::Completed { .. } => Ok(finish),\n                    NormalizedFinish::Failed { class } => Err(AttemptFailure::new(\n                        AttemptTerminalReason::ProviderFailure { class },\n                        format!(\n                            \"provider finish {finish:?} is a failure wearing a terminal's shape\"\n                        ),\n                    )),\n                },\n",
-      "new": "                Some(finish) => Ok(finish),\n"
+      "old": "            Ending::Finished(finish) => match finish.normalize() {\n                NormalizedFinish::Completed { .. } => Ok(*finish),\n                NormalizedFinish::Failed { class } => Err(AttemptFailure::new(\n                    AttemptTerminalReason::ProviderFailure { class },\n                    format!(\"provider finish {finish:?} is a failure wearing a terminal's shape\"),\n                )),\n            },",
+      "new": "            Ending::Finished(finish) => Ok(*finish),"
     },
     {
       "id": "SE05",
