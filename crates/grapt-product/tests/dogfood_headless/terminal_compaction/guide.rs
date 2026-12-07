@@ -8,7 +8,7 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
     let base = root("terminal-guide-examples");
     let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
     let root = layout.service.as_path();
-    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let _cleanup = terminal_coordination::RootCleanup(base);
     unattended(root);
     let provider = ProviderFixture::start(Vec::new());
     let mut service = layout.spawn(provider.address);
@@ -103,6 +103,5 @@ fn guide_line_input_and_plan_examples_use_the_real_product(
     assert_eq!(plans[0]["state"]["input"], plan);
     service.stop_after_witness(root);
     drop(service);
-    process_fixture::cleanup(&base);
     Ok(())
 }

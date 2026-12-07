@@ -225,11 +225,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
         let address = await_ready(root, &mut child);
         let _approver = approval::Attachment::open(address, "*");
         let session = create(address);
-        let record = json(address, "GET", &format!("/api/session/{session}"), "");
-        assert_eq!(
-            record["data"]["location"]["directory"].as_str(),
-            fs::canonicalize(&layout.workspace)?.to_str(),
-        );
+        assert_admitted_workspace(address, &session, &layout.workspace)?;
         let endpoint = format!("/api/session/{session}/permission");
         let allowed = r#"{"action":"shell","resources":["echo prefix-granted"]}"#;
         let denied =
@@ -243,24 +239,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             "deny"
         );
         assert_wrapped_git_denied(address, &endpoint);
-        let oversized = serde_json::json!({
-            "id": "per_oversizedsave",
-            "action": "x".repeat(1025),
-            "resources": ["sample"],
-            "save": ["sample"]
-        });
-        let (status, body) = request(address, "POST", &endpoint, &oversized.to_string());
-        assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
-        assert!(
-            String::from_utf8_lossy(&body)
-                .contains("saved permission action exceeds its byte bound"),
-            "{}",
-            String::from_utf8_lossy(&body)
-        );
-        assert_eq!(
-            request(address, "GET", &format!("{endpoint}/per_oversizedsave"), "").0,
-            404
-        );
+        assert_oversized_save_refused(address, &endpoint);
         json(
             address,
             "POST",
@@ -294,20 +273,7 @@ fn sec03_literal_prefix_decisions_govern_real_tools_and_survive_restart(
             "deny"
         );
         assert!(!layout.workspace.join("sc-sec03-prefix-denied.txt").exists());
-        let probe_session = create(address);
-        let split_allow = serde_json::json!({
-            "action": "shell",
-            "resources": ["env -S 'echo' prefix-granted"]
-        });
-        assert_eq!(
-            json(
-                address,
-                "POST",
-                &format!("/api/session/{probe_session}/permission"),
-                &split_allow.to_string()
-            )["data"]["effect"],
-            "ask"
-        );
+        assert_split_allow_requires_approval(address);
         restarted.stop_after_witness(root);
         drop(restarted);
         process_fixture::cleanup(&base);
@@ -421,6 +387,56 @@ fn refuses_input_before_marker(
     drop(child);
     process_fixture::cleanup(root);
     Ok(())
+}
+
+fn assert_admitted_workspace(
+    address: SocketAddr,
+    session: &str,
+    workspace: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let record = json(address, "GET", &format!("/api/session/{session}"), "");
+    assert_eq!(
+        record["data"]["location"]["directory"].as_str(),
+        fs::canonicalize(workspace)?.to_str(),
+    );
+    Ok(())
+}
+
+fn assert_oversized_save_refused(address: SocketAddr, endpoint: &str) {
+    let oversized = serde_json::json!({
+        "id": "per_oversizedsave",
+        "action": "x".repeat(1025),
+        "resources": ["sample"],
+        "save": ["sample"]
+    });
+    let (status, body) = request(address, "POST", endpoint, &oversized.to_string());
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+    assert!(
+        String::from_utf8_lossy(&body).contains("saved permission action exceeds its byte bound"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        request(address, "GET", &format!("{endpoint}/per_oversizedsave"), "").0,
+        404
+    );
+}
+
+fn assert_split_allow_requires_approval(address: SocketAddr) {
+    let probe_session = create(address);
+    let split_allow = serde_json::json!({
+        "action": "shell",
+        "resources": ["env -S 'echo' prefix-granted"]
+    });
+    assert_eq!(
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{probe_session}/permission"),
+            &split_allow.to_string()
+        )["data"]["effect"],
+        "ask"
+    );
 }
 
 fn assert_wrapped_git_denied(address: SocketAddr, endpoint: &str) {
