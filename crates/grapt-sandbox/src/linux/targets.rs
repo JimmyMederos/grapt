@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
 
+use crate::SandboxError;
+
 mod file;
 
 const SETUP_BOUND: Duration = Duration::from_secs(3);
@@ -20,7 +22,7 @@ const LOCK_RETRY: Duration = Duration::from_millis(1);
 /// target meet. It lives under `/var/tmp`, which survives a reboot, so a
 /// placeholder left by a crash can still be proven ours and removed later;
 /// `/tmp` serves only a host without `/var/tmp`.
-pub(super) fn registry() -> Result<PathBuf, String> {
+pub(super) fn registry() -> Result<PathBuf, SandboxError> {
     let uid = nix::unistd::getuid().as_raw();
     let base = if Path::new("/var/tmp").is_dir() {
         "/var/tmp"
@@ -35,26 +37,35 @@ pub(super) fn registry() -> Result<PathBuf, String> {
 /// Scope policy IPC to the service profile. The parent remains read-only in
 /// the sandbox. Physical mount targets at the same host path still share
 /// their inode lease, even if opened by two different profiles.
-pub(super) fn ipc_directory(profile: &str) -> Result<PathBuf, String> {
+pub(super) fn ipc_directory(profile: &str) -> Result<PathBuf, SandboxError> {
     if profile.len() != 32 || !profile.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("sandbox IPC profile identity is malformed".into());
+        return Err(SandboxError::Preparation(
+            "sandbox IPC profile identity is malformed".into(),
+        ));
     }
     let path = registry()?.join(profile);
     private_directory(&path, nix::unistd::getuid().as_raw())?;
     Ok(path)
 }
 
-fn private_directory(root: &Path, uid: u32) -> Result<(), String> {
+fn private_directory(root: &Path, uid: u32) -> Result<(), SandboxError> {
     let mut options = fs::DirBuilder::new();
     use std::os::unix::fs::DirBuilderExt;
     match options.mode(0o700).create(root) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(format!("sandbox target registry unavailable: {error}")),
+        Err(error) => {
+            return Err(SandboxError::Preparation(format!(
+                "sandbox target registry unavailable: {error}"
+            )))
+        }
     }
-    let metadata = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
+    let metadata =
+        fs::symlink_metadata(root).map_err(|e| SandboxError::Preparation(e.to_string()))?;
     if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("sandbox target registry has an untrusted owner or permissions".into());
+        return Err(SandboxError::Preparation(
+            "sandbox target registry has an untrusted owner or permissions".into(),
+        ));
     }
     Ok(())
 }
@@ -121,30 +132,40 @@ fn owned(target: &Path, contents: &str) -> bool {
 
 /// Replace the registry record with `text`, durably, before the target it
 /// describes can be used.
-fn publish(guard: &mut File, text: &str) -> Result<(), String> {
-    guard.set_len(0).map_err(|e| e.to_string())?;
-    guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+fn publish(guard: &mut File, text: &str) -> Result<(), SandboxError> {
+    guard
+        .set_len(0)
+        .map_err(|e| SandboxError::Preparation(e.to_string()))?;
+    guard
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| SandboxError::Preparation(e.to_string()))?;
     guard
         .write_all(text.as_bytes())
-        .map_err(|e| e.to_string())?;
-    guard.sync_data().map_err(|e| e.to_string())
+        .map_err(|e| SandboxError::Preparation(e.to_string()))?;
+    guard
+        .sync_data()
+        .map_err(|e| SandboxError::Preparation(e.to_string()))
 }
 
-fn try_exclusive(file: &File) -> Result<bool, String> {
+fn try_exclusive(file: &File) -> Result<bool, SandboxError> {
     match file.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
-        Err(error) => Err(format!("sandbox target lock unavailable: {error}")),
+        Err(error) => Err(SandboxError::Preparation(format!(
+            "sandbox target lock unavailable: {error}"
+        ))),
     }
 }
 
-fn lock_record(file: &File, deadline: Option<Instant>) -> Result<(), String> {
+fn lock_record(file: &File, deadline: Option<Instant>) -> Result<(), SandboxError> {
     while !try_exclusive(file)? {
         let remaining = deadline
             .map(|end| end.saturating_duration_since(Instant::now()))
             .unwrap_or_default();
         if remaining.is_zero() {
-            return Err("sandbox target setup is busy".into());
+            return Err(SandboxError::Preparation(
+                "sandbox target setup is busy".into(),
+            ));
         }
         std::thread::sleep(LOCK_RETRY.min(remaining));
     }
@@ -155,21 +176,27 @@ fn lock_current_state(
     path: &Path,
     create: bool,
     deadline: Option<Instant>,
-) -> Result<Option<File>, String> {
+) -> Result<Option<File>, SandboxError> {
     loop {
         let guard = match open(path, create) {
             Ok(file) => file,
             Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None);
             }
-            Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
+            Err(error) => {
+                return Err(SandboxError::Preparation(format!(
+                    "sandbox target ownership unavailable: {error}"
+                )))
+            }
         };
         lock_record(&guard, deadline)?;
         if current(&guard, path) {
             return Ok(Some(guard));
         }
         if deadline.is_none_or(|end| Instant::now() >= end) {
-            return Err("sandbox target registry kept changing during setup".into());
+            return Err(SandboxError::Preparation(
+                "sandbox target registry kept changing during setup".into(),
+            ));
         }
         // The last closer removed the state before we obtained its lock.
         // Reopen the named inode, with the same setup deadline.
@@ -179,11 +206,13 @@ fn lock_current_state(
 /// Only an empty directory with this adapter's exact inode record is
 /// synthetic. Repository discovery must not treat our temporary mount target
 /// as a new .git entry while a command is still using it.
-pub(super) fn synthetic_directory(target: &Path) -> Result<bool, String> {
+pub(super) fn synthetic_directory(target: &Path) -> Result<bool, SandboxError> {
     // Ordinary populated repositories never depend on the sandbox registry.
     if fs::read_dir(target)
         .and_then(|mut entries| entries.next().transpose())
-        .map_err(|error| format!("sandbox target directory unreadable: {error}"))?
+        .map_err(|error| {
+            SandboxError::Preparation(format!("sandbox target directory unreadable: {error}"))
+        })?
         .is_some()
     {
         return Ok(false);
@@ -197,24 +226,36 @@ pub(super) fn synthetic_directory(target: &Path) -> Result<bool, String> {
     {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("sandbox target ownership unavailable: {error}")),
+        Err(error) => {
+            return Err(SandboxError::Preparation(format!(
+                "sandbox target ownership unavailable: {error}"
+            )))
+        }
     };
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) if metadata.is_dir() => metadata,
         Ok(_) => return Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("sandbox target unavailable: {error}")),
+        Err(error) => {
+            return Err(SandboxError::Preparation(format!(
+                "sandbox target unavailable: {error}"
+            )))
+        }
     };
     let mut contents = String::new();
     Read::take(&mut guard, 33000)
         .read_to_string(&mut contents)
-        .map_err(|error| format!("sandbox target ownership unreadable: {error}"))?;
+        .map_err(|error| {
+            SandboxError::Preparation(format!("sandbox target ownership unreadable: {error}"))
+        })?;
     if !current(&guard, &state) || contents != record(target, &metadata) {
         return Ok(false);
     }
     let empty = fs::read_dir(target)
         .and_then(|mut entries| entries.next().transpose())
-        .map_err(|error| format!("sandbox target directory unreadable: {error}"))?
+        .map_err(|error| {
+            SandboxError::Preparation(format!("sandbox target directory unreadable: {error}"))
+        })?
         .is_none();
     Ok(empty
         && current(&guard, &state)
@@ -238,7 +279,7 @@ impl Target {
         root: &Path,
         target: &Path,
         create: Option<Placeholder<'_>>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, SandboxError> {
         Self::acquire_within(root, target, create, Some(Instant::now() + SETUP_BOUND))
     }
 
@@ -247,19 +288,22 @@ impl Target {
         target: &Path,
         create: Option<Placeholder<'_>>,
         deadline: Option<Instant>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, SandboxError> {
         let (state, lease) = paths(root, target);
         let Some(mut guard) = lock_current_state(&state, create.is_some(), deadline)? else {
             return Ok(None);
         };
-        let file = open(&lease, true).map_err(|e| e.to_string())?;
-        file.try_lock_shared()
-            .map_err(|e| format!("sandbox target lease unavailable: {e}"))?;
+        let file = open(&lease, true).map_err(|e| SandboxError::Preparation(e.to_string()))?;
+        file.try_lock_shared().map_err(|e| {
+            SandboxError::Preparation(format!("sandbox target lease unavailable: {e}"))
+        })?;
         if create.is_some() {
             let mut previous = String::new();
             Read::take(&mut guard, 33000)
                 .read_to_string(&mut previous)
-                .map_err(|e| format!("sandbox target ownership unreadable: {e}"))?;
+                .map_err(|e| {
+                    SandboxError::Preparation(format!("sandbox target ownership unreadable: {e}"))
+                })?;
             // Absence was observed before this lock. A concurrent launch may
             // have published the placeholder since: join its lease, never
             // replace a target another namespace may already mount.
@@ -272,9 +316,17 @@ impl Target {
                         file,
                     }));
                 }
-                Ok(_) => return Err("sandbox missing target changed: it now exists".into()),
+                Ok(_) => {
+                    return Err(SandboxError::Preparation(
+                        "sandbox missing target changed: it now exists".into(),
+                    ))
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("sandbox missing target unavailable: {error}")),
+                Err(error) => {
+                    return Err(SandboxError::Preparation(format!(
+                        "sandbox missing target unavailable: {error}"
+                    )))
+                }
             }
             // The target is absent and setup and cleanup hold this lock, so
             // nothing mounts or is creating the recorded placeholder; only
@@ -285,9 +337,11 @@ impl Target {
         }
         match create {
             Some(Placeholder::Directory) => {
-                fs::create_dir(target)
-                    .map_err(|e| format!("sandbox missing target changed: {e}"))?;
-                let metadata = fs::symlink_metadata(target).map_err(|e| e.to_string())?;
+                fs::create_dir(target).map_err(|e| {
+                    SandboxError::Preparation(format!("sandbox missing target changed: {e}"))
+                })?;
+                let metadata = fs::symlink_metadata(target)
+                    .map_err(|e| SandboxError::Preparation(e.to_string()))?;
                 publish(&mut guard, &record(target, &metadata))?;
             }
             Some(Placeholder::File(contents)) => {
@@ -297,7 +351,7 @@ impl Target {
                 let mut contents = String::new();
                 Read::take(&mut guard, 33000)
                     .read_to_string(&mut contents)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| SandboxError::Preparation(e.to_string()))?;
                 // A placeholder file whose setup stopped before it was linked
                 // still owns its staging name, so cleanup must reach it.
                 let stranded = file::Record::parse(&contents, target).is_some()
@@ -316,17 +370,21 @@ impl Target {
         }))
     }
 
-    fn clean(&self) -> Result<(), String> {
+    fn clean(&self) -> Result<(), SandboxError> {
         let mut guard = match open(&self.state, false) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(SandboxError::Preparation(error.to_string())),
         };
         // Release our lease before trying setup/cleanup serialization.
         // The last concurrent closer can then clean after earlier closers.
-        self.file.unlock().map_err(|e| e.to_string())?;
+        self.file
+            .unlock()
+            .map_err(|e| SandboxError::Preparation(e.to_string()))?;
         if !try_exclusive(&guard)? {
-            return Err("sandbox target setup is busy".into());
+            return Err(SandboxError::Preparation(
+                "sandbox target setup is busy".into(),
+            ));
         }
         if !current(&guard, &self.state) {
             return Ok(());
@@ -350,16 +408,20 @@ impl Target {
         match nix::fcntl::fcntl(&self.file, nix::fcntl::FcntlArg::F_SETLK(&native)) {
             Ok(_) => {}
             Err(nix::errno::Errno::EACCES | nix::errno::Errno::EAGAIN) => {
-                return Err("sandbox namespace still holds a protected target".into());
+                return Err(SandboxError::Preparation(
+                    "sandbox namespace still holds a protected target".into(),
+                ));
             }
             Err(error) => {
-                return Err(format!("sandbox native target lease unavailable: {error}"));
+                return Err(SandboxError::Preparation(format!(
+                    "sandbox native target lease unavailable: {error}"
+                )));
             }
         }
         let mut contents = String::new();
         Read::take(&mut guard, 33000)
             .read_to_string(&mut contents)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| SandboxError::Preparation(e.to_string()))?;
         if let Some(placeholder) = file::Record::parse(&contents, &self.target) {
             placeholder.remove(&self.target)?;
             if fs::symlink_metadata(&self.target).is_ok() {
@@ -369,20 +431,25 @@ impl Target {
             match fs::symlink_metadata(&self.target) {
                 Ok(_) if owned(&self.target, &contents) => {
                     // Nonrecursive: real user data, replacements and aliases survive.
-                    fs::remove_dir(&self.target)
-                        .map_err(|e| format!("sandbox target cleanup failed: {e}"))?;
+                    fs::remove_dir(&self.target).map_err(|e| {
+                        SandboxError::Preparation(format!("sandbox target cleanup failed: {e}"))
+                    })?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 _ => return Ok(()),
             }
         }
-        guard.set_len(0).map_err(|e| e.to_string())?;
-        guard.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        guard
+            .set_len(0)
+            .map_err(|e| SandboxError::Preparation(e.to_string()))?;
+        guard
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| SandboxError::Preparation(e.to_string()))?;
         if current(&self.file, &self.lease) {
-            fs::remove_file(&self.lease).map_err(|e| e.to_string())?;
+            fs::remove_file(&self.lease).map_err(|e| SandboxError::Preparation(e.to_string()))?;
         }
         if current(&guard, &self.state) {
-            fs::remove_file(&self.state).map_err(|e| e.to_string())?;
+            fs::remove_file(&self.state).map_err(|e| SandboxError::Preparation(e.to_string()))?;
         }
         Ok(())
     }
@@ -392,9 +459,11 @@ impl Target {
 /// Bubblewrap forbids --lock-file with --as-pid-1. Read-only, close-on-exec
 /// descriptors let this helper own the same cleanup fence without exposing
 /// writable registry handles to the command it spawns.
-pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, String> {
+pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, SandboxError> {
     if paths.len() > 128 {
-        return Err("sandbox native lease count exceeds bound".into());
+        return Err(SandboxError::Preparation(
+            "sandbox native lease count exceeds bound".into(),
+        ));
     }
     let native = nix::libc::flock {
         l_type: nix::libc::F_RDLCK as i16,
@@ -409,14 +478,21 @@ pub(super) fn native_ready(paths: &[String]) -> Result<Vec<File>, String> {
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW)
             .open(path)
-            .map_err(|error| format!("sandbox native lease absent: {error}"))?;
+            .map_err(|error| {
+                SandboxError::Preparation(format!("sandbox native lease absent: {error}"))
+            })?;
         if !current(&file, Path::new(path)) {
-            return Err("sandbox native lease changed before startup".into());
+            return Err(SandboxError::Preparation(
+                "sandbox native lease changed before startup".into(),
+            ));
         }
-        nix::fcntl::fcntl(&file, nix::fcntl::FcntlArg::F_SETLK(&native))
-            .map_err(|error| format!("sandbox native lease unavailable: {error}"))?;
+        nix::fcntl::fcntl(&file, nix::fcntl::FcntlArg::F_SETLK(&native)).map_err(|error| {
+            SandboxError::Preparation(format!("sandbox native lease unavailable: {error}"))
+        })?;
         if !current(&file, Path::new(path)) {
-            return Err("sandbox native lease changed during startup".into());
+            return Err(SandboxError::Preparation(
+                "sandbox native lease changed during startup".into(),
+            ));
         }
         leases.push(file);
     }
@@ -431,12 +507,14 @@ impl Drop for Target {
 
 /// Called by the existing process owner after it has reaped a helper. A killed
 /// helper releases its leases in the kernel, even when Rust destructors did not run.
-pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
+pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), SandboxError> {
     let root = registry()?;
     for path in paths {
         for (depth, ancestor) in path.ancestors().enumerate() {
             if depth >= 128 {
-                return Err("sandbox protected target exceeds 128 ancestors".into());
+                return Err(SandboxError::Preparation(
+                    "sandbox protected target exceeds 128 ancestors".into(),
+                ));
             }
             if let Some(target) = Target::acquire_within(&root, ancestor, None, None)? {
                 target.clean()?;
@@ -449,6 +527,7 @@ pub(super) fn cleanup(paths: &[PathBuf]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SandboxError;
 
     #[test]
     fn a_concurrent_launch_joins_a_live_placeholder_without_unlinking_it(
@@ -490,18 +569,22 @@ mod tests {
                         start.wait();
                         for _ in 0..300 {
                             let target = Target::acquire(&registry, &path, placeholder)?
-                                .ok_or("target lease was lost")?;
+                                .ok_or_else(|| {
+                                    SandboxError::Preparation("target lease was lost".into())
+                                })?;
                             assert!(path.is_dir(), "a held placeholder disappeared");
                             drop(target);
                         }
-                        Ok::<(), String>(())
+                        Ok::<(), SandboxError>(())
                     })
                 })
                 .collect::<Vec<_>>();
             for worker in workers {
-                worker.join().map_err(|_| "target worker panicked")??;
+                worker.join().map_err(|_| {
+                    SandboxError::Preparation("target worker panicked".to_owned())
+                })??;
             }
-            Ok::<(), String>(())
+            Ok::<(), SandboxError>(())
         })?;
         // The process owner performs a sweep when a closer meets contention.
         if let Some(stranded) = Target::acquire(&registry, &path, None)? {

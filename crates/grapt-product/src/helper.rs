@@ -55,7 +55,7 @@ pub fn dispatch_helper(args: &[OsString]) -> Option<i32> {
 
 /// A sandbox entry that returns at all did not reach its command.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn sandbox_failed(result: Result<(), String>) -> i32 {
+fn sandbox_failed(result: Result<(), grapt_sandbox::SandboxError>) -> i32 {
     if let Err(reason) = result {
         eprintln!("{reason}");
     }

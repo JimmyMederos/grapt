@@ -6,6 +6,9 @@
 use grapt_types::RealizedEnforcement;
 use std::path::PathBuf;
 
+mod error;
+pub use error::SandboxError;
+
 mod policy;
 pub use policy::{FilePlaceholder, NetworkAccess, Policy};
 
@@ -200,7 +203,7 @@ impl ContainedShellSpawner for Mxc {
     ) -> Result<ContainedShell, SpawnFailure> {
         let mut request = request.clone();
         request.policy = write_target::apply_to_policy(&request.policy, targets)
-            .map_err(|reason| SpawnFailure::refused(reason, false))?;
+            .map_err(|error| SpawnFailure::refused(error.to_string(), false))?;
         request
             .validate()
             .map_err(|reason| SpawnFailure::refused(reason, false))?;

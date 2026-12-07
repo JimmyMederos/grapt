@@ -27,10 +27,8 @@ pub use setup::create_with_setup;
 /// not exist and its parent must exist. Dirty source files remain untouched.
 /// Commands have bounded output and deadlines; failed checkouts are preserved
 /// for inspection rather than deleted.
-pub async fn create(source: &Path, destination: &Path) -> Result<PathBuf, String> {
-    create_checked(source, destination)
-        .await
-        .map_err(|error| error.to_string())
+pub async fn create(source: &Path, destination: &Path) -> Result<PathBuf, WorktreeError> {
+    create_checked(source, destination).await
 }
 
 /// Create a detached checkout with an explicit failure effect.
@@ -41,13 +39,11 @@ pub async fn create(source: &Path, destination: &Path) -> Result<PathBuf, String
 pub async fn create_checked(source: &Path, destination: &Path) -> Result<PathBuf, WorktreeError> {
     let source =
         std::fs::canonicalize(source).map_err(|e| WorktreeError::NotStarted(e.to_string()))?;
-    let repository = lifecycle::repository_root(&source)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
+    let repository = lifecycle::repository_root(&source).await?;
     let relative = source.strip_prefix(&repository).map_err(|_| {
         WorktreeError::NotStarted("working directory is outside the repository".into())
     })?;
-    let destination = absolute_destination(destination).map_err(WorktreeError::NotStarted)?;
+    let destination = absolute_destination(destination)?;
     let cwd = destination.join(relative);
     if cwd.to_str().is_none_or(|path| path.len() > 4_096) {
         return Err(WorktreeError::NotStarted(
@@ -59,8 +55,7 @@ pub async fn create_checked(source: &Path, destination: &Path) -> Result<PathBuf
         &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
         false,
     )
-    .await
-    .map_err(WorktreeError::NotStarted)?;
+    .await?;
     let head = std::str::from_utf8(&head)
         .map_err(|_| WorktreeError::NotStarted("Git HEAD is not UTF-8".into()))?
         .trim();
@@ -69,7 +64,7 @@ pub async fn create_checked(source: &Path, destination: &Path) -> Result<PathBuf
             "Git returned an invalid commit id".into(),
         ));
     }
-    let argument = path::git_argument(&destination).map_err(WorktreeError::NotStarted)?;
+    let argument = path::git_argument(&destination)?;
     // All destination/head validation is complete. populate begins by attempting
     // worktree add; even spawn/output/timeout failure may have left effects.
     let result = populate(&repository, argument.as_ref(), head).await;
@@ -99,12 +94,12 @@ pub async fn create_checked(source: &Path, destination: &Path) -> Result<PathBuf
     // so that conversion cannot turn a verbatim prefix into a different path.
     #[cfg(windows)]
     let resolved = path::git_argument(&resolved)
-        .map_err(WorktreeError::MayHaveChanged)?
+        .map_err(|error| WorktreeError::MayHaveChanged(error.to_string()))?
         .into_owned();
     Ok(resolved)
 }
 
-async fn populate(repository: &Path, destination: &Path, head: &str) -> Result<(), String> {
+async fn populate(repository: &Path, destination: &Path, head: &str) -> Result<(), WorktreeError> {
     git_output(
         repository,
         &[
@@ -157,23 +152,32 @@ async fn populate(repository: &Path, destination: &Path, head: &str) -> Result<(
     Ok(())
 }
 
-fn absolute_destination(destination: &Path) -> Result<PathBuf, String> {
+fn absolute_destination(destination: &Path) -> Result<PathBuf, WorktreeError> {
     let destination: PathBuf = destination.components().collect();
     let name = match destination.components().next_back() {
         Some(std::path::Component::Normal(name)) => name,
-        _ => return Err("worktree destination must name a new directory".into()),
+        _ => {
+            return Err(WorktreeError::NotStarted(
+                "worktree destination must name a new directory".into(),
+            ))
+        }
     };
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = std::fs::canonicalize(parent)
-        .map_err(|error| format!("cannot resolve worktree parent: {error}"))?;
+    let parent = std::fs::canonicalize(parent).map_err(|error| {
+        WorktreeError::NotStarted(format!("cannot resolve worktree parent: {error}"))
+    })?;
     let destination = parent.join(name);
     match std::fs::symlink_metadata(&destination) {
-        Ok(_) => Err("worktree destination already exists".into()),
+        Ok(_) => Err(WorktreeError::NotStarted(
+            "worktree destination already exists".into(),
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(destination),
-        Err(error) => Err(format!("cannot inspect worktree destination: {error}")),
+        Err(error) => Err(WorktreeError::NotStarted(format!(
+            "cannot inspect worktree destination: {error}"
+        ))),
     }
 }
 

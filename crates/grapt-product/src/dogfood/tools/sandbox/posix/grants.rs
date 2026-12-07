@@ -103,7 +103,8 @@ pub(super) fn receive(
         )
         .map(File::from)
         .map_err(|error| format!("Sandbox received pin is unavailable: {error}"))?;
-        targets.push(WriteTarget::from_file(policy, path, file)?);
+        targets
+            .push(WriteTarget::from_file(policy, path, file).map_err(|error| error.to_string())?);
     }
     Ok(targets)
 }

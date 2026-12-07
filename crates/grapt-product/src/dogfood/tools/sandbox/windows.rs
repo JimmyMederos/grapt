@@ -302,7 +302,9 @@ fn run(mut channel: std::fs::File) -> Result<i32, String> {
     let targets = match request
         .write_targets
         .iter()
-        .map(|path| grapt_sandbox::WriteTarget::resolve(&policy, path))
+        .map(|path| {
+            grapt_sandbox::WriteTarget::resolve(&policy, path).map_err(|error| error.to_string())
+        })
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(targets) => targets,

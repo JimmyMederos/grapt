@@ -492,7 +492,8 @@ fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<()
     let preview_error =
         grapt_sandbox::WriteTarget::resolve(&plan.preview_policy(), &nested_in_anchor)
             .err()
-            .ok_or("preview must reject scoped write target inside grapt-scratch-<euid>")?;
+            .ok_or("preview must reject scoped write target inside grapt-scratch-<euid>")?
+            .to_string();
     assert!(
         preview_error.to_lowercase().contains("protected"),
         "preview rejection should explain protected scratch anchor: {preview_error}"

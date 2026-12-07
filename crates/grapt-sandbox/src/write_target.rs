@@ -3,6 +3,7 @@
 //! Apache-2.0. Modified: existing native objects only, identity revalidation,
 //! protected-resource exclusions and no implicit parent-directory grants.
 use crate::policy::Policy;
+use crate::SandboxError;
 use same_file::Handle;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -20,49 +21,63 @@ pub struct WriteTarget {
 impl WriteTarget {
     /// Resolve an existing regular file or directory for a permission preview.
     /// Creating a new file requires requesting its parent directory explicitly.
-    pub fn resolve(policy: &Policy, requested: &Path) -> Result<Self, String> {
+    pub fn resolve(policy: &Policy, requested: &Path) -> Result<Self, SandboxError> {
         if policy.readable_roots.len()
             + policy.writable_roots.len()
             + policy.protected_paths.len()
             + policy.denied_paths.len()
             > 128
         {
-            return Err("Sandbox policy exceeds 128 paths".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox policy exceeds 128 paths".into(),
+            ));
         }
         validate_path(requested)?;
         let path = fs::canonicalize(requested).map_err(|error| {
-            format!(
+            SandboxError::Invalid(format!(
                 "Sandbox write target {} is unavailable: {error}. For a new file, request its parent directory explicitly",
                 requested.display()
-            )
+            ))
         })?;
         validate_path(&path)?;
-        let identity = open_identity(&path)
-            .map_err(|error| format!("Sandbox write target identity is unavailable: {error}"))?;
-        let metadata = identity
-            .as_file()
-            .metadata()
-            .map_err(|error| format!("Sandbox write target metadata is unavailable: {error}"))?;
+        let identity = open_identity(&path).map_err(|error| {
+            SandboxError::Invalid(format!(
+                "Sandbox write target identity is unavailable: {error}"
+            ))
+        })?;
+        let metadata = identity.as_file().metadata().map_err(|error| {
+            SandboxError::Invalid(format!(
+                "Sandbox write target metadata is unavailable: {error}"
+            ))
+        })?;
         if !metadata.is_file() && !metadata.is_dir() {
-            return Err("Sandbox write grants require a regular file or directory".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox write grants require a regular file or directory".into(),
+            ));
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             if metadata.is_file() && metadata.nlink() != 1 {
-                return Err("Sandbox cannot grant writes through hard-link aliases".into());
+                return Err(SandboxError::Invalid(
+                    "Sandbox cannot grant writes through hard-link aliases".into(),
+                ));
             }
         }
         #[cfg(windows)]
         if metadata.is_file()
             && winapi_util::file::information(identity.as_file())
                 .map_err(|error| {
-                    format!("Sandbox write target link count is unavailable: {error}")
+                    SandboxError::Invalid(format!(
+                        "Sandbox write target link count is unavailable: {error}"
+                    ))
                 })?
                 .number_of_links()
                 != 1
         {
-            return Err("Sandbox cannot grant writes through hard-link aliases".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox cannot grant writes through hard-link aliases".into(),
+            ));
         }
         let target = Self {
             path,
@@ -87,12 +102,21 @@ impl WriteTarget {
     /// exact object and remains grantable under the receiver's policy. This
     /// validates the target; the permission owner still supplies authorization.
     #[cfg(target_os = "linux")]
-    pub fn from_file(policy: &Policy, requested: &Path, file: fs::File) -> Result<Self, String> {
+    pub fn from_file(
+        policy: &Policy,
+        requested: &Path,
+        file: fs::File,
+    ) -> Result<Self, SandboxError> {
         let current = Self::resolve(policy, requested)?;
-        let identity = Handle::from_file(file)
-            .map_err(|error| format!("Sandbox transferred identity is unavailable: {error}"))?;
+        let identity = Handle::from_file(file).map_err(|error| {
+            SandboxError::Invalid(format!(
+                "Sandbox transferred identity is unavailable: {error}"
+            ))
+        })?;
         if current.identity.as_ref() != &identity {
-            return Err("Sandbox write target changed; request approval again".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox write target changed; request approval again".into(),
+            ));
         }
         Ok(Self {
             path: current.path,
@@ -106,34 +130,36 @@ impl WriteTarget {
         self.identity.as_file().as_fd()
     }
 
-    fn check_protection(&self, policy: &Policy) -> Result<(), String> {
+    fn check_protection(&self, policy: &Policy) -> Result<(), SandboxError> {
         #[cfg(target_os = "linux")]
         if ["/proc", "/sys", "/dev"].iter().any(|system| {
             self.path.starts_with(system) || Path::new(system).starts_with(&self.path)
         }) {
-            return Err("Sandbox cannot grant writes to kernel filesystems".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox cannot grant writes to kernel filesystems".into(),
+            ));
         }
         for protected in policy.protected_paths.iter().chain(&policy.denied_paths) {
             let resolved = resolve_missing(protected)?;
             if self.path.starts_with(&resolved) || resolved.starts_with(&self.path) {
-                return Err(format!(
+                return Err(SandboxError::Invalid(format!(
                     "Sandbox cannot grant writes overlapping protected path: {}",
                     resolved.display()
-                ));
+                )));
             }
             match open_identity(&resolved) {
                 Ok(handle) if &handle == self.identity.as_ref() => {
-                    return Err(format!(
+                    return Err(SandboxError::Invalid(format!(
                         "Sandbox cannot grant a protected file alias: {}",
                         self.path.display()
-                    ));
+                    )));
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    return Err(format!(
+                    return Err(SandboxError::Invalid(format!(
                         "Sandbox protected identity is unavailable: {error}"
-                    ));
+                    )));
                 }
             }
         }
@@ -188,15 +214,22 @@ fn open_identity(path: &Path) -> std::io::Result<Handle> {
 
 /// Native adapters retain the targets through binding and child lifetime.
 /// Never export the amended paths as standalone authority to another owner.
-pub(crate) fn apply_to_policy(policy: &Policy, targets: &[WriteTarget]) -> Result<Policy, String> {
+pub(crate) fn apply_to_policy(
+    policy: &Policy,
+    targets: &[WriteTarget],
+) -> Result<Policy, SandboxError> {
     if targets.len() > 128 {
-        return Err("Sandbox write targets exceed 128 paths".into());
+        return Err(SandboxError::Invalid(
+            "Sandbox write targets exceed 128 paths".into(),
+        ));
     }
     let mut amended = policy.clone();
     for target in targets {
         let current = WriteTarget::resolve(policy, target.path())?;
         if current.path != target.path || current.identity != target.identity {
-            return Err("Sandbox write target changed; request approval again".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox write target changed; request approval again".into(),
+            ));
         }
         if amended.writable_roots.contains(&target.path) {
             continue;
@@ -207,14 +240,16 @@ pub(crate) fn apply_to_policy(policy: &Policy, targets: &[WriteTarget]) -> Resul
             + amended.denied_paths.len()
             >= 128
         {
-            return Err("Sandbox policy exceeds 128 paths".into());
+            return Err(SandboxError::Invalid(
+                "Sandbox policy exceeds 128 paths".into(),
+            ));
         }
         amended.writable_roots.push(target.path.clone());
     }
     Ok(amended)
 }
 
-fn validate_path(path: &Path) -> Result<(), String> {
+fn validate_path(path: &Path) -> Result<(), SandboxError> {
     if !path.is_absolute()
         || path.components().count() >= 128
         || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -222,38 +257,41 @@ fn validate_path(path: &Path) -> Result<(), String> {
             .to_str()
             .is_none_or(|s| s.len() > 32 * 1024 || s.contains('\0'))
     {
-        return Err(
+        return Err(SandboxError::Invalid(
             "Sandbox write target needs an absolute Unicode path without parent traversal".into(),
-        );
+        ));
     }
     Ok(())
 }
 
-fn resolve_missing(path: &Path) -> Result<PathBuf, String> {
+fn resolve_missing(path: &Path) -> Result<PathBuf, SandboxError> {
     validate_path(path)?;
     let mut ancestor = path;
     let mut missing = Vec::new();
     loop {
         match fs::symlink_metadata(ancestor) {
             Ok(_) => {
-                let mut resolved = fs::canonicalize(ancestor)
-                    .map_err(|error| format!("Sandbox protected path is unavailable: {error}"))?;
+                let mut resolved = fs::canonicalize(ancestor).map_err(|error| {
+                    SandboxError::Invalid(format!("Sandbox protected path is unavailable: {error}"))
+                })?;
                 for name in missing.iter().rev() {
                     resolved.push(name);
                 }
                 return Ok(resolved);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                missing.push(
-                    ancestor
-                        .file_name()
-                        .ok_or("Sandbox protected path has no existing root")?,
-                );
-                ancestor = ancestor
-                    .parent()
-                    .ok_or("Sandbox protected path has no parent")?;
+                missing.push(ancestor.file_name().ok_or_else(|| {
+                    SandboxError::Invalid("Sandbox protected path has no existing root".into())
+                })?);
+                ancestor = ancestor.parent().ok_or_else(|| {
+                    SandboxError::Invalid("Sandbox protected path has no parent".into())
+                })?;
             }
-            Err(error) => return Err(format!("Sandbox protected path is unavailable: {error}")),
+            Err(error) => {
+                return Err(SandboxError::Invalid(format!(
+                    "Sandbox protected path is unavailable: {error}"
+                )))
+            }
         }
     }
 }

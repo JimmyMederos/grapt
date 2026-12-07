@@ -4,6 +4,7 @@
 //! or, for placeholder files, unchanged.
 use super::targets::{self, Placeholder, Target};
 use crate::policy::Policy;
+use crate::SandboxError;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -28,9 +29,11 @@ pub(super) struct Mounts {
     helper_mount: Option<File>,
 }
 
-fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, String> {
+fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, SandboxError> {
     if path.components().count() >= 128 {
-        return Err("sandbox protected target exceeds 128 ancestors".into());
+        return Err(SandboxError::Preparation(
+            "sandbox protected target exceeds 128 ancestors".into(),
+        ));
     }
     let mut result = PathBuf::new();
     for component in path.components() {
@@ -41,17 +44,19 @@ fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, Strin
                 match fs::symlink_metadata(&result) {
                     Ok(metadata) if metadata.is_symlink() => {
                         if writable.iter().any(|root| result.starts_with(root)) {
-                            return Err(format!(
+                            return Err(SandboxError::Preparation(format!(
                                 "sandbox protected path crosses a writable symlink: {}; replace it with the file or directory it names",
                                 result.display()
-                            ));
+                            )));
                         }
                         result = canonical(&result)?;
                     }
                     Ok(_) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        return Err(format!("sandbox protected path unavailable: {error}"))
+                        return Err(SandboxError::Preparation(format!(
+                            "sandbox protected path unavailable: {error}"
+                        )))
                     }
                 }
             }
@@ -59,15 +64,23 @@ fn resolved_carveout(path: &Path, writable: &[PathBuf]) -> Result<PathBuf, Strin
             Component::ParentDir if result != Path::new("/") => {
                 result.pop();
             }
-            _ => return Err("sandbox path escapes its filesystem root".into()),
+            _ => {
+                return Err(SandboxError::Preparation(
+                    "sandbox path escapes its filesystem root".into(),
+                ))
+            }
         }
     }
     Ok(result)
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, String> {
-    fs::canonicalize(path)
-        .map_err(|e| format!("sandbox root {} is unavailable: {e}", path.display()))
+fn canonical(path: &Path) -> Result<PathBuf, SandboxError> {
+    fs::canonicalize(path).map_err(|e| {
+        SandboxError::Preparation(format!(
+            "sandbox root {} is unavailable: {e}",
+            path.display()
+        ))
+    })
 }
 
 impl Mounts {
@@ -83,7 +96,7 @@ impl Mounts {
         policy: &Policy,
         grants: &[crate::WriteTarget],
         helper: &Path,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SandboxError> {
         Self::prepare_with_aliases(policy, grants, &[], Some(helper))
     }
 
@@ -95,7 +108,7 @@ impl Mounts {
         grants: &[crate::WriteTarget],
         aliases: &[(PathBuf, PathBuf)],
         shell_helper: Option<&Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SandboxError> {
         let mut mounts = Self {
             arguments: Vec::new(),
             targets: Vec::new(),
@@ -176,7 +189,7 @@ impl Mounts {
         policy: &Policy,
         writable: &[PathBuf],
         helper: Option<&Path>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxError> {
         let mut denied = policy
             .denied_paths
             .iter()
@@ -209,7 +222,7 @@ impl Mounts {
                     file.contents.as_slice(),
                 ))
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
         self.pin_parents(protected.iter().chain(&denied), writable)?;
         protected.sort_by_key(|p| p.components().count());
         let mut covered = Vec::<PathBuf>::new();
@@ -240,7 +253,7 @@ impl Mounts {
         &mut self,
         writable: &[PathBuf],
         grants: &[crate::WriteTarget],
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxError> {
         // System device nodes are mounted by the launcher after these binds.
         // A grant must never expose host /proc, /sys or device trees writable.
         for path in writable {
@@ -248,10 +261,10 @@ impl Mounts {
                 .iter()
                 .any(|system| Path::new(system).starts_with(path) || path.starts_with(system))
             {
-                return Err(format!(
+                return Err(SandboxError::Preparation(format!(
                     "sandbox writable root overlaps a kernel filesystem: {}",
                     path.display()
-                ));
+                )));
             }
             match grants.iter().find(|grant| grant.path() == path) {
                 Some(grant) => {
@@ -276,19 +289,23 @@ impl Mounts {
         ]);
     }
 
-    fn bind_helper(&mut self, path: &Path) -> Result<(), String> {
+    fn bind_helper(&mut self, path: &Path) -> Result<(), SandboxError> {
         let image = File::options()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
             .open(path)
-            .map_err(|error| format!("sandbox helper cannot be pinned: {error}"))?;
+            .map_err(|error| {
+                SandboxError::Preparation(format!("sandbox helper cannot be pinned: {error}"))
+            })?;
         if !image
             .metadata()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| SandboxError::Preparation(error.to_string()))?
             .is_file()
             || image.as_raw_fd() < 3
         {
-            return Err("sandbox helper pin is not an ordinary executable file descriptor".into());
+            return Err(SandboxError::Preparation(
+                "sandbox helper pin is not an ordinary executable file descriptor".into(),
+            ));
         }
         self.arguments.extend([
             "--ro-bind-fd".into(),
@@ -303,7 +320,7 @@ impl Mounts {
         &mut self,
         protected: impl Iterator<Item = &'a PathBuf>,
         writable: &[PathBuf],
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxError> {
         let mut parents = Vec::new();
         for path in protected {
             for parent in path.ancestors().skip(1) {
@@ -318,11 +335,15 @@ impl Mounts {
                 match fs::symlink_metadata(parent) {
                     Ok(metadata) if metadata.is_dir() => parents.push(parent.to_path_buf()),
                     Ok(_) => {
-                        return Err("sandbox protected parent is not an ordinary directory".into())
+                        return Err(SandboxError::Preparation(
+                            "sandbox protected parent is not an ordinary directory".into(),
+                        ))
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        return Err(format!("sandbox protected parent unavailable: {error}"))
+                        return Err(SandboxError::Preparation(format!(
+                            "sandbox protected parent unavailable: {error}"
+                        )))
                     }
                 }
             }
@@ -344,16 +365,16 @@ impl Mounts {
         path: &Path,
         writable: &[PathBuf],
         carveout: Carveout<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SandboxError> {
         let denied = matches!(carveout, Carveout::Denied { .. });
         if ["/proc", "/sys", "/dev"]
             .iter()
             .any(|system| path.starts_with(system) || Path::new(system).starts_with(path))
         {
-            return Err(format!(
+            return Err(SandboxError::Preparation(format!(
                 "sandbox carveout overlaps a kernel filesystem: {}",
                 path.display()
-            ));
+            )));
         }
         if !denied
             && !writable
@@ -369,10 +390,10 @@ impl Mounts {
                 Ok(metadata) if metadata.is_symlink() => {
                     // A mutable link can be retargeted after policy resolution.
                     if writable.iter().any(|root| current.starts_with(root)) {
-                        return Err(format!(
+                        return Err(SandboxError::Preparation(format!(
                             "sandbox protected path crosses a writable symlink: {}; a read-only mount cannot hold a link in place, so replace it with the file or directory it names",
                             current.display()
-                        ));
+                        )));
                     }
                 }
                 Ok(_) => {
@@ -395,16 +416,18 @@ impl Mounts {
                         _ => Placeholder::Directory,
                     };
                     let target = Target::acquire(&self.registry, &current, Some(placeholder))?
-                        .ok_or("sandbox target lease is absent")?;
+                        .ok_or_else(|| {
+                            SandboxError::Preparation("sandbox target lease is absent".into())
+                        })?;
                     self.targets.push(target);
                     self.bind("--ro-bind", &current, &current);
                     return Ok(());
                 }
                 Err(error) => {
-                    return Err(format!(
+                    return Err(SandboxError::Preparation(format!(
                         "sandbox protected path {} is unavailable: {error}",
                         current.display()
-                    ))
+                    )))
                 }
             }
         }

@@ -6,10 +6,14 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-pub(super) fn git_argument(path: &Path) -> Result<Cow<'_, Path>, String> {
+use crate::WorktreeError;
+
+pub(super) fn git_argument(path: &Path) -> Result<Cow<'_, Path>, WorktreeError> {
     #[cfg(windows)]
     {
-        let raw = path.to_str().ok_or("Git worktree path is not UTF-8")?;
+        let raw = path
+            .to_str()
+            .ok_or_else(|| WorktreeError::NotStarted("Git worktree path is not UTF-8".into()))?;
         Ok(Cow::Owned(std::path::PathBuf::from(windows_path(raw)?)))
     }
     #[cfg(not(windows))]
@@ -19,13 +23,15 @@ pub(super) fn git_argument(path: &Path) -> Result<Cow<'_, Path>, String> {
 }
 
 #[cfg(any(windows, test))]
-fn windows_path(raw: &str) -> Result<String, String> {
+fn windows_path(raw: &str) -> Result<String, WorktreeError> {
     let ordinary = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else if let Some(drive) = raw.strip_prefix(r"\\?\") {
         let bytes = drive.as_bytes();
         if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\" {
-            return Err("Git worktree path uses an unsupported Windows namespace".into());
+            return Err(WorktreeError::NotStarted(
+                "Git worktree path uses an unsupported Windows namespace".into(),
+            ));
         }
         drive.to_owned()
     } else {
@@ -58,7 +64,9 @@ fn windows_path(raw: &str) -> Result<String, String> {
                 .chars()
                 .any(|ch| ch.is_ascii_control() || "<>:\"|?*".contains(ch))
         {
-            return Err("Git worktree path requires verbatim Windows name semantics".into());
+            return Err(WorktreeError::NotStarted(
+                "Git worktree path requires verbatim Windows name semantics".into(),
+            ));
         }
     }
     Ok(ordinary)
@@ -67,9 +75,10 @@ fn windows_path(raw: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WorktreeError;
 
     #[test]
-    fn git_receives_drive_and_unc_paths_without_namespace_aliases() -> Result<(), String> {
+    fn git_receives_drive_and_unc_paths_without_namespace_aliases() -> Result<(), WorktreeError> {
         assert_eq!(
             windows_path(r"\\?\E:\temp\isolated checkout")?,
             r"E:\temp\isolated checkout"

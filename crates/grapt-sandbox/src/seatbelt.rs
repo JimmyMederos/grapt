@@ -2,6 +2,8 @@
 // . Modified by Grapt: shared
 // bounded policy, native readiness and existing caller-owned terminal lifetime.
 use super::{ContainedShell, ContainedShellSpawner, ShellRequest, SpawnFailure};
+#[cfg(target_os = "macos")]
+use crate::SandboxError;
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
@@ -50,7 +52,8 @@ impl Seatbelt {
             "/usr/lib".into(),
             "/usr/bin/env".into(),
         ]);
-        let profile = profile::prepare(&policy).map_err(|reason| refused(reason, false))?;
+        let profile =
+            profile::prepare(&policy).map_err(|error| refused(error.to_string(), false))?;
         let mut command = std::process::Command::new("/usr/bin/sandbox-exec");
         command.env_clear().arg("-p").arg(profile.text);
         for (key, path) in profile.parameters {
@@ -69,7 +72,7 @@ impl Seatbelt {
     /// Called in the single-threaded child only after Seatbelt installed its
     /// policy. No untrusted shell source runs before the readiness receipt.
     #[cfg(target_os = "macos")]
-    pub fn inner_main(arguments: &[String]) -> Option<Result<(), String>> {
+    pub fn inner_main(arguments: &[String]) -> Option<Result<(), SandboxError>> {
         use std::io::Write;
         use std::os::fd::AsFd;
         use std::os::unix::process::CommandExt;
@@ -78,42 +81,59 @@ impl Seatbelt {
         }
         Some((|| {
             let [_, original_stderr, directory, source] = arguments else {
-                return Err("Seatbelt helper arguments are malformed".into());
+                return Err(SandboxError::Helper(
+                    "Seatbelt helper arguments are malformed".into(),
+                ));
             };
             if source.is_empty() || source.len() > 65536 || source.contains('\0') {
-                return Err("Seatbelt command is malformed".into());
+                return Err(SandboxError::Helper("Seatbelt command is malformed".into()));
             }
-            std::env::set_current_dir(directory)
-                .map_err(|error| format!("Seatbelt working directory unavailable: {error}"))?;
-            let descriptor = original_stderr
-                .parse::<i32>()
-                .map_err(|_| "Seatbelt stderr descriptor is malformed")?;
+            std::env::set_current_dir(directory).map_err(|error| {
+                SandboxError::Helper(format!("Seatbelt working directory unavailable: {error}"))
+            })?;
+            let descriptor = original_stderr.parse::<i32>().map_err(|_| {
+                SandboxError::Helper("Seatbelt stderr descriptor is malformed".into())
+            })?;
             if descriptor <= 2 {
-                return Err("Seatbelt stderr descriptor is not private".into());
+                return Err(SandboxError::Helper(
+                    "Seatbelt stderr descriptor is not private".into(),
+                ));
             }
             let mut startup =
                 std::fs::File::from(std::io::stderr().as_fd().try_clone_to_owned().map_err(
-                    |error| format!("Seatbelt startup descriptor unavailable: {error}"),
+                    |error| {
+                        SandboxError::Helper(format!(
+                            "Seatbelt startup descriptor unavailable: {error}"
+                        ))
+                    },
                 )?);
             let original = std::fs::OpenOptions::new()
                 .write(true)
                 .open(format!("/dev/fd/{descriptor}"))
-                .map_err(|error| format!("Seatbelt caller stderr unavailable: {error}"))?;
+                .map_err(|error| {
+                    SandboxError::Helper(format!("Seatbelt caller stderr unavailable: {error}"))
+                })?;
             nix::unistd::dup2_stderr(&original).map_err(|error| {
-                format!("Seatbelt caller stderr could not be restored: {error}")
+                SandboxError::Helper(format!(
+                    "Seatbelt caller stderr could not be restored: {error}"
+                ))
             })?;
             nix::unistd::close(descriptor).map_err(|error| {
-                format!("Seatbelt private stderr descriptor could not close: {error}")
+                SandboxError::Helper(format!(
+                    "Seatbelt private stderr descriptor could not close: {error}"
+                ))
             })?;
             drop(original);
-            startup
-                .write_all(native::READY)
-                .map_err(|error| format!("Seatbelt readiness failed: {error}"))?;
+            startup.write_all(native::READY).map_err(|error| {
+                SandboxError::Helper(format!("Seatbelt readiness failed: {error}"))
+            })?;
             drop(startup);
             let error = std::process::Command::new("/bin/sh")
                 .args(["-c", source])
                 .exec();
-            Err(format!("Seatbelt shell could not start: {error}"))
+            Err(SandboxError::Helper(format!(
+                "Seatbelt shell could not start: {error}"
+            )))
         })())
     }
 }
@@ -144,7 +164,8 @@ impl ContainedShellSpawner for Seatbelt {
                 false,
             ));
         }
-        let profile = profile::prepare(&request.policy).map_err(|reason| refused(reason, false))?;
+        let profile =
+            profile::prepare(&request.policy).map_err(|error| refused(error.to_string(), false))?;
         #[cfg(target_os = "macos")]
         {
             native::spawn(&self.executable, &self.helper, request, profile)

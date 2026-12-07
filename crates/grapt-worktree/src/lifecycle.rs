@@ -16,17 +16,11 @@ use crate::WorktreeError;
 /// Assume-unchanged/skip-worktree index entries are refused even if unmodified.
 /// Registration files are read through Unix descriptors or Windows pinned handles.
 pub async fn merge_back(source: &Path, checkout: &Path) -> Result<(), WorktreeError> {
-    let (source, checkout) = registered(source, checkout)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
-    clean(&source, false)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
-    clean(&checkout, false)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
-    let source_head = head(&source).await.map_err(WorktreeError::NotStarted)?;
-    let checkout_head = head(&checkout).await.map_err(WorktreeError::NotStarted)?;
+    let (source, checkout) = registered(source, checkout).await?;
+    clean(&source, false).await?;
+    clean(&checkout, false).await?;
+    let source_head = head(&source).await?;
+    let checkout_head = head(&checkout).await?;
     ancestor(&source, &source_head, &checkout_head)
         .await
         .map_err(|e| {
@@ -68,10 +62,8 @@ pub async fn merge_back(source: &Path, checkout: &Path) -> Result<(), WorktreeEr
 /// Registration files are read through Unix descriptors or Windows pinned handles.
 /// Cleanup requires Linux, macOS, or Windows descendant mount/link safeguards.
 pub async fn remove(source: &Path, checkout: &Path) -> Result<(), WorktreeError> {
-    crate::guarded::cleanup_supported().map_err(WorktreeError::NotStarted)?;
-    let (source, checkout) = registered(source, checkout)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
+    crate::guarded::cleanup_supported()?;
+    let (source, checkout) = registered(source, checkout).await?;
     let current = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .map_err(|e| {
@@ -86,30 +78,23 @@ pub async fn remove(source: &Path, checkout: &Path) -> Result<(), WorktreeError>
     }
     // Git status can omit nested .git files and special nodes. Inspect actual
     // entries against the bounded index, with no handles surviving an await.
-    let tracked = crate::git::tracked_paths(&checkout)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
-    let retained =
-        crate::guarded::retained_content(&checkout, &tracked).map_err(WorktreeError::NotStarted)?;
+    let tracked = crate::git::tracked_paths(&checkout).await?;
+    let retained = crate::guarded::retained_content(&checkout, &tracked)?;
     if let Some(path) = retained {
         // A special node replacing a tracked file is an uncommitted change,
         // even if a no-index ignore query would match that tracked pathname.
         let ignored = if tracked.contains(&path) {
             false
         } else {
-            crate::git::path_is_ignored(&checkout, &path)
-                .await
-                .map_err(WorktreeError::NotStarted)?
+            crate::git::path_is_ignored(&checkout, &path).await?
         };
         return Err(WorktreeError::NotStarted(crate::status::retained_path(
             &path, ignored,
         )));
     }
-    clean(&checkout, true)
-        .await
-        .map_err(WorktreeError::NotStarted)?;
-    let source_head = head(&source).await.map_err(WorktreeError::NotStarted)?;
-    let checkout_head = head(&checkout).await.map_err(WorktreeError::NotStarted)?;
+    clean(&checkout, true).await?;
+    let source_head = head(&source).await?;
+    let checkout_head = head(&checkout).await?;
     ancestor(&source, &checkout_head, &source_head)
         .await
         .map_err(|e| {
@@ -117,7 +102,7 @@ pub async fn remove(source: &Path, checkout: &Path) -> Result<(), WorktreeError>
                 "checkout has commits not merged into source; merge them before removal: {e}"
             ))
         })?;
-    let argument = crate::path::git_argument(&checkout).map_err(WorktreeError::NotStarted)?;
+    let argument = crate::path::git_argument(&checkout)?;
     git_mutation(
         &source,
         &[
@@ -133,10 +118,12 @@ pub async fn remove(source: &Path, checkout: &Path) -> Result<(), WorktreeError>
     Ok(())
 }
 
-pub(super) async fn repository_root(source: &Path) -> Result<PathBuf, String> {
+pub(super) async fn repository_root(source: &Path) -> Result<PathBuf, WorktreeError> {
     let source = canonical(source)?;
     if !source.is_dir() {
-        return Err("source working directory must be a directory".into());
+        return Err(WorktreeError::NotStarted(
+            "source working directory must be a directory".into(),
+        ));
     }
     let mut fence = None;
     for ancestor in source.ancestors() {
@@ -147,32 +134,34 @@ pub(super) async fn repository_root(source: &Path) -> Result<PathBuf, String> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
+                return Err(WorktreeError::NotStarted(format!(
                     "cannot inspect selected repository boundary: {error}"
-                ))
+                )))
             }
         }
     }
-    let fence = fence.ok_or("source has no enclosing .git repository boundary")?;
+    let fence = fence.ok_or_else(|| {
+        WorktreeError::NotStarted("source has no enclosing .git repository boundary".into())
+    })?;
     let root = canonical(&git_path(fence, &["rev-parse", "--show-toplevel"]).await?)?;
     if root != fence {
-        return Err("Git worktree differs from the selected repository root; remove the core.worktree redirect before retrying".into());
+        return Err(WorktreeError::NotStarted("Git worktree differs from the selected repository root; remove the core.worktree redirect before retrying".into()));
     }
     Ok(root)
 }
 
-async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf), String> {
+async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf), WorktreeError> {
     let source = repository_root(source).await?;
     let checkout = canonical(checkout)?;
     if source == checkout || source.starts_with(&checkout) {
-        return Err(
+        return Err(WorktreeError::NotStarted(
             "refusing the source/current repository; select a different linked checkout".into(),
-        );
+        ));
     }
     // Inspect a bounded, actually opened regular .git file before invoking Git
     // in the candidate (main repositories and link/junction aliases are refused).
     let front = crate::guarded::read(&checkout, Path::new(".git"), 4096)
-        .map_err(|e| format!("checkout is not a safe linked worktree: {e}"))?;
+        .map_err(|e| e.with_context("checkout is not a safe linked worktree"))?;
     let common = resolve(&source, "--git-common-dir").await?;
     let checkout_root = canonical(
         &git_path(
@@ -182,25 +171,31 @@ async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf)
         .await?,
     )?;
     if checkout_root != checkout || resolve(&checkout, "--git-common-dir").await? != common {
-        return Err("checkout is not a root in the selected source repository".into());
+        return Err(WorktreeError::NotStarted(
+            "checkout is not a root in the selected source repository".into(),
+        ));
     }
     let admin = resolve(&checkout, "--git-dir").await?;
     let worktrees = canonical(&common.join("worktrees"))?;
     if admin == common || admin.parent() != Some(worktrees.as_path()) {
-        return Err(
+        return Err(WorktreeError::NotStarted(
             "checkout has no linked-worktree administration entry in this repository".into(),
-        );
+        ));
     }
-    let front = trim_line(&front)
-        .strip_prefix(b"gitdir: ")
-        .ok_or("checkout .git file has no gitdir pointer")?;
+    let front = trim_line(&front).strip_prefix(b"gitdir: ").ok_or_else(|| {
+        WorktreeError::NotStarted("checkout .git file has no gitdir pointer".into())
+    })?;
     if canonical(&checkout.join(path_from_bytes(front)?))? != admin {
-        return Err("checkout .git pointer does not match its administration directory".into());
+        return Err(WorktreeError::NotStarted(
+            "checkout .git pointer does not match its administration directory".into(),
+        ));
     }
     let backlink = crate::guarded::read(&admin, Path::new("gitdir"), 4096)?;
     let backlink = path_from_bytes(trim_line(&backlink))?;
     if canonical(&admin.join(backlink))? != canonical(&checkout.join(".git"))? {
-        return Err("worktree registration backlink does not name the selected checkout".into());
+        return Err(WorktreeError::NotStarted(
+            "worktree registration backlink does not name the selected checkout".into(),
+        ));
     }
     let entries = git_output(
         &source,
@@ -217,20 +212,20 @@ async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf)
         }
     }
     if !found {
-        return Err(
+        return Err(WorktreeError::NotStarted(
             "checkout is not registered with this repository; repair registration before retrying"
                 .into(),
-        );
+        ));
     }
     Ok((source, checkout))
 }
 
-async fn clean(root: &Path, ignored: bool) -> Result<(), String> {
+async fn clean(root: &Path, ignored: bool) -> Result<(), WorktreeError> {
     if crate::git::hidden_index_entries(root).await? {
-        return Err(format!(
+        return Err(WorktreeError::NotStarted(format!(
             "{} has assume-unchanged or skip-worktree index entries that can hide local edits; clear those flags and inspect changes before retrying",
             root.display()
-        ));
+        )));
     }
     let mut args = vec![
         "--work-tree=.",
@@ -246,34 +241,39 @@ async fn clean(root: &Path, ignored: bool) -> Result<(), String> {
         args.push("--ignored=traditional");
     }
     let output = git_output(root, &args, true).await?;
-    crate::status::ensure_clean(&output).map_err(|error| format!("{}: {error}", root.display()))
+    crate::status::ensure_clean(&output)
+        .map_err(|error| WorktreeError::NotStarted(format!("{}: {error}", root.display())))
 }
 
-async fn head(root: &Path) -> Result<String, String> {
+async fn head(root: &Path) -> Result<String, WorktreeError> {
     let bytes = git_output(
         root,
         &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
         false,
     )
     .await?;
-    let head = std::str::from_utf8(trim_line(&bytes)).map_err(|_| "Git HEAD is not UTF-8")?;
+    let head = std::str::from_utf8(trim_line(&bytes))
+        .map_err(|_| WorktreeError::NotStarted("Git HEAD is not UTF-8".into()))?;
     if !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Git returned an invalid commit id".into());
+        return Err(WorktreeError::NotStarted(
+            "Git returned an invalid commit id".into(),
+        ));
     }
     Ok(head.to_owned())
 }
 
-async fn ancestor(root: &Path, older: &str, newer: &str) -> Result<(), String> {
+async fn ancestor(root: &Path, older: &str, newer: &str) -> Result<(), WorktreeError> {
     git_output(root, &["merge-base", "--is-ancestor", older, newer], false).await?;
     Ok(())
 }
 
-async fn resolve(root: &Path, argument: &str) -> Result<PathBuf, String> {
+async fn resolve(root: &Path, argument: &str) -> Result<PathBuf, WorktreeError> {
     canonical(&root.join(git_path(root, &["rev-parse", "--path-format=absolute", argument]).await?))
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, String> {
-    std::fs::canonicalize(path).map_err(|e| format!("cannot resolve {}: {e}", path.display()))
+fn canonical(path: &Path) -> Result<PathBuf, WorktreeError> {
+    std::fs::canonicalize(path)
+        .map_err(|e| WorktreeError::NotStarted(format!("cannot resolve {}: {e}", path.display())))
 }
 
 fn trim_line(bytes: &[u8]) -> &[u8] {

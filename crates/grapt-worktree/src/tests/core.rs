@@ -497,7 +497,10 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
     else {
         return Err("the worktree command allowed transport".into());
     };
-    assert!(error.contains("transport 'file' not allowed"), "{error}");
+    assert!(
+        error.to_string().contains("transport 'file' not allowed"),
+        "{error}"
+    );
     assert!(!source.join(".git/FETCH_HEAD").exists());
 
     let forwarded = git_output(
@@ -524,11 +527,17 @@ async fn git_transport_stays_disabled_even_when_the_repository_enables_it() -> T
     let Err(error) = git_output(&source, &["cat-file", "-t", missing], false).await else {
         return Err("the absent object unexpectedly exists".into());
     };
-    assert!(error.contains("could not get object info"), "{error}");
+    assert!(
+        error.to_string().contains("could not get object info"),
+        "{error}"
+    );
     // Older Git releases may ignore GIT_NO_LAZY_FETCH. The separate
     // transport allowlist still refuses a fetch attempt on those releases.
-    if error.contains("transport") {
-        assert!(error.contains("transport 'file' not allowed"), "{error}");
+    if error.to_string().contains("transport") {
+        assert!(
+            error.to_string().contains("transport 'file' not allowed"),
+            "{error}"
+        );
     }
     Ok(())
 }

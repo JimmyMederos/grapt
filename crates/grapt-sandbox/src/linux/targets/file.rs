@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
 
+use crate::SandboxError;
+
 /// Placeholder contents are small fixed pointers, never user data, and a
 /// recorded path is bounded like any Linux path.
 const MAX_BYTES: usize = 4096;
@@ -93,7 +95,7 @@ impl Record {
     /// by an interrupted cleanup, while each is still this placeholder.
     /// Anything else at those names survives, and an error means the record
     /// must be kept.
-    pub(super) fn remove(&self, target: &Path) -> Result<(), String> {
+    pub(super) fn remove(&self, target: &Path) -> Result<(), SandboxError> {
         for path in [target, self.staged.as_path()] {
             self.remove_name(path)?;
         }
@@ -106,10 +108,14 @@ impl Record {
     /// `path` is restored instead of deleted. The aside name follows from
     /// `path` alone, so a cleanup interrupted after the move is finished by
     /// the next one from the same record.
-    fn remove_name(&self, path: &Path) -> Result<(), String> {
-        let failed = |e: rustix::io::Errno| format!("sandbox placeholder cleanup failed: {e}");
+    fn remove_name(&self, path: &Path) -> Result<(), SandboxError> {
+        let failed = |e: rustix::io::Errno| {
+            SandboxError::Preparation(format!("sandbox placeholder cleanup failed: {e}"))
+        };
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err("sandbox placeholder has no parent".into());
+            return Err(SandboxError::Preparation(
+                "sandbox placeholder has no parent".into(),
+            ));
         };
         let directory = match rustix::fs::open(
             parent,
@@ -122,10 +128,10 @@ impl Record {
         };
         let aside = aside_name(name);
         let kept = || {
-            format!(
+            SandboxError::Preparation(format!(
                 "sandbox placeholder cleanup found another file at {}; it was kept",
                 parent.join(&aside).display()
-            )
+            ))
         };
         match self.open_at(&directory, &aside) {
             Ok(file) if self.matches(&file) => {
@@ -157,11 +163,11 @@ impl Record {
         }
         rustix::fs::renameat_with(&directory, &aside, &directory, name, RenameFlags::NOREPLACE)
             .map_err(|error| {
-                format!(
+                SandboxError::Preparation(format!(
                     "sandbox placeholder cleanup found {} changed and kept it at {}: {error}",
                     path.display(),
                     parent.join(&aside).display()
-                )
+                ))
             })
     }
 
@@ -196,17 +202,23 @@ fn aside_name(name: &std::ffi::OsStr) -> OsString {
 pub(super) fn create(
     target: &Path,
     contents: &[u8],
-    publish: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
+    publish: impl FnOnce(&str) -> Result<(), SandboxError>,
+) -> Result<(), SandboxError> {
     use std::os::fd::AsRawFd;
     if contents.len() > MAX_BYTES {
-        return Err("sandbox placeholder exceeds 4096 bytes".into());
+        return Err(SandboxError::Preparation(
+            "sandbox placeholder exceeds 4096 bytes".into(),
+        ));
     }
-    let changed = |e: std::io::Error| format!("sandbox missing target changed: {e}");
-    let parent = target.parent().ok_or("sandbox placeholder has no parent")?;
+    let changed = |e: std::io::Error| {
+        SandboxError::Preparation(format!("sandbox missing target changed: {e}"))
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| SandboxError::Preparation("sandbox placeholder has no parent".into()))?;
     let name = target
         .file_name()
-        .ok_or("sandbox placeholder has no name")?
+        .ok_or_else(|| SandboxError::Preparation("sandbox placeholder has no name".into()))?
         .to_string_lossy();
     // One staging name per process and target; the target's registry lock
     // serializes this process's own setups for it.
@@ -227,16 +239,16 @@ pub(super) fn create(
     };
     // Only this placeholder is ever removed; a staging name another writer
     // replaced, or a partial write, is reported where it remains.
-    let abandon = |reason: String| {
+    let abandon = |reason: SandboxError| {
         let reason = match record.remove_name(&staged) {
             Ok(()) => reason,
-            Err(error) => format!("{reason}; {error}"),
+            Err(error) => SandboxError::Preparation(format!("{reason}; {error}")),
         };
         if fs::symlink_metadata(&staged).is_ok() {
-            format!(
+            SandboxError::Preparation(format!(
                 "{reason}; the staged placeholder remains at {}",
                 staged.display()
-            )
+            ))
         } else {
             reason
         }
@@ -258,7 +270,9 @@ pub(super) fn create(
         target,
         AtFlags::SYMLINK_FOLLOW,
     ) {
-        return Err(abandon(format!("sandbox missing target changed: {error}")));
+        return Err(abandon(SandboxError::Preparation(format!(
+            "sandbox missing target changed: {error}"
+        ))));
     }
     // The command must see one link: a second name would be a writable alias.
     record.remove_name(&staged).map_err(|error| {
@@ -266,7 +280,9 @@ pub(super) fn create(
             .remove(target)
             .err()
             .map_or(String::new(), |reason| format!("; {reason}"));
-        format!("sandbox placeholder staging could not be removed: {error}{undone}")
+        SandboxError::Preparation(format!(
+            "sandbox placeholder staging could not be removed: {error}{undone}"
+        ))
     })
 }
 
@@ -291,14 +307,15 @@ mod tests {
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-    fn placeholder(root: &Path, name: &str) -> Result<(PathBuf, Record), String> {
+    fn placeholder(root: &Path, name: &str) -> Result<(PathBuf, Record), SandboxError> {
         let target = root.join(name);
         let mut text = String::new();
         create(&target, b".\n", |record| {
             text = record.to_owned();
             Ok(())
         })?;
-        let record = Record::parse(&text, &target).ok_or("record does not name its target")?;
+        let record = Record::parse(&text, &target)
+            .ok_or_else(|| SandboxError::Preparation("record does not name its target".into()))?;
         Ok((target, record))
     }
 
@@ -343,13 +360,14 @@ mod tests {
         create(&target, b".\n", |record| {
             text = record.to_owned();
             let staged = fs::read_dir(&root)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| SandboxError::Preparation(e.to_string()))?
                 .next()
-                .ok_or("staging name absent")?
-                .map_err(|e| e.to_string())?
+                .ok_or_else(|| SandboxError::Preparation("staging name absent".into()))?
+                .map_err(|e| SandboxError::Preparation(e.to_string()))?
                 .path();
-            fs::rename(&staged, root.join("moved")).map_err(|e| e.to_string())?;
-            fs::write(&staged, "/elsewhere\n").map_err(|e| e.to_string())
+            fs::rename(&staged, root.join("moved"))
+                .map_err(|e| SandboxError::Preparation(e.to_string()))?;
+            fs::write(&staged, "/elsewhere\n").map_err(|e| SandboxError::Preparation(e.to_string()))
         })?;
         let record = Record::parse(&text, &target).ok_or("record does not name its target")?;
         assert!(record.owns(&target));

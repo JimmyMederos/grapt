@@ -33,7 +33,9 @@ impl Stamp {
             Err(error) => return Err(format!("source metadata is unreadable: {error}")),
         };
         #[cfg(target_os = "linux")]
-        if metadata.is_dir() && grapt_sandbox::Bwrap::synthetic_directory(path)? {
+        if metadata.is_dir()
+            && grapt_sandbox::Bwrap::synthetic_directory(path).map_err(|error| error.to_string())?
+        {
             return Ok(None);
         }
         if !metadata.is_file() {
