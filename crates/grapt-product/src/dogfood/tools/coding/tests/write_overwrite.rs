@@ -126,15 +126,16 @@ fn a_directory_or_symlink_target_is_refused() -> Result<(), String> {
 fn a_failed_replacement_leaves_the_original_and_no_temporary_file() -> Result<(), String> {
     let scratch = Scratch::new("overwrite-fail")?;
     let root = &scratch.0;
-    // A rename onto a non-empty directory fails on every platform, after the
-    // temporary file has been written.
+    // Stage directly so the directory reaches rename, where the OS refuses it.
     let blocked = root.join("blocked");
     std::fs::create_dir(&blocked).map_err(|error| error.to_string())?;
     std::fs::write(blocked.join("inside.txt"), "kept\n").map_err(|error| error.to_string())?;
-    let refused =
-        super::super::patch::atomic_replace(root, &blocked, b"new", "write", "write", &|| Ok(()))
-            .err()
-            .unwrap_or_default();
+    let staged = super::super::patch::stage(root, &blocked, b"new", "write", "write")?;
+    assert_eq!(
+        std::fs::read(staged.temp()).map_err(|error| error.to_string())?,
+        b"new"
+    );
+    let refused = staged.commit(&|| Ok(())).err().unwrap_or_default();
     assert!(
         refused.contains("write replacement failed; original retained"),
         "{refused}"

@@ -145,29 +145,32 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            #[cfg(target_os = "macos")]
-            {
-                macos::cancel(pid)
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let signal = nix::sys::signal::Signal::SIGKILL;
-                #[cfg(target_os = "linux")]
-                let signal = if self.sandbox.is_some() {
-                    // The trusted helper owns a separate namespace session. Let it
-                    // stop that namespace and reap its monitor before it exits.
-                    nix::sys::signal::Signal::SIGTERM
-                } else {
-                    signal
-                };
-                match nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), signal) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-                    Err(error) => Err(format!("terminal group cleanup failed: {error}")),
-                }
+            let pid = self.owned_process_group()?;
+            let signal = nix::sys::signal::Signal::SIGKILL;
+            #[cfg(target_os = "linux")]
+            let signal = if self.sandbox.is_some() {
+                // Let the helper stop its namespace and reap the monitor.
+                nix::sys::signal::Signal::SIGTERM
+            } else {
+                signal
+            };
+            match nix::sys::signal::killpg(pid, signal) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+                Err(error) => Err(format!("terminal group cleanup failed: {error}")),
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn force_sandbox_stop(&mut self) -> Result<(), String> {
+        if self.signallable && self.sandbox.is_some() {
+            let pid = self.owned_process_group()?;
+            match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => (),
+                Err(error) => return Err(format!("terminal sandbox group kill failed: {error}")),
+            }
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -196,14 +199,20 @@ impl Control {
         }
         #[cfg(unix)]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
-            nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGINT,
-            )
-            .map_err(|error| format!("terminal interrupt failed: {error}"))
+            let pid = self.owned_process_group()?;
+            nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGINT)
+                .map_err(|error| format!("terminal interrupt failed: {error}"))
         }
+    }
+
+    #[cfg(unix)]
+    fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, String> {
+        let pid = i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+        // A zombie still reserves the group. A missing child revokes the
+        // numeric identity before any cancellation or interrupt can use it.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _status = self.observe_exit(pid)?;
+        Ok(nix::unistd::Pid::from_raw(pid))
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -230,7 +239,7 @@ impl Control {
             return Ok(self.poll_targets());
         }
         if !self.signallable {
-            return Ok(None);
+            return Err("terminal process exit ownership has already ended".into());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -239,6 +248,9 @@ impl Control {
             let Some(code) = self.observe_exit(pid)? else {
                 return Ok(None);
             };
+            #[cfg(target_os = "macos")]
+            let cleanup = macos::cancel(pid).err();
+            #[cfg(target_os = "linux")]
             let cleanup = self.cancel().err();
             #[cfg(target_os = "linux")]
             let cleanup = if self.sandbox.is_none() {

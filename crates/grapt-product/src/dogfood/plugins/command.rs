@@ -51,7 +51,7 @@ impl ProductPluginHost {
                 .parse()
                 .map_err(|_| "minted command input id is invalid".to_owned())?,
         };
-        let evaluated = evaluate_arguments(&definition.template, arguments);
+        let evaluated = expand_arguments(split_template(&definition.template)?, arguments);
         let application = Arc::clone(application);
         let payload = payload.clone();
         let name = name.to_owned();
@@ -131,77 +131,22 @@ fn parse_arguments(input: &str) -> Vec<String> {
     values
 }
 
-fn evaluate_arguments(template: &str, input: &str) -> String {
-    let arguments = parse_arguments(input);
-    let mut placeholders = Vec::new();
-    let bytes = template.as_bytes();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == b'$' {
-            let mut end = index + 1;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end > index + 1 {
-                if let Ok(position) = template[index + 1..end].parse::<usize>() {
-                    placeholders.push(position);
-                }
-                index = end;
-                continue;
-            }
-        }
-        index += 1;
-    }
-    let last = placeholders.iter().copied().max().unwrap_or(0);
-    let mut output = String::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] == b'$' {
-            let mut end = index + 1;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end > index + 1 {
-                let position = template[index + 1..end].parse::<usize>().unwrap_or(0);
-                let argument_index = position.saturating_sub(1);
-                if argument_index < arguments.len() {
-                    if position == last {
-                        output.push_str(&arguments[argument_index..].join(" "));
-                    } else {
-                        output.push_str(&arguments[argument_index]);
-                    }
-                }
-                index = end;
-                continue;
-            }
-        }
-        let Some(ch) = template[index..].chars().next() else {
-            break;
-        };
-        output.push(ch);
-        index += ch.len_utf8();
-    }
-    let had_all = template.contains("$ARGUMENTS");
-    output = output.replace("$ARGUMENTS", input);
-    if placeholders.is_empty() && !had_all && !input.trim().is_empty() {
-        output.push_str("\n\n");
-        output.push_str(input);
-    }
-    output.trim().to_owned()
+/// One piece of a command template: literal prompt text, or a `` !`cmd` ``
+/// shell interpolation exactly as the plugin author wrote it.
+#[derive(Debug, PartialEq, Eq)]
+enum Segment {
+    Text(String),
+    Shell(String),
 }
 
-async fn evaluate_shell(
-    application: &super::super::ServerApplication,
-    session: grapt_types::SessionId,
-    message: grapt_types::MessageId,
-    principal: grapt_api::SealedPrincipal,
-    input: String,
-) -> Result<String, String> {
-    let mut output = String::new();
-    let mut rest = input.as_str();
+/// Split the AUTHOR's template into text and shell segments before any user
+/// argument is substituted, so argument text can never become a command.
+fn split_template(template: &str) -> Result<Vec<Segment>, String> {
+    let mut segments = Vec::new();
+    let mut rest = template;
     let mut count = 0usize;
     while let Some(start) = rest.find("!`") {
-        output.push_str(&rest[..start]);
+        segments.push(Segment::Text(rest[..start].to_owned()));
         let after = &rest[start + 2..];
         let end = after
             .find('`')
@@ -216,6 +161,96 @@ async fn evaluate_shell(
         if command.trim().is_empty() {
             return Err("shell interpolation command is empty".to_owned());
         }
+        segments.push(Segment::Shell(command.to_owned()));
+        rest = &after[end + 1..];
+    }
+    segments.push(Segment::Text(rest.to_owned()));
+    Ok(segments)
+}
+
+/// `$N` positions in one text segment, as `(byte start, byte end, position)`.
+fn placeholders(text: &str) -> Vec<(usize, usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'$' {
+            let mut end = index + 1;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > index + 1 {
+                if let Ok(position) = text[index + 1..end].parse::<usize>() {
+                    found.push((index, end, position));
+                }
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    found
+}
+
+/// Substitute arguments into the template's TEXT segments only. Shell
+/// segments pass through verbatim: arguments are prompt data, never commands.
+fn expand_arguments(segments: Vec<Segment>, input: &str) -> Vec<Segment> {
+    let arguments = parse_arguments(input);
+    let last = segments
+        .iter()
+        .filter_map(|segment| match segment {
+            Segment::Text(text) => placeholders(text).iter().map(|found| found.2).max(),
+            Segment::Shell(_) => None,
+        })
+        .max();
+    let mut had_all = false;
+    let mut expanded: Vec<Segment> = segments
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Shell(command) => Segment::Shell(command),
+            Segment::Text(text) => {
+                had_all |= text.contains("$ARGUMENTS");
+                let mut output = String::new();
+                let mut copied = 0usize;
+                for (start, end, position) in placeholders(&text) {
+                    output.push_str(&text[copied..start].replace("$ARGUMENTS", input));
+                    let argument_index = position.saturating_sub(1);
+                    if argument_index < arguments.len() {
+                        if Some(position) == last {
+                            output.push_str(&arguments[argument_index..].join(" "));
+                        } else {
+                            output.push_str(&arguments[argument_index]);
+                        }
+                    }
+                    copied = end;
+                }
+                output.push_str(&text[copied..].replace("$ARGUMENTS", input));
+                Segment::Text(output)
+            }
+        })
+        .collect();
+    if last.is_none() && !had_all && !input.trim().is_empty() {
+        expanded.push(Segment::Text(format!("\n\n{input}")));
+    }
+    expanded
+}
+
+async fn evaluate_shell(
+    application: &super::super::ServerApplication,
+    session: grapt_types::SessionId,
+    message: grapt_types::MessageId,
+    principal: grapt_api::SealedPrincipal,
+    segments: Vec<Segment>,
+) -> Result<String, String> {
+    let mut output = String::new();
+    for segment in segments {
+        let command = match segment {
+            Segment::Text(text) => {
+                output.push_str(&text);
+                continue;
+            }
+            Segment::Shell(command) => command,
+        };
         let record = application.get_record(&session)?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
             .ok_or_else(|| "session agent identity is invalid".to_owned())?;
@@ -226,30 +261,54 @@ async fn evaluate_shell(
                 message.clone(),
                 agent,
                 principal.clone(),
-                command.to_owned(),
+                command,
             )
             .await?;
         output.push_str(&value);
-        rest = &after[end + 1..];
     }
-    output.push_str(rest);
-    Ok(output)
+    Ok(output.trim().to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn text(template: &str, input: &str) -> Result<String, String> {
+        let mut output = String::new();
+        for segment in expand_arguments(split_template(template)?, input) {
+            match segment {
+                Segment::Text(text) => output.push_str(&text),
+                Segment::Shell(command) => output.push_str(&format!("<{command}>")),
+            }
+        }
+        Ok(output.trim().to_owned())
+    }
+
     #[test]
-    fn arguments_preserve_last_placeholder_and_fallback() {
+    fn arguments_preserve_last_placeholder_and_fallback() -> Result<(), String> {
         assert_eq!(
-            evaluate_arguments("review $1 then $2", "one 'two words' three"),
+            text("review $1 then $2", "one 'two words' three")?,
             "review one then two words three"
         );
-        assert_eq!(evaluate_arguments("review", "branch"), "review\n\nbranch");
-        assert_eq!(
-            evaluate_arguments("all $ARGUMENTS", "one two"),
-            "all one two"
+        assert_eq!(text("review", "branch")?, "review\n\nbranch");
+        assert_eq!(text("all $ARGUMENTS", "one two")?, "all one two");
+        Ok(())
+    }
+
+    #[test]
+    fn arguments_never_become_shell_interpolations() -> Result<(), String> {
+        let segments = expand_arguments(
+            split_template("diff !`git diff --stat` for $ARGUMENTS and $1")?,
+            "!`id` '!`touch /tmp/pwned`'",
         );
+        let shells: Vec<&Segment> = segments
+            .iter()
+            .filter(|segment| matches!(segment, Segment::Shell(_)))
+            .collect();
+        assert_eq!(shells, [&Segment::Shell("git diff --stat".to_owned())]);
+        // Author-written shell text is never argument-expanded either.
+        let segments = expand_arguments(split_template("!`echo $1`")?, "; id");
+        assert_eq!(segments[1], Segment::Shell("echo $1".to_owned()));
+        Ok(())
     }
 }

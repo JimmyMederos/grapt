@@ -106,7 +106,7 @@ workspace = true
 # Integration tests do not inherit normal dependencies.
 grapt-types = { path = "../grapt-types" }
 # Both gates parse manifests structurally rather than by line scanning.
-toml = "0.8"
+toml = { workspace = true }
 # The acceptance corpus is JSON; the validator refuses malformed rows.
 serde_json = "1"
 # The compile-fail probes are the only witness shape that can prove an ABSENCE

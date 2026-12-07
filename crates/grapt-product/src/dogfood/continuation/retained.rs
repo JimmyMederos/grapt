@@ -47,6 +47,10 @@ pub(super) enum SummaryPlan {
     /// not grant it (SC-CACHE-07).
     ColdHostedToolOffered,
     ColdIssuedModelChanged,
+    /// The warm request did not fit, or its summary was unusable (cut at its
+    /// output bound, or no progress), so the quote was summarized cold. One
+    /// name for every warm refusal keeps descriptors readable by releases
+    /// that know no other.
     ColdWarmOverBudget,
     /// The provider compaction, offered hosted search, answered with anything
     /// but exactly one compaction item.

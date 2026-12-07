@@ -142,8 +142,10 @@ impl Connection for HttpConnection {
         // client's recovery is identical whether or not it succeeds. A failed
         // resubscribe leaves the client reconciling from durable truth, which
         // is exactly where a client with no live stream belongs.
-        self.stream = None;
+        self.retire_socket();
         self.reader = SseReader::new(self.bounds);
+        // This attempt supersedes any refusal an earlier one left unreported.
+        self.refusal = None;
         if self.identity_pending {
             if let Some(expected) = &self.expected_product {
                 if self.verify_product(expected).is_err() {
@@ -165,7 +167,7 @@ impl Connection for HttpConnection {
     }
 
     fn retire_stream(&mut self) {
-        self.stream = None;
+        self.retire_socket();
         self.reader = SseReader::new(self.bounds);
     }
 }
@@ -218,7 +220,9 @@ impl HttpConnection {
             Err(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
                 ) =>
             {
                 // No frame is ready. Keep the subscription open and let the

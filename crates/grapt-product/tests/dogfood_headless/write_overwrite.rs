@@ -136,3 +136,81 @@ fn parallel_edits_to_one_file_both_apply() -> Result<(), Box<dyn std::error::Err
     child.stop_after_witness(&root);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn file_tools_refuse_fifos_and_read_only_edits_on_the_wire(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let _journey = process_journey_custody();
+    let root = root("file-special-entries");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 30_000);
+    unattended(&root);
+    let fifo = root.join("input.pipe");
+    assert!(Command::new("mkfifo").arg(&fifo).status()?.success());
+    let blocked = root.join("blocked");
+    fs::create_dir(&blocked)?;
+    let inside = blocked.join("inside.txt");
+    fs::write(&inside, "kept\n")?;
+    let locked_file = root.join("locked.txt");
+    fs::write(&locked_file, "original\n")?;
+    fs::set_permissions(&locked_file, fs::Permissions::from_mode(0o444))?;
+    let frames = skill_activation::tool_call_frames(
+        "call_fifo_read",
+        "read",
+        serde_json::json!({"path":"input.pipe"}),
+    ) + &skill_activation::tool_call_frames(
+        "call_fifo_edit",
+        "edit",
+        serde_json::json!({"path":"input.pipe","old_text":"original","new_text":"changed"}),
+    ) + &skill_activation::tool_call_frames(
+        "call_directory_write",
+        "write",
+        serde_json::json!({"path":"blocked","content":"changed"}),
+    ) + &skill_activation::tool_call(
+        "call_locked_edit",
+        "edit",
+        serde_json::json!({"path":"locked.txt","old_text":"original","new_text":"changed"}),
+    );
+    let provider = ProviderFixture::start(vec![Script::Raw(frames), Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    prompt(
+        address,
+        &session,
+        "msg_file_special",
+        "Read and edit the fixture files.",
+    );
+    permission_residuals::wait_session_idle(address, &session);
+    let bodies = locked(&provider.bodies);
+    let next: serde_json::Value =
+        serde_json::from_str(bodies.get(1).ok_or("missing tool response")?)?;
+    let input = next["input"].as_array().ok_or("missing provider input")?;
+    for (call, reason) in [
+        ("call_fifo_read", "regular file"),
+        ("call_fifo_edit", "regular file"),
+        ("call_directory_write", "regular file"),
+        ("call_locked_edit", "read-only"),
+    ] {
+        let output = input
+            .iter()
+            .find(|row| row["type"] == "function_call_output" && row["call_id"] == call)
+            .ok_or_else(|| format!("missing result for {call}"))?;
+        assert!(
+            output["output"].to_string().contains(reason),
+            "missing {reason} for {call}: {output}"
+        );
+    }
+    drop(bodies);
+    assert!(fs::symlink_metadata(fifo)?.file_type().is_fifo());
+    assert_eq!(fs::read_to_string(&inside)?, "kept\n");
+    assert_eq!(fs::read_to_string(&locked_file)?, "original\n");
+    assert_eq!(
+        fs::metadata(locked_file)?.permissions().mode() & 0o777,
+        0o444
+    );
+    child.stop_after_witness(&root);
+    Ok(())
+}

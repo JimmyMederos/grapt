@@ -51,7 +51,9 @@ pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]
         field(search.wire().to_string().as_bytes());
     }
 
-    if let ProviderRequest::AnthropicMessages(request) = request {
+    if let ProviderRequest::AnthropicMessages(request) | ProviderRequest::VertexAnthropic(request) =
+        request
+    {
         if let Some(suffix) = request
             .uncached_system_suffix
             .as_deref()

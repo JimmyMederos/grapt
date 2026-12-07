@@ -114,8 +114,17 @@ pub(super) fn source_origin_below(
     let service = super::authority_path::resolve(service_root)?;
     let project_key =
         grapt_types::path::comparison_key(project.to_str().ok_or("project origin is not UTF-8")?);
-    if project_key != grapt_types::path::comparison_key(&service) && canonical.starts_with(project)
+    // The spelling counts as much as the target: a link inside the project or
+    // a checkout stays repository-owned wherever it points.
+    let written = written(path);
+    if project_key != grapt_types::path::comparison_key(&service)
+        && (canonical.starts_with(&project)
+            || written.starts_with(&project)
+            || written.starts_with(directory))
     {
+        return Ok(PluginOrigin::Project);
+    }
+    if written_inside_repository(path, ceiling)? {
         return Ok(PluginOrigin::Project);
     }
     // Startup catalog refreshes use the service root as their directory,
@@ -169,16 +178,9 @@ pub(super) fn written_inside_repository(
     path: &Path,
     ceiling: Option<&Path>,
 ) -> Result<bool, String> {
-    let mut written = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::ParentDir => {
-                written.pop();
-            }
-            std::path::Component::CurDir => {}
-            part => written.push(part),
-        }
-    }
+    let written = written(path);
+    // A fixture boundary bounds the walk under any spelling, an alias included.
+    let boundary = ceiling.and_then(|root| std::fs::canonicalize(root).ok());
     for ancestor in written.ancestors().skip(1).take(MAX_ANCESTORS) {
         match std::fs::symlink_metadata(ancestor.join(".git")) {
             Ok(_) => return Ok(true),
@@ -190,9 +192,28 @@ pub(super) fn written_inside_repository(
                 ))
             }
         }
-        if ceiling == Some(ancestor) {
+        if ceiling == Some(ancestor)
+            || boundary.as_deref().is_some_and(|root| {
+                std::fs::canonicalize(ancestor).is_ok_and(|resolved| resolved == root)
+            })
+        {
             break;
         }
     }
     Ok(false)
+}
+
+/// `path` as written, with `.` dropped and `..` applied, never resolved.
+pub(super) fn written(path: &Path) -> PathBuf {
+    let mut written = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                written.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => written.push(part),
+        }
+    }
+    written
 }

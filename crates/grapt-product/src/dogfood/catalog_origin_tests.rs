@@ -209,3 +209,27 @@ fn aliased_roots_keep_in_fixture_profile_spelling() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repository_link_to_a_host_file_keeps_repository_origin() -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new("linked-out")?;
+    let host = fixture.write("host/notes.md")?;
+    fixture.write("checkout/.git")?;
+    let checkout = fixture.0.join("checkout");
+    let skill = checkout.join(".claude/skills/notes");
+    std::fs::create_dir_all(&skill).map_err(|error| error.to_string())?;
+    let link = skill.join("SKILL.md");
+    symlink(&host, &link).map_err(|error| error.to_string())?;
+    let service = fixture.0.join("service");
+    std::fs::create_dir_all(&service).map_err(|error| error.to_string())?;
+    // Classified from the service root (startup) and from the checkout itself.
+    for directory in [&service, &checkout] {
+        assert_eq!(
+            source_origin_below(&link, PluginOrigin::UserGlobal, directory, &service, None)?,
+            PluginOrigin::Project
+        );
+    }
+    Ok(())
+}

@@ -67,7 +67,9 @@ impl WebUrl {
         Self::parse(next.as_str())
     }
 
-    pub(crate) async fn resolve(&self) -> Result<Vec<SocketAddr>, FetchError> {
+    /// Resolve this host to a bounded set of public addresses; any
+    /// non-public answer refuses the whole resolution.
+    pub async fn resolve(&self) -> Result<Vec<SocketAddr>, FetchError> {
         match self.0.host() {
             Some(Host::Ipv4(ip)) => return Ok(vec![SocketAddr::new(IpAddr::V4(ip), self.port())]),
             Some(Host::Ipv6(ip)) => return Ok(vec![SocketAddr::new(IpAddr::V6(ip), self.port())]),

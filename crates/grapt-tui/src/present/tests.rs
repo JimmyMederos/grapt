@@ -180,13 +180,7 @@ fn command_result_owns_cached_paints_until_closed() -> Result<(), Box<dyn std::e
 fn agent_picker_keys_leave_the_draft_close_on_escape_and_submit_nothing(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let (commands, received) = crate::command_channel();
-    let (wake, _) = std::sync::mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates: crate::backend::Handoff::default(),
-        wake,
-    };
+    let (backend, received, _) = crate::test_support::backend();
     let agents = ["First", "Second"]
         .into_iter()
         .enumerate()
@@ -355,4 +349,75 @@ fn paused_mail_minute_invalidates_retained_chrome_without_other_input() {
     ui.mail_recovery
         .advance(ui.mail_attention, std::time::Duration::from_secs(60));
     assert!(!chrome.matches(&ui, area));
+}
+
+#[test]
+fn the_overlay_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (backend, _received, _) = crate::test_support::backend();
+    let session = grapt_client::wire::session_id("ses_overlay")?;
+    let grants = || {
+        let (policy, notice) = (String::new(), String::new());
+        let rows = Err("GRANTS".into());
+        let snapshot = crate::grants::Snapshot {
+            session: session.clone(),
+            rows,
+            policy,
+            notice,
+        };
+        Some(crate::grants::Pane::new(snapshot))
+    };
+    let command = || Some(crate::command_pane::Pane::new(vec!["COMMAND PANE".into()]));
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 18))?;
+    let (mut ui, mut presenter) = (Ui::new(false), Presenter::default());
+    let mut paint = |ui: &mut Ui| -> Result<String, Box<dyn std::error::Error>> {
+        let frame = terminal.draw(|frame| presenter.render(ui, frame, false))?;
+        Ok(frame
+            .buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect())
+    };
+    // The panes opened, then what is painted on top before each Esc.
+    let rows: [(_, _, _, &[&str]); 3] = [
+        (grants(), None, command(), &["GRANTS", "COMMAND"]),
+        (
+            None,
+            Some(Default::default()),
+            command(),
+            &["live session", "COMMAND"],
+        ),
+        (grants(), None, None, &["GRANTS"]),
+    ];
+    for (grants, usage, command, shown) in rows {
+        (ui.grants_pane, ui.usage_pane, ui.command_pane) = (grants, usage, command);
+        for &top in shown {
+            let painted = paint(&mut ui)?;
+            assert!(painted.contains(top), "{top} is not on top");
+            assert!(
+                top == "COMMAND" || !painted.contains("COMMAND PANE"),
+                "under {top}"
+            );
+            let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+            crate::keys::handle_key(esc, &mut ui, &backend)?;
+        }
+        assert!(ui.overlay().is_none());
+        assert!(
+            !paint(&mut ui)?.contains(shown[0]),
+            "a closed pane stayed painted"
+        );
+    }
+    let chord = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    crate::keys::handle_at(chord, &mut ui, &backend, std::time::Duration::ZERO)?;
+    let wait = ui
+        .chords
+        .wait(std::time::Duration::from_millis(400), &ui.bindings);
+    assert_eq!(
+        wait,
+        Some(std::time::Duration::from_millis(600)),
+        "an idle loop wakes to expire it"
+    );
+    Ok(())
 }

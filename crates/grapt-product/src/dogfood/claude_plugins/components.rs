@@ -326,8 +326,11 @@ pub(super) fn expand(body: &str, paths: &Value) -> Result<String, String> {
     }
     Ok(output)
 }
-pub(in crate::dogfood) fn skills(sources: &CatalogSources) -> Result<Vec<Value>, String> {
+pub(in crate::dogfood) fn skills(
+    sources: &CatalogSources,
+) -> Result<(Vec<Value>, Vec<PathBuf>), String> {
     let mut result = Vec::new();
+    let mut roots = Vec::new();
     let project =
         super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
@@ -336,8 +339,9 @@ pub(in crate::dogfood) fn skills(sources: &CatalogSources) -> Result<Vec<Value>,
             let id = format!("{}:{}", plugin.manifest.name.as_str(), prompt.name);
             result.push(json!({"type":"embedded","claude":true,"skill":{"id":id,"name":id,"description":prompt.description,"slash":prompt.slash,"autoinvoke":prompt.autoinvoke,"location":plugin.installation.root.join(&prompt.path),"content":expand(&prompt.body,&paths)?}}));
         }
+        roots.push(plugin.installation.root);
     }
-    Ok(result)
+    Ok((result, roots))
 }
 pub(in crate::dogfood) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();

@@ -14,11 +14,13 @@ use super::{
 };
 
 mod admission;
+mod custody;
 mod placement;
 #[cfg(test)]
 mod reader_tests;
 mod run_output;
 pub(super) use admission::{admit_with_options, ChildOptions};
+pub(super) use custody::{SettleOnDrop, SpawnCustody};
 pub(super) use run_output::child_output_for_execution;
 
 /// What a child run BECAME, as a value rather than as a sentence.
@@ -143,9 +145,10 @@ fn child_routing(
 /// Take this process's runtime generation, and settle what the last one left.
 ///
 /// Called once at composition, before anything can run. An operation left
-/// `running` by a process that is gone has lost its execution owner, so nothing
-/// will ever settle it, and a reconcile
-/// would read it as work still to do. It settles `Cancelled(ProcessLoss)` —
+/// `running` by a process that is gone, or `admitted` by one that died before
+/// starting it, has lost its execution owner, so nothing will ever settle it;
+/// a reconcile would read it as work still to do, and the parent's automatic
+/// resume would wait on it forever. It settles `Cancelled(ProcessLoss)` —
 /// never replayed, because a child that may already have spoken to a provider
 /// must not be silently run a second time.
 ///
@@ -189,11 +192,8 @@ pub(super) fn claim_single_prompt(
             else {
                 return Ok(());
             };
-            // Started under THIS PROCESS's generation, so a restart can tell the
-            // operations it owns from the ones a dead runtime left behind. `settle`
-            // still calls `start_on` for the operation whose run failed BEFORE it was
-            // ever prompted, where this claim never ran; that call is a no-op CAS once
-            // this one has applied.
+            // Claim under this process's generation so a restart can
+            // distinguish live operations from those a dead runtime left.
             match SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
                 .map_err(|e| e.to_string())?
             {
@@ -276,17 +276,7 @@ pub(super) fn interrupt_target_context(
             app.wake_slots.cancel_waiters(&child);
             if context.status == OperationStatus::Admitted {
                 let now = app.clock.now().as_millis();
-                let started = SubagentService::start_on(
-                    inbox.store_mut(),
-                    &context.operation,
-                    app.runtime_generation,
-                    now,
-                )
-                .map_err(|error| error.to_string())?;
-                if started != CasOutcome::Applied {
-                    return Err("the child's admission changed; retry its interruption".into());
-                }
-                let settled = SubagentService::settle_on(
+                let settled = SubagentService::settle_admitted_on(
                     inbox.store_mut(),
                     &context.operation,
                     &SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted),
@@ -308,24 +298,18 @@ pub(super) fn interrupt_target_context(
 /// answer could be captured — `Completed` carries a verified artifact and
 /// cannot be minted here from a bare string.
 ///
-/// The operation is started and settled in one call rather than left admitted:
-/// an operation that stayed `admitted` after its child had already run would be
-/// replayed by a later reconcile as work still to do.
+/// The execution already owns the running operation.
 pub(super) fn settle(
     application: &ServerApplication,
     operation: &SubagentOperationId,
     terminal: &grapt_subagent::SubagentTerminal,
 ) -> Result<(), String> {
     let now = application.clock.now().as_millis();
-    let generation = application.runtime_generation;
     let operation = operation.clone();
     let terminal = terminal.clone();
     application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
-            // Keep settlement in the same generation as the initial prompt claim.
-            SubagentService::start_on(inbox.store_mut(), &operation, generation, now)
-                .map_err(|error| error.to_string())?;
             SubagentService::settle_on(inbox.store_mut(), &operation, &terminal, now)
                 .map_err(|error| error.to_string())?;
             Ok::<_, String>(())

@@ -113,7 +113,7 @@ pub(super) async fn run(
     call: &ToolCallId,
     task: &SpawnTask,
 ) -> Result<Vec<u8>, String> {
-    use crate::dogfood::subagent::{admit_with_options, ChildOptions};
+    use crate::dogfood::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
     use grapt_api::u3a::WireId;
 
     let application = seam
@@ -130,9 +130,8 @@ pub(super) async fn run(
     if task.fork_history {
         options = options.with_history_before(call.clone());
     }
-    if task.worktree {
-        options = options.with_worktree(&application, parent).await?;
-    }
+    let (mut custody, options) =
+        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree).await?;
     let admitted = admit_with_options(
         &application,
         parent,
@@ -141,6 +140,7 @@ pub(super) async fn run(
         Some(call.clone()),
         &options,
     )?;
+    custody.admitted(admitted.operation.clone());
     let directory = task
         .worktree
         .then(|| application.get_record(&admitted.session))
@@ -148,24 +148,23 @@ pub(super) async fn run(
         .map(|record| record.placement.directory().to_owned());
     let child = WireId::parse(admitted.session.as_str().to_owned())
         .ok_or("the admitted child has an invalid address")?;
-    // Submission transfers the owned future to the bounded prompt driver before
-    // awaiting custody. Dropping this tool after submission leaves that owner
-    // responsible for the child and its durable terminal.
+    // Submission claims the child and transfers the owned future to the bounded
+    // prompt driver before awaiting custody. Dropping this tool after that
+    // claim leaves that owner responsible for the child and its terminal.
     let execution = application.mint_execution()?;
     if let Err(error) = application
         .submit_child_prompt(principal.clone(), child, request, execution)
         .await
     {
         let error = format!("the background child could not start: {error:?}");
-        crate::dogfood::subagent::settle(
-            &application,
-            &admitted.operation,
-            &grapt_subagent::SubagentTerminal::Failed {
+        custody
+            .fail(grapt_subagent::SubagentTerminal::Failed {
                 error: error.clone(),
-            },
-        )?;
+            })
+            .await?;
         return Err(error);
     }
+    custody.release();
     let mut result = serde_json::json!({
         "agent_id": admitted.session.as_str(),
         "operation_id": admitted.operation.as_str(),

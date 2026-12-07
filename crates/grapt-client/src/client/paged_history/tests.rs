@@ -187,7 +187,9 @@ fn reading_a_family_preview_keeps_selection_controls_and_older_page_owned_by_the
         .inner
         .create_session("child preview")
         .unwrap_or_else(|| panic!("child session"));
-    let tail = client.recent_session_view(&other)?;
+    let prepared = client.prepare_recent_view(&other)?;
+    let answer = client.peer_mut().call(&prepared.request);
+    let tail = client.accept_recent_view(prepared, answer)?;
     assert!(tail.slices.len() <= 32);
     assert!(tail
         .slices

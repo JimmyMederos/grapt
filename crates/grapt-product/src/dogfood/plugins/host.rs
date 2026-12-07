@@ -245,10 +245,8 @@ impl ProductPluginHost {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| "event.subscribe requires an action".to_owned())?;
-        let owned = |subscription: &PluginEventSubscription| {
-            subscription.generation == context.generation()
-                && subscription.process == authorized.process
-        };
+        let owned =
+            |subscription: &PluginEventSubscription| owns(subscription, context, authorized);
         match action {
             "open" => {
                 let session = authorized.call()?.scope.session.clone();
@@ -298,7 +296,7 @@ impl ProductPluginHost {
                         .get(&id)
                         .filter(|subscription| owned(subscription))
                         .ok_or_else(|| {
-                            "plugin event subscription is absent or belongs to another plugin"
+                            "plugin event subscription is absent or belongs to another plugin or Session"
                                 .to_owned()
                         })?;
                     (
@@ -328,7 +326,7 @@ impl ProductPluginHost {
                     .map_err(|_| "plugin event subscriptions are poisoned".to_owned())?;
                 if !subscriptions.get(&id).is_some_and(owned) {
                     return Err(
-                        "plugin event subscription is absent or belongs to another plugin"
+                        "plugin event subscription is absent or belongs to another plugin or Session"
                             .to_owned(),
                     );
                 }
@@ -599,6 +597,21 @@ impl PluginHost for ProductPluginHost {
             }
         }
     }
+}
+
+/// A plugin process serves many sessions; a subscription belongs to the one
+/// session whose call opened it, and every later use must come from a call in
+/// that same session, process and generation.
+fn owns(
+    subscription: &PluginEventSubscription,
+    context: &PluginHostContext,
+    authorized: &Authorized<'_>,
+) -> bool {
+    subscription.generation == context.generation()
+        && subscription.process == authorized.process
+        && authorized
+            .call()
+            .is_ok_and(|call| call.scope.session == subscription.session)
 }
 
 #[cfg(test)]

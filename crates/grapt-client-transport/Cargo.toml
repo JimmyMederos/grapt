@@ -21,7 +21,7 @@ tokio = { version = "=1.53.3", default-features = false, features = ["time"] }
 
 [dev-dependencies]
 # The external-dependency gate parses this manifest structurally.
-toml = "0.8"
+toml = { workspace = true }
 
 [lints]
 workspace = true

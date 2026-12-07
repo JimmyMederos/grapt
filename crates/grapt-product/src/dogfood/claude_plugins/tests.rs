@@ -162,7 +162,12 @@ fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree() 
         .operation(json!({"action":"install","plugin":"one@local"}))?
         .contains("already installed"));
     let sources = fixture.sources()?;
-    let skills = skills(&sources)?;
+    let (skills, roots) = skills(&sources)?;
+    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots[0].join("skills/review/SKILL.md").to_str(),
+        skills[0]["skill"]["location"].as_str()
+    );
     assert_eq!(skills.len(), 1);
     assert_eq!(skills[0]["skill"]["id"], "one:review");
     let body = skills[0]["skill"]["content"]
@@ -569,7 +574,7 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
         .ok_or("fixture path is not UTF-8")?;
     let request = serde_json::from_value::<ClaudePluginRequestDto>(json!({
         "action":"marketplace-add",
-        "source":"https://127.0.0.1:1/plugins#HEAD:refs/heads/other"
+        "source":"https://plugins.example.com:1/plugins#HEAD:refs/heads/other"
     }))
     .map_err(|_| "fixture remote request is invalid")?;
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
@@ -713,4 +718,81 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
         assert_eq!(loaded(&fixture.sources()?)?.len(), 1);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(), String> {
+    let fixture = Fixture::new()?;
+    let directory = fixture
+        .workspace
+        .to_str()
+        .ok_or("fixture path is not UTF-8")?;
+    for source in [
+        "https://127.0.0.1:1/plugins",
+        "https://169.254.169.254/latest",
+        "https://10.0.0.7/plugins",
+        "https://[::1]/plugins",
+        "https://[fd00::1]/plugins",
+        "https://localhost/plugins",
+        "https://git.internal/plugins",
+    ] {
+        let request = serde_json::from_value::<ClaudePluginRequestDto>(
+            json!({"action":"marketplace-add","source":source}),
+        )
+        .map_err(|_| "fixture remote request is invalid")?;
+        let refusal = remote::preflight(fixture.environment.clone(), directory, &request)
+            .err()
+            .ok_or_else(|| format!("internal plugin source {source} was admitted"))?;
+        assert!(
+            refusal.contains("public HTTPS host")
+                || refusal.contains("not supported on this platform"),
+            "{source}: {refusal}"
+        );
+    }
+    assert!(loaded(&fixture.sources()?)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn git_connections_are_pinned_to_one_validated_address_per_entry() {
+    let v4 = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 443));
+    let v6 = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 443));
+    let ipv4 = "http.curloptResolve=plugins.example.test:443:127.0.0.1";
+    let ipv6 = "http.curloptResolve=plugins.example.test:443:[::1]";
+    for version in ["libcurl: 7.56.1", "cpu: x86_64", "libcurl: unknown"] {
+        let curl = acquisition::curl_version(version);
+        assert_eq!(
+            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+            [ipv4],
+            "{version}"
+        );
+        assert!(acquisition::resolve_pins("plugins.example.test", 443, &[v6], curl).is_empty());
+    }
+    for version in ["libcurl: 7.57.0", "libcurl: 8.18.0"] {
+        let curl = acquisition::curl_version(version);
+        assert_eq!(
+            acquisition::resolve_pins("plugins.example.test", 443, &[v6, v4], curl),
+            [ipv6, ipv4],
+            "{version}"
+        );
+    }
+    assert!(acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 12))).is_empty());
+    assert_eq!(
+        acquisition::resolve_pins("[::1]", 443, &[v6], Some((8, 13))),
+        ["http.curloptResolve=[::1]:443:[::1]"]
+    );
+}
+
+#[test]
+fn unpinnable_git_versions_are_refused() {
+    for (version, pins) in [
+        ("git version 2.53.0\n", true),
+        ("git version 2.37.0.windows.1\n", true),
+        ("git version 3.0\n", true),
+        ("git version 2.36.6\n", false),
+        ("git version 1.99.9\n", false),
+        ("not git\n", false),
+    ] {
+        assert_eq!(acquisition::pins_addresses(version), pins, "{version}");
+    }
 }

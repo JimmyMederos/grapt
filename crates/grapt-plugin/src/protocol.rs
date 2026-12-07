@@ -172,6 +172,41 @@ pub(crate) enum HostFrameKind {
     HostRequest,
 }
 
+/// The bridge's first line, written before any guest code can load. Its
+/// channel token prefixes every later frame, so bytes a guest writes straight
+/// to the protocol descriptor can never be read as a frame.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BridgeHello {
+    pub kind: String,
+    pub version: u16,
+    pub channel: String,
+}
+
+impl BridgeHello {
+    /// The exact line prefix (`<channel> `) that marks this launch's frames.
+    pub(crate) fn frame_prefix(line: &[u8]) -> Result<Vec<u8>, String> {
+        let hello = serde_json::from_slice::<Self>(line)
+            .map_err(|error| format!("plugin bridge greeting is malformed: {error}"))?;
+        if hello.kind != "bridge-hello"
+            || hello.version != PROTOCOL_VERSION
+            || hello.channel.len() != 32
+            || !hello
+                .channel
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(
+                "plugin bridge greeting does not match this protocol version; reinstall Grapt so the bridge and supervisor agree"
+                    .to_owned(),
+            );
+        }
+        let mut prefix = hello.channel.into_bytes();
+        prefix.push(b' ');
+        Ok(prefix)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum BridgeFrame {

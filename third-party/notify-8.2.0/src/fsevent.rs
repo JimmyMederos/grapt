@@ -23,9 +23,9 @@ use fsevent_sys::core_foundation as cf;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fmt;
-use std::os::raw;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -67,7 +67,7 @@ pub struct FsEventWatcher {
     latency: cf::CFTimeInterval,
     flags: fs::FSEventStreamCreateFlags,
     event_handler: Arc<Mutex<dyn EventHandler>>,
-    runloop: Option<(cf::CFRunLoopRef, thread::JoinHandle<()>)>,
+    runloop: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
     recursive_info: HashMap<PathBuf, bool>,
 }
 
@@ -247,24 +247,58 @@ struct StreamContextInfo {
     recursive_info: HashMap<PathBuf, bool>,
 }
 
-// Free the context when the stream created by `FSEventStreamCreate` is released.
-extern "C" fn release_context(info: *const libc::c_void) {
-    // Safety:
-    // - The [documentation] for `FSEventStreamContext` states that `release` is only
-    //   called when the stream is deallocated, so it is safe to convert `info` back into a
-    //   box and drop it.
-    //
-    // [docs]: https://developer.apple.com/documentation/coreservices/fseventstreamcontext?language=objc
-    unsafe {
-        drop(Box::from_raw(
-            info as *const StreamContextInfo as *mut StreamContextInfo,
-        ));
+struct Stream {
+    reference: fs::FSEventStreamRef,
+    paths: cf::CFRef,
+    // A Box keeps the callback's address stable until after stream release.
+    _context: Box<StreamContextInfo>,
+    scheduled: bool,
+    started: bool,
+}
+
+// The stream is moved to its sole run loop thread before it is scheduled.
+unsafe impl Send for Stream {}
+
+impl Stream {
+    fn start(&mut self) -> bool {
+        unsafe {
+            fs::FSEventStreamScheduleWithRunLoop(
+                self.reference,
+                cf::CFRunLoopGetCurrent(),
+                cf::kCFRunLoopDefaultMode,
+            );
+            self.scheduled = true;
+            self.started = fs::FSEventStreamStart(self.reference) != 0;
+        }
+        self.started
     }
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Once invalidated and released, the callback cannot borrow context.
+        unsafe {
+            if self.started {
+                fs::FSEventStreamStop(self.reference);
+            }
+            if self.scheduled {
+                fs::FSEventStreamInvalidate(self.reference);
+            }
+            fs::FSEventStreamRelease(self.reference);
+            cf::CFRelease(self.paths);
+        }
+    }
+}
+
+const RUN_LOOP_TIMED_OUT: i32 = 3;
+
 extern "C" {
-    /// Indicates whether the run loop is waiting for an event.
-    fn CFRunLoopIsWaiting(runloop: cf::CFRunLoopRef) -> cf::Boolean;
+    fn CFArrayCreateCopy(allocator: cf::CFAllocatorRef, array: cf::CFRef) -> cf::CFRef;
+    fn CFRunLoopRunInMode(
+        mode: cf::CFStringRef,
+        seconds: cf::CFTimeInterval,
+        return_after_source: cf::Boolean,
+    ) -> i32;
 }
 
 struct FsEventPathsMut<'a>(&'a mut FsEventWatcher);
@@ -284,18 +318,20 @@ impl PathsMut for FsEventPathsMut<'_> {
     }
 
     fn commit(self: Box<Self>) -> Result<()> {
-        // ignore return error: may be empty path list
-        let _ = self.0.run();
-        Ok(())
+        self.0.run()
     }
 }
 
 impl FsEventWatcher {
     fn from_event_handler(event_handler: Arc<Mutex<dyn EventHandler>>) -> Result<Self> {
+        let paths = unsafe {
+            cf::CFArrayCreateMutable(cf::kCFAllocatorDefault, 0, &cf::kCFTypeArrayCallBacks)
+        };
+        if paths.is_null() {
+            return Err(Error::generic("CFArrayCreateMutable failed"));
+        }
         Ok(FsEventWatcher {
-            paths: unsafe {
-                cf::CFArrayCreateMutable(cf::kCFAllocatorDefault, 0, &cf::kCFTypeArrayCallBacks)
-            },
+            paths,
             since_when: fs::kFSEventStreamEventIdSinceNow,
             latency: 0.0,
             flags: fs::kFSEventStreamCreateFlagFileEvents | fs::kFSEventStreamCreateFlagNoDefer,
@@ -308,17 +344,15 @@ impl FsEventWatcher {
     fn watch_inner(&mut self, path: &Path, recursive_mode: RecursiveMode) -> Result<()> {
         self.stop();
         let result = self.append_path(path, recursive_mode);
-        // ignore return error: may be empty path list
-        let _ = self.run();
-        result
+        let restart = self.run();
+        result.and(restart)
     }
 
     fn unwatch_inner(&mut self, path: &Path) -> Result<()> {
         self.stop();
         let result = self.remove_path(path);
-        // ignore return error: may be empty path list
-        let _ = self.run();
-        result
+        let restart = self.run();
+        result.and(restart)
     }
 
     #[inline]
@@ -327,23 +361,13 @@ impl FsEventWatcher {
     }
 
     fn stop(&mut self) {
-        if !self.is_running() {
-            return;
-        }
-
-        if let Some((runloop, thread_handle)) = self.runloop.take() {
-            unsafe {
-                let runloop = runloop as *mut raw::c_void;
-
-                while CFRunLoopIsWaiting(runloop) == 0 {
-                    thread::yield_now();
-                }
-
-                cf::CFRunLoopStop(runloop);
+        if let Some((stop, thread_handle)) = self.runloop.take() {
+            stop.store(true, Ordering::Release);
+            // A handler can drop its own watcher. The loop will stop once the
+            // callback returns, and joining ourselves would deadlock.
+            if thread_handle.thread().id() != thread::current().id() {
+                let _result = thread_handle.join();
             }
-
-            // Wait for the thread to shut down.
-            thread_handle.join().expect("thread to shut down");
         }
     }
 
@@ -355,7 +379,9 @@ impl FsEventWatcher {
             let mut err: cf::CFErrorRef = ptr::null_mut();
             let cf_path = cf::str_path_to_cfstring_ref(str_path, &mut err);
             if cf_path.is_null() {
-                cf::CFRelease(err as cf::CFRef);
+                if !err.is_null() {
+                    cf::CFRelease(err.cast());
+                }
                 return Err(Error::watch_not_found().add_path(path.into()));
             }
 
@@ -401,7 +427,9 @@ impl FsEventWatcher {
             if cf_path.is_null() {
                 // Most likely the directory was deleted, or permissions changed,
                 // while the above code was running.
-                cf::CFRelease(err as cf::CFRef);
+                if !err.is_null() {
+                    cf::CFRelease(err.cast());
+                }
                 return Err(Error::path_not_found().add_path(path.into()));
             }
             cf::CFArrayAppendValue(self.paths, cf_path);
@@ -414,90 +442,73 @@ impl FsEventWatcher {
 
     fn run(&mut self) -> Result<()> {
         if unsafe { cf::CFArrayGetCount(self.paths) } == 0 {
-            // TODO: Reconstruct and add paths to error
-            return Err(Error::path_not_found());
+            return Ok(());
         }
 
-        // We need to associate the stream context with our callback in order to propagate events
-        // to the rest of the system. This will be owned by the stream, and will be freed when the
-        // stream is closed. This means we will leak the context if we panic before reaching
-        // `FSEventStreamRelease`.
-        let context = Box::into_raw(Box::new(StreamContextInfo {
+        let mut context = Box::new(StreamContextInfo {
             event_handler: self.event_handler.clone(),
             recursive_info: self.recursive_info.clone(),
-        }));
-
+        });
         let stream_context = fs::FSEventStreamContext {
             version: 0,
-            info: context as *mut libc::c_void,
+            info: ptr::from_mut(context.as_mut()).cast(),
             retain: None,
-            release: Some(release_context),
+            release: None,
             copy_description: None,
         };
-
-        let stream = unsafe {
+        // Own an immutable path snapshot independently of the watcher. A
+        // callback may drop the watcher before this stream can be released.
+        let paths = unsafe { CFArrayCreateCopy(cf::kCFAllocatorDefault, self.paths) };
+        if paths.is_null() {
+            return Err(Error::generic("CFArrayCreateCopy failed"));
+        }
+        let reference = unsafe {
             fs::FSEventStreamCreate(
                 cf::kCFAllocatorDefault,
                 callback,
                 &stream_context,
-                self.paths,
+                paths,
                 self.since_when,
                 self.latency,
                 self.flags,
             )
         };
+        if reference.is_null() {
+            unsafe { cf::CFRelease(paths) };
+            return Err(Error::generic("FSEventStreamCreate failed"));
+        }
+        let mut stream = Stream {
+            reference,
+            paths,
+            _context: context,
+            scheduled: false,
+            started: false,
+        };
 
-        // Wrapper to help send CFRef types across threads.
-        struct CFSendWrapper(cf::CFRef);
-
-        // Safety:
-        // - According to the Apple documentation, it's safe to move `CFRef`s across threads.
-        //   https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/Multithreading/ThreadSafetySummary/ThreadSafetySummary.html
-        unsafe impl Send for CFSendWrapper {}
-
-        // move into thread
-        let stream = CFSendWrapper(stream);
-
-        // channel to pass runloop around
-        let (rl_tx, rl_rx) = unbounded();
-
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let thread_handle = thread::Builder::new()
             .name("notify-rs fsevents loop".to_string())
             .spawn(move || {
-                let _ = &stream;
-                let stream = stream.0;
-
-                unsafe {
-                    let cur_runloop = cf::CFRunLoopGetCurrent();
-
-                    fs::FSEventStreamScheduleWithRunLoop(
-                        stream,
-                        cur_runloop,
-                        cf::kCFRunLoopDefaultMode,
-                    );
-                    fs::FSEventStreamStart(stream);
-
-                    // the calling to CFRunLoopRun will be terminated by CFRunLoopStop call in drop()
-                    rl_tx
-                        .send(CFSendWrapper(cur_runloop))
-                        .expect("Unable to send runloop to watcher");
-
-                    cf::CFRunLoopRun();
-                    fs::FSEventStreamStop(stream);
-                    // There are edge-cases, when many events are pending,
-                    // despite the stream being stopped, that the stream's
-                    // associated callback will be invoked. Purging events
-                    // is intended to prevent this.
-                    let event_id = fs::FSEventsGetCurrentEventId();
-                    let device = fs::FSEventStreamGetDeviceBeingWatched(stream);
-                    fs::FSEventsPurgeEventsForDeviceUpToEventId(device, event_id);
-                    fs::FSEventStreamInvalidate(stream);
-                    fs::FSEventStreamRelease(stream);
+                let started = stream.start();
+                if ready_tx.send(started).is_err() || !started {
+                    return;
+                }
+                while !stopping.load(Ordering::Acquire) {
+                    // A stop request survives startup and the gap between
+                    // activations. The idle loop sleeps in Core Foundation.
+                    let result = unsafe { CFRunLoopRunInMode(cf::kCFRunLoopDefaultMode, 0.1, 0) };
+                    if result != RUN_LOOP_TIMED_OUT {
+                        break;
+                    }
                 }
             })?;
-        // block until runloop has been sent
-        self.runloop = Some((rl_rx.recv().unwrap().0, thread_handle));
-
+        if !matches!(ready_rx.recv(), Ok(true)) {
+            let _result = thread_handle.join();
+            return Err(Error::generic("FSEventStreamStart failed"));
+        }
+        self.runloop = Some((stop, thread_handle));
         Ok(())
     }
 
@@ -515,7 +526,7 @@ extern "C" fn callback(
     event_flags: *const fs::FSEventStreamEventFlags, // const FSEventStreamEventFlags eventFlags[]
     event_ids: *const fs::FSEventStreamEventId,      // const FSEventStreamEventId eventIds[]
 ) {
-    unsafe {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         callback_impl(
             stream_ref,
             info,
@@ -523,7 +534,10 @@ extern "C" fn callback(
             event_paths,
             event_flags,
             event_ids,
-        )
+        );
+    })) {
+        // Dropping an arbitrary panic payload can itself unwind.
+        std::mem::forget(panic);
     }
 }
 
@@ -547,18 +561,15 @@ unsafe fn callback_impl(
                 // created after registration. Keep the stream alive and let
                 // its owner degrade through the ordinary error callback.
                 if let Ok(mut handler) = event_handler.lock() {
-                    handler.handle_event(Err(Error::generic(
-                        "FSEvents reported a non-Unicode path",
-                    )));
+                    handler
+                        .handle_event(Err(Error::generic("FSEvents reported a non-Unicode path")));
                 }
                 continue;
             }
         };
 
-        let flag = *event_flags.add(p);
-        let flag = StreamFlags::from_bits(flag).unwrap_or_else(|| {
-            panic!("Unable to decode StreamFlags: {}", flag);
-        });
+        let raw_flags = *event_flags.add(p);
+        let flag = StreamFlags::from_bits_truncate(raw_flags);
 
         let mut handle_event = false;
         for (p, r) in &(*info).recursive_info {
@@ -581,11 +592,18 @@ unsafe fn callback_impl(
 
         log::trace!("FSEvent: path = `{}`, flag = {:?}", path.display(), flag);
 
-        for ev in translate_flags(flag, true).into_iter() {
+        let unknown_flags = raw_flags != flag.bits();
+        let mut events = translate_flags(flag, true);
+        if unknown_flags {
+            events.push(Event::new(EventKind::Any));
+        }
+        for ev in events {
             // TODO: precise
             let ev = ev.add_path(path.clone());
-            let mut event_handler = event_handler.lock().expect("lock not to be poisoned");
-            event_handler.handle_event(Ok(ev));
+            let Ok(mut handler) = event_handler.lock() else {
+                return;
+            };
+            handler.handle_event(Ok(ev));
         }
     }
 }
@@ -629,33 +647,35 @@ impl Drop for FsEventWatcher {
 }
 
 #[test]
-fn test_fsevent_watcher_drop() {
-    use super::*;
+fn fsevent_watcher_stops_during_startup_and_after_callback_panic() -> Result<()> {
     use std::time::Duration;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().map_err(Error::io)?;
+    for _ in 0..16 {
+        let mut watcher = FsEventWatcher::new(|_: Result<Event>| {}, Default::default())?;
+        watcher.watch(dir.path(), RecursiveMode::Recursive)?;
+        assert!(watcher.is_running());
+        watcher.unwatch(dir.path())?;
+        assert!(!watcher.is_running());
+        watcher.watch(dir.path(), RecursiveMode::Recursive)?;
+    }
 
     let (tx, rx) = std::sync::mpsc::channel();
-
-    {
-        let mut watcher = FsEventWatcher::new(tx, Default::default()).unwrap();
-        watcher.watch(dir.path(), RecursiveMode::Recursive).unwrap();
-        thread::sleep(Duration::from_millis(2000));
-        println!("is running -> {}", watcher.is_running());
-
-        thread::sleep(Duration::from_millis(1000));
-        watcher.unwatch(dir.path()).unwrap();
-        println!("is running -> {}", watcher.is_running());
-    }
-
-    thread::sleep(Duration::from_millis(1000));
-
-    for res in rx {
-        let e = res.unwrap();
-        println!("debug => {:?} {:?}", e.kind, e.paths);
-    }
-
-    println!("in test: {} works", file!());
+    let mut watcher = FsEventWatcher::new(
+        move |event: Result<Event>| {
+            if event.is_ok() {
+                let _sent = tx.send(());
+                panic!("fixture event handler panicked");
+            }
+        },
+        Default::default(),
+    )?;
+    watcher.watch(dir.path(), RecursiveMode::Recursive)?;
+    std::fs::write(dir.path().join("changed"), "fixture").map_err(Error::io)?;
+    rx.recv_timeout(Duration::from_secs(5))
+        .map_err(|error| Error::generic(&error.to_string()))?;
+    drop(watcher);
+    Ok(())
 }
 
 #[test]

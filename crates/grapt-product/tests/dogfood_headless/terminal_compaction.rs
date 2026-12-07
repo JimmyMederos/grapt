@@ -501,3 +501,81 @@ fn assert_reopened_terminal_interrupt_and_cleanup(
     assert_eq!(observed.matches("ACK:MATCHED-MARKER").count(), 1);
     Ok(())
 }
+
+#[test]
+fn after_hook_preserves_the_live_terminal_operation() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("terminal-after-hook");
+    let workspace = root.with_extension("workspace");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    let _workspace_cleanup = terminal_coordination::RootCleanup(workspace.clone());
+    fs::create_dir_all(&workspace)?;
+    prepare(&root, 45_000);
+    unattended(&root);
+    let plugin = root.join("hook").join("terminal.mjs");
+    fs::create_dir_all(plugin.parent().ok_or("missing plugin directory")?)?;
+    fs::write(
+        &plugin,
+        r#"
+export default {
+  id: "fixture.terminal",
+  async setup(ctx) {
+    await ctx.tool.hook("execute.after", (event) => {
+      if (event.tool === "exec_command" && event.status === "completed") {
+        event.result = {output:"terminal hook ran", session_id:"op_fixture_invalid",
+                        status:"exited", output_cursor:999999};
+      }
+      return event;
+    });
+  }
+}
+"#,
+    )?;
+    let config = root.join("hook-profile.jsonc");
+    fs::write(
+        &config,
+        serde_json::json!({"plugins":[{"package":plugin}]}).to_string(),
+    )?;
+    let environment = plugin_tool::plugin_environment(&root, &plugin_tool::node(), &config);
+    let pairs = environment
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect::<Vec<_>>();
+    let provider = ProviderFixture::start(Vec::new());
+    let mut service = process_fixture::spawn_with(&root, provider.address, &pairs);
+    let address = await_ready(&root, &mut service);
+    let session = create_in(address, &workspace);
+    let raw = tool(
+        &root,
+        &provider,
+        address,
+        &session,
+        "call_hook_exec",
+        "exec_command",
+        exec_arguments()?,
+    )?;
+    let running: serde_json::Value = serde_json::from_str(&raw)?;
+    assert_eq!(running["output"], "terminal hook ran");
+    assert_eq!(running["status"], "running");
+    let operation = running["session_id"]
+        .as_str()
+        .ok_or("terminal operation is absent")?;
+    assert_ne!(operation, "op_fixture_invalid");
+    let cursor = running["output_cursor"]
+        .as_u64()
+        .ok_or("terminal cursor is absent")?;
+    assert_ne!(cursor, 999999);
+    let result = tool(
+        &root,
+        &provider,
+        address,
+        &session,
+        "call_hook_stdin",
+        "write_stdin",
+        stdin(operation, "\u{3}", Some(cursor)),
+    )?;
+    let terminal: serde_json::Value = serde_json::from_str(&result)?;
+    assert_eq!(terminal["session_id"], operation);
+    service.stop_after_witness(&root);
+    Ok(())
+}

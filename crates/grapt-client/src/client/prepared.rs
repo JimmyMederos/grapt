@@ -280,6 +280,8 @@ pub(super) struct Form {
     pub(super) at: FormAt,
     pub(super) form: crate::wire::FormWireId,
     pub(super) kind: FormKind,
+    /// The session-form hint stamp when the request was built.
+    pub(super) hints: u64,
 }
 
 /// A revocation round waiting for its answer.

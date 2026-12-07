@@ -9,19 +9,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// The UI, its backend handle, the command intake, and the loop's wake: a
 /// live worker holds both receivers.
 fn fixture() -> (Ui, Backend, crate::Commands, mpsc::Receiver<()>) {
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, ready) = mpsc::sync_channel(1);
-    (
-        Ui::new(false),
-        Backend {
-            commands,
-            updates,
-            wake,
-        },
-        received,
-        ready,
-    )
+    let (backend, received, ready) = crate::test_support::backend();
+    (Ui::new(false), backend, received, ready)
 }
 
 fn ctrl_c() -> KeyEvent {

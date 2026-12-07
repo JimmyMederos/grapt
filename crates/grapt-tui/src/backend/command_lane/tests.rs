@@ -256,3 +256,16 @@ fn a_command_on_a_revoked_attachment_sends_no_later_step() -> Result {
     assert!(error.contains("reconnected before it answered"), "{error}");
     Ok(())
 }
+
+#[test]
+fn a_refused_agent_choice_hands_its_picker_a_roster_even_when_setup_offers_none() -> Result {
+    let mut client = quiet_client()?;
+    let mut lane = Lane::default();
+    let refused = Err(ClientError::NoSelection);
+    assert!(lane.advance(&mut client, Job::Agent, refused).is_none());
+    assert!(
+        lane.settled.roster.is_some(),
+        "the picker would stay pending"
+    );
+    Ok(())
+}

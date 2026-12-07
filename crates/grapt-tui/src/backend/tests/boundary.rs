@@ -2,7 +2,7 @@
 use crate::backend::tests::boundary_fixture::{until, Fixture, Result};
 use crate::backend::{heartbeat, Command, Failure, Handoff, Link, LAG_AFTER};
 use grapt_client::{client::ConnectionStatus, supervise::Connection, FramePoll};
-use std::{sync::mpsc, time::Duration};
+use std::time::Duration;
 
 #[test]
 fn review_boundary_keeps_occupied_views_and_orders_failure_after_them() -> Result {
@@ -145,13 +145,7 @@ fn review_boundary_idle_is_published_after_the_pending_view_without_another_fram
 
 #[test]
 fn review_boundary_accepts_and_accounts_for_commands_without_a_draining_backend() -> Result {
-    let (commands, received) = crate::command_channel();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    let backend = crate::backend::Backend {
-        commands,
-        updates: Handoff::default(),
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     for index in 0..100 {
         crate::backend::send(&backend, Command::SessionSearch(format!("query-{index}")))?;
     }

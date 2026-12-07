@@ -22,7 +22,7 @@ mod publish;
 mod reads;
 pub use publish::{heartbeat, CommandId, Handoff, Link, QuitReply, LAG_AFTER};
 mod view;
-pub use view::{Failure, Outcome, Settled, Update};
+pub use view::{Failure, Outcome, Settled, Submitted, Update};
 mod activity;
 mod sessions;
 #[cfg(test)]
