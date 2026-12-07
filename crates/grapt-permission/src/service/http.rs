@@ -152,7 +152,7 @@ pub enum PermissionHttpError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    Store(#[from] grapt_store::WriteError),
+    Store(super::PermissionWriteError),
     #[error("permission {0} was not found")]
     NotFound(PermissionId),
     #[error("permission {0} belongs to another authority principal")]
@@ -184,6 +184,12 @@ pub enum PermissionHttpError {
     ToolAuthority(#[from] crate::tool_authority::ToolAuthorizationError),
     #[error("{action} is denied by the {layer} permission policy")]
     Denied { action: String, layer: &'static str },
+}
+
+impl From<grapt_store::WriteError> for PermissionHttpError {
+    fn from(error: grapt_store::WriteError) -> Self {
+        Self::Store(error.into())
+    }
 }
 
 impl PermissionHttpState {

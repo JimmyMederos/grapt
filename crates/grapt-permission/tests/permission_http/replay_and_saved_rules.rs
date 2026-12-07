@@ -344,6 +344,9 @@ fn live_sqlite_projection_failure_retains_its_source_and_rolls_back() -> TestRes
     )
     .err()
     .ok_or("projection committed despite the SQLite refusal")?;
+    let Some(PermissionHttpError::Store(write_error)) = error.downcast_ref() else {
+        return Err("live projection did not return a permission write error".into());
+    };
     let sqlite = error
         .source()
         .and_then(|source| source.downcast_ref::<rusqlite::Error>())
@@ -356,6 +359,7 @@ fn live_sqlite_projection_failure_retains_its_source_and_rolls_back() -> TestRes
         error.to_string(),
         "projector permission failed: fixture live constraint"
     );
+    assert!(!write_error.is_storage_failure());
 
     let (request, event): (bool, bool) = store.connection().query_row(
         "SELECT EXISTS(SELECT 1 FROM permission_request WHERE id = ?1),

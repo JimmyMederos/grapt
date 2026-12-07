@@ -1,77 +1,250 @@
-//! Typed refusals at the MCP boundary for the store's form projection.
-use serde_json::Value;
+//! MCP form schemas projected into the store's form vocabulary.
+use serde_json::{json, Map, Value};
 
-// Each store diagnostic defines both the variant's dispatch and its display.
-macro_rules! form_schema_errors {
-    (
-        $($variant:ident => $message:literal),+ ;
-        $($keyword:ident => $prefix:literal),+ $(,)?
-    ) => {
-        #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-        pub enum FormSchemaError {
-            $(
-                #[error($message)]
-                $variant,
-            )+
-            $(
-                #[error("{prefix}{name}", prefix = $prefix)]
-                $keyword { name: String },
-            )+
-            /// Diagnostic from validation of the projected store fields.
-            #[error("{0}")]
-            ProjectedFields(String),
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FormSchemaError {
+    #[error("this elicitation requires an unsupported mode")]
+    UnsupportedMode,
+    #[error("elicitation schema absent")]
+    MissingSchema,
+    #[error("elicitation schema must be an object")]
+    SchemaType,
+    #[error("unsupported elicitation schema keyword: {name}")]
+    UnsupportedSchemaKeyword { name: String },
+    #[error("elicitation properties absent")]
+    MissingProperties,
+    #[error("elicitation field bound exceeded")]
+    FieldBound,
+    #[error("elicitation required fields")]
+    RequiredFields,
+    #[error("unknown required field")]
+    UnknownRequiredField,
+    #[error("repeated required field")]
+    RepeatedRequiredField,
+    #[error("elicitation field identity")]
+    FieldIdentity,
+    #[error("unsupported elicitation field type")]
+    UnsupportedFieldType,
+    #[error("unsupported elicitation field keyword: {name}")]
+    UnsupportedFieldKeyword { name: String },
+    #[error("elicitation array items")]
+    ArrayItems,
+    #[error("unsupported elicitation array item semantics")]
+    UnsupportedArrayItems,
+    #[error("elicitation selection must contain strings")]
+    SelectionType,
+    #[error("elicitation enum must contain strings")]
+    EnumType,
+    #[error("elicitation labels without enum")]
+    LabelsWithoutEnum,
+    #[error("elicitation enum bound")]
+    EnumBound,
+    #[error("elicitation enum labels")]
+    EnumLabels,
+    #[error("elicitation enum value")]
+    EnumValue,
+    #[error("elicitation enum label")]
+    EnumLabel,
+    #[error("elicitation selection bound")]
+    SelectionBound,
+    #[error("elicitation selection must declare exactly one option set")]
+    SelectionOptionSets,
+    #[error("elicitation selection option")]
+    SelectionOption,
+    #[error("unsupported elicitation selection option semantics")]
+    UnsupportedSelectionOption,
+    #[error("elicitation selection value")]
+    SelectionValue,
+    #[error("elicitation selection label")]
+    SelectionLabel,
+}
+
+/// Project a bounded MCP form request schema into the store's form fields.
+pub fn form_fields(params: &Value) -> Result<Value, FormSchemaError> {
+    if params.get("mode").is_some_and(|mode| mode != "form") {
+        return Err(FormSchemaError::UnsupportedMode);
+    }
+    let schema = params
+        .get("requestedSchema")
+        .ok_or(FormSchemaError::MissingSchema)?
+        .as_object()
+        .filter(|schema| schema.get("type").is_some_and(|kind| kind == "object"))
+        .ok_or(FormSchemaError::SchemaType)?;
+    for name in schema.keys() {
+        if !["type", "properties", "required", "title", "description"].contains(&name.as_str()) {
+            return Err(FormSchemaError::UnsupportedSchemaKeyword { name: name.clone() });
         }
+    }
+    let properties = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(FormSchemaError::MissingProperties)?;
+    if properties.len() > 64 {
+        return Err(FormSchemaError::FieldBound);
+    }
+    let required = required_fields(schema.get("required"), properties)?;
+    // Projected keys are unique and nonempty. Only the schema keywords below
+    // become field attributes, so no store field conditions can be introduced.
+    let fields = properties
+        .iter()
+        .map(|(key, property)| project_field(key, property, required.contains(&key.as_str())))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Value::Array(fields))
+}
 
-        impl FormSchemaError {
-            fn from_projection(message: String) -> Self {
-                $(
-                    if let Some(name) = message.strip_prefix($prefix) {
-                        return Self::$keyword { name: name.to_owned() };
-                    }
-                )+
-                match message.as_str() {
-                    $($message => Self::$variant,)+
-                    _ => Self::ProjectedFields(message),
-                }
+fn required_fields<'a>(
+    required: Option<&'a Value>,
+    properties: &Map<String, Value>,
+) -> Result<Vec<&'a str>, FormSchemaError> {
+    let Some(required) = required else {
+        return Ok(Vec::new());
+    };
+    let rows = required
+        .as_array()
+        .filter(|rows| rows.len() <= 64)
+        .ok_or(FormSchemaError::RequiredFields)?;
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key = row
+            .as_str()
+            .filter(|key| properties.contains_key(*key))
+            .ok_or(FormSchemaError::UnknownRequiredField)?;
+        if keys.contains(&key) {
+            return Err(FormSchemaError::RepeatedRequiredField);
+        }
+        keys.push(key);
+    }
+    Ok(keys)
+}
+
+fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, FormSchemaError> {
+    if key.is_empty() || key.len() > 256 {
+        return Err(FormSchemaError::FieldIdentity);
+    }
+    let property = property
+        .as_object()
+        .ok_or(FormSchemaError::UnsupportedFieldType)?;
+    let kind = property
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "string" | "boolean" | "number" | "integer" | "array"))
+        .ok_or(FormSchemaError::UnsupportedFieldType)?;
+    let mut field = json!({"key":key,"type":kind});
+    if required {
+        field["required"] = json!(true);
+    }
+    // Unknown validation keywords cannot silently become weaker validation.
+    for (name, value) in property {
+        match name.as_str() {
+            "type" | "enum" | "enumNames" | "oneOf" | "items" => {}
+            "title" | "description" | "default" | "minimum" | "maximum" | "minLength"
+            | "maxLength" | "format" | "minItems" | "maxItems" => {
+                field[name] = value.clone();
+            }
+            _ => {
+                return Err(FormSchemaError::UnsupportedFieldKeyword { name: name.clone() });
             }
         }
+    }
+    if kind == "array" {
+        let items = property
+            .get("items")
+            .and_then(Value::as_object)
+            .ok_or(FormSchemaError::ArrayItems)?;
+        if items.get("type").is_some_and(|kind| kind != "string")
+            || items
+                .keys()
+                .any(|key| !["type", "enum", "anyOf"].contains(&key.as_str()))
+        {
+            return Err(FormSchemaError::UnsupportedArrayItems);
+        }
+        field["type"] = json!("multiselect");
+        field["options"] = selection_options(items, "anyOf")?;
+        field["custom"] = json!(false);
+        return Ok(field);
+    }
+    if property.contains_key("oneOf") {
+        if kind != "string" {
+            return Err(FormSchemaError::SelectionType);
+        }
+        field["options"] = selection_options(property, "oneOf")?;
+        field["custom"] = json!(false);
+    } else if let Some(options) = property.get("enum") {
+        if kind != "string" {
+            return Err(FormSchemaError::EnumType);
+        }
+        field["options"] = Value::Array(named_enum_options(property, options)?);
+        field["custom"] = json!(false);
+    } else if property.contains_key("enumNames") {
+        return Err(FormSchemaError::LabelsWithoutEnum);
+    }
+    Ok(field)
+}
+
+fn named_enum_options(
+    property: &Map<String, Value>,
+    options: &Value,
+) -> Result<Vec<Value>, FormSchemaError> {
+    let options = options
+        .as_array()
+        .filter(|options| !options.is_empty() && options.len() <= 128)
+        .ok_or(FormSchemaError::EnumBound)?;
+    let names = property
+        .get("enumNames")
+        .map(|value| {
+            value
+                .as_array()
+                .filter(|names| names.len() == options.len())
+                .ok_or(FormSchemaError::EnumLabels)
+        })
+        .transpose()?;
+    let mut mapped = Vec::with_capacity(options.len());
+    for (index, option) in options.iter().enumerate() {
+        let option = option.as_str().ok_or(FormSchemaError::EnumValue)?;
+        let label = match names {
+            None => option,
+            Some(names) => names[index].as_str().ok_or(FormSchemaError::EnumLabel)?,
+        };
+        mapped.push(json!({"value":option,"label":label}));
+    }
+    Ok(mapped)
+}
+
+fn selection_options(
+    schema: &Map<String, Value>,
+    alternatives: &str,
+) -> Result<Value, FormSchemaError> {
+    let (rows, alternatives_used) = match (schema.get("enum"), schema.get(alternatives)) {
+        (Some(rows), None) => (rows, false),
+        (None, Some(rows)) => (rows, true),
+        (None, None) | (Some(_), Some(_)) => return Err(FormSchemaError::SelectionOptionSets),
     };
-}
-
-form_schema_errors! {
-    UnsupportedMode => "this elicitation requires an unsupported mode",
-    MissingSchema => "elicitation schema absent",
-    SchemaType => "elicitation schema must be an object",
-    SchemaObject => "elicitation schema",
-    MissingProperties => "elicitation properties absent",
-    FieldBound => "elicitation field bound exceeded",
-    RequiredFields => "elicitation required fields",
-    UnknownRequiredField => "unknown required field",
-    RepeatedRequiredField => "repeated required field",
-    FieldIdentity => "elicitation field identity",
-    UnsupportedFieldType => "unsupported elicitation field type",
-    PropertyObject => "elicitation property",
-    ArrayItems => "elicitation array items",
-    UnsupportedArrayItems => "unsupported elicitation array item semantics",
-    SelectionType => "elicitation selection must contain strings",
-    EnumType => "elicitation enum must contain strings",
-    LabelsWithoutEnum => "elicitation labels without enum",
-    EnumBound => "elicitation enum bound",
-    EnumLabels => "elicitation enum labels",
-    EnumValue => "elicitation enum value",
-    EnumLabel => "elicitation enum label",
-    SelectionSchema => "elicitation selection schema",
-    SelectionBound => "elicitation selection bound",
-    SelectionOptionSets => "elicitation selection must declare exactly one option set",
-    SelectionOption => "elicitation selection option",
-    UnsupportedSelectionOption => "unsupported elicitation selection option semantics",
-    SelectionValue => "elicitation selection value",
-    SelectionLabel => "elicitation selection label";
-    UnsupportedSchemaKeyword => "unsupported elicitation schema keyword: ",
-    UnsupportedFieldKeyword => "unsupported elicitation field keyword: ",
-}
-
-/// Project an MCP request schema into the store's form fields.
-pub fn form_fields(params: &Value) -> Result<Value, FormSchemaError> {
-    grapt_store::form::elicitation::fields(params).map_err(FormSchemaError::from_projection)
+    let rows = rows
+        .as_array()
+        .filter(|rows| !rows.is_empty() && rows.len() <= 128)
+        .ok_or(FormSchemaError::SelectionBound)?;
+    let mut options = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (value, label) = if alternatives_used {
+            let object = row.as_object().ok_or(FormSchemaError::SelectionOption)?;
+            if object
+                .keys()
+                .any(|key| !["const", "title"].contains(&key.as_str()))
+            {
+                return Err(FormSchemaError::UnsupportedSelectionOption);
+            }
+            let value = row["const"]
+                .as_str()
+                .ok_or(FormSchemaError::SelectionValue)?;
+            let label = row["title"]
+                .as_str()
+                .ok_or(FormSchemaError::SelectionLabel)?;
+            (value, label)
+        } else {
+            let value = row.as_str().ok_or(FormSchemaError::SelectionValue)?;
+            (value, value)
+        };
+        options.push(json!({"value":value,"label":label}));
+    }
+    Ok(Value::Array(options))
 }

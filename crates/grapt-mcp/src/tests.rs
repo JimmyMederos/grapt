@@ -516,6 +516,10 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
             FormSchemaError::UnknownRequiredField,
         ),
         (
+            json!({"requestedSchema":{"type":"object"}}),
+            FormSchemaError::MissingProperties,
+        ),
+        (
             json!({"requestedSchema":{"type":"object","properties":{"choice":{
                 "type":"string","pattern":"no"
             }}}}),
@@ -538,6 +542,28 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
             .ok_or("typed projection accepted an invalid form")?;
         assert_eq!(typed, expected);
         assert_eq!(crate::host::RequestError::from(typed).to_string(), legacy);
+    }
+    Ok(())
+}
+
+#[test]
+fn form_projection_preserves_legacy_field_values() -> Result<(), Box<dyn std::error::Error>> {
+    for schema in [
+        json!({"type":"object","properties":{}}),
+        json!({"type":"object","properties":{
+            "age":{"type":"integer","minimum":18},
+            "color":{"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]},
+            "choice":{"type":"string","oneOf":[{"const":"a","title":"A"}]},
+            "many":{"type":"array","items":{"type":"string","anyOf":[{"const":"b","title":"B"}]},
+                    "minItems":1,"maxItems":2},
+            "confirm":{"type":"boolean","default":true}
+        },"required":["choice","many"]}),
+    ] {
+        let params = json!({"mode":"form","requestedSchema":schema});
+        assert_eq!(
+            crate::elicitation::form_fields(&params)?,
+            grapt_store::form::elicitation::fields(&params)?,
+        );
     }
     Ok(())
 }

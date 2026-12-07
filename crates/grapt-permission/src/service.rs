@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 #[derive(Debug, thiserror::Error)]
 pub enum PermissionError {
     #[error(transparent)]
-    Store(#[from] WriteError),
+    Store(PermissionWriteError),
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("permission {id}: durable record corrupt: {reason}")]
@@ -42,6 +42,47 @@ pub enum PermissionError {
     InvalidAction { action: String },
     #[error("event version 1 must exist")]
     Version,
+}
+
+impl From<WriteError> for PermissionError {
+    fn from(error: WriteError) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PermissionWriteError {
+    #[error(transparent)]
+    Store(WriteError),
+    #[error("projector {name} failed: {source}")]
+    ProjectionRefused {
+        name: String,
+        source: rusqlite::Error,
+    },
+}
+
+impl From<WriteError> for PermissionWriteError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            // The store's projector seam uses this variant to carry the
+            // SQLite cause. Live permission projection failures have always
+            // been treated as refusals.
+            WriteError::ProjectorStorage { name, source } if name == PermissionProjector::NAME => {
+                Self::ProjectionRefused { name, source }
+            }
+            error => Self::Store(error),
+        }
+    }
+}
+
+impl PermissionWriteError {
+    /// Whether storage failed independently of a refused permission projection.
+    pub fn is_storage_failure(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_storage_failure(),
+            Self::ProjectionRefused { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -338,7 +379,7 @@ struct PermissionProjector;
 
 impl Projector for PermissionProjector {
     fn projection(&self) -> ProjectionId {
-        ProjectionId::new("permission")
+        ProjectionId::new(Self::NAME)
     }
 
     fn project(
@@ -363,6 +404,8 @@ impl Projector for PermissionProjector {
 }
 
 impl PermissionProjector {
+    const NAME: &'static str = "permission";
+
     fn project_event(
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
