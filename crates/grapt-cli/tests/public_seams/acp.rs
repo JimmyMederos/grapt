@@ -921,6 +921,90 @@ async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestR
 const QUEUED_PROMPT: &str = r#"{"data":{"id":"inp_2"},"queued":{"reason":"busy"}}"#;
 
 #[tokio::test]
+async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
+    use grapt_cli::bounds::MAX_ACP_INFLIGHT;
+    use std::time::Duration;
+
+    let root = Scratch::new("acp-interrupt-limit")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let prompt_arrived = Arc::new(Notify::new());
+    let admit_prompt = Arc::new(Notify::new());
+    let interrupt_arrived = Arc::new(Notify::new());
+    let surplus_arrived = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let release_rest = Arc::new(Notify::new());
+    let sessions: Vec<_> = (1..=MAX_ACP_INFLIGHT + 1)
+        .map(|n| format!("ses_{n}"))
+        .collect();
+    let mut scripts = Vec::new();
+    for (index, session) in sessions.iter().enumerate() {
+        let interrupt = Script::status("POST", format!("/api/session/{session}/interrupt"), 204);
+        let interrupt = match index {
+            0 => interrupt.hold_response(interrupt_arrived.clone(), release_first.clone()),
+            MAX_ACP_INFLIGHT => interrupt.signal_response(surplus_arrived.clone()),
+            _ => interrupt.hold_response(interrupt_arrived.clone(), release_rest.clone()),
+        };
+        scripts.extend(new_session_scripts(&cwd, session));
+        scripts.extend([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header(&format!("x-grapt-approver: {session}")),
+            Script::json(
+                "POST",
+                format!("/api/session/{session}/prompt"),
+                200,
+                QUEUED_PROMPT,
+            )
+            .hold_response(prompt_arrived.clone(), admit_prompt.clone()),
+            interrupt,
+        ]);
+    }
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        for (index, session) in sessions.iter().enumerate() {
+            if index != 0 {
+                write_rpc(&mut stdin, serde_json::json!({
+                    "jsonrpc":"2.0", "id":3, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
+                })).await?;
+                assert_eq!(read_rpc_response(&mut stdout, 3).await?["result"]["sessionId"], *session);
+            }
+            write_rpc(&mut stdin, prompt_frame(4, session, "cancel this")).await?;
+            prompt_arrived.notified().await;
+            write_rpc(&mut stdin, serde_json::json!({
+                "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session}
+            })).await?;
+            // Prove the reader dispatched the cancel before releasing prompt admission.
+            write_rpc(&mut stdin, serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"unknown"})).await?;
+            assert_eq!(read_rpc_response(&mut stdout, 5).await?["error"]["code"], -32601);
+            admit_prompt.notify_one();
+            assert_eq!(read_rpc_response(&mut stdout, 4).await?["result"]["stopReason"], "end_turn");
+            if index < MAX_ACP_INFLIGHT {
+                interrupt_arrived.notified().await;
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), surplus_arrived.notified()).await.is_err(),
+            "the surplus interrupt reached HTTP with every slot occupied"
+        );
+        release_first.notify_one();
+        surplus_arrived.notified().await;
+        release_rest.notify_waiters();
+        server.await??;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
 async fn binary_acp_same_write_cancel_resolves_before_the_later_handshake() -> TestResult {
     let root = Scratch::new("acp-cancel-before-later-handshake")?;
     let cwd = root

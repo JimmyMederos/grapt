@@ -1,6 +1,7 @@
 //! Duplex request dispatch, bounded concurrency, correlation, and shutdown.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +42,8 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     E: AsyncWrite + Unpin + Send + 'static,
 {
-    let (outbound, inbound) = mpsc::channel(limits.values().acp_inflight);
+    let maximum = limits.values().acp_inflight;
+    let (outbound, inbound) = mpsc::channel(maximum);
     let frame_bytes = limits.values().stdin_record_bytes.min(FRAME_BYTES);
     let peer = Peer::new(outbound, frame_bytes);
     service.bind_peer(peer.clone())?;
@@ -61,12 +63,16 @@ where
     let dispatch = ConnectionDispatch {
         service,
         peer,
-        semaphore: Arc::new(Semaphore::new(limits.values().acp_inflight)),
+        semaphore: Arc::new(Semaphore::new(maximum)),
         active: Arc::new(Mutex::new(BTreeSet::new())),
-        maximum: limits.values().acp_inflight,
+        maximum,
         batch_drained: Arc::new(Notify::new()),
     };
     let mut tasks = JoinSet::new();
+    // Cancellation needs its own capacity when prompts hold all request slots.
+    // Keep at most one additional pool's worth of unspawned interrupts.
+    let mut interrupts = JoinSet::new();
+    let mut queued_interrupts = VecDeque::new();
     let mut reader = FrameReader::new(input, limits);
 
     let result = loop {
@@ -86,12 +92,25 @@ where
                     None => {}
                 }
             }
-            frame = reader.next() => {
+            completed = interrupts.join_next(), if !interrupts.is_empty() => {
+                if completed.is_some_and(|result| result.is_err()) {
+                    break Err(AcpConnectionError::Task);
+                }
+                if let Some(interrupt) = queued_interrupts.pop_front() {
+                    interrupts.spawn(interrupt);
+                }
+            }
+            frame = reader.next(), if queued_interrupts.len() < maximum => {
                 match frame {
                     Ok(FrameRead::Eof) => break Ok(()),
                     Ok(frame) => {
-                        if let Err(error) = dispatch.frame(frame, &mut tasks).await {
-                            break Err(error);
+                        match dispatch.frame(frame, &mut tasks).await {
+                            Ok(Some(interrupt)) if interrupts.len() < maximum => {
+                                interrupts.spawn(interrupt);
+                            }
+                            Ok(Some(interrupt)) => queued_interrupts.push_back(interrupt),
+                            Ok(None) => {}
+                            Err(error) => break Err(error),
                         }
                         if !reader.has_buffered_frame() {
                             dispatch.batch_drained.notify_waiters();
@@ -104,7 +123,10 @@ where
     };
 
     tasks.abort_all();
+    interrupts.abort_all();
+    queued_interrupts.clear();
     while tasks.join_next().await.is_some() {}
+    while interrupts.join_next().await.is_some() {}
     // The client is gone however the loop ended: releasing its windows lets
     // the service stop the turns it left running.
     dispatch.service.windows.release_all();
@@ -133,13 +155,14 @@ impl ConnectionDispatch {
         &self,
         frame: FrameRead,
         tasks: &mut JoinSet<Result<(), AcpConnectionError>>,
-    ) -> Result<(), AcpConnectionError> {
+    ) -> Result<Option<impl Future<Output = ()> + Send + 'static>, AcpConnectionError> {
         let frame = match frame {
             FrameRead::Frame(frame) => frame,
-            FrameRead::Eof => return Ok(()),
+            FrameRead::Eof => return Ok(None),
             FrameRead::TooLarge { maximum } => {
                 let fault = RpcFault::invalid_request(format!("ACP frame exceeds {maximum} bytes"));
-                return self.peer.message(Inbound::failure(None, &fault)).await;
+                self.peer.message(Inbound::failure(None, &fault)).await?;
+                return Ok(None);
             }
         };
         let inbound = Inbound::decode(&frame);
@@ -147,12 +170,13 @@ impl ConnectionDispatch {
             if !refusal_fits(id, self.peer.frame_limit())? {
                 let fault =
                     RpcFault::invalid_request("ACP request id exceeds the response frame bound");
-                return self.peer.message(Inbound::failure(None, &fault)).await;
+                self.peer.message(Inbound::failure(None, &fault)).await?;
+                return Ok(None);
             }
         }
         match inbound {
             Ok(Inbound::Request { id, method, params }) => {
-                self.request(tasks, id, method, params).await
+                self.request(tasks, id, method, params).await?;
             }
             Ok(Inbound::Notification { method, params }) => {
                 match self
@@ -163,24 +187,23 @@ impl ConnectionDispatch {
                 {
                     Ok(Some(interrupt)) => {
                         let peer = self.peer.clone();
-                        tasks.spawn(async move {
+                        // Keep the HTTP future off the connection loop's stack.
+                        let interrupt = Box::pin(interrupt);
+                        return Ok(Some(async move {
                             if let Err(fault) = interrupt.await {
                                 notification_refused(&peer, fault);
                             }
-                            Ok(())
-                        });
+                        }));
                     }
                     Ok(None) => {}
                     Err(fault) => notification_refused(&self.peer, fault),
                 }
-                Ok(())
             }
             Ok(Inbound::Response { id, result }) => {
                 if !self.peer.response(&id, result).await {
                     self.peer
                         .diagnostic("ACP response carried an unknown or stale id");
                 }
-                Ok(())
             }
             Err((id, fault)) => {
                 send_response(
@@ -189,9 +212,10 @@ impl ConnectionDispatch {
                     Inbound::failure(id.as_ref(), &fault),
                     None,
                 )
-                .await
+                .await?;
             }
         }
+        Ok(None)
     }
 
     async fn request(
