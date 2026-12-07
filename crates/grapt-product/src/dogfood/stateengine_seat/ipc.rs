@@ -110,36 +110,50 @@ mod native {
     /// The bound on one frame of the mail subscription.
     const MAIL_BATCH_BYTES: u32 = 65_536;
 
+    /// Hashing images and reading the endpoint block, so the check runs on a
+    /// thread of its own, outside the service runtime's blocking pool:
+    /// dropping a runtime waits for that pool, so a read stalled there would
+    /// hold the process exit past its budget. The thread is detached — the
+    /// call budget ends the attempt, and the thread ends once the check does.
+    async fn endpoint_check(config: &SeatConfig) -> Result<(PeerBinding, Endpoint), String> {
+        let (home, binary) = (config.home.clone(), config.binary.clone());
+        let (checked, received) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("grapt-stateengine-seat-endpoint".into())
+            .spawn(move || {
+                let result = (|| -> Result<(PeerBinding, Endpoint), IpcError> {
+                    let observed = {
+                        let mut held = SELF_BINDING.lock().map_err(|_| {
+                            IpcError::PeerMismatch("client identity state is unavailable".into())
+                        })?;
+                        match held.as_ref() {
+                            Some(observed) => observed.clone(),
+                            None => {
+                                let observed = observe_self(MAX_IMAGE_BYTES)?;
+                                *held = Some(observed.clone());
+                                observed
+                            }
+                        }
+                    };
+                    let endpoint = discover(&home, &observed.principal)?;
+                    verify_binary(&binary, &endpoint.file().image_sha256, MAX_IMAGE_BYTES)?;
+                    Ok((observed, endpoint))
+                })();
+                let _ = checked.send(result);
+            })
+            .map_err(|error| format!("the StateEngine endpoint check could not start: {error}"))?;
+        received
+            .await
+            .map_err(|_| "the StateEngine endpoint check ended without a result".to_owned())?
+            .map_err(|error| error.to_string())
+    }
+
     /// A verified, negotiated connection offering `offered`.
     async fn open(
         config: &SeatConfig,
         offered: &[&str],
     ) -> Result<Connection<NativeStream>, String> {
-        let (home, binary) = (config.home.clone(), config.binary.clone());
-        // Hashing images and reading the endpoint block, so they run off
-        // this thread and the call budget can still end the attempt.
-        let (observed, endpoint) =
-            tokio::task::spawn_blocking(move || -> Result<(PeerBinding, Endpoint), IpcError> {
-                let observed = {
-                    let mut held = SELF_BINDING.lock().map_err(|_| {
-                        IpcError::PeerMismatch("client identity state is unavailable".into())
-                    })?;
-                    match held.as_ref() {
-                        Some(observed) => observed.clone(),
-                        None => {
-                            let observed = observe_self(MAX_IMAGE_BYTES)?;
-                            *held = Some(observed.clone());
-                            observed
-                        }
-                    }
-                };
-                let endpoint = discover(&home, &observed.principal)?;
-                verify_binary(&binary, &endpoint.file().image_sha256, MAX_IMAGE_BYTES)?;
-                Ok((observed, endpoint))
-            })
-            .await
-            .map_err(|_| "the StateEngine endpoint check did not finish".to_owned())?
-            .map_err(|error| error.to_string())?;
+        let (observed, endpoint) = endpoint_check(config).await?;
         let pin = endpoint.file().image_sha256;
         let peer = connect(&endpoint, &observed.principal, &pin, MAX_IMAGE_BYTES)
             .await

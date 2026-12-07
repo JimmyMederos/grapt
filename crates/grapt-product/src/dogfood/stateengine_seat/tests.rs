@@ -528,3 +528,94 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
     .await??;
     Ok(())
 }
+
+/// A stalled endpoint read must not hold the runtime's shutdown: the seat's
+/// check runs on a detached thread, so dropping the runtime ends the service
+/// while the read is still held. On the shared blocking pool the drop would
+/// wait for the stalled read instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stalled_endpoint_read_does_not_hold_the_runtime_shutdown() -> TestResult {
+    use grapt_stateengine_ipc::ProjectId;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let root = tempfile::tempdir_in("/tmp")?;
+    // The peer writes the seat's home; its connection is never reached.
+    let mut peer = Command::new("python3")
+        .args([
+            "-I",
+            "-u",
+            "-c",
+            include_str!("../../../tests/support/stateengine_seat_peer.py"),
+        ])
+        .arg(root.path())
+        .arg("idle")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ready = String::new();
+    BufReader::new(peer.stdout.as_mut().ok_or("peer stdout")?).read_line(&mut ready)?;
+    assert_eq!(
+        ready.trim_end(),
+        "ready",
+        "the peer did not prepare the home"
+    );
+    let _ = peer.kill();
+    let _ = peer.wait();
+
+    // A FIFO the endpoint check blocks reading: no writer ever arrives.
+    let binary = root.path().join("host-binary");
+    let made = Command::new("mkfifo").arg(&binary).status()?;
+    assert!(made.success(), "mkfifo could not create the FIFO");
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let (commands, received) = tokio::sync::mpsc::channel(2);
+    let (ending, ended) = std::sync::mpsc::channel();
+    let stop = Arc::new(super::Stop::default());
+    let desired = Arc::new(Desired::default());
+    desired.set(Activity::Busy);
+    let worker = super::spawn_publisher(
+        runtime.handle().clone(),
+        super::SeatConfig {
+            home: root.path().to_owned(),
+            binary: binary.clone(),
+            project: ProjectId("prj_fixture".into()),
+            agent: AgentSelector::Id(AgentId("ag_fixture".into())),
+        },
+        Arc::default(),
+        desired,
+        received,
+        Arc::clone(&stop),
+        ending,
+    )?;
+    commands.try_send(turn("exe_stalled"))?;
+    let stopping = tokio::time::Instant::now();
+    stop.stop();
+    // The canceled turn and the final Idle each leave an endpoint check
+    // blocked on the FIFO, yet the publisher still ends within its budget.
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(8)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(
+        stopping.elapsed() >= Duration::from_secs(2),
+        "the endpoint check did not hold the final Idle report"
+    );
+    worker.join().map_err(|_| "publisher panicked")?;
+
+    let (shutdown, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        let _ = shutdown.send(());
+    });
+    let bounded = stopped.recv_timeout(Duration::from_secs(2)).is_ok();
+    // A writer's arrival ends the pending opens, so every held read finishes.
+    std::fs::OpenOptions::new().write(true).open(&binary)?;
+    assert!(
+        bounded,
+        "the runtime shutdown waited for a stalled seat read"
+    );
+    Ok(())
+}
