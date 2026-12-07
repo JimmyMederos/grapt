@@ -205,7 +205,10 @@ impl ConnectionSetup {
             .as_mut()
             .filter(|selected| selected.provider == *connection)
         {
-            if !provider.runs(listing, selected.model.as_str())? {
+            if !provider
+                .runs(listing, selected.model.as_str())
+                .map_err(|error| error.to_string())?
+            {
                 selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
                 selected.variant = None;
             } else if let Some(variant) = &selected.variant {
@@ -262,8 +265,12 @@ impl ConnectionSetup {
         let (secret, binding, listing) = verified.into_parts();
         let kind = KeyKind::of(&secret);
         let messages_destination = messages_destination(provider, base)?;
-        let listing = provider.supported_listing(&listing)?;
-        let model = provider.default_model(&listing)?;
+        let listing = provider
+            .supported_listing(&listing)
+            .map_err(|error| error.to_string())?;
+        let model = provider
+            .default_model(&listing)
+            .map_err(|error| error.to_string())?;
         let ids =
             grapt_store::OsRandomIds::seed().map_err(|_| "connection identity is unavailable")?;
         let (credential_file, discovery_file) = next_key_files(
@@ -461,7 +468,9 @@ mod variant_tests {
 
     #[test]
     fn a_variant_stays_only_while_the_live_row_offers_it() -> Result<(), String> {
-        let provider = KeyProvider::from_id("custom")?.ok_or("custom provider")?;
+        let provider = KeyProvider::from_id("custom")
+            .map_err(|error| error.to_string())?
+            .ok_or("custom provider")?;
         let listing = br#"{"data":[{"id":"local","max_model_len":65536,
             "supported_reasoning_levels":[{"effort":"low"}]}]}"#;
         let variant = |name: &str| grapt_types::ModelVariantId::new(name).ok_or("variant");

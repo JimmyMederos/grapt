@@ -71,7 +71,9 @@ impl Setup {
         grapt_login::vault::ApiDestination::parse(&base)
             .map_err(|_| "Vertex destination is invalid")?;
         let model = request.model.into_string();
-        let listing = provider.vertex_listing(&model)?;
+        let listing = provider
+            .vertex_listing(&model)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             base,
             model,

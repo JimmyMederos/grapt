@@ -1,8 +1,12 @@
 use super::*;
 use serde_json::json;
-fn fingerprint(body: &Value) -> Result<RequestFingerprint, String> {
+
+/// A witness's own refusal, boxed so the harness reports the exact diagnostic.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn fingerprint(body: &Value) -> TestResult<RequestFingerprint> {
     RequestFingerprint::of(body, &["route", "account-version"], body.to_string().len())
-        .ok_or_else(|| "request fingerprint unavailable".to_owned())
+        .ok_or_else(|| "request fingerprint unavailable".to_owned().into())
 }
 fn request() -> Value {
     json!({"model":"test-model", "tools":[{"name":"read","parameters":{"type":"object"}}],
@@ -10,7 +14,7 @@ fn request() -> Value {
         "input":[{"role":"user","content":"first"},{"role":"assistant","content":"second"}]})
 }
 #[test]
-fn first_changed_component_and_input_index_are_from_the_wire() -> Result<(), String> {
+fn first_changed_component_and_input_index_are_from_the_wire() -> TestResult {
     let body = request();
     let prior = fingerprint(&body)?;
     for (key, value, expected) in [
@@ -67,7 +71,7 @@ fn first_changed_component_and_input_index_are_from_the_wire() -> Result<(), Str
     Ok(())
 }
 #[test]
-fn comparison_window_never_certifies_an_unseen_prefix() -> Result<(), String> {
+fn comparison_window_never_certifies_an_unseen_prefix() -> TestResult {
     let mut body = request();
     body["input"] = Value::Array(
         (0..MAX_ITEMS + 2)
@@ -103,7 +107,7 @@ fn comparison_window_never_certifies_an_unseen_prefix() -> Result<(), String> {
     Ok(())
 }
 #[test]
-fn body_bound_and_redacted_debug_do_not_change_a_request() -> Result<(), String> {
+fn body_bound_and_redacted_debug_do_not_change_a_request() -> TestResult {
     let body = request();
     let before = body.clone();
     let fingerprint = fingerprint(&body)?;
@@ -116,7 +120,7 @@ fn body_bound_and_redacted_debug_do_not_change_a_request() -> Result<(), String>
     Ok(())
 }
 #[test]
-fn anthropic_and_compatible_wire_shapes_participate() -> Result<(), String> {
+fn anthropic_and_compatible_wire_shapes_participate() -> TestResult {
     for body in [
         json!({"model":"m","messages":[{"role":"user","content":[{"text":"a","type":"text"}]}],"system":[{"text":"system"}]}),
         json!({"model":"m","messages":[{"role":"system","content":"system"},{"role":"user","content":"a"}]}),
@@ -141,7 +145,7 @@ fn anthropic_and_compatible_wire_shapes_participate() -> Result<(), String> {
 }
 
 #[test]
-fn absent_fields_are_distinct_from_explicit_null() -> Result<(), String> {
+fn absent_fields_are_distinct_from_explicit_null() -> TestResult {
     let mut body = request();
     let object = body.as_object_mut().ok_or("object")?;
     object.remove("prompt_cache_key");
@@ -163,7 +167,7 @@ fn absent_fields_are_distinct_from_explicit_null() -> Result<(), String> {
 }
 
 #[test]
-fn system_message_bytes_are_counted_without_misclassifying_a_tail_update() -> Result<(), String> {
+fn system_message_bytes_are_counted_without_misclassifying_a_tail_update() -> TestResult {
     let mut body = request();
     body.as_object_mut().ok_or("object")?.remove("instructions");
     body["input"] =
@@ -190,7 +194,7 @@ fn system_message_bytes_are_counted_without_misclassifying_a_tail_update() -> Re
 }
 
 #[test]
-fn cache_headers_change_routing_even_when_the_body_is_identical() -> Result<(), String> {
+fn cache_headers_change_routing_even_when_the_body_is_identical() -> TestResult {
     let body = request();
     let prior = fingerprint(&body)?
         .with_routing(Some("session-one"), None)
@@ -214,8 +218,7 @@ fn cache_headers_change_routing_even_when_the_body_is_identical() -> Result<(), 
 }
 
 #[test]
-fn durable_fingerprint_tracks_tools_system_instructions_and_exact_append_boundary(
-) -> Result<(), String> {
+fn durable_fingerprint_tracks_tools_system_instructions_and_exact_append_boundary() -> TestResult {
     let body = json!({"model":"m","tools":[{"name":"shell"}],
         "messages":[{"role":"developer","content":"secret instruction"},{"role":"user","content":"private input"}]});
     let original = fingerprint(&body)?.durable().ok_or("durable fingerprint")?;
@@ -262,7 +265,7 @@ fn durable_fingerprint_tracks_tools_system_instructions_and_exact_append_boundar
 }
 
 #[test]
-fn appending_a_system_only_input_preserves_its_existing_prefix() -> Result<(), String> {
+fn appending_a_system_only_input_preserves_its_existing_prefix() -> TestResult {
     let mut body = json!({"model":"m", "input":[{"role":"developer","content":"first"}]});
     let prior = fingerprint(&body)?;
     body["input"]

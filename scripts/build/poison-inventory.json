@@ -1022,7 +1022,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/connection_setup/install.rs",
-   "line": 412,
+   "line": 419,
    "function": "publish_generation",
    "guard": "self.application",
    "kind": "std-lock",
@@ -1039,7 +1039,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/connection_setup/install.rs",
-   "line": 416,
+   "line": 423,
    "function": "publish_generation",
    "guard": "self.driver",
    "kind": "std-lock",

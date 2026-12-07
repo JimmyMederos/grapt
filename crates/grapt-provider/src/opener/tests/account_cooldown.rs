@@ -5,50 +5,38 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-type Server = tokio::task::JoinHandle<Result<(), String>>;
+type Server = tokio::task::JoinHandle<TestResult<()>>;
 
 fn poll<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-fn account(base: &str, name: &str) -> Result<AttemptOpener, String> {
-    AttemptOpener::codex_loopback(
+fn account(base: &str, name: &str) -> TestResult<AttemptOpener> {
+    let opener = AttemptOpener::codex_loopback(
         deadlines(),
         CodexLimits::new(capture_capacity(1)),
         base,
         route(),
         credential(name),
-    )
-    .map(|opener| opener.with_child_capacity(capture_capacity(3)))
-    .map_err(|error| error.to_string())
+    )?;
+    Ok(opener.with_child_capacity(capture_capacity(3)))
 }
 
-async fn fixture() -> Result<(AttemptOpener, Server), String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| e.to_string())?;
-    let base = format!(
-        "http://{}",
-        listener.local_addr().map_err(|e| e.to_string())?
-    );
+async fn fixture() -> TestResult<(AttemptOpener, Server)> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move {
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        let (mut socket, _) =
+            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await??;
         let mut request = [0_u8; 4096];
-        let count = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut request))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+        let count =
+            tokio::time::timeout(Duration::from_secs(5), socket.read(&mut request)).await??;
         assert!(count > 0, "provider request missing");
         let body = r#"{"error":{"type":"rate_limit_exceeded"}}"#;
         let response = format!("HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\ncontent-length: {}\r\nretry-after: 30\r\nconnection: close\r\n\r\n{body}", body.len());
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        socket.shutdown().await.map_err(|e| e.to_string())
+        socket.write_all(response.as_bytes()).await?;
+        socket.shutdown().await?;
+        Ok(())
     });
     Ok((account(&base, "acct_u2")?, server))
 }
@@ -60,20 +48,18 @@ fn authority() -> PhysicalAttemptAuthoritySnapshot {
     ))
 }
 
-async fn refuse(opener: &AttemptOpener, child: bool) -> Result<(), String> {
+async fn refuse(opener: &AttemptOpener, child: bool) -> TestResult {
     let capacity = if child {
         opener
             .reserve_child_capacity_observed(capture_capacity(3), |_, _| {})
             .await
     } else {
         opener.reserve_capacity().await
-    }
-    .map_err(|e| e.to_string())?;
+    }?;
     let authority = authority();
     let request = request_for(&authority);
     let (_, mut reader) = opener
-        .open_reserved(attempt("pat_rate_limit"), authority, request, capacity)
-        .map_err(|e| e.to_string())?
+        .open_reserved(attempt("pat_rate_limit"), authority, request, capacity)?
         .into_parts();
     let fragments = drain(&mut reader).await;
     assert!(
@@ -89,10 +75,10 @@ async fn refuse(opener: &AttemptOpener, child: bool) -> Result<(), String> {
     Ok(())
 }
 
-async fn limited(child: bool) -> Result<AttemptOpener, String> {
+async fn limited(child: bool) -> TestResult<AttemptOpener> {
     let (opener, server) = fixture().await?;
     refuse(&opener, child).await?;
-    server.await.map_err(|e| e.to_string())??;
+    server.await??;
     // HTTP classification uses the real clock; admission is then advanced
     // explicitly, so sleeps or network scheduling cannot qualify assertions.
     tokio::time::pause();
@@ -100,7 +86,7 @@ async fn limited(child: bool) -> Result<AttemptOpener, String> {
 }
 
 #[tokio::test]
-async fn child_429_delays_a_new_root_until_the_account_cools_down() -> Result<(), String> {
+async fn child_429_delays_a_new_root_until_the_account_cools_down() -> TestResult {
     let opener = limited(true).await?;
     let mut root = Box::pin(opener.reserve_capacity());
     assert!(poll(root.as_mut()).is_pending(), "root bypassed child 429");
@@ -110,7 +96,7 @@ async fn child_429_delays_a_new_root_until_the_account_cools_down() -> Result<()
 }
 
 #[tokio::test]
-async fn root_429_delays_a_new_child_until_the_account_cools_down() -> Result<(), String> {
+async fn root_429_delays_a_new_child_until_the_account_cools_down() -> TestResult {
     let opener = limited(false).await?;
     let mut child =
         Box::pin(opener.reserve_child_capacity_observed(capture_capacity(3), |_, _| {}));
@@ -121,7 +107,7 @@ async fn root_429_delays_a_new_child_until_the_account_cools_down() -> Result<()
 }
 
 #[tokio::test]
-async fn rate_limiting_one_account_leaves_another_accounts_pools_available() -> Result<(), String> {
+async fn rate_limiting_one_account_leaves_another_accounts_pools_available() -> TestResult {
     let limited = limited(true).await?;
     let mut waiting = Box::pin(limited.reserve_capacity());
     assert!(poll(waiting.as_mut()).is_pending());
@@ -147,7 +133,7 @@ impl grapt_types::ClockAuthority for DispatchClock {
 }
 
 #[tokio::test]
-async fn a_root_staged_before_429_rechecks_cooldown_at_dispatch() -> Result<(), String> {
+async fn a_root_staged_before_429_rechecks_cooldown_at_dispatch() -> TestResult {
     let (opener, server) = fixture().await?;
     let clock = Arc::new(DispatchClock::default());
     let (observer, _samples) = crate::DispatchObserver::bounded(clock.clone());
@@ -155,11 +141,10 @@ async fn a_root_staged_before_429_rechecks_cooldown_at_dispatch() -> Result<(), 
     let authority = authority();
     let request = request_for(&authority);
     let (_, mut reader) = opener
-        .open(attempt("pat_previously_staged"), authority, request)
-        .map_err(|e| e.to_string())?
+        .open(attempt("pat_previously_staged"), authority, request)?
         .into_parts();
     refuse(&opener, true).await?;
-    server.await.map_err(|e| e.to_string())??;
+    server.await??;
     tokio::time::pause();
     let before = clock.0.load(Ordering::SeqCst);
     let signals = Arc::new(std::sync::Mutex::new(Vec::new()));

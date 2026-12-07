@@ -65,7 +65,9 @@ async fn a_catalog_past_its_byte_bound_is_refused() -> TestResult {
     let answer = Source::loopback(port, 1024)?.fetch(None).await;
     assert_eq!(
         answer,
-        Err("models.dev catalog exceeds its byte bound".to_owned())
+        Err(crate::catalog::CatalogError::Fetch(
+            "models.dev catalog exceeds its byte bound".to_owned()
+        ))
     );
     server.abort();
     Ok(())

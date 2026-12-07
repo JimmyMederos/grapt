@@ -4,32 +4,42 @@
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
 use serde_json::Value;
 
+use super::CatalogError;
+
 const SUPPLEMENT: &[u8] = include_bytes!("models.dev-2026-12-04-supplement.json");
 
 /// Model records keyed by their id.
 type Models = serde_json::Map<String, Value>;
 
 /// The supplement's providers, each with its models.
-fn records() -> Result<Vec<(String, Models)>, String> {
-    let Value::Object(providers) =
-        serde_json::from_slice(SUPPLEMENT).map_err(|_| "model catalog supplement is invalid")?
+fn records() -> Result<Vec<(String, Models)>, CatalogError> {
+    let Value::Object(providers) = serde_json::from_slice(SUPPLEMENT)
+        .map_err(|_| CatalogError::Parse("model catalog supplement is invalid".into()))?
     else {
-        return Err("model catalog supplement is invalid".into());
+        return Err(CatalogError::Parse(
+            "model catalog supplement is invalid".into(),
+        ));
     };
     providers
         .into_iter()
         .map(|(provider, row)| {
             let Value::Object(mut row) = row else {
-                return Err("model catalog supplement is invalid".to_owned());
+                return Err(CatalogError::Parse(
+                    "model catalog supplement is invalid".to_owned(),
+                ));
             };
             let Some(Value::Object(models)) = row.remove("models") else {
-                return Err("model catalog supplement provider has no models".to_owned());
+                return Err(CatalogError::Refused(
+                    "model catalog supplement provider has no models".to_owned(),
+                ));
             };
             if models
                 .iter()
                 .any(|(id, model)| model["id"].as_str() != Some(id.as_str()))
             {
-                return Err("model catalog supplement identity disagrees with its key".to_owned());
+                return Err(CatalogError::Refused(
+                    "model catalog supplement identity disagrees with its key".to_owned(),
+                ));
             }
             Ok((provider, models))
         })
@@ -42,7 +52,7 @@ fn described<'a>(catalog: &'a Value, provider: &str) -> Option<&'a Models> {
 }
 
 /// Add the supplement's absent models to `catalog`'s existing providers.
-pub fn merge_into(catalog: &mut Value) -> Result<(), String> {
+pub fn merge_into(catalog: &mut Value) -> Result<(), CatalogError> {
     for (provider, models) in records()? {
         let Some(existing) = catalog
             .get_mut(&provider)
@@ -60,7 +70,10 @@ pub fn merge_into(catalog: &mut Value) -> Result<(), String> {
 
 /// How many models [`merge_into`] would add to `catalog`, not counting those
 /// `held` names as already added to it.
-pub fn absent_from(catalog: &Value, held: impl Fn(&str, &str) -> bool) -> Result<usize, String> {
+pub fn absent_from(
+    catalog: &Value,
+    held: impl Fn(&str, &str) -> bool,
+) -> Result<usize, CatalogError> {
     let mut count = 0_usize;
     for (provider, models) in records()? {
         let Some(existing) = described(catalog, &provider) else {
@@ -76,11 +89,12 @@ pub fn absent_from(catalog: &Value, held: impl Fn(&str, &str) -> bool) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{absent_from, merge_into};
+    use super::{absent_from, merge_into, CatalogError};
     use serde_json::json;
 
     #[test]
-    fn absent_models_are_added_and_present_ones_and_providers_are_kept() -> Result<(), String> {
+    fn absent_models_are_added_and_present_ones_and_providers_are_kept() -> Result<(), CatalogError>
+    {
         let mut catalog = json!({
             "openai": {"id":"openai","models":{"gpt-6.2-sol":{"id":"gpt-6.2-sol","limit":{"context":1}}}},
             "google": {"id":"google","models":{}}

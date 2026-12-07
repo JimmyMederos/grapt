@@ -7,6 +7,8 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::CatalogError;
+
 mod source;
 pub use source::{Answer, Source};
 
@@ -77,12 +79,15 @@ impl PartialEq for Cached {
 
 impl Cached {
     /// A freshly fetched catalog, refused unless it has the catalog's shape.
-    pub fn fetched(body: &[u8], etag: Option<&str>, fetched_ms: i64) -> Result<Self, String> {
+    pub fn fetched(body: &[u8], etag: Option<&str>, fetched_ms: i64) -> Result<Self, CatalogError> {
         if body.len() > BYTE_CAP {
-            return Err("fetched model catalog exceeds its byte bound".into());
+            return Err(CatalogError::Refused(
+                "fetched model catalog exceeds its byte bound".into(),
+            ));
         }
-        let catalog = serde_json::from_slice(body)
-            .map_err(|_| "fetched model catalog does not have the catalog's shape")?;
+        let catalog = serde_json::from_slice(body).map_err(|_| {
+            CatalogError::Parse("fetched model catalog does not have the catalog's shape".into())
+        })?;
         validate(&catalog)?;
         let etag = etag.filter(|tag| usable_etag(tag)).map(str::to_owned);
         Ok(Self {
@@ -118,32 +123,35 @@ impl Cached {
     }
 
     /// Read the profile's cache; an absent cache is `None`, an unusable one an error.
-    pub fn read(root: &Path) -> Result<Option<Self>, String> {
+    pub fn read(root: &Path) -> Result<Option<Self>, CatalogError> {
         let path = root.join(CACHE_FILE);
         let bytes = match grapt_login::profile_security::read_owner_only_file(&path, BYTE_CAP) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
-                return Err(format!(
+                return Err(CatalogError::Io(format!(
                     "{CACHE_FILE} is unreadable ({error}); delete it to fetch again"
-                ))
+                )))
             }
         };
         let file: CacheFile = serde_json::from_slice(&bytes).map_err(|error| {
-            format!("{CACHE_FILE} is not a catalog cache ({error}); delete it to fetch again")
+            CatalogError::Parse(format!(
+                "{CACHE_FILE} is not a catalog cache ({error}); delete it to fetch again"
+            ))
         })?;
         drop(bytes);
         let etag = match file.etag {
             None => None,
             Some(tag) if usable_etag(&tag) => Some(tag),
             Some(_) => {
-                return Err(format!(
+                return Err(CatalogError::Refused(format!(
                     "{CACHE_FILE} has an invalid validator; delete it to fetch again"
-                ))
+                )))
             }
         };
-        validate(&file.catalog)
-            .map_err(|error| format!("{CACHE_FILE}: {error}; delete it to fetch again"))?;
+        validate(&file.catalog).map_err(|error| {
+            CatalogError::Refused(format!("{CACHE_FILE}: {error}; delete it to fetch again"))
+        })?;
         Ok(Some(Self {
             etag,
             fetched_ms: file.fetched_ms,
@@ -152,18 +160,21 @@ impl Cached {
     }
 
     /// Replace the profile's cache with this catalog.
-    pub fn write(&self, root: &Path) -> Result<(), String> {
+    pub fn write(&self, root: &Path) -> Result<(), CatalogError> {
         let bytes = serde_json::to_vec(&CacheFileRef {
             etag: self.etag.as_deref(),
             fetched_ms: self.fetched_ms,
             catalog: &self.catalog,
         })
-        .map_err(|_| "model catalog cache cannot be encoded")?;
+        .map_err(|_| CatalogError::Encode("model catalog cache cannot be encoded".into()))?;
         if bytes.len() > BYTE_CAP {
-            return Err("model catalog cache exceeds its byte bound".into());
+            return Err(CatalogError::Refused(
+                "model catalog cache exceeds its byte bound".into(),
+            ));
         }
-        grapt_login::profile_security::replace_private_snapshot(root, CACHE_FILE, &bytes)
-            .map_err(|error| format!("{CACHE_FILE} could not be written: {error}"))
+        grapt_login::profile_security::replace_private_snapshot(root, CACHE_FILE, &bytes).map_err(
+            |error| CatalogError::Io(format!("{CACHE_FILE} could not be written: {error}")),
+        )
     }
 
     /// The model records this catalog describes for `provider`, by model id,
@@ -180,28 +191,32 @@ fn usable_etag(tag: &str) -> bool {
 
 /// The catalog's shape: providers keyed by their id, each with models keyed
 /// by theirs, within bounds.
-fn validate(catalog: &Catalog) -> Result<(), String> {
+fn validate(catalog: &Catalog) -> Result<(), CatalogError> {
     if catalog.is_empty() || catalog.len() > MAX_PROVIDERS {
-        return Err("model catalog provider count is outside its bound".into());
+        return Err(CatalogError::Refused(
+            "model catalog provider count is outside its bound".into(),
+        ));
     }
     let mut count = 0_usize;
     for (id, row) in catalog {
         if row.id != *id {
-            return Err(format!(
+            return Err(CatalogError::Refused(format!(
                 "model catalog provider {id} disagrees with its key"
-            ));
+            )));
         }
         count = count.saturating_add(row.models.len());
         if count > MAX_MODELS {
-            return Err("model catalog exceeds its model bound".into());
+            return Err(CatalogError::Refused(
+                "model catalog exceeds its model bound".into(),
+            ));
         }
         if let Some((model, _)) = row.models.iter().find(|(model, record)| {
             serde_json::from_str::<RecordId>(record.get())
                 .map_or(true, |record| record.id != **model)
         }) {
-            return Err(format!(
+            return Err(CatalogError::Refused(format!(
                 "model catalog record {id}/{model} disagrees with its key"
-            ));
+            )));
         }
     }
     Ok(())

@@ -42,7 +42,9 @@ impl ProductPlan {
                     .saturating_sub(1),
             );
         let encoding = self.targets.request_encoding();
-        let before = encoding.estimate(request).map_err(refusal)?;
+        let before = encoding
+            .estimate(request)
+            .map_err(|error| refusal(error.to_string()))?;
         let window_floor = self.window_floor.take();
         if before <= limit && window_floor.is_none() {
             return Ok(false);

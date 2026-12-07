@@ -5,6 +5,7 @@ use std::time::Duration;
 use rustls_platform_verifier::BuilderVerifierExt;
 
 use super::{BYTE_CAP, SOURCE};
+use crate::catalog::CatalogError;
 
 /// What the source answered: the cached catalog still holds, or a new body.
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +30,7 @@ impl Source {
     /// megabytes may take minutes on a slow link, so only a stalled read or
     /// connect ends early. Proxy settings in the environment are honoured, and redirects are
     /// followed only to HTTPS, at most five.
-    pub fn public() -> Result<Self, String> {
+    pub fn public() -> Result<Self, CatalogError> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(30))
@@ -38,7 +39,9 @@ impl Source {
             .https_only(true)
             .use_preconfigured_tls(tls()?)
             .build()
-            .map_err(|_| "the model catalog client is unavailable".to_owned())?;
+            .map_err(|_| {
+                CatalogError::Client("the model catalog client is unavailable".to_owned())
+            })?;
         Ok(Self {
             url: SOURCE.into(),
             client,
@@ -48,14 +51,16 @@ impl Source {
 
     /// A plaintext source on this machine, so tests never reach the network.
     #[cfg(any(test, feature = "loopback-testkit"))]
-    pub fn loopback(port: u16, byte_cap: usize) -> Result<Self, String> {
+    pub fn loopback(port: u16, byte_cap: usize) -> Result<Self, CatalogError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .use_preconfigured_tls(tls()?)
             .build()
-            .map_err(|_| "the loopback catalog client is unavailable".to_owned())?;
+            .map_err(|_| {
+                CatalogError::Client("the loopback catalog client is unavailable".to_owned())
+            })?;
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/api.json"),
             client,
@@ -64,7 +69,7 @@ impl Source {
     }
 
     /// Ask for the catalog, conditionally on `etag`.
-    pub async fn fetch(&self, etag: Option<&str>) -> Result<Answer, String> {
+    pub async fn fetch(&self, etag: Option<&str>) -> Result<Answer, CatalogError> {
         let mut request = self
             .client
             .get(&self.url)
@@ -75,11 +80,15 @@ impl Source {
         let mut response = request
             .send()
             .await
-            .map_err(|_| "models.dev could not be reached")?;
+            .map_err(|_| CatalogError::Fetch("models.dev could not be reached".into()))?;
         match response.status().as_u16() {
             304 => return Ok(Answer::Unchanged),
             200 => (),
-            status => return Err(format!("models.dev answered HTTP {status}")),
+            status => {
+                return Err(CatalogError::Fetch(format!(
+                    "models.dev answered HTTP {status}"
+                )));
+            }
         }
         let etag = response
             .headers()
@@ -90,10 +99,12 @@ impl Source {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| "models.dev stopped answering")?
+            .map_err(|_| CatalogError::Fetch("models.dev stopped answering".into()))?
         {
             if chunk.len() > self.byte_cap.saturating_sub(bytes.len()) {
-                return Err("models.dev catalog exceeds its byte bound".into());
+                return Err(CatalogError::Fetch(
+                    "models.dev catalog exceeds its byte bound".into(),
+                ));
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -102,8 +113,9 @@ impl Source {
 }
 
 /// Platform-verified TLS on the process's own crypto provider.
-fn tls() -> Result<rustls::ClientConfig, String> {
-    let unavailable = |_| "the model catalog client is unavailable".to_owned();
+fn tls() -> Result<rustls::ClientConfig, CatalogError> {
+    let unavailable =
+        |_| CatalogError::Client("the model catalog client is unavailable".to_owned());
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

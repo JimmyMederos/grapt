@@ -23,7 +23,9 @@ impl Setup {
         let project = grapt_types::WatsonxProjectId::new(request.project.into_string())
             .ok_or("enter an IBM project identifier")?;
         let model = request.model.into_string();
-        let listing = provider.watsonx_listing(&model)?;
+        let listing = provider
+            .watsonx_listing(&model)
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             base: format!("https://{region}.ml.cloud.ibm.com"),
             project,

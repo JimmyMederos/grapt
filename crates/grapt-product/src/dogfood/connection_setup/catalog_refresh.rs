@@ -43,7 +43,7 @@ impl ConnectionSetup {
             if fetch {
                 let refreshed = match Source::public() {
                     Ok(source) => owner.refresh_catalog(&source).await.map(drop),
-                    Err(reason) => Err(reason),
+                    Err(reason) => Err(reason.to_string()),
                 };
                 if let Err(reason) = refreshed {
                     crate::diagnostics::report(format!("model catalog refresh skipped: {reason}"));
@@ -78,7 +78,10 @@ impl ConnectionSetup {
         if cached.as_ref().is_some_and(current) {
             return Ok(Refreshed::Current);
         }
-        let answer = source.fetch(cached.as_ref().and_then(Cached::etag)).await?;
+        let answer = source
+            .fetch(cached.as_ref().and_then(Cached::etag))
+            .await
+            .map_err(|error| error.to_string())?;
         let (catalog, changed) = tokio::task::spawn_blocking(move || {
             Ok::<_, String>(match answer {
                 Answer::Unchanged => (
@@ -88,7 +91,8 @@ impl ConnectionSetup {
                     false,
                 ),
                 Answer::Body { bytes, etag } => {
-                    let fetched = Cached::fetched(&bytes, etag.as_deref(), now)?;
+                    let fetched = Cached::fetched(&bytes, etag.as_deref(), now)
+                        .map_err(|error| error.to_string())?;
                     let changed = cached.is_none_or(|cached| !cached.describes_same(&fetched));
                     (fetched, changed)
                 }
@@ -104,7 +108,9 @@ impl ConnectionSetup {
         let owner = self.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            catalog.write(&owner.root)?;
+            catalog
+                .write(&owner.root)
+                .map_err(|error| error.to_string())?;
             if !changed {
                 return Ok(Refreshed::Confirmed);
             }

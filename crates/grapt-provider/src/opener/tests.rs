@@ -27,6 +27,10 @@ use grapt_types::{
     PolicyVersion, ProviderId, ResolvedModelTarget, RoutingRequest, Secret, TokenCount,
 };
 
+/// A witness's own refusal or a product refusal, boxed so every witness keeps
+/// the real error type and the harness reports its exact diagnostic.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 const PROVIDER: &str = "openai";
 const MODEL: &str = "gpt-5-codex";
 const SECRET_MATERIAL: &str = "opener-token-never-printed";
@@ -635,10 +639,10 @@ async fn the_wire_arm_sends_no_byte_until_the_reader_is_first_polled() {
 }
 
 #[test]
-fn durable_staged_fingerprint_needs_neither_a_dispatch_observer_nor_a_send() -> Result<(), String> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let address = listener.local_addr().map_err(|e| e.to_string())?;
+fn durable_staged_fingerprint_needs_neither_a_dispatch_observer_nor_a_send() -> TestResult {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
     let registry = ModelRegistry::install(catalog("durable-cache-fingerprint"));
     let authority = authority_of(issue(&registry, "acct_u2"));
     let request = request_for(&authority);
@@ -648,11 +652,8 @@ fn durable_staged_fingerprint_needs_neither_a_dispatch_observer_nor_a_send() -> 
         &format!("http://{address}"),
         route(),
         credential("acct_u2"),
-    )
-    .map_err(|e| e.to_string())?;
-    let opened = opener
-        .open(attempt("pat_cache_before_send"), authority, request)
-        .map_err(|e| e.to_string())?;
+    )?;
+    let opened = opener.open(attempt("pat_cache_before_send"), authority, request)?;
     let fingerprint = opened
         .cache_fingerprint()
         .ok_or("staged fingerprint absent")?;
@@ -665,20 +666,16 @@ fn durable_staged_fingerprint_needs_neither_a_dispatch_observer_nor_a_send() -> 
 }
 
 #[tokio::test]
-async fn three_child_reservations_and_root_capacity_are_independent() -> Result<(), String> {
+async fn three_child_reservations_and_root_capacity_are_independent() -> TestResult {
     let opener = AttemptOpener::codex_loopback(
         deadlines(),
         CodexLimits::new(capture_capacity(1)),
         "http://127.0.0.1:1",
         route(),
         credential("acct_u2"),
-    )
-    .map_err(|error| error.to_string())?
+    )?
     .with_child_capacity(capture_capacity(3));
-    let root = opener
-        .reserve_capacity()
-        .await
-        .map_err(|error| error.to_string())?;
+    let root = opener.reserve_capacity().await?;
     let mut children = Vec::new();
     for _ in 0..3 {
         let child = tokio::time::timeout(
@@ -686,8 +683,7 @@ async fn three_child_reservations_and_root_capacity_are_independent() -> Result<
             opener.reserve_child_capacity_observed(capture_capacity(3), |_, _| {}),
         )
         .await
-        .map_err(|_| "root consumed child capacity")?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "root consumed child capacity")??;
         children.push(child);
     }
     assert!(tokio::time::timeout(
@@ -702,8 +698,7 @@ async fn three_child_reservations_and_root_capacity_are_independent() -> Result<
         opener.reserve_capacity(),
     )
     .await
-    .map_err(|_| "children consumed root capacity")?
-    .map_err(|error| error.to_string())?;
+    .map_err(|_| "children consumed root capacity")??;
     drop((root, children));
     Ok(())
 }

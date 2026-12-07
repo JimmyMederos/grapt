@@ -42,15 +42,21 @@ pub(super) fn listing(bytes: &[u8], now: i64) -> Result<(Vec<u8>, String), Strin
         Some(Value::String(visibility)) => matches!(visibility.as_str(), "list" | "none"),
         _ => false,
     });
-    let provider = KeyProvider::from_id("openai")?.ok_or("OpenAI catalog metadata is absent")?;
+    let provider = KeyProvider::from_id("openai")
+        .map_err(|error| error.to_string())?
+        .ok_or("OpenAI catalog metadata is absent")?;
     let keys: Vec<_> = rows
         .iter()
         .filter_map(|row| row["slug"].as_str().map(|id| json!({"id":id})))
         .collect();
-    let known = provider.supported_listing(
-        &serde_json::to_vec(&json!({"data":keys})).map_err(|_| "invalid ChatGPT model list")?,
-    )?;
-    let model = provider.default_model(&known)?;
+    let known = provider
+        .supported_listing(
+            &serde_json::to_vec(&json!({"data":keys})).map_err(|_| "invalid ChatGPT model list")?,
+        )
+        .map_err(|error| error.to_string())?;
+    let model = provider
+        .default_model(&known)
+        .map_err(|error| error.to_string())?;
     let known: Value = serde_json::from_slice(&known).map_err(|_| "invalid ChatGPT model list")?;
     let known = known["data"]
         .as_array()

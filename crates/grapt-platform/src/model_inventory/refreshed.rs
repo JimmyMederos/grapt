@@ -59,7 +59,7 @@ impl ModelInventory {
     /// all of them and the bundled supplement, so it never depends on which
     /// providers are connected.
     fn refreshed(root: &Path, public: &Value) -> Result<Option<Refreshed>, String> {
-        let Some(cached) = Cached::read(root)? else {
+        let Some(cached) = Cached::read(root).map_err(|error| error.to_string())? else {
             return Ok(None);
         };
         let mut added = BTreeMap::new();
@@ -98,7 +98,8 @@ impl ModelInventory {
             added
                 .get(provider)
                 .is_some_and(|models: &serde_json::Map<String, Value>| models.contains_key(id))
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
         if described > MAX_MODELS {
             return Err(format!(
                 "with it the catalog would describe {described} models, \

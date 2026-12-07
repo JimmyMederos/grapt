@@ -4,6 +4,22 @@ use crate::{CompatibleProtocol, ProviderRequest};
 use grapt_types::{cloudflare::CloudflareGatewayScope, WatsonxProjectId};
 use std::io::{self, Write};
 
+/// Why a request could not be sized for send.
+///
+/// - [`RequestEncodingError::Refused`] — the request was refused while its
+///   body was built for this encoding, or its image estimate overflowed:
+///   validation, not I/O.
+/// - [`RequestEncodingError::Io`] — the sizing writer failed: the encoded
+///   request exceeded its byte bound, or serialization failed against the
+///   writer.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestEncodingError {
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    Io(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct RequestEncoding {
     compatible: CompatibleProtocol,
@@ -31,12 +47,15 @@ impl RequestEncoding {
     /// It sizes what send carries: replays this request's protocol can never
     /// send, such as a switched target's, are dropped before sending, so
     /// here too; encoding them would refuse a request send accepts.
-    pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, String> {
+    pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
         let mut request = request.clone();
         crate::replay_filter::drop_foreign_replays(&mut request);
-        let body = self.body(&request).map_err(str::to_owned)?;
+        let body = self
+            .body(&request)
+            .map_err(|reason| RequestEncodingError::Refused(reason.to_owned()))?;
         let mut count = Counter(0);
-        serde_json::to_writer(&mut count, &body).map_err(|error| error.to_string())?;
+        serde_json::to_writer(&mut count, &body)
+            .map_err(|error| RequestEncodingError::Io(error.to_string()))?;
         let items = match &request {
             ProviderRequest::OpenAiResponses(r) => &r.input,
             ProviderRequest::ChatGptCodex(r) => &r.input,
@@ -56,9 +75,9 @@ impl RequestEncoding {
                 }
                 _ => 0,
             };
-            count
-                .checked_add(images)
-                .ok_or_else(|| "request image estimate overflowed".to_owned())
+            count.checked_add(images).ok_or_else(|| {
+                RequestEncodingError::Refused("request image estimate overflowed".to_owned())
+            })
         })
     }
     pub(crate) fn body(

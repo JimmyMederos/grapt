@@ -26,7 +26,7 @@
       "test lines per 1000 production lines": 1389
     },
     "grapt-provider": {
-      "test lines per 1000 production lines": 1355
+      "test lines per 1000 production lines": 1342
     },
     "grapt-runtime": {
       "test lines per 1000 production lines": 2127
