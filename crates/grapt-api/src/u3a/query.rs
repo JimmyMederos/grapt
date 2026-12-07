@@ -419,9 +419,17 @@ pub fn session_list(raw: Option<&str>) -> Result<SessionListQueryDto, QueryError
         dto_string,
     )?;
     pairs.finish()?;
-    Ok(SessionListQueryDto::new(
-        workspace, limit, order, search, parent_id, directory, project, subpath, cursor,
-    ))
+    Ok(SessionListQueryDto {
+        workspace,
+        limit,
+        order,
+        search,
+        parent_id,
+        directory,
+        project,
+        subpath,
+        cursor,
+    })
 }
 
 pub fn message_list(

@@ -20,7 +20,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct ShellInfoDto => "Shell.Info" {
+    named pub struct ShellInfoDto => "Shell.Info" {
         required id: ShellIdDto => "id",
         required status: ShellStatusDto => "status",
         required command: DtoString => "command",

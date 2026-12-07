@@ -155,7 +155,7 @@ string_enum! {
 }
 
 closed_object! {
-    pub struct PermissionPendingRequestStateDto => "inline:PermissionPendingRequestState" {
+    named pub struct PermissionPendingRequestStateDto => "inline:PermissionPendingRequestState" {
         required id: WireId<grapt_types::PermissionId> => "id",
         required session_id: WireId<grapt_types::SessionId> => "sessionID",
         required action: DtoString => "action",
@@ -169,7 +169,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct PermissionSuspendedRequestStateDto => "inline:PermissionSuspendedRequestState" {
+    named pub struct PermissionSuspendedRequestStateDto => "inline:PermissionSuspendedRequestState" {
         required id: WireId<grapt_types::PermissionId> => "id",
         required session_id: WireId<grapt_types::SessionId> => "sessionID",
         required action: DtoString => "action",
@@ -264,7 +264,7 @@ closed_object! {
 }
 
 closed_object! {
-    pub struct PermissionAskedData => "inline:PermissionAskedData" {
+    named pub struct PermissionAskedData => "inline:PermissionAskedData" {
         required id: WireId<grapt_types::PermissionId> => "id",
         required session_id: WireId<grapt_types::SessionId> => "sessionID",
         required action: DtoString => "action",

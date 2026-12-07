@@ -382,19 +382,25 @@ macro_rules! closed_object {
             }
         }
     };
-    ($vis:vis struct $name:ident => $schema:literal {
+    // Wide DTOs use named, typed fields with the same wire codec.
+    (named $vis:vis struct $name:ident => $schema:literal $fields:tt) => {
+        closed_object!(@define named pub struct $vis $name => $schema $fields);
+    };
+    ($vis:vis struct $name:ident => $schema:literal $fields:tt) => {
+        closed_object!(@define positional struct $vis $name => $schema $fields);
+    };
+    (@define $constructor:ident $field_vis:vis struct $vis:vis $name:ident => $schema:literal {
         $( $kind:ident $(($evidence:ty))? $field:ident : $ty:ty => $wire:literal ),* $(,)?
     }) => {
         #[derive(Debug, Clone, PartialEq)]
         $vis struct $name {
-            $( $field: field_type!($kind $(($evidence))?, $ty), )*
+            $( $field_vis $field: field_type!($kind $(($evidence))?, $ty), )*
         }
 
         impl $name {
-            #[allow(clippy::too_many_arguments)]
-            pub fn new($( $field: field_type!($kind $(($evidence))?, $ty) ),*) -> Self {
-                Self { $( $field ),* }
-            }
+            closed_object!(@constructor $constructor
+                $( $field: field_type!($kind $(($evidence))?, $ty), )*
+            );
 
             $( pub fn $field(&self) -> &field_type!($kind $(($evidence))?, $ty) {
                 &self.$field
@@ -484,6 +490,12 @@ macro_rules! closed_object {
             }
         }
     };
+    (@constructor positional $( $field:ident : $ty:ty, )*) => {
+        pub fn new($( $field: $ty ),*) -> Self {
+            Self { $( $field ),* }
+        }
+    };
+    (@constructor named $($fields:tt)*) => {};
 }
 
 macro_rules! string_enum {

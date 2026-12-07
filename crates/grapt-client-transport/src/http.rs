@@ -1,60 +1,7 @@
-//! The real transport: authenticated HTTP/1.1 over a real socket.
-//!
-//! # What this closes
-//!
-//! A review blocker: the only [`crate::connection::Connection`] was the contract
-//! double, the shipped binary constructed it, and the startup banner still said
-//! the real seam "arrives with DOGFOOD-1" after DOGFOOD-1 had landed. The
-//! generic type parameter was offered as the seam. It is not one — a type
-//! parameter proves that a second implementation COULD exist, never that one
-//! does, and every reconnect and restart law in this crate was being certified
-//! against a path production does not take.
-//!
-//! This is that second implementation, and `tests/dogfood_journey.rs` drives it
-//! against a real `grapt-server` process over a real socket.
-//!
-//! # Why it is hand-rolled
-//!
-//! Exactly one new crates.io name was admitted to this crate, `crossterm`,
-//! and admitted it because the workspace forbids `unsafe_code` and terminal raw
-//! mode cannot be reached without it. An HTTP client is not in that position:
-//! HTTP/1.1 request framing and a `Content-Length` response are a few hundred
-//! lines of `std::net` and `std::io`, and adding `reqwest` or `hyper` here would
-//! expand the audited external surface of a CLIENT crate for convenience. So
-//! this module speaks the protocol directly, and
-//! `tests/allowed_external_dependencies.rs` still attests the same admitted set.
-//!
-//! It is also deliberately SYNCHRONOUS, matching [`crate::transport::Transport`]
-//! and the sync/async constitution: sockets are touched here, and the domain
-//! core — cursor, projection, view model — still contains no `.await` at all.
-//!
-//! # Byte-preserving, and what that actually means
-//!
-//! The bytes `crate::wire` encodes are the bytes written to the socket, and the
-//! bytes read from the socket are the bytes `crate::wire` decodes. This module
-//! parses no DTO, re-serializes nothing, and does not normalize the body. That
-//! is the property that makes the double and the real server interchangeable
-//! witnesses: if this module re-encoded anything, a body that round-tripped
-//! here could differ from one the double served, and the two would stop proving
-//! the same thing.
-//!
-//! # The response bound is PRE-allocation
-//!
-//! [`crate::transport::Transport`]'s contract says the body is bounded "BEFORE
-//! unbounded allocation. An implementation that read the whole body and then
-//! measured it would satisfy the signature and violate the law." So a declared
-//! `Content-Length` over the bound is refused without reading the body at all,
-//! and a body of undeclared length is read into a buffer that refuses at
-//! `bound + 1` — enough to KNOW it overflowed, never enough to be exhausted by
-//! it. The client's own ingress bound still applies afterwards; two bounds on
-//! one fact is deliberate here, because only this one can act before the
-//! allocation happens.
-//!
-//! # No ambient clock
-//!
-//! There is no `Instant::now` and no `SystemTime::now` in this module — both are
-//! `disallowed_methods` workspace-wide. Every wait is bounded by a socket read
-//! timeout the OS enforces, and every loop by an explicit iteration budget.
+//! HTTP/1.1 over loopback. Blocking calls, incremental terminal reads, and
+//! cancellable CLI sockets share request framing and the reply decoder.
+//! Callers preserve the product's wire bytes and choose their own deadlines,
+//! response bounds, subscription policy, and socket scheduling.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -86,9 +33,58 @@ const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// dribbles one byte per timeout window cannot hold a call open forever.
 const MAX_READS: usize = 4_096;
 
+#[cfg(feature = "async-http")]
+mod asynchronous;
 mod cancellation;
 mod chunked;
 mod connection;
+#[cfg(feature = "async-http")]
+pub use asynchronous::{AsyncReply, ReplyAllowance, RequestTarget};
+
+/// How far a request got before its transport failed, as the bounded
+/// re-read streak needs to know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportStage {
+    /// No connection was made, so nothing was sent.
+    Connect,
+    /// The request's allowance elapsed first.
+    TimedOut,
+    Other,
+}
+
+/// A request that failed before a complete response, naming the request.
+#[derive(Debug, Error)]
+#[error("{request}: {error}")]
+pub struct TransportFailure {
+    request: String,
+    stage: TransportStage,
+    error: TransportError,
+}
+
+impl TransportFailure {
+    pub fn new(request: String, stage: TransportStage, error: TransportError) -> Self {
+        Self {
+            request,
+            stage,
+            error,
+        }
+    }
+
+    /// Whether the request's allowance elapsed before its answer.
+    pub fn is_timeout(&self) -> bool {
+        self.stage == TransportStage::TimedOut
+    }
+
+    /// Whether no connection was made.
+    pub fn is_connect(&self) -> bool {
+        self.stage == TransportStage::Connect
+    }
+
+    pub fn error(&self) -> &TransportError {
+        &self.error
+    }
+}
+
 mod exchange;
 mod framing;
 #[cfg(test)]
@@ -106,8 +102,12 @@ mod resume;
 mod startup;
 #[cfg(test)]
 mod stream_poll_tests;
+#[cfg(feature = "remote-tls")]
+mod tls;
 #[cfg(test)]
 mod tool_read_tests;
+#[cfg(feature = "remote-tls")]
+pub use tls::{RemoteTls, TlsBuildError, TlsReply};
 mod window;
 #[cfg(test)]
 mod window_lease_tests;
@@ -285,7 +285,7 @@ pub struct HttpConnection {
     reader: SseReader,
     /// How the open subscription's body is delimited, carried across reads
     /// so a chunk split anywhere still decodes. Replaced with each stream.
-    stream_framing: framing::Framing,
+    stream_reply: ReplyReader,
     expected_product: Option<grapt_api::ProductHealth>,
     subscription_attempt: Option<recovery::SubscriptionAttempt>,
     pending_read: Option<pending::PendingHttp>,
@@ -403,10 +403,10 @@ impl HttpConnection {
 
     /// Make `stream` the open subscription, cancellable only by handles
     /// taken from now on.
-    fn install_stream(&mut self, stream: TcpStream, framing: framing::Framing) {
+    fn install_stream(&mut self, stream: TcpStream, reply: ReplyReader) {
         self.retire_socket();
         self.stream = Some(stream);
-        self.stream_framing = framing;
+        self.stream_reply = reply;
         self.stream_cancelled = cancellation::CancelSignal::default();
         // A refusal from an earlier attempt is not this stream's.
         self.refusal = None;
@@ -434,10 +434,10 @@ impl HttpConnection {
     /// Decode bytes the open subscription's socket delivered and push the
     /// body they carry. `None` when its framing cannot be decoded.
     fn decode_stream_bytes(&mut self, bytes: &[u8]) -> Result<Option<()>, TransportError> {
-        let mut body = Vec::with_capacity(bytes.len());
-        if self.stream_framing.decode(bytes, &mut body).is_err() {
+        if self.stream_reply.push(bytes).is_err() {
             return Ok(None);
         }
+        let body = self.stream_reply.take_body();
         self.push_stream_body(&body).map(Some)
     }
 
@@ -587,31 +587,27 @@ impl HttpConnection {
         })
     }
 
-    /// Read the response head, returning the status, any declared length, and
-    /// whatever body bytes arrived in the same read.
-    fn read_head(stream: &mut impl Read) -> Result<HeadRead, TransportError> {
-        let mut buffer = Vec::new();
+    /// Read through the response head and buffer any body bytes from the same read.
+    fn read_head(stream: &mut impl Read, reply: &mut ReplyReader) -> Result<(), TransportError> {
         let mut chunk = [0u8; 1_024];
         for _ in 0..MAX_READS {
-            if let Some(head) = final_head(&mut buffer)? {
-                return Ok(head);
-            }
             let count = stream
                 .read(&mut chunk)
                 .map_err(|error| TransportError::Io {
                     reason: format!("read head: {error}"),
                 })?;
             if count == 0 {
-                break;
+                return reply.close();
             }
-            buffer.extend_from_slice(&chunk[..count]);
+            reply.push(&chunk[..count])?;
+            if reply.head().is_some() {
+                return Ok(());
+            }
         }
-        final_head(&mut buffer)?.ok_or_else(|| {
-            HttpError::HeadMalformed {
-                reason: "stream ended before the head terminator".to_owned(),
-            }
-            .into_transport()
-        })
+        Err(HttpError::HeadMalformed {
+            reason: "stream ended before the head terminator".to_owned(),
+        }
+        .into_transport())
     }
 }
 
@@ -834,27 +830,11 @@ impl HttpConnection {
 
     /// Read one response: its head, then its bounded body.
     fn receive(stream: &mut impl Read, bound: usize) -> Result<WireResponse, TransportError> {
-        let head = Self::read_head(stream)?;
-
-        // THE PRE-ALLOCATION REFUSAL. A declared length over the bound is
-        // refused here, having read only the head — the body is never read and
-        // never allocated. An implementation that read first and measured
-        // afterwards would satisfy the trait signature and violate its law.
-        if head.content_length.is_some_and(|length| length > bound) {
-            return Err(TransportError::ResponseTooLarge { bound });
-        }
-        let mut framing = framing::Framing::for_head(&head);
-        let mut body = Vec::new();
-        let body_failed = |reason: String| TransportError::Io { reason };
-        framing
-            .decode(&head.body_prefix, &mut body)
-            .map_err(body_failed)?;
-        if body.len() > bound {
-            return Err(TransportError::ResponseTooLarge { bound });
-        }
+        let mut reply = ReplyReader::bounded(bound);
+        Self::read_head(stream, &mut reply)?;
         let mut chunk = [0u8; 8_192];
         for _ in 0..MAX_READS {
-            if framing.ended() {
+            if reply.ended() {
                 break;
             }
             let count = stream
@@ -863,28 +843,17 @@ impl HttpConnection {
                     reason: format!("read body: {error}"),
                 })?;
             if count == 0 {
-                framing.close().map_err(body_failed)?;
+                reply.close()?;
                 break;
             }
-            framing
-                .decode(&chunk[..count], &mut body)
-                .map_err(body_failed)?;
-            // Refuse past the bound: enough to KNOW the body overflowed, never
-            // enough to be exhausted by it. A reader that accepted the whole
-            // body in order to report its size would be the defect.
-            if body.len() > bound {
-                return Err(TransportError::ResponseTooLarge { bound });
-            }
+            reply.push(&chunk[..count])?;
         }
-        if !framing.ended() {
-            return Err(TransportError::Io {
+        if !reply.ended() {
+            return Err(TransportError::AfterSend {
                 reason: "response ended before its declared body or acquisition bound".into(),
             });
         }
-        Ok(WireResponse {
-            status: head.status,
-            body,
-        })
+        reply.take_response().ok_or(TransportError::NotConnected)
     }
 }
 

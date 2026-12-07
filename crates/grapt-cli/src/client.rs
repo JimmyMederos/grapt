@@ -9,11 +9,9 @@ mod events;
 mod exchange;
 mod hook_import;
 mod in_process;
-mod loopback;
 mod mcp;
 mod prompt;
 mod reasoning;
-mod remote;
 pub(crate) mod route;
 mod seat;
 mod selection;
@@ -21,7 +19,7 @@ pub mod stall;
 pub mod terminal;
 
 use exchange::{bounded_body, json_response};
-use in_process::{InProcess, LocalEvents};
+use grapt_client_transport::local::{AsyncLocal, LocalEvents};
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
@@ -35,7 +33,11 @@ use grapt_api::{
     SessionsResponseDto, WireId,
 };
 use grapt_client_transport::contract::Operation;
-use grapt_client_transport::transport::WireRequest;
+use grapt_client_transport::http::{
+    AsyncReply, BasicCredential, Endpoint, RemoteTls, ReplyAllowance, ReplyHead, RequestTarget,
+    TlsBuildError, TlsReply,
+};
+use grapt_client_transport::transport::{SseFramer, WireRequest};
 use grapt_client_transport::wire::PermissionWireId;
 use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
@@ -146,6 +148,8 @@ pub struct ApiClient {
     endpoint: ClientEndpoint,
     backend: Backend,
     limits: CliLimits,
+    request_allowance: Duration,
+    event_idle: Duration,
     embedded: Option<Arc<EmbeddedChild>>,
     /// Consecutive transport failures on this endpoint, shared by the
     /// durable re-reads that poll it and by every clone of the client.
@@ -155,9 +159,9 @@ pub struct ApiClient {
 /// What carries this client's requests.
 #[derive(Clone)]
 enum Backend {
-    Loopback(loopback::Loopback),
-    Remote(remote::Remote),
-    InProcess(InProcess),
+    Loopback(Endpoint),
+    Remote(RemoteTls),
+    InProcess(AsyncLocal),
 }
 
 struct EmbeddedChild {
@@ -185,8 +189,8 @@ impl core::fmt::Debug for ApiClient {
 
 #[derive(Debug)]
 pub struct AdvisoryStream {
-    body: EventBody,
-    buffered: Vec<u8>,
+    body: exchange::Body,
+    framer: SseFramer,
     pending: VecDeque<AdvisoryEvent>,
     limits: CliLimits,
     /// Well-formed frames of a kind this client does not know, skipped.
@@ -206,12 +210,16 @@ impl ApiClient {
         }
         Ok(Self {
             endpoint,
-            backend: Backend::Remote(remote::Remote::new(
-                REQUEST_ALLOWANCE,
-                EVENT_IDLE_ALLOWANCE,
-                credential,
-            )?),
+            backend: Backend::Remote(
+                RemoteTls::new(REQUEST_ALLOWANCE, EVENT_IDLE_ALLOWANCE, credential.parts())
+                    .map_err(|error| match error {
+                        TlsBuildError::Tls(reason) => ApiClientError::Tls(reason),
+                        TlsBuildError::Http(reason) => ApiClientError::Build(reason),
+                    })?,
+            ),
             limits,
+            request_allowance: REQUEST_ALLOWANCE,
+            event_idle: EVENT_IDLE_ALLOWANCE,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
         })
@@ -287,8 +295,10 @@ impl ApiClient {
     ) -> Result<Self, ApiClientError> {
         Ok(Self {
             endpoint: ClientEndpoint::in_process()?,
-            backend: Backend::InProcess(InProcess::new(host, credential, request, idle)),
+            backend: Backend::InProcess(AsyncLocal::new(host, credential, idle)),
             limits,
+            request_allowance: request,
+            event_idle: idle,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
         })
@@ -374,15 +384,45 @@ impl ApiClient {
         request: Duration,
         idle: Duration,
     ) -> Result<Self, ApiClientError> {
+        let credential = credential
+            .map(|(username, secret)| BasicCredential::new(username, secret))
+            .transpose()
+            .map_err(|error| ApiClientError::Build(error.to_string()))?;
         Ok(Self {
-            backend: Backend::Loopback(loopback::Loopback::new(
-                &endpoint, credential, request, idle,
-            )?),
+            backend: Backend::Loopback(Endpoint::new(endpoint.socket()?, credential)),
             endpoint,
             limits,
+            request_allowance: request,
+            event_idle: idle,
             embedded: None,
             streak: Arc::new(std::sync::Mutex::new(stall::TransportStreak::default())),
         })
+    }
+
+    async fn open_loopback(
+        &self,
+        endpoint: &Endpoint,
+        request: &WireRequest,
+        headers: &[(&str, String)],
+        accept: &str,
+        allowance: ReplyAllowance,
+    ) -> Result<(ReplyHead, AsyncReply), ApiClientError> {
+        let url = self.endpoint.locate(request)?;
+        let name = format!("{} {url}", request.operation().method().as_str());
+        let target = &url[url::Position::BeforePath..];
+        endpoint
+            .open(
+                request,
+                RequestTarget {
+                    target,
+                    name,
+                    headers,
+                    accept,
+                    allowance,
+                },
+            )
+            .await
+            .map_err(ApiClientError::Transport)
     }
 
     /// The same client without a share in an embedded child's lifetime, for
@@ -681,14 +721,6 @@ impl ApiClient {
     }
 }
 
-/// Where an open event stream's bytes come from.
-#[derive(Debug)]
-enum EventBody {
-    Loopback(loopback::Events),
-    Remote(remote::Body),
-    Local(LocalEvents),
-}
-
 impl AdvisoryStream {
     /// How many well-formed frames of an unknown kind this stream skipped.
     pub fn skipped_kinds(&self) -> u64 {
@@ -700,69 +732,52 @@ impl AdvisoryStream {
             if let Some(event) = self.pending.pop_front() {
                 return Ok(event);
             }
-            let chunk = match &mut self.body {
-                EventBody::Loopback(events) => events.next().await?,
-                EventBody::Remote(body) => body.chunk().await?,
-                EventBody::Local(events) => events.next().await?,
-            }
-            .ok_or(ApiClientError::EventClosed)?;
+            let chunk = self
+                .body
+                .chunk()
+                .await?
+                .ok_or(ApiClientError::EventClosed)?;
             self.ingest(&chunk)?;
         }
     }
 
-    fn ingest(&mut self, chunk: &[u8]) -> Result<(), ApiClientError> {
-        let maximum = self.limits.values().sse_frame_bytes;
-        for byte in chunk {
-            // A blank line outside a frame dispatches nothing: a separator
-            // after a keepalive comment, or between two events.
-            if self.buffered.is_empty() && matches!(byte, b'\n' | b'\r') {
+    fn ingest(&mut self, mut chunk: &[u8]) -> Result<(), ApiClientError> {
+        while let Some(frame) =
+            self.framer
+                .next(&mut chunk)
+                .map_err(|error| ApiClientError::EventFrameTooLarge {
+                    maximum: error.bound,
+                })?
+        {
+            if crate::events::is_comment_frame(frame) {
                 continue;
             }
-            self.buffered.push(*byte);
-            if self.buffered.len() > maximum {
-                return Err(ApiClientError::EventFrameTooLarge { maximum });
-            }
-            let delimiter = if self.buffered.ends_with(b"\r\n\r\n") {
-                Some(4)
-            } else if self.buffered.ends_with(b"\n\n") {
-                Some(2)
-            } else {
-                None
-            };
-            if let Some(delimiter) = delimiter {
-                let frame_length = self.buffered.len().saturating_sub(delimiter);
-                self.buffered.truncate(frame_length);
-                let frame = core::mem::take(&mut self.buffered);
-                if crate::events::is_comment_frame(&frame) {
+            // A kind this client does not know is a newer server's
+            // vocabulary, not a broken stream: skip it, as the TUI does,
+            // rather than end the turn. Every other refusal (envelope,
+            // identity, a known kind at an unexpected version) is still
+            // an error, because that is real protocol drift.
+            // Past the consecutive bound the stream has stopped making
+            // progress for this client: it ends, so ACP rebinds and reads
+            // durable truth under its own quiet-rebind bound.
+            let event = match AdvisoryEvent::decode_sse(frame, self.limits) {
+                Err(AdvisoryError::EventKind) => {
+                    self.skipped_kinds = self.skipped_kinds.saturating_add(1);
+                    self.consecutive_skips = self.consecutive_skips.saturating_add(1);
+                    if self.consecutive_skips >= MAX_CONSECUTIVE_SKIPPED_FRAMES {
+                        return Err(ApiClientError::EventClosed);
+                    }
                     continue;
                 }
-                // A kind this client does not know is a newer server's
-                // vocabulary, not a broken stream: skip it, as the TUI does,
-                // rather than end the turn. Every other refusal (envelope,
-                // identity, a known kind at an unexpected version) is still
-                // an error, because that is real protocol drift.
-                // Past the consecutive bound the stream has stopped making
-                // progress for this client: it ends, so ACP rebinds and reads
-                // durable truth under its own quiet-rebind bound.
-                let event = match AdvisoryEvent::decode_sse(&frame, self.limits) {
-                    Err(AdvisoryError::EventKind) => {
-                        self.skipped_kinds = self.skipped_kinds.saturating_add(1);
-                        self.consecutive_skips = self.consecutive_skips.saturating_add(1);
-                        if self.consecutive_skips >= MAX_CONSECUTIVE_SKIPPED_FRAMES {
-                            return Err(ApiClientError::EventClosed);
-                        }
-                        continue;
-                    }
-                    decoded => decoded?,
-                };
-                self.consecutive_skips = 0;
-                if self.pending.len() >= MAX_PENDING_ADVISORIES {
-                    return Err(ApiClientError::EventPendingBound {
-                        maximum: MAX_PENDING_ADVISORIES,
-                    });
-                }
-                self.pending.push_back(event);
+                decoded => decoded?,
+            };
+            self.consecutive_skips = 0;
+            if self.pending.len() >= MAX_PENDING_ADVISORIES {
+                return Err(ApiClientError::EventPendingBound {
+                    maximum: MAX_PENDING_ADVISORIES,
+                });
             }
+            self.pending.push_back(event);
         }
         Ok(())
     }

@@ -4,9 +4,6 @@
     "crates/grapt-api/src/principal.rs": {
       "dead_code": 1
     },
-    "crates/grapt-api/src/u3a/dto.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-cli/src/acp/timing.rs": {
       "clippy::disallowed_methods": 1
     },

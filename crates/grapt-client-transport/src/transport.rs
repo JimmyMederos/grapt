@@ -274,6 +274,71 @@ impl TransportError {
     }
 }
 
+/// The frame byte ceiling was reached before its terminating blank line.
+#[derive(Debug, Clone, Copy)]
+pub struct SseFrameTooLarge {
+    pub bound: usize,
+}
+
+/// Bounded SSE framing for byte streams. The consumer interprets each complete frame.
+#[derive(Debug)]
+pub struct SseFramer {
+    bound: usize,
+    buffer: Vec<u8>,
+    complete: bool,
+}
+
+impl SseFramer {
+    pub fn new(bound: usize) -> Self {
+        Self {
+            bound,
+            buffer: Vec::new(),
+            complete: false,
+        }
+    }
+
+    /// Consume through the next complete frame, leaving later bytes in `input`.
+    pub fn next<'a>(&'a mut self, input: &mut &[u8]) -> Result<Option<&'a [u8]>, SseFrameTooLarge> {
+        if self.complete {
+            self.clear();
+        }
+        if self.buffer.is_empty() {
+            let leading = input
+                .iter()
+                .take_while(|byte| matches!(byte, b'\r' | b'\n'))
+                .count();
+            *input = &input[leading..];
+        }
+        let mut consumed = 0;
+        for line in input.split_inclusive(|byte| *byte == b'\n') {
+            consumed += line.len();
+            if line.len() > self.bound.saturating_sub(self.buffer.len()) {
+                self.clear();
+                return Err(SseFrameTooLarge { bound: self.bound });
+            }
+            self.buffer.extend_from_slice(line);
+            let delimiter = match self.buffer.as_slice() {
+                [.., b'\r', b'\n', b'\r', b'\n'] => 4,
+                [.., b'\r', b'\n', b'\n'] | [.., b'\n', b'\r', b'\n'] => 3,
+                [.., b'\n', b'\n'] => 2,
+                _ => continue,
+            };
+            self.buffer.truncate(self.buffer.len() - delimiter);
+            self.complete = true;
+            *input = &input[consumed..];
+            return Ok(Some(&self.buffer));
+        }
+        *input = &[];
+        Ok(None)
+    }
+
+    fn clear(&mut self) {
+        self.complete = false;
+        self.buffer.clear();
+        self.buffer.shrink_to(8_192);
+    }
+}
+
 /// An incremental `text/event-stream` reader.
 ///
 /// It is a pure state machine over pushed bytes: the caller supplies whatever
@@ -289,7 +354,7 @@ impl TransportError {
 #[derive(Debug)]
 pub struct SseReader {
     bounds: Bounds,
-    buffer: Vec<u8>,
+    framer: SseFramer,
     ready: std::collections::VecDeque<(Option<String>, String)>,
     overflowed: bool,
 }
@@ -297,8 +362,8 @@ pub struct SseReader {
 impl SseReader {
     pub fn new(bounds: Bounds) -> Self {
         Self {
+            framer: SseFramer::new(bounds.max_frame_bytes),
             bounds,
-            buffer: Vec::new(),
             ready: std::collections::VecDeque::new(),
             overflowed: false,
         }
@@ -320,47 +385,23 @@ impl SseReader {
 
     /// Keep incomplete UTF-8 in the bounded frame buffer across socket reads.
     /// Decode only complete frames, never replace a split scalar with U+FFFD.
-    pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<usize, TransportError> {
+    pub fn push_bytes(&mut self, mut chunk: &[u8]) -> Result<usize, TransportError> {
         let mut produced = 0;
-        // A frame can finish only at a newline. Scan whole line fragments
-        // instead of checking the same delimiter after every UTF-8 scalar.
-        for line in chunk.split_inclusive(|byte| *byte == b'\n') {
-            if line.len()
-                > self
-                    .bounds
-                    .max_frame_bytes
-                    .saturating_sub(self.buffer.len())
-            {
-                self.overflowed = true;
-                self.clear_frame();
-                return Err(TransportError::FrameTooLarge {
-                    bound: self.bounds.max_frame_bytes,
-                });
-            }
-            self.buffer.extend_from_slice(line);
-            if self.buffer.ends_with(b"\n\n") || self.buffer.ends_with(b"\r\n\r\n") {
-                let frame = String::from_utf8_lossy(&self.buffer);
-                if let Some(payload) = Self::extract_data(&frame) {
-                    if self.ready.len() < self.bounds.max_pending_events {
-                        self.ready.push_back((Self::extract_id(&frame), payload));
-                        produced += 1;
-                    } else {
-                        // Count bound reached. Same posture as the byte bound:
-                        // refuse visibly rather than drop quietly.
-                        self.overflowed = true;
-                    }
+        while let Some(frame) = self.framer.next(&mut chunk).map_err(|error| {
+            self.overflowed = true;
+            TransportError::FrameTooLarge { bound: error.bound }
+        })? {
+            let frame = String::from_utf8_lossy(frame);
+            if let Some(payload) = Self::extract_data(&frame) {
+                if self.ready.len() < self.bounds.max_pending_events {
+                    self.ready.push_back((Self::extract_id(&frame), payload));
+                    produced += 1;
+                } else {
+                    self.overflowed = true;
                 }
-                self.clear_frame();
             }
         }
         Ok(produced)
-    }
-
-    fn clear_frame(&mut self) {
-        self.buffer.clear();
-        // Reuse a read-sized buffer for ordinary deltas without retaining a
-        // large hydration frame for the rest of the subscription.
-        self.buffer.shrink_to(8_192);
     }
 
     /// Take the next complete frame's payload, if any.

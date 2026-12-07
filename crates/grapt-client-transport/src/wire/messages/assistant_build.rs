@@ -137,27 +137,27 @@ fn assistant_row(
         None => Optional::absent(),
     };
     Ok(SessionMessageInfoDto::Assistant(Box::new(
-        SessionMessageAssistantDto::new(
-            Required::new(SessionMessageAssistantDtoType::Assistant),
-            Required::new(message_id),
-            Optional::absent(),
-            Required::new(time),
-            Required::new(agent),
-            Required::new(model),
-            Required::new(content),
-            Optional::absent(),
+        SessionMessageAssistantDto {
+            kind: Required::new(SessionMessageAssistantDtoType::Assistant),
+            id: Required::new(message_id),
+            metadata: Optional::absent(),
+            time: Required::new(time),
+            agent: Required::new(agent),
+            model: Required::new(model),
+            content: Required::new(content),
+            snapshot: Optional::absent(),
             finish,
-            Optional::absent(),
+            cost: Optional::absent(),
             tokens,
             // `observedUsage` is the provider's own partial accounting. This
             // encoder reports only what the durable record measured, so the
             // observation stays absent rather than echoing `tokens` back as if
             // the provider had confirmed it.
-            Optional::absent(),
+            observed_usage: Optional::absent(),
             error,
             // No retry: a message this encoder builds was produced once.
-            Optional::absent(),
-        ),
+            retry: Optional::absent(),
+        },
     )))
 }
 
@@ -199,20 +199,20 @@ pub fn assistant_tool_message_in(
         value: call_id.to_owned(),
     })?;
     let state = double_state(&state)?;
-    let tool = SessionMessageAssistantToolDto::new(
-        Required::new(SessionMessageAssistantToolDtoType::Tool),
-        Required::new(call),
-        Required::new(dto_string(name)?),
-        Optional::absent(),
-        Optional::absent(),
-        Optional::absent(),
-        Required::new(state),
-        Required::new(SessionMessageAssistantToolDtoTime::new(
+    let tool = SessionMessageAssistantToolDto {
+        kind: Required::new(SessionMessageAssistantToolDtoType::Tool),
+        id: Required::new(call),
+        name: Required::new(dto_string(name)?),
+        executed: Optional::absent(),
+        provider_state: Optional::absent(),
+        provider_result_state: Optional::absent(),
+        state: Required::new(state),
+        time: Required::new(SessionMessageAssistantToolDtoTime::new(
             Required::new(finite(BUILT_AT)?),
             Optional::absent(),
             Optional::absent(),
         )),
-    );
+    };
     assistant_row(
         message_id,
         vec![ContentItem::Tool(Box::new(tool))],
