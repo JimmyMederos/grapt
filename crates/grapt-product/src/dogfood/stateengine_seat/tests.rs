@@ -448,10 +448,7 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
                 Process::new(std::env::current_exe()?)
                     .args([
                         "--exact",
-                        concat!(
-                            module_path!(),
-                            "::stopping_with_a_turn_in_flight_reconnects_to_report_idle"
-                        ),
+                        "dogfood::stateengine_seat::tests::stopping_with_a_turn_in_flight_reconnects_to_report_idle",
                         "--nocapture",
                     ])
                     .env(RECEIPT, receipt)
