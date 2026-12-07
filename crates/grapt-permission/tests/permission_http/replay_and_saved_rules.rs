@@ -4,6 +4,7 @@ use super::{
     PermissionId, PermissionOwner, PermissionReplyCommand, ProjectId, SessionId, TestResult,
 };
 use grapt_store::EventStore;
+use serde_json::json;
 
 #[test]
 fn canonical_event_replay_rebuilds_every_http_coordinate_in_a_new_database() -> TestResult {
@@ -589,5 +590,163 @@ fn open_list_reports_truncation_and_get_does_not_inherit_its_page_limit() -> Tes
         !after.has_more,
         "terminal rows are excluded from the open list"
     );
+    Ok(())
+}
+
+#[test]
+fn historical_replay_keeps_an_overlong_saved_action() -> TestResult {
+    use super::{AggregateId, AppendInput, EventVersion};
+
+    let dir = std::env::temp_dir().join(format!(
+        "grapt-permission-legacy-replay-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir)?;
+    let source = dir.join("legacy.db");
+    let session: SessionId = "ses_legacy_action".parse()?;
+    let aggregate = AggregateId::Session(session.clone());
+    let action = "é".repeat(513);
+    let events = [
+        (
+            "evt_legacy_asked",
+            "permission.asked",
+            2,
+            json!({
+                "id": "per_legacy_action", "sessionID": session.as_str(), "action": action,
+                "agentID": agent()?.as_str(), "projectID": project()?.as_str(),
+                "resources": ["sample"], "save": ["sample"], "metadata": null, "source": null,
+                "ownerSubject": "human-test", "ownerClient": "client-test"
+            }),
+        ),
+        (
+            "evt_legacy_reply",
+            "permission.replied",
+            2,
+            json!({
+                "requestID": "per_legacy_action", "sessionID": session.as_str(), "reply": "always",
+                "principal": "human-test", "clientID": "client-test", "replyRequestID": "req-legacy",
+                "nonce": "nonce-legacy", "source": "direct-reply"
+            }),
+        ),
+    ];
+    {
+        // Seed the committed canonical facts using the store's governed append path.
+        let mut store = store_at(Some(&source), &session)?;
+        let held = store.held_writers();
+        let tx = store.governed_transaction()?;
+        for (id, kind_name, version, data) in &events {
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &event(id)?,
+                    aggregate: aggregate.clone(),
+                    writer: held.token(&aggregate)?,
+                    kind_name,
+                    version: EventVersion::new(*version).ok_or("version")?,
+                    created_ms: i64::from(*version),
+                    data,
+                },
+                &mut [],
+            )?;
+        }
+        tx.commit()?.discard();
+    }
+    let log = EventLog::open_read_only(&source)?;
+    let mut target = store_at(None, &session)?;
+    assert_eq!(
+        PermissionHttpState::rebuild_from_event_log(&mut target, &log)?,
+        2
+    );
+    drop(log);
+    std::fs::remove_dir_all(&dir)?;
+    let project = project()?;
+    let rules = PermissionHttpState::saved_rules(&target, Some(&project))?;
+    let [rule] = rules.as_slice() else {
+        return Err("expected exactly one restored saved rule".into());
+    };
+    assert_eq!(rule.project, project);
+    assert_eq!(rule.action, action);
+    assert_eq!(rule.resource, "sample");
+    Ok(())
+}
+
+#[test]
+fn oversized_pending_save_cannot_commit_a_durable_reply() -> TestResult {
+    let session: SessionId = "ses_save_bound".parse()?;
+    let id: PermissionId = "per_save_bound".parse()?;
+    let client = AuthenticatedClientId::new("client-save-bound").ok_or("client")?;
+    let owner = PermissionOwner {
+        subject: "save-bound",
+        client: &client,
+    };
+    let project = project()?;
+    let mut store = store_at(None, &session)?;
+    let mut state = PermissionHttpState::default();
+    let save = ["sample".to_owned()];
+    let overlong_action = "é".repeat(513);
+    let create = |state: &mut PermissionHttpState, store: &mut EventStore, action: &str| {
+        state
+            .create(
+                store,
+                &owner,
+                &event("evt_savebound")?,
+                &id,
+                &session,
+                &agent()?,
+                &[],
+                &project,
+                action,
+                &save,
+                Some(&save),
+                None,
+                None,
+                31,
+            )
+            .map_err(Box::<dyn std::error::Error>::from)
+    };
+    assert!(create(&mut state, &mut store, &overlong_action).is_err());
+    assert_eq!(
+        create(&mut state, &mut store, "write")?,
+        grapt_permission::PermissionCreateEffect::Ask,
+    );
+    // Model a pending row admitted before the saved-resource limit was enforced.
+    let legacy = serde_json::to_string(&["é".repeat(4097)])?;
+    let tx = store.governed_transaction()?;
+    assert_eq!(
+        tx.execute(
+            "UPDATE permission_http_request SET save_json = ?1 WHERE id = ?2",
+            rusqlite::params![legacy, id.as_str()],
+        )?,
+        1,
+    );
+    tx.commit()?.discard();
+    let decision = decision("savebound")?;
+    let reply = state.reply(
+        &mut store,
+        PermissionReplyCommand {
+            owner,
+            session: &session,
+            id: &id,
+            reply: PermissionHttpReply::Always,
+            project: Some(&project),
+            created_ms: 32,
+            decision: decision.clone(),
+        },
+        || Err(PermissionHttpError::Identity("no cascade".to_owned())),
+    );
+    assert!(matches!(
+        reply,
+        Err(PermissionHttpError::Domain(
+            grapt_permission::PermissionError::InvalidAction { .. }
+        )),
+    ));
+    let (status, replied): (String, bool) = store.connection().query_row(
+        "SELECT status, EXISTS(SELECT 1 FROM event WHERE id = ?2)
+         FROM permission_request WHERE id = ?1",
+        rusqlite::params![id.as_str(), decision.event.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!((status.as_str(), replied), ("pending", false));
+    assert!(PermissionHttpState::saved_rules(&store, Some(&project))?.is_empty());
     Ok(())
 }

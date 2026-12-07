@@ -61,7 +61,11 @@ impl Client {
 
 #[test]
 fn in_flight_compaction_drains_with_a_full_unread_stderr_pipe() -> TestResult {
-    let root = tempfile::tempdir()?;
+    let base = tempfile::tempdir()?;
+    let root = base.path().join("service");
+    let workspace = base.path().join("workspace");
+    std::fs::create_dir(&root)?;
+    std::fs::create_dir(&workspace)?;
     let calls = Arc::new(AtomicUsize::new(0));
     let summary = Arc::new(AtomicBool::new(false));
     let observed_calls = Arc::clone(&calls);
@@ -74,10 +78,8 @@ fn in_flight_compaction_drains_with_a_full_unread_stderr_pipe() -> TestResult {
         observed_summary.store(hold, Ordering::SeqCst);
         hold
     })?;
-    let (running, stderr, writer) =
-        launch_with_provider(root.path(), false, Some(provider.address))?;
-    let ready: Value =
-        serde_json::from_slice(&std::fs::read(root.path().join("serve-ready.json"))?)?;
+    let (running, stderr, writer) = launch_with_provider(&root, false, Some(provider.address))?;
+    let ready: Value = serde_json::from_slice(&std::fs::read(root.join("serve-ready.json"))?)?;
     let client = Client {
         address: ready["observed_endpoint"]
             .as_str()
@@ -85,10 +87,13 @@ fn in_flight_compaction_drains_with_a_full_unread_stderr_pipe() -> TestResult {
             .ok_or("endpoint absent")?
             .parse()?,
         authorization: base64::engine::general_purpose::STANDARD
-            .encode(std::fs::read(root.path().join("basic.credential"))?),
+            .encode(std::fs::read(root.join("basic.credential"))?),
     };
     let filler = fill_stderr(writer, &stderr)?;
-    let created = client.request("/api/session", Some(json!({})))?;
+    let created = client.request(
+        "/api/session",
+        Some(json!({"location": {"directory": workspace}})),
+    )?;
     let session = created["data"]["id"].as_str().ok_or("Session id absent")?;
     for turn in 1..=2 {
         client.request(&format!("/api/session/{session}/prompt"), Some(json!({"id":format!("msg_shutdown_seed_{turn}"), "text":"Preserve this task while reviewing later changes.", "resume":true})))?;
@@ -112,5 +117,5 @@ fn in_flight_compaction_drains_with_a_full_unread_stderr_pipe() -> TestResult {
         .poll(Duration::from_millis(10), || {
             summary.load(Ordering::SeqCst).then_some(())
         });
-    finish(root.path(), running, stderr, filler)
+    finish(&root, running, stderr, filler)
 }

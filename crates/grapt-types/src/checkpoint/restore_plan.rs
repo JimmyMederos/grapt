@@ -116,12 +116,7 @@ pub struct SettledRestorePlanParts {
 ///   checkpoint, root or lane argument. There is nothing to swap: the entry
 ///   reads every coordinate out of the plan it consumed.
 ///
-/// `Debug` is derived rather than redacted, deliberately. Unlike
-/// [`crate::authority::LivePermissionDecision`], a plan carries no secret and no
-/// process-local authority material; its force comes from being unforgeable, not
-/// from being unprintable, and a reviewer reading a [`RestoreRefusalReceipt`]
-/// or an [`RestoreApplicationAdmission`] must be able to see exactly which plan
-/// it names.
+/// Derived `Debug` lets a reviewer identify the plan in restore receipts.
 ///
 /// # Owning boundary
 ///

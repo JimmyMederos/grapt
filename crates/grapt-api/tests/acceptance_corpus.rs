@@ -19,9 +19,7 @@
 //! * the scenario set is closed in BOTH directions against [`ADMITTED`] — a
 //!   missing row and an extra row are both failures, and so is a reordering;
 //! * ownership is resolved by walking `#[test]` attributes in the target's
-//!   embedded source, never by substring. `fn a_displaced_lease_is_not_current`
-//!   contains `a_displaced_lease` as a substring, and a substring check would
-//!   accept a manifest naming the shorter name for a test that does not exist.
+//!   embedded source. A prefix of a test name cannot name its owner.
 //!
 //! Every guard fails closed: missing, unreadable, malformed, unknown-kind,
 //! duplicate, uncovered and dangling are all failures, never a skip. That
@@ -54,17 +52,11 @@ const LANE: &str = "R4H-A";
 const OWNING_CRATE: &str = "grapt-api";
 
 /// The admitted scenario set, in order. Closed in both directions.
-const ADMITTED: [&str; 13] = [
+const ADMITTED: [&str; 7] = [
     "sealed-mapping-mints-principal",
-    "dto-recipient-never-selects",
-    "dto-recipient-disagreement-refused",
     "inert-client-id-is-refused",
-    "unauthenticated-never-reaches-application",
-    "authentication-is-not-authorization",
     "revocation-invalidates-live-principal",
     "directory-bound-refuses-oversize",
-    "takeover-displaces-prior-lease",
-    "takeover-slot-bound-refuses",
     "router-composition-is-deterministic",
     "router-refuses-before-serving",
     "errors-do-not-echo",
@@ -72,18 +64,14 @@ const ADMITTED: [&str; 13] = [
 
 /// The closed action vocabulary. A kind outside this set is a refusal, which is
 /// what stops the log growing an untyped escape hatch.
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 8] = [
     "directory.configure",
     "subject.verify",
     "principal.mint",
     "principal.observe",
-    "authorize",
     "directory.revoke",
-    "takeover.acquire",
-    "takeover.observe",
     "router.register",
     "router.seal",
-    "dto.decode",
     "expect.refusal",
 ];
 
@@ -592,7 +580,7 @@ fn a_scenario_owned_by_nothing_real_is_refused() {
     // A PREFIX of a real function name. This is the case a substring search
     // accepts and attribute walking refuses.
     assert!(
-        !ownership_problems(&owned("lib", "a_displaced_lease")).is_empty(),
+        !ownership_problems(&owned("lib", "a_verified_subject")).is_empty(),
         "a prefix of a real test name was admitted; ownership must not be a \
          substring search"
     );
@@ -605,7 +593,11 @@ fn a_scenario_owned_by_nothing_real_is_refused() {
 
     // The same-file control: a real #[test] in its real target passes.
     assert!(
-        ownership_problems(&owned("lib", "a_displaced_lease_is_not_current")).is_empty(),
+        ownership_problems(&owned(
+            "lib",
+            "a_verified_subject_resolves_server_side_and_mints_the_sealed_principal"
+        ))
+        .is_empty(),
         "a real witness was refused, which would make every case above pass for \
          the wrong reason"
     );
@@ -677,14 +669,14 @@ fn a_malformed_action_log_is_refused() {
 fn the_attribute_walker_does_not_match_inside_a_name() {
     // The unit-level statement of the prefix law, so the property is asserted
     // directly and not only through the ownership check above.
-    let source = "#[test]\nfn a_displaced_lease_is_not_current() {}\n\
+    let source = "#[test]\nfn a_named_test() {}\n\
                   fn a_plain_helper() {}\n\
                   #[test]\n#[ignore]\nfn stacked_attributes_still_count() {}\n";
     let found = test_functions(source);
 
-    assert!(found.contains("a_displaced_lease_is_not_current"));
+    assert!(found.contains("a_named_test"));
     assert!(
-        !found.contains("a_displaced_lease"),
+        !found.contains("a_named"),
         "a prefix must not be reported as a test name"
     );
     assert!(

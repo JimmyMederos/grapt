@@ -209,13 +209,8 @@ pub enum RequestToolChoice {
 /// landing. So the carrier now yields custody to the caller BEFORE the adapter
 /// takes the rest.
 ///
-/// # It follows the §8.3 precedent rather than inventing a held lease
-///
-/// `run_authorized` does not carry an `AuthorityLease` through terminal — it
-/// consumes the lease at entry and carries the resulting identity. Custody is
-/// the same shape: the adapter consumes the credential lease, and what survives
-/// into the terminal commit is an identity that can be checked and receipted,
-/// never secret material.
+/// The adapter consumes the credential lease. The terminal commit carries the
+/// identity of that issuance for the attempt receipt.
 ///
 /// # What it deliberately cannot answer
 ///

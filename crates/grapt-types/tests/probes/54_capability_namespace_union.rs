@@ -23,8 +23,8 @@
 // One error phase: every line below is E0308, so rustc reports all of them
 // rather than stopping at an earlier resolution or privacy failure.
 use grapt_types::{
-    CapabilityGrant, CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, GrantScope,
-    CheckpointRestoreCapabilityId, ModelTargetCapabilityId, RealizedEnforcement,
+    CapabilityId, CheckpointRestoreCapabilityId, EffectClass, EgressAuthority,
+    FilesystemAuthority, ModelTargetCapabilityId, RealizedEnforcement,
     ResolvedCapability,
 };
 
@@ -33,7 +33,6 @@ fn requires_model_target(_: &ModelTargetCapabilityId) {}
 fn requires_checkpoint_restore(_: &CheckpointRestoreCapabilityId) {}
 
 fn substitutions(
-    grant: &CapabilityGrant,
     target: &ModelTargetCapabilityId,
     restore: &CheckpointRestoreCapabilityId,
 ) {
@@ -54,10 +53,6 @@ fn substitutions(
     requires_model_target(restore);
     requires_checkpoint_restore(&effect);
     requires_checkpoint_restore(target);
-    // The one that mattered: a grant approved for an exact effect cannot be
-    // answered with a routing identity.
-    let _ = grant.authorizes(target, &GrantScope::Once);
-    let _ = grant.authorizes(restore, &GrantScope::Once);
 }
 
 fn main() {

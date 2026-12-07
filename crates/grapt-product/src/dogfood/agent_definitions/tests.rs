@@ -12,19 +12,23 @@ fn configured_and_markdown_agents_keep_project_limits_and_execution_modes() -> T
     std::fs::create_dir(&config)?;
     std::fs::write(
         config.join("grapt.json"),
-        r#"{"agents":{"helper":{"system":"User instructions","tools":["read","edit"],"steps":5},"build":{"disabled":true}}}"#,
+        r#"{"agents":{"helper":{"system":"User instructions","model":"fixture/user","tools":["read","edit"],"steps":5},"build":{"disabled":true}}}"#,
     )?;
     std::fs::write(
         project.join("grapt.json"),
-        r#"{"agents":{"helper":{"steps":3},"build":{"disabled":false}}}"#,
+        r#"{"agents":{"helper":{"steps":3,"model":"fixture/project-config"},"build":{"disabled":false}}}"#,
     )?;
-    std::fs::write(&markdown, "---\ndescription: Project helper\nmode: primary\nsteps: 8\ntools: [read, exec_command]\n---\nRead the relevant source.\n")?;
+    std::fs::write(&markdown, "---\ndescription: Project helper\nmodel: fixture/project-markdown\nmode: primary\nsteps: 8\ntools: [read, exec_command]\n---\nRead the relevant source.\n")?;
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(root.path()))?;
     let catalog = Catalog::from_sources(&sources)?;
     let helper = catalog
         .selected_for("helper", false)?
         .ok_or("helper missing")?;
     assert_eq!(helper.steps.map(std::num::NonZeroU32::get), Some(3));
+    assert_eq!(
+        helper.model()?,
+        Some(json!({"providerID":"fixture","id":"user"}))
+    );
     assert_eq!(
         helper.tools.as_ref(),
         Some(&BTreeSet::from(["read".to_owned()]))
@@ -432,7 +436,10 @@ fn user_agent_directory_links_load_and_project_links_refuse() -> TestResult {
         }
         std::fs::remove_file(linked)?;
     }
+    std::fs::create_dir(target.join("agents"))?;
+    std::fs::copy(target.join("helper.md"), target.join("agents/helper.md"))?;
     for relative in [
+        "project/.claude",
         "project/.claude/agents",
         "project/.grapt/agents",
         "project/.grapt/agents/nested",

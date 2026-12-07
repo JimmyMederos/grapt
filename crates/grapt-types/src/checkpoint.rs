@@ -195,9 +195,9 @@ impl CheckpointCaptureOutcome {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod admission_and_preconditions;
     mod capture_and_reference;
     mod restore_plan_rescue_and_lease;
-    mod support;
+    pub(crate) mod support;
 }

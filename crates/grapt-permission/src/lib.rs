@@ -40,7 +40,7 @@ pub use service::{
     PermissionHttpReply, PermissionHttpRequest, PermissionHttpSnapshot, PermissionHttpSource,
     PermissionHttpState, PermissionOwner, PermissionReplyCommand, PermissionReplyEffect,
     PermissionRequest, PermissionRevokeRuleCommand, PermissionRuleWithdrawal, PermissionService,
-    ReplyOutcome, SavedPermissionRule, SessionPermissionRule,
+    ReplyOutcome, SavedPermissionRule, SessionPermissionRule, MAX_HTTP_SAVE_RESOURCE_BYTES,
 };
 pub use tool_authority::{
     CommittedPermissionCancellation, CommittedPermissionReply, PendingToolEffect,

@@ -89,6 +89,13 @@ use std::time::Duration;
 mod poll_deadline;
 use poll_deadline::PollDeadline;
 
+#[path = "support/barrier.rs"]
+mod barrier;
+use barrier::Barrier;
+
+#[path = "support/http_request.rs"]
+mod http_request;
+
 #[path = "dogfood_headless/polling.rs"]
 mod polling;
 use polling::wait_calls;
@@ -110,89 +117,7 @@ const PROVIDER_HEADER_BYTES: usize = 64 * 1_024;
 const PROVIDER_BODY_BYTES: usize = 6 * 1_024 * 1_024;
 const PROVIDER_REQUEST_BYTES: usize = 6 * 1_024 * 1_024;
 
-struct BarrierState {
-    arrived: usize,
-    generation: usize,
-}
-
-/// Reusable test barrier with a monotonic progress allowance.
-///
-/// Process fixtures deliberately hold provider responses open. A missing
-/// admission must fail with its observed arrival count instead of retaining a
-/// carrier until an outer route timeout.
-struct Barrier {
-    parties: usize,
-    allowance: Duration,
-    state: Mutex<BarrierState>,
-    wake: Condvar,
-}
-
-impl Barrier {
-    fn new(parties: usize) -> Self {
-        Self::within(parties, Duration::from_secs(60))
-    }
-
-    fn within(parties: usize, allowance: Duration) -> Self {
-        assert!(parties > 0, "test barrier requires at least one party");
-        Self {
-            parties,
-            allowance,
-            state: Mutex::new(BarrierState {
-                arrived: 0,
-                generation: 0,
-            }),
-            wake: Condvar::new(),
-        }
-    }
-
-    fn wait(&self) -> usize {
-        let mut state = match self.state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let generation = state.generation;
-        assert!(
-            state.arrived < self.parties,
-            "test barrier admitted more arrivals than parties"
-        );
-        state.arrived = match state.arrived.checked_add(1) {
-            Some(arrived) => arrived,
-            None => panic!("test barrier arrival count overflowed"),
-        };
-        if state.arrived == self.parties {
-            state.arrived = 0;
-            state.generation = match state.generation.checked_add(1) {
-                Some(generation) => generation,
-                None => panic!("test barrier generation overflowed"),
-            };
-            let released = state.generation;
-            self.wake.notify_all();
-            return released;
-        }
-        let wait = PollDeadline::within(self.allowance);
-        while wait.pending() {
-            let (next, _) = match self.wake.wait_timeout(state, Duration::from_millis(250)) {
-                Ok(waited) => waited,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            state = next;
-            if state.generation != generation {
-                return state.generation;
-            }
-        }
-        panic!(
-            "test barrier generation {generation} exceeded its deadline ({wait}); observed {} of {} parties",
-            state.arrived, self.parties
-        );
-    }
-}
-const SUCCESS: &str = concat!(
-    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Because.\"}\n\n",
-    "data: {\"type\":\"response.reasoning_summary_text.done\"}\n\n",
-    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from the live provider.\"}\n\n",
-    "data: {\"type\":\"response.output_text.done\"}\n\n",
-    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":4,\"total_tokens\":15,\"input_tokens_details\":{\"cached_tokens\":2,\"cache_write_tokens\":1},\"output_tokens_details\":{\"reasoning_tokens\":3}}}}\n\n"
-);
+const BARRIER_ALLOWANCE: Duration = Duration::from_secs(60);
 
 #[path = "dogfood_headless/billable.rs"]
 mod billable;

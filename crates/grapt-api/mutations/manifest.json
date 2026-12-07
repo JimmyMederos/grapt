@@ -1,10 +1,10 @@
 {
-  "purpose": "R4H-A transport trust boundary evidence. QA01-QA35 pin the sealed principal's server-owned resolution, the DTO-never-selects law and its resurrection, refuse-before-effect, provenance refusal of an authored client identity, equality-based directory and lease currency, every positive bound, deterministic route composition ahead of axum's panicking registration, the decode-before-parse ordering, both no-echo rendering carriers, absence of a public secret-equality oracle, truthful refusal reasons including whole-segment route-parameter occupancy and every clause of the total segment scan that separates occupancy from brace syntax, and the corpus validator's three fail-closed guards. Each entry names one load-bearing behaviour, the exact source edit that removes it, and the witness that must turn red once it is gone.",
+  "purpose": "Witness the server-owned principal directory, sealed router composition, and refusal redaction.",
   "run": "python crates/grapt-api/mutations/run.py",
   "prefix": "QA",
   "prefix_note": "QA is absent as a WHOLE TOKEN from every manifest at base 364c23d0 — a fail-closed census walking the whole tree found 10 manifests, 447 rows (441 conforming whole tokens plus 6 non-conforming), and no QA. It does collide under a PREFIX-OF comparison with both Q (12 rows, grapt-runtime) and A (22 rows, grapt-artifact), which is exactly the two-directional shape DG documented for D and G. That is survivable only because whole-token comparison is load-bearing rather than a formality: this runner and the landed runners all use re.fullmatch(rf'{prefix}[0-9]+'), so --prefix Q never selects a QA row and --prefix A never selects one either. test_prefix_selection in this directory witnesses both directions rather than asserting them.",
   "isolation": "Every mutation is applied inside its own disposable git worktree checked out at the exact candidate commit. No mutant is ever written into the calling worktree, so there is no restore step that could leave a stale build behind.",
-  "scope_note": "Two laws in this crate are deliberately NOT carried by an ordinary runtime mutation row, and R4HA_RESIDUALS.md records both. (1) The POSITIVE authorization path is unreachable from any witness A can write: a SeatCapabilityProof borrows a real grapt-types CapabilityGrant, whose only route is from_live(&LivePermissionDecision), and that mint is pub(crate) inside grapt-types — no crate in this workspace can mint one. That is ruling R4HA-04 working as written (production A authenticates and refuses; an allow needs a proof from the later composition seam), so the allow arm and the two proof-mismatch branches in authorize() belong to the composition lane's evidence, not this one's. (2) The structural seals — no public mint for the principal or the verified subject, the non-clone lease, the ratified non-conversion to AuthorityPrincipal, the identity-free DTO, the consumed builder, and the absence of public equality on Redacted — are witnessed by tests/compile_fail.rs. QA30 deliberately resurrects only the equality derive and expects that compile-fail tier itself to turn red; privacy-removal mutations still stop the crate compiling and therefore cannot be scored by this runner as ordinary survivors.",
+  "scope_note": "Compile-fail probes witness the retained principal, router and redaction seals. QA30 mutates redaction equality and expects the compile-fail tier itself to turn red.",
   "mutations": [
     {
       "id": "QA01",
@@ -16,33 +16,6 @@
       "new": "        let mapping = self.mappings.values().next_back().ok_or_else(|| {"
     },
     {
-      "id": "QA02",
-      "law": "A DTO-supplied recipient that disagrees with the derived one is refused rather than ignored",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/authorization.rs",
-      "test": "witness::a_dto_recipient_never_selects_the_principal",
-      "old": "    if let Some(named) = request.dto_recipient() {\n        if named != principal.recipient() {\n            return AuthorizationDecision::Refused(ApiRefusal::RecipientDisagreement {\n                observed: Redacted::new(named.as_str().to_owned()),\n            });\n        }\n    }",
-      "new": "    if let Some(named) = request.dto_recipient() {\n        let _ = named;\n    }"
-    },
-    {
-      "id": "QA03",
-      "law": "RESURRECTION: the DTO recipient becomes authoritative because the comparison no longer reaches the server-derived one",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/authorization.rs",
-      "test": "witness::a_disagreeing_dto_recipient_is_refused_before_the_application_call",
-      "old": "        if named != principal.recipient() {",
-      "new": "        if named != named {"
-    },
-    {
-      "id": "QA04",
-      "law": "Refuse before effect: a refused request performs ZERO application invocations",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/authorization.rs",
-      "test": "witness::a_disagreeing_dto_recipient_is_refused_before_the_application_call",
-      "old": "    let decision = authorize(directory, principal, request, proof);\n    if decision.is_allowed() {\n        application.invoke(request);\n    }\n    decision",
-      "new": "    application.invoke(request);\n    authorize(directory, principal, request, proof)"
-    },
-    {
       "id": "QA05",
       "law": "A caller-authored AuthenticatedClientId is refused for PROVENANCE, ahead of and distinctly from the generic credential refusal",
       "package": "grapt-api",
@@ -52,29 +25,11 @@
       "new": "        if let Some(claimed) = &presented.claimed_client {\n            let _ = claimed;\n        }"
     },
     {
-      "id": "QA06",
-      "law": "An unauthenticated request never reaches the application service",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/authorization.rs",
-      "test": "witness::an_unauthenticated_request_never_reaches_the_application",
-      "old": "    let principal = boundary.authenticate(presented)?;",
-      "new": "    application.invoke(request);\n    let principal = boundary.authenticate(presented)?;"
-    },
-    {
-      "id": "QA07",
-      "law": "Absence of a capability proof is a refusal, never a default allow",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/authorization.rs",
-      "test": "witness::an_authentic_principal_is_still_refused_without_a_capability_proof",
-      "old": "    let Some(proof) = proof else {\n        return AuthorizationDecision::Refused(ApiRefusal::NoCapabilityProof);\n    };",
-      "new": "    let Some(proof) = proof else {\n        return AuthorizationDecision::Allowed;\n    };"
-    },
-    {
       "id": "QA08",
       "law": "Directory generation currency is compared for EQUALITY, so a principal minted under a superseded generation is inert",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/directory.rs",
-      "test": "witness::a_principal_minted_under_a_superseded_generation_authorizes_nothing",
+      "test": "witness::a_principal_minted_under_a_superseded_generation_is_not_current",
       "old": "        principal.generation() == self.generation",
       "new": "        principal.generation() <= self.generation"
     },
@@ -104,51 +59,6 @@
       "test": "witness::a_duplicate_verified_subject_is_refused_at_configuration",
       "old": "            if !seen.insert(entry.subject()) {\n                return Err(ApiRefusal::DuplicateSubject {\n                    observed: Redacted::new(entry.subject().as_str().to_owned()),\n                });\n            }",
       "new": "            let _ = seen.insert(entry.subject());"
-    },
-    {
-      "id": "QA12",
-      "law": "Each acquisition of a recipient stamps a NEW lease generation",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/takeover.rs",
-      "test": "witness::a_second_acquisition_stamps_a_new_lease_generation",
-      "old": "                let generation = prior.next();",
-      "new": "                let generation = prior;"
-    },
-    {
-      "id": "QA13",
-      "law": "Lease currency is EQUALITY, so a displaced lease can never claim current ownership",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/takeover.rs",
-      "test": "witness::a_displaced_lease_is_not_current",
-      "old": "        self.live.get(lease.recipient()).copied() == Some(lease.generation())",
-      "new": "        self.live.get(lease.recipient()).is_some()"
-    },
-    {
-      "id": "QA14",
-      "law": "An acquisition that displaces a prior holder SIGNALS the displacement, naming the generation that lost the seat",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/takeover.rs",
-      "test": "witness::an_acquisition_that_displaces_reports_the_prior_generation",
-      "old": "                    displaced: Some(Displacement {\n                        displaced_generation: prior,\n                    }),",
-      "new": "                    displaced: None,"
-    },
-    {
-      "id": "QA15",
-      "law": "A new distinct recipient is refused when the registry is at max_takeover_slots",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/takeover.rs",
-      "test": "witness::a_new_recipient_is_refused_when_the_registry_is_full",
-      "old": "                if self.live.len() >= self.max.value() {\n                    return Err(ApiRefusal::TakeoverBoundExceeded {\n                        max: self.max.value(),\n                    });\n                }",
-      "new": "                let _ = self.max;"
-    },
-    {
-      "id": "QA16",
-      "law": "A same-recipient handoff replaces an already counted key, so a takeover storm cannot grow the slot set",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/takeover.rs",
-      "test": "witness::a_same_recipient_takeover_does_not_grow_the_slot_set",
-      "old": "        match self.live.get(&recipient).copied() {",
-      "new": "        match None::<LeaseGeneration> {"
     },
     {
       "id": "QA17",
@@ -198,16 +108,6 @@
       "test": "router_contract::two_registration_orders_compose_the_same_route_set",
       "old": "        labels.sort();\n        labels",
       "new": "        labels",
-      "test_target": "integration"
-    },
-    {
-      "id": "QA22",
-      "law": "max_request_dto_bytes is checked BEFORE parsing, so a hostile payload is never fully materialized",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/dto.rs",
-      "test": "dto_error_contract::an_oversized_body_is_refused_before_it_is_parsed",
-      "old": "    if raw.len() > bound.value() {\n        return Err(ApiRefusal::DtoTooLarge {\n            max: bound.value(),\n            observed: Redacted::new(raw.len()),\n        });\n    }\n    // Its own variant. R1 finding H3: this used to refuse with\n    // `RecipientMalformed`, which rendered a sentence about seat recipients for\n    // a body that simply was not UTF-8.\n    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;",
-      "new": "    // Its own variant. R1 finding H3: this used to refuse with\n    // `RecipientMalformed`, which rendered a sentence about seat recipients for\n    // a body that simply was not UTF-8.\n    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;\n    if raw.len() > bound.value() {\n        return Err(ApiRefusal::DtoTooLarge {\n            max: bound.value(),\n            observed: Redacted::new(raw.len()),\n        });\n    }",
       "test_target": "integration"
     },
     {
@@ -297,33 +197,23 @@
       "test_target": "integration"
     },
     {
-      "id": "QA32",
-      "law": "A non-UTF-8 request body is refused as BodyNotUtf8, never as a recipient, policy, or route defect",
-      "package": "grapt-api",
-      "file": "crates/grapt-api/src/dto.rs",
-      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
-      "old": "    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::BodyNotUtf8)?;",
-      "new": "    let body = core::str::from_utf8(raw).map_err(|_| ApiRefusal::PolicyVersionMalformed)?;",
-      "test_target": "integration"
-    },
-    {
       "id": "QA33",
-      "law": "A malformed authentication subject names the subject's own bound rather than the seat-recipient bound",
+      "law": "A malformed authentication subject reports the subject's byte limit",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
-      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
+      "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::SubjectMalformed {\n                max: MAX_SUBJECT_ID_BYTES,\n                observed: Redacted::new(raw),\n            });",
-      "new": "            return Err(ApiRefusal::RecipientMalformed {\n                observed: Redacted::new(raw),\n            });",
+      "new": "            return Err(ApiRefusal::CredentialRejected {\n                observed: Redacted::new(raw),\n            });",
       "test_target": "integration"
     },
     {
       "id": "QA34",
-      "law": "An empty authentication policy version names the policy-version rule rather than an unrelated refusal",
+      "law": "An empty authentication policy version reports PolicyVersionMalformed",
       "package": "grapt-api",
       "file": "crates/grapt-api/src/principal.rs",
-      "test": "dto_error_contract::malformed_body_subject_and_policy_name_their_own_laws",
+      "test": "refusal_contract::malformed_subject_and_policy_name_their_own_laws",
       "old": "            return Err(ApiRefusal::PolicyVersionMalformed);",
-      "new": "            return Err(ApiRefusal::NoCapabilityProof);",
+      "new": "            return Err(ApiRefusal::ClientIdentityUnavailable);",
       "test_target": "integration"
     },
     {

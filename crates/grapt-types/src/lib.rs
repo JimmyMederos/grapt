@@ -75,19 +75,17 @@ pub use attempt_receipt::{
 };
 pub use authority::{
     AuthorityPrincipal, AuthoritySource, ClockAuthority, DenialProvenance,
-    DeterministicAuthorities, IdAuthority, IdToken, LayerName, LivePermissionDecision,
-    PermissionSettlement, PermissionSettlementParts, PermissionSettlementRecord, PolicyVersion,
-    Timestamp,
+    DeterministicAuthorities, IdAuthority, IdToken, LayerName, PermissionSettlement,
+    PermissionSettlementParts, PermissionSettlementRecord, PolicyVersion, Timestamp,
 };
 pub use blocker::{
     BlockerFamily, BlockerState, CancelledBy, CasOutcome, FormBlocker, FormBlockerState,
     PermissionBlocker, PermissionBlockerState, RuntimeGeneration, SettlementTicket, Waiter,
 };
 pub use capability::{
-    AuthorityLease, CapabilityGrant, CapabilityId, CheckpointRestoreAuthorityLease,
-    CheckpointRestoreCapabilityId, EffectClass, EgressAuthority, EgressDestination,
-    FilesystemAuthority, GrantScope, ModelTargetCapabilityId, ProgramIdentity, RealizedEnforcement,
-    ResolvedCapability, SessionGrant,
+    CapabilityId, CheckpointRestoreAuthorityLease, CheckpointRestoreCapabilityId, EffectClass,
+    EgressAuthority, EgressDestination, FilesystemAuthority, GrantScope, ModelTargetCapabilityId,
+    ProgramIdentity, RealizedEnforcement, ResolvedCapability,
 };
 pub use capture_cursor::{
     CaptureCoordinate, CaptureCursor, CaptureCursorError, CaptureInterest, CaptureInterestError,

@@ -254,7 +254,11 @@ fn legacy_openai_launch_selection_is_stored_and_issued_through_chatgpt(
         address,
         "POST",
         "/api/session",
-        r#"{"id":"ses_chatgpt_alias","model":{"providerID":"openai","id":"gpt-live"}}"#,
+        &serde_json::json!({
+            "id": "ses_chatgpt_alias", "model": {"providerID": "openai", "id": "gpt-live"},
+            "location": {"directory": root}
+        })
+        .to_string(),
     );
     assert_eq!(
         status,

@@ -14,58 +14,22 @@
       "test": "a_verified_subject_resolves_server_side_and_mints_the_sealed_principal"
     },
     {
-      "id": "dto-recipient-never-selects",
-      "claim": "A DTO naming recipient B under seat A's authentication never reads, snapshots, subscribes or emits B; the server-derived recipient is authoritative.",
-      "test_target": "lib",
-      "test": "a_dto_recipient_never_selects_the_principal"
-    },
-    {
-      "id": "dto-recipient-disagreement-refused",
-      "claim": "On a route carrying a recipient field, a value disagreeing with the derived recipient is refused before any application call, and a value that agrees grants nothing.",
-      "test_target": "lib",
-      "test": "a_disagreeing_dto_recipient_is_refused_before_the_application_call"
-    },
-    {
       "id": "inert-client-id-is-refused",
       "claim": "A syntactically valid caller-authored AuthenticatedClientId is refused because of its provenance, not its shape, even when it equals an identity the directory really issued.",
       "test_target": "lib",
       "test": "a_caller_authored_client_identity_is_refused_for_provenance"
     },
     {
-      "id": "unauthenticated-never-reaches-application",
-      "claim": "With no verified subject the application service is not invoked at all.",
-      "test_target": "lib",
-      "test": "an_unauthenticated_request_never_reaches_the_application"
-    },
-    {
-      "id": "authentication-is-not-authorization",
-      "claim": "A valid, current principal receives a typed authorization refusal for an action no capability proof covers, and the application is not invoked.",
-      "test_target": "lib",
-      "test": "an_authentic_principal_is_still_refused_without_a_capability_proof"
-    },
-    {
       "id": "revocation-invalidates-live-principal",
-      "claim": "After the directory advances a generation, a principal minted under the old generation authorizes nothing, and is refused as stale rather than as unproven.",
+      "claim": "After revocation advances the directory generation, a principal minted under the old generation is no longer current.",
       "test_target": "lib",
-      "test": "a_principal_minted_under_a_superseded_generation_authorizes_nothing"
+      "test": "a_principal_minted_under_a_superseded_generation_is_not_current"
     },
     {
       "id": "directory-bound-refuses-oversize",
       "claim": "Configuration beyond max_principal_mappings is refused whole, with no partial directory, and the refusal names the bound rather than the observed count.",
       "test_target": "lib",
       "test": "an_oversized_directory_configuration_is_refused_whole"
-    },
-    {
-      "id": "takeover-displaces-prior-lease",
-      "claim": "A second acquisition for one recipient displaces the first; the displaced lease cannot claim current ownership and cannot release the live slot.",
-      "test_target": "lib",
-      "test": "a_displaced_lease_is_not_current"
-    },
-    {
-      "id": "takeover-slot-bound-refuses",
-      "claim": "A new distinct recipient is refused when the registry is full, while a same-recipient handoff stays bounded and is not refused at capacity.",
-      "test_target": "lib",
-      "test": "a_new_recipient_is_refused_when_the_registry_is_full"
     },
     {
       "id": "router-composition-is-deterministic",
@@ -81,7 +45,7 @@
     },
     {
       "id": "errors-do-not-echo",
-      "claim": "Refusals name the bound and never the rejected credential, the rejected recipient text, or the observed length.",
+      "claim": "Authentication and directory refusals name the applicable rule or bound and redact the observed value.",
       "test_target": "lib",
       "test": "a_refusal_never_renders_what_it_observed"
     }

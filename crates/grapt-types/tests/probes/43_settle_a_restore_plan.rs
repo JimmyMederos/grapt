@@ -1,9 +1,8 @@
 // Probe 43 (row 12, second clause): a settled restore plan cannot be minted
 // from outside the crate.
 //
-// `SettledRestorePlan::apply` is a public route sealed by its INPUT, exactly
-// like `SessionGrant::from_live` and `AuthorityLease::once_from_live`: it
-// demands a `SettledRestorePlan`, and the only mint is crate-private. Without
+// `SettledRestorePlan::apply` is a public route sealed by its input.
+// It demands a `SettledRestorePlan`, and the only mint is crate-private. Without
 // this seal the entry would still take a plan by value — and a caller would
 // simply settle a plan of its own choosing, declaring one write of zero bytes
 // over any root it liked, and then apply it.

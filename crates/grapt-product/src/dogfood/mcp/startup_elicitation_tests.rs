@@ -214,6 +214,7 @@ fn held_live(
     super::LiveServer {
         roots: super::roots::State::new(None),
         notifications: None,
+        remote_actor: None,
         identity: started.identity,
         catalog: started.catalog,
         stderr: None,

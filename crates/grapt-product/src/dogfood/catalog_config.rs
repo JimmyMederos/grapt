@@ -162,7 +162,7 @@ impl CatalogEnvironment {
         Ok(Some(value))
     }
 
-    fn fixture_root(&self) -> Option<&Path> {
+    pub(super) fn fixture_root(&self) -> Option<&Path> {
         #[cfg(any(test, feature = "loopback-provider-testkit"))]
         {
             self.fixture_root.as_deref()
@@ -386,18 +386,23 @@ fn skill_directories(
     ancestors: &[PathBuf],
     directories: &[PathBuf],
 ) -> Result<Vec<PathBuf>, String> {
+    let families = [".claude", ".agents"];
     let mut skill_directories = Vec::new();
-    for family in [".claude", ".agents"] {
-        skill_directories.push(environment.home.join(family).join("skills"));
-        skill_directories.extend(
-            ancestors
-                .iter()
-                .map(|path| path.join(family).join("skills")),
-        );
-    }
-    for path in directories {
-        skill_directories.push(path.join("skill"));
-        skill_directories.push(path.join("skills"));
+    skill_directories.extend(families.map(|family| environment.home.join(family).join("skills")));
+    skill_directories.extend([
+        environment.config.join("skill"),
+        environment.config.join("skills"),
+    ]);
+    for path in ancestors.iter().rev() {
+        skill_directories.extend(families.map(|family| path.join(family).join("skills")));
+        let native = legacy_names::project_directory(path);
+        if directories
+            .iter()
+            .skip(1)
+            .any(|directory| directory == &native)
+        {
+            skill_directories.extend([native.join("skill"), native.join("skills")]);
+        }
     }
     for path in &skill_directories {
         checked_path(path)?;

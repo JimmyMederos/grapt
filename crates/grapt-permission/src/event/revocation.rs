@@ -2,6 +2,9 @@
 use super::*;
 
 pub const MAX_RULE_ORIGINS: usize = 128;
+pub(crate) const MAX_RULE_PROJECT_BYTES: usize = 512;
+pub(crate) const MAX_RULE_ACTION_BYTES: usize = 1024;
+pub(crate) const MAX_RULE_RESOURCE_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRuleRevocation {
@@ -16,7 +19,7 @@ pub struct PermissionRuleRevocation {
 
 impl PermissionRuleRevocation {
     pub(crate) fn decode(data: &Value) -> Result<Self, PermissionEventError> {
-        let project = nonempty_str(data, "projectID")?;
+        let project = bounded(data, "projectID", MAX_RULE_PROJECT_BYTES, false)?;
         let project =
             ProjectId::new(project.clone()).ok_or(PermissionEventError::OutsideVocabulary {
                 field: "projectID",
@@ -29,8 +32,8 @@ impl PermissionRuleRevocation {
                 value: client,
             },
         )?;
-        let action = bounded(data, "action", 1024, false)?;
-        let resource = bounded(data, "resource", 8192, true)?;
+        let action = bounded(data, "action", MAX_RULE_ACTION_BYTES, false)?;
+        let resource = bounded(data, "resource", MAX_RULE_RESOURCE_BYTES, true)?;
         let owner_subject = bounded(data, "ownerSubject", 512, false)?;
         let origins = string_array(data, "originRequests", MAX_RULE_ORIGINS)?;
         if origins.is_empty() {

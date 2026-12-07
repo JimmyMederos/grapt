@@ -151,7 +151,6 @@ impl Drop for Fixture {
             &self.owned,
             &self.custody,
             FIXTURE_REAP,
-            None,
         );
         let _ = release(&mut self.child, FIXTURE_REAP, "fixture leader");
         let _ = std::fs::remove_file(&self.output);
@@ -247,7 +246,7 @@ fn watched(control: ProcessControl) -> Watched {
 fn act(actions: Vec<Action>) -> Result<(), String> {
     for action in actions {
         match action {
-            Action::Stop(control) => control.stop_containment(),
+            Action::Stop(control) => control.terminate(),
             Action::Terminate(control, Verdict::Resource(reason)) => {
                 control.terminate_for(ViolationKind::Resource, reason)
             }
@@ -298,7 +297,6 @@ fn a_forked_descendant_is_in_the_tree_and_dies_with_it() -> Result<(), String> {
         &Tracked::new(),
         &fixture.custody,
         FIXTURE_REAP,
-        None,
     )
     .map_err(|error| error.to_string())?;
     fixture.reap()?;
@@ -352,7 +350,6 @@ fn without_custody_no_group_is_signalled() -> Result<(), String> {
         &Tracked::new(),
         &Arc::new(Mutex::new(None)),
         FIXTURE_REAP,
-        None,
     )
     .map_err(|error| error.to_string())?;
     thread::sleep(Duration::from_millis(200));
@@ -419,7 +416,6 @@ fn a_setsid_child_is_contained_by_its_chain_and_reported_and_killed_once_it_esca
         &watch.tracked,
         &fixture.custody,
         FIXTURE_REAP,
-        None,
     )
     .map_err(|error| error.to_string())?;
     fixture.reap()?;

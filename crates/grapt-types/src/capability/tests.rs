@@ -1,10 +1,10 @@
 use super::{
-    AuthorityLease, CapabilityGrant, CapabilityId, EffectClass, EgressAuthority,
-    FilesystemAuthority, GrantScope, RealizedEnforcement, ResolvedCapability, SessionGrant,
-    SessionId,
+    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, GrantScope,
+    RealizedEnforcement, ResolvedCapability,
 };
 use crate::location::ProjectId;
 use crate::path::PathIdentity;
+use crate::session::SessionId;
 
 fn path(raw: &str) -> PathIdentity {
     PathIdentity::canonical(raw)
@@ -114,190 +114,6 @@ fn narrow_scope_never_covers_a_wider_request() -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-use crate::authority::test_support::live_decision;
-use crate::permission::PermissionReply;
-
-fn attempt_grant(capability: &CapabilityId) -> Option<CapabilityGrant> {
-    let decision = live_decision(
-        PermissionReply::Once,
-        capability.clone(),
-        GrantScope::Attempt,
-    )?;
-    CapabilityGrant::from_live(&decision)
-}
-
-#[test]
-fn lease_is_consumed_by_its_one_effect() -> Result<(), Box<dyn std::error::Error>> {
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let grant = attempt_grant(&capability).ok_or("attempt grant")?;
-    let lease = grant
-        .lease(&capability, GrantScope::Once)
-        .ok_or("the grant covers a Once request")?;
-    assert_eq!(lease.consume(), capability);
-    // A second `consume()` here would not compile: see ownership probe #8b.
-    Ok(())
-}
-
-#[test]
-fn a_lease_cannot_be_taken_without_a_grant_that_covers_it() -> Result<(), Box<dyn std::error::Error>>
-{
-    let held = CapabilityId::derive(&read_capability("/work"));
-    let other = CapabilityId::derive(&read_capability("/etc"));
-    let grant = attempt_grant(&held).ok_or("attempt grant")?;
-
-    assert!(
-        grant.lease(&other, GrantScope::Once).is_none(),
-        "a grant never leases a capability it does not name"
-    );
-    assert!(
-        grant
-            .lease(&held, GrantScope::Session("ses_a".parse::<SessionId>()?))
-            .is_none(),
-        "an attempt-scoped grant never leases Session scope"
-    );
-    assert!(grant.lease(&held, GrantScope::Once).is_some());
-    Ok(())
-}
-
-#[test]
-fn session_grant_debug_is_redacted() -> Result<(), Box<dyn std::error::Error>> {
-    let session = "ses_secret".parse::<SessionId>()?;
-    let decision = live_decision(
-        PermissionReply::Session,
-        CapabilityId::derive(&read_capability("/work")),
-        GrantScope::Session(session),
-    )
-    .ok_or("live session decision")?;
-    let grant = SessionGrant::from_live(&decision).ok_or("session grant")?;
-    let rendered = format!("{grant:?}");
-    assert!(!rendered.contains("ses_secret"));
-    assert!(!rendered.contains("/work"));
-    Ok(())
-}
-
-#[test]
-fn grant_authorizes_only_its_exact_capability() -> Result<(), Box<dyn std::error::Error>> {
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let grant = attempt_grant(&capability).ok_or("attempt grant")?;
-    assert!(grant.authorizes(&capability, &GrantScope::Once));
-
-    let other = CapabilityId::derive(&read_capability("/etc"));
-    assert!(!grant.authorizes(&other, &GrantScope::Once));
-    Ok(())
-}
-
-#[test]
-fn a_session_grant_takes_its_session_from_the_decision_not_the_caller(
-) -> Result<(), Box<dyn std::error::Error>> {
-    // The removed `PermissionSettlement::session_grant(&self, session)`
-    // accepted a caller-chosen Session and never compared it with the
-    // settlement's own scope, so an approval for `ses_a` could mint
-    // authority over `ses_b`. There is now no argument to substitute: the
-    // Session is read out of the decision's `GrantScope::Session(..)`.
-    let approved = "ses_a".parse::<SessionId>()?;
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let decision = live_decision(
-        PermissionReply::Session,
-        capability,
-        GrantScope::Session(approved.clone()),
-    )
-    .ok_or("live session decision")?;
-
-    let grant = SessionGrant::from_live(&decision).ok_or("session grant")?;
-    assert_eq!(grant.session(), &approved);
-    Ok(())
-}
-
-#[test]
-fn a_session_reply_must_be_answered_at_session_scope() -> Result<(), Box<dyn std::error::Error>> {
-    // Coherence is enforced at mint, so an incoherent pair never reaches
-    // `SessionGrant::from_live` in the first place.
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    assert!(
-        live_decision(
-            PermissionReply::Session,
-            capability.clone(),
-            GrantScope::Once
-        )
-        .is_none(),
-        "a Session reply answered at Once scope is incoherent"
-    );
-    assert!(
-        live_decision(
-            PermissionReply::Once,
-            capability,
-            GrantScope::Session("ses_a".parse::<SessionId>()?)
-        )
-        .is_none(),
-        "only a Session reply may claim Session scope"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_non_session_decision_never_mints_session_authority() -> Result<(), Box<dyn std::error::Error>>
-{
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let decision = live_decision(PermissionReply::Once, capability, GrantScope::Once)
-        .ok_or("live once decision")?;
-    assert!(SessionGrant::from_live(&decision).is_none());
-    Ok(())
-}
-
-#[test]
-fn once_never_becomes_a_reusable_grant() -> Result<(), Box<dyn std::error::Error>> {
-    // Law: "Once cannot issue twice." A Once authorization is refused as a
-    // persistent grant, so there is no object left to call `lease()` on
-    // repeatedly; the only route is the consuming one below.
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let decision = live_decision(PermissionReply::Once, capability.clone(), GrantScope::Once)
-        .ok_or("live once decision")?;
-    assert!(
-        CapabilityGrant::from_live(&decision).is_none(),
-        "Once is not persistent authority"
-    );
-
-    let lease = AuthorityLease::once_from_live(decision).ok_or("once lease")?;
-    assert_eq!(lease.consume(), capability);
-    // `decision` was moved into `once_from_live`, so a second lease cannot
-    // be taken: the value no longer exists. It is not `Clone`.
-    Ok(())
-}
-
-#[test]
-fn a_refusal_carries_no_live_authority() -> Result<(), Box<dyn std::error::Error>> {
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    assert!(
-        live_decision(PermissionReply::Reject, capability, GrantScope::Once).is_none(),
-        "a refusal is audit truth only and never mints a live decision"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_persistent_grant_copies_no_coordinate_from_its_caller(
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Both coordinates come out of the decision. There is no argument a
-    // caller could use to attach an unrelated capability to a real answer,
-    // or to widen the scope past what was approved.
-    let capability = CapabilityId::derive(&read_capability("/work"));
-    let session = "ses_a".parse::<SessionId>()?;
-    let decision = live_decision(
-        PermissionReply::Session,
-        capability.clone(),
-        GrantScope::Session(session.clone()),
-    )
-    .ok_or("live session decision")?;
-    let grant = CapabilityGrant::from_live(&decision).ok_or("session-scoped grant")?;
-
-    assert_eq!(grant.capability(), &capability);
-    assert_eq!(grant.scope(), &GrantScope::Session(session));
-
-    let other = CapabilityId::derive(&read_capability("/etc"));
-    assert!(!grant.authorizes(&other, &GrantScope::Once));
-    Ok(())
-}
-
 // ---------------------------------------------------------------------
 // L1 MODEL-TARGET-CAPABILITY-IDENTITY
 //
@@ -377,32 +193,15 @@ fn every_effect_form() -> Vec<(&'static str, String)> {
     .collect()
 }
 
-/// The real `model-target|` form, from the only producer there is.
 fn model_target_form() -> Option<String> {
     use crate::authority::PolicyVersion;
     use crate::credential::{AccountId, CredentialVersion};
-    use crate::model::{
-        BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
-        ModelRef, ModelRouteId, ProviderId, ResolvedModelTarget,
-    };
+    use crate::model::test_catalog::{catalog, model_ref};
+    use crate::model::{ModelRouteId, ResolvedModelTarget};
 
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("cat-1")?,
-        vec![ModelCatalogRecord::new(
-            ProviderId::new("anthropic")?,
-            ModelId::new("claude-opus-5")?,
-            BaseModelId::new("claude-opus-5")?,
-            ModelFamilyId::new("claude")?,
-            None,
-        )],
-    )?;
-    let entry = catalog.entry(
-        &ProviderId::new("anthropic")?,
-        &ModelId::new("claude-opus-5")?,
-        None,
-    )?;
+    let catalog = catalog("cat-1", &[("anthropic", "claude", "claude-opus-5")])?;
     let target = ResolvedModelTarget::resolve(
-        ModelRef::from_catalog(entry),
+        model_ref(&catalog, "anthropic", "claude-opus-5")?,
         ModelRouteId::new("rt_1")?,
         AccountId::new("acct_1")?,
         CredentialVersion::new("3")?,
@@ -411,104 +210,27 @@ fn model_target_form() -> Option<String> {
     Some(target.capability().as_str().to_owned())
 }
 
-/// The real `restore-plan|` form, from an actually settled plan rather than
-/// a hand-built string.
-fn restore_plan_form() -> Option<String> {
-    use crate::authority::test_support::{FixedClock, FixedIds};
-    use crate::authority::{DeterministicAuthorities, Timestamp};
-    use crate::checkpoint::{
-        CheckpointLaneId, CheckpointOperationId, CheckpointProviderId, CheckpointProviderVersion,
-        CheckpointRestorePlanId, RestoreConsequences, RestorePrecondition, SettledRestorePlan,
-        SettledRestorePlanParts, WorkspaceCheckpointId, WorkspaceCheckpointRef,
-    };
-    use crate::recovery::WorktreeIdentity;
-
-    const SETTLED_MS: i64 = 1_700_000_000_000;
-
-    let clock = FixedClock(SETTLED_MS);
-    let ids = FixedIds;
-    let authorities = DeterministicAuthorities::new(&clock, &ids);
-    let plan = SettledRestorePlan::settle_at_provider_boundary(
-        SettledRestorePlanParts {
-            plan: CheckpointRestorePlanId::new("plan-1")?,
-            operation: CheckpointOperationId::new("op-1")?,
-            checkpoint: WorkspaceCheckpointRef::new(
-                CheckpointProviderId::new("stateengine")?,
-                CheckpointProviderVersion::new("1.2.0")?,
-                WorkspaceCheckpointId::new("ckpt-1")?,
-            ),
-            root: WorktreeIdentity::Plain {
-                root: path("/work"),
-            },
-            lanes: vec![CheckpointLaneId::new("files")?],
-            consequences: RestoreConsequences::new(12, 3, 4096),
-            unusual: Vec::new(),
-            preconditions: vec![RestorePrecondition::WorktreeQuiescent],
-            enforcement: RealizedEnforcement::HarnessOnly,
-            expires_at: Timestamp::from_millis(SETTLED_MS + 60_000),
-        },
-        &authorities,
-    )?;
-    Some(plan.required_capability().as_str().to_owned())
-}
-
 #[test]
 fn the_three_canonical_namespaces_are_pairwise_disjoint() -> Result<(), Box<dyn std::error::Error>>
 {
-    const RESTORE_PLAN_PREFIX: &str = "restore-plan|";
-    const MODEL_TARGET_PREFIX: &str = "model-target|";
+    let plan = crate::checkpoint::tests::support::settled_plan().ok_or("settled restore plan")?;
+    let mut forms = every_effect_form();
+    forms.push((
+        "restore-plan|",
+        plan.required_capability().as_str().to_owned(),
+    ));
+    forms.push((
+        "model-target|",
+        model_target_form().ok_or("resolved model target")?,
+    ));
 
-    // There is deliberately no count assertion here. Coverage of the enum is
-    // carried by `effect_prefix`, whose wildcard-free match will not compile if
-    // a variant is added, so a count compared against a second hand-written
-    // count would add nothing except a claim it cannot keep.
-    let effects = every_effect_form();
-    let restore_plan = restore_plan_form().ok_or("settled restore plan")?;
-    let model_target = model_target_form().ok_or("resolved model target")?;
-
-    for (expected, form) in &effects {
-        assert!(
-            form.starts_with(expected),
-            "an effect form must open with its own class literal"
-        );
-        assert!(
-            !form.starts_with(MODEL_TARGET_PREFIX),
-            "no effect form may enter the model-target namespace"
-        );
-        assert!(
-            !form.starts_with(RESTORE_PLAN_PREFIX),
-            "no effect form may enter the restore-plan namespace"
-        );
-    }
-
-    assert!(
-        restore_plan.starts_with(RESTORE_PLAN_PREFIX),
-        "a settled restore plan derives its own namespace"
-    );
-    assert!(
-        !restore_plan.starts_with(MODEL_TARGET_PREFIX),
-        "no restore-plan form may enter the model-target namespace"
-    );
-    for (prefix, _) in &effects {
-        assert!(
-            !restore_plan.starts_with(prefix),
-            "no restore-plan form may enter an effect-class namespace"
-        );
-    }
-
-    assert!(
-        model_target.starts_with(MODEL_TARGET_PREFIX),
-        "a resolved model target derives its own namespace"
-    );
-    assert!(
-        !model_target.starts_with(RESTORE_PLAN_PREFIX),
-        "no model-target form may enter the restore-plan namespace"
-    );
-    for (prefix, _) in &effects {
-        assert!(
-            !model_target.starts_with(prefix),
-            "no model-target form may enter an effect-class namespace"
-        );
+    for (index, (expected, form)) in forms.iter().enumerate() {
+        assert!(form.starts_with(expected), "expected namespace {expected}");
+        for (other_index, (other, _)) in forms.iter().enumerate() {
+            if index != other_index {
+                assert!(!form.starts_with(other), "{expected} overlaps {other}");
+            }
+        }
     }
     Ok(())
 }

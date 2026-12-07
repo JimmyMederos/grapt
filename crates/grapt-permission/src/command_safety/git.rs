@@ -4,8 +4,12 @@ use super::{lexer::Word, Danger};
 /// Only modeled global options and builtins have a known command boundary.
 /// Config overrides can install aliases; unknown commands can be aliases or
 /// external executables, so neither can support an unasked execution or grant.
-pub(super) fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
-    let rest = skip_global_options(args)?;
+fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
+    let command = literal_command(args)?;
+    if command.overrides_config {
+        return Err(Danger::Git);
+    }
+    let rest = command.args;
     if rest
         .first()
         .is_some_and(|word| !is_known_builtin(word.text.as_str()))
@@ -27,21 +31,46 @@ pub(super) fn arguments(args: &[Word]) -> Result<&[Word], Danger> {
     Ok(rest)
 }
 
-fn skip_global_options(args: &[Word]) -> Result<&[Word], Danger> {
+fn config_override(text: &str) -> bool {
+    text.starts_with("-c") || text == "--config-env" || text.starts_with("--config-env=")
+}
+
+pub(super) fn prefix_globals_safe(options: &[Word]) -> bool {
+    options.iter().all(|word| {
+        matches!(
+            word.text.as_str(),
+            "-p" | "-P" | "--paginate" | "--no-pager"
+        )
+    })
+}
+
+pub(super) struct LiteralCommand<'a> {
+    pub(super) globals: &'a [Word],
+    pub(super) args: &'a [Word],
+    overrides_config: bool,
+}
+
+/// The literal boundary is useful even when the subcommand can execute
+/// opaque text. Return the original global options for the grant check.
+pub(super) fn literal_command(args: &[Word]) -> Result<LiteralCommand<'_>, Danger> {
     let mut index = 0;
+    let mut overrides_config = false;
     while let Some(word) = args.get(index) {
         let text = word.text.as_str();
         if !text.starts_with('-') {
             break;
         }
         match text {
-            "-c" | "--config-env" => return Err(Danger::Git),
-            _ if text.starts_with("-c") || text.starts_with("--config-env=") => {
-                return Err(Danger::Git);
-            }
-            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => {
-                args.get(index + 1).ok_or(Danger::Opaque)?;
+            "-c" | "--config-env" | "-C" | "--git-dir" | "--work-tree" | "--namespace"
+            | "--super-prefix" => {
+                overrides_config |= config_override(text);
+                args.get(index + 1)
+                    .ok_or_else(|| unmodeled_global(overrides_config))?;
                 index += 2;
+            }
+            _ if config_override(text) => {
+                overrides_config = true;
+                index += 1;
             }
             "-p"
             | "-P"
@@ -72,10 +101,23 @@ fn skip_global_options(args: &[Word]) -> Result<&[Word], Danger> {
             {
                 index += 1;
             }
-            _ => return Err(Danger::Opaque),
+            _ => return Err(unmodeled_global(overrides_config)),
         }
     }
-    Ok(&args[index..])
+    let (globals, args) = args.split_at(index);
+    Ok(LiteralCommand {
+        globals,
+        args,
+        overrides_config,
+    })
+}
+
+fn unmodeled_global(overrides_config: bool) -> Danger {
+    if overrides_config {
+        Danger::Git
+    } else {
+        Danger::Opaque
+    }
 }
 
 fn is_known_builtin(name: &str) -> bool {

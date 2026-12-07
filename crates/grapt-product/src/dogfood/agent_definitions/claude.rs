@@ -63,12 +63,26 @@ pub(super) fn model_aliases(sources: &CatalogSources) -> Result<BTreeMap<String,
 /// project's own directory.
 pub(super) fn roots(sources: &CatalogSources) -> Result<Vec<std::path::PathBuf>, String> {
     let mut roots = vec![sources.environment.home.join(".claude").join("agents")];
-    if sources.directory != sources.environment.config {
-        let project = sources.directory.join(".claude").join("agents");
-        let resolve = crate::dogfood::authority_path::resolve;
-        if resolve(&project)? != resolve(&roots[0])? {
-            roots.push(project);
+    let resolve = crate::dogfood::authority_path::resolve;
+    if sources.directory != sources.environment.config
+        && resolve(&sources.directory)? != resolve(&sources.environment.home)?
+    {
+        let family = sources.directory.join(".claude");
+        let project = family.join("agents");
+        for component in [&family, &project] {
+            match std::fs::symlink_metadata(component) {
+                Ok(metadata) if crate::dogfood::authority_path::linked(&metadata) => {
+                    return Err(format!(
+                        "{}: linked agent directory in the project is not loaded; use a regular directory",
+                        component.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(format!("{}: {error}", component.display())),
+            }
         }
+        roots.push(project);
     }
     Ok(roots)
 }

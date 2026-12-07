@@ -210,26 +210,6 @@ impl PermissionSettlement {
         &self.nonce
     }
 
-    // NOTE: there is deliberately no `session_grant` here any more.
-    //
-    // The earlier `PermissionSettlement::session_grant(&self, session)` was a
-    // live-authority bypass with two independent defects. First, every input to
-    // `PermissionSettlement::new` is publicly authorable — `PermissionId`
-    // parses from text, and `AuthenticatedClientId`, `RequestId` and
-    // `DecisionNonce` are opaque ids with public constructors — so any caller
-    // could assemble a settlement whose decision was `Session` and mint real
-    // process-local authority from data it made up. Second, the `session`
-    // argument was chosen by the caller and never compared with the settlement's
-    // own `GrantScope::Session(..)`, so even a genuine settlement for one
-    // Session could mint a grant for another.
-    //
-    // Both follow from conflating two different things, which amendment §8.2
-    // keeps apart: this type is the DURABLE AUDIT RECEIPT (`permission.replied`
-    // v2), and the store must be able to rebuild one by decoding stored bytes
-    // during replay. "A recorded Session-scope approval is audit truth, not
-    // automatically reconstructible authority." Live authority now comes only
-    // from [`LivePermissionDecision`], which a decoded row cannot produce.
-
     /// Whether `other` is the exact same answer and may therefore reconcile as
     /// a duplicate rather than refusing.
     ///
@@ -259,16 +239,7 @@ pub enum PermissionSettlementRecord {
 impl PermissionSettlementRecord {
     /// The fully attributed v2 settlement, if this is one.
     ///
-    /// Renamed from `live_authority`, which asserted something no longer true —
-    /// and was false in the same way at both ends. A v1 row cannot reconstruct
-    /// live authority because it has no answering client; a v2 row cannot either,
-    /// because NO decoded settlement can. Replay is decoding, not authentication
-    /// (amendment 8.2), and the only origin of live authority is
-    /// [`LivePermissionDecision`](crate::authority::LivePermissionDecision), which has no public mint.
-    ///
-    /// What the variants actually distinguish is ATTRIBUTION: whether the record
-    /// names the principal, client, request and nonce that answered. `None` here
-    /// means the imported v1 row does not.
+    /// Read the attributed settlement carried by a v2 receipt.
     pub fn attributed_settlement(&self) -> Option<&PermissionSettlement> {
         match self {
             PermissionSettlementRecord::Attributed(settlement) => Some(settlement.as_ref()),

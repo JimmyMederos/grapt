@@ -170,6 +170,11 @@ impl CallSlots {
                 call,
             } => {
                 let mut state = self.state.lock().map_err(|_| PluginError::Poisoned)?;
+                if state.top.is_some() && matches!(authority, CallAuthority::Inherit { .. }) {
+                    return Err(PluginError::Invocation(
+                        "nested plugin call cannot enter a busy plugin".to_owned(),
+                    ));
+                }
                 while state.top.is_some() {
                     let remaining = deadline
                         .checked_duration_since(tokio::time::Instant::now())

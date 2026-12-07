@@ -24,8 +24,8 @@ use windows_sys::{
             UNICODE_STRING,
         },
         Storage::FileSystem::{
-            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-            READ_CONTROL, SYNCHRONIZE,
+            FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, READ_CONTROL, SYNCHRONIZE,
         },
         System::{
             IO::IO_STATUS_BLOCK,
@@ -88,9 +88,11 @@ pub(crate) fn open_relative(
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_DIRECTORY_FILE | if follow { 0 } else { FILE_OPEN_REPARSE_POINT },
         ),
+        // Directory data access participates in the share check. An
+        // attributes-only handle does not pin the reparse point.
         Relative::PinnedLink => (
-            FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+            FILE_SHARE_READ,
             FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         ),
         Relative::Directory => (

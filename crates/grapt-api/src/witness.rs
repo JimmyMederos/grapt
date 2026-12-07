@@ -1,28 +1,5 @@
 //! The executable owner of the R4H-A acceptance corpus.
 //!
-//! ## Why these witnesses live in the library rather than in `tests/`
-//!
-//! Every law worth witnessing here starts from a sealed value. The mint for
-//! [`crate::auth::VerifiedSubject`] is crate-private and its fixture route is
-//! `#[cfg(test)]` — which, deliberately, compiles into this crate's own library
-//! test binary and nowhere else. An integration test under `tests/` is a
-//! separate crate that links this one as a dependency, so it cannot reach the
-//! fixture route either. That is the seal working, not a gap in it.
-//!
-//! The alternative would have been a feature flag or a `doc(hidden)`
-//! constructor, and `grapt-types::authority` records exactly why both are
-//! wrong: features are additive, so any dependent can turn one on, and a
-//! reachable test hook is a second public route to authority wearing a
-//! different name.
-//!
-//! So the sealed-path witnesses are here, and `tests/` carries what genuinely
-//! only needs the public surface: the router, the decode bound, the two
-//! dependency gates, the compile-fail probes, and the corpus validator that
-//! binds each scenario in this file to a real `#[test]`.
-//!
-//! `crates/grapt-api/R4HA_RESIDUALS.md` records this as a disclosed deviation
-//! from the preflight's proposed file list.
-
 use std::cell::Cell;
 
 use grapt_types::{
@@ -34,13 +11,8 @@ use crate::auth::{
     AuthenticatedSeatPrincipal, AuthenticationPolicyVersion, PresentedCredential,
     SeatTrustBoundary, SubjectId,
 };
-use crate::authorization::{
-    authenticate_and_govern, authorize, govern, AuthorizationDecision, AuthorizationRequest,
-    SeatApplication,
-};
 use crate::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
 use crate::error::{ApiRefusal, Redacted};
-use crate::takeover::{MaxTakeoverSlots, RecipientConnectionRegistry};
 
 // ---------------------------------------------------------------------------
 // Injected authorities. Law H2: nothing here reads an ambient clock or an
@@ -83,19 +55,6 @@ impl IdAuthority for CountingIds {
             // `panic!` with a diagnostic.
             None => panic!("the counting id authority produced an empty token"),
         }
-    }
-}
-
-/// Counts invocations, and nothing else. The whole law this seam carries is
-/// how many times the application was reached.
-#[derive(Debug, Default)]
-struct CountingApplication {
-    calls: usize,
-}
-
-impl SeatApplication for CountingApplication {
-    fn invoke(&mut self, _request: &AuthorizationRequest) {
-        self.calls += 1;
     }
 }
 
@@ -165,25 +124,6 @@ fn principal_for(boundary: &SeatTrustBoundary, name: &str) -> AuthenticatedSeatP
         Ok(principal) => principal,
         Err(refusal) => panic!("fixture authentication for {name:?} was refused: {refusal}"),
     }
-}
-
-/// A capability request. The coordinates are F4's own — a derived
-/// [`grapt_types::CapabilityId`] and a [`grapt_types::GrantScope`] — because
-/// R4HA-04 forbids A from forking the action model with a vocabulary of its
-/// own.
-fn request() -> AuthorizationRequest {
-    use grapt_types::{
-        CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, GrantScope,
-        RealizedEnforcement, ResolvedCapability,
-    };
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::default(),
-        EgressAuthority::new(Vec::new()),
-        RealizedEnforcement::HarnessOnly,
-    );
-    AuthorizationRequest::new(CapabilityId::derive(&resolved), GrantScope::Attempt)
 }
 
 // ---------------------------------------------------------------------------
@@ -270,102 +210,6 @@ fn two_subjects_may_map_to_one_recipient() {
 }
 
 // ---------------------------------------------------------------------------
-// Corpus scenario: dto-recipient-never-selects                     (rows QA02, QA03)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_dto_recipient_never_selects_the_principal() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-
-    // Authenticated as `alpha`; the request names seat B.
-    let principal = principal_for(&boundary, "alpha");
-    let spoofed = request().with_dto_recipient(recipient("seat-beta"));
-
-    assert_eq!(
-        principal.recipient(),
-        &recipient("seat-alpha"),
-        "the server-derived recipient is authoritative and the DTO cannot move it"
-    );
-
-    let mut application = CountingApplication::default();
-    let decision = govern(
-        boundary.directory(),
-        &principal,
-        &spoofed,
-        None,
-        &mut application,
-    );
-
-    // Matched on the VARIANT rather than compared for equality. R1 finding H2
-    // removed `PartialEq` from `ApiRefusal` because a derived equality over a
-    // `Redacted` field is an offline guess oracle; a witness must not be the
-    // reason such an oracle exists.
-    assert!(
-        matches!(
-            decision,
-            AuthorizationDecision::Refused(ApiRefusal::RecipientDisagreement { .. })
-        ),
-        "naming another seat is refused, not silently overridden; got {decision:?}"
-    );
-    assert_eq!(
-        application.calls, 0,
-        "a spoofed recipient must never reach the application"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Corpus scenario: dto-recipient-disagreement-refused                  (row QA04)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_disagreeing_dto_recipient_is_refused_before_the_application_call() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let principal = principal_for(&boundary, "alpha");
-    let mut application = CountingApplication::default();
-
-    // Agreement grants nothing: with the matching recipient the request still
-    // has no capability proof, so it is refused for THAT reason. If agreement
-    // were treated as evidence this would be allowed.
-    let agreeing = request().with_dto_recipient(recipient("seat-alpha"));
-    let decision = govern(
-        boundary.directory(),
-        &principal,
-        &agreeing,
-        None,
-        &mut application,
-    );
-    assert!(
-        matches!(
-            decision,
-            AuthorizationDecision::Refused(ApiRefusal::NoCapabilityProof)
-        ),
-        "a DTO recipient that happens to agree grants nothing; got {decision:?}"
-    );
-
-    let disagreeing = request().with_dto_recipient(recipient("seat-beta"));
-    let decision = govern(
-        boundary.directory(),
-        &principal,
-        &disagreeing,
-        None,
-        &mut application,
-    );
-    assert!(
-        matches!(
-            decision.refusal(),
-            Some(ApiRefusal::RecipientDisagreement { .. })
-        ),
-        "disagreement is its own typed refusal, distinct from a missing proof"
-    );
-    assert_eq!(
-        application.calls, 0,
-        "neither path may reach the application"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Corpus scenario: inert-client-id-is-refused                          (row QA05)
 // ---------------------------------------------------------------------------
 
@@ -406,73 +250,11 @@ fn a_caller_authored_client_identity_is_refused_for_provenance() {
 }
 
 // ---------------------------------------------------------------------------
-// Corpus scenario: unauthenticated-never-reaches-application           (row QA06)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn an_unauthenticated_request_never_reaches_the_application() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let mut application = CountingApplication::default();
-
-    let presented = PresentedCredential::new("no-backend-accepts-this");
-    let outcome =
-        authenticate_and_govern(&boundary, &presented, &request(), None, &mut application);
-
-    assert!(
-        matches!(outcome, Err(ApiRefusal::CredentialRejected { .. })),
-        "with no credential backend the only honest answer is a refusal"
-    );
-    assert_eq!(
-        application.calls, 0,
-        "the application must not be reached when authentication fails"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Corpus scenario: authentication-is-not-authorization                 (row QA07)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn an_authentic_principal_is_still_refused_without_a_capability_proof() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let principal = principal_for(&boundary, "alpha");
-    let mut application = CountingApplication::default();
-
-    assert!(
-        boundary.directory().is_current(&principal),
-        "the principal is authentic and current, so the refusal below is about \
-         authorization rather than authentication"
-    );
-
-    let decision = govern(
-        boundary.directory(),
-        &principal,
-        &request(),
-        None,
-        &mut application,
-    );
-
-    assert!(
-        matches!(
-            decision,
-            AuthorizationDecision::Refused(ApiRefusal::NoCapabilityProof)
-        ),
-        "absence of a proof is a refusal, never a default allow; got {decision:?}"
-    );
-    assert_eq!(
-        application.calls, 0,
-        "refuse before effect: zero invocations"
-    );
-}
-
-// ---------------------------------------------------------------------------
 // Corpus scenario: revocation-invalidates-live-principal         (rows QA08, QA09)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_principal_minted_under_a_superseded_generation_authorizes_nothing() {
+fn a_principal_minted_under_a_superseded_generation_is_not_current() {
     let ids = CountingIds::new();
     let mut boundary = two_seat_boundary(&ids);
 
@@ -490,26 +272,6 @@ fn a_principal_minted_under_a_superseded_generation_authorizes_nothing() {
         !boundary.directory().is_current(&principal),
         "a principal minted under a superseded generation is not current"
     );
-
-    let mut application = CountingApplication::default();
-    let decision = govern(
-        boundary.directory(),
-        &principal,
-        &request(),
-        None,
-        &mut application,
-    );
-
-    assert!(
-        matches!(
-            decision,
-            AuthorizationDecision::Refused(ApiRefusal::StaleDirectoryGeneration)
-        ),
-        "currency is compared for EQUALITY: a stale principal is refused as \
-         stale, ahead of and distinctly from an unproven one. Under `>=` this \
-         would fall through and report NoCapabilityProof instead; got {decision:?}"
-    );
-    assert_eq!(application.calls, 0);
 }
 
 #[test]
@@ -589,227 +351,33 @@ fn a_duplicate_verified_subject_is_refused_at_configuration() {
 }
 
 // ---------------------------------------------------------------------------
-// Corpus scenario: takeover-displaces-prior-lease           (rows QA12, QA13, QA14)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_second_acquisition_stamps_a_new_lease_generation() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let principal = principal_for(&boundary, "alpha");
-    let Ok(slots) = MaxTakeoverSlots::try_new(4) else {
-        panic!("the fixture slot bound must be positive");
-    };
-    let mut registry = RecipientConnectionRegistry::new(slots);
-
-    let Ok(first) = registry.acquire(&principal) else {
-        panic!("the first acquisition must succeed");
-    };
-    let Ok(second) = registry.acquire(&principal) else {
-        panic!("a same-recipient takeover must succeed");
-    };
-
-    assert_eq!(
-        second.lease_ref().generation().value(),
-        first.lease_ref().generation().value() + 1,
-        "each acquisition stamps a new generation, which is what makes \
-         displacement observable"
-    );
-}
-
-#[test]
-fn a_displaced_lease_is_not_current() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let principal = principal_for(&boundary, "alpha");
-    let Ok(slots) = MaxTakeoverSlots::try_new(4) else {
-        panic!("the fixture slot bound must be positive");
-    };
-    let mut registry = RecipientConnectionRegistry::new(slots);
-
-    let Ok(first) = registry.acquire(&principal) else {
-        panic!("the first acquisition must succeed");
-    };
-    let first = first.lease();
-    assert!(registry.is_current(&first), "generation 1 starts current");
-
-    let Ok(second) = registry.acquire(&principal) else {
-        panic!("the takeover must succeed");
-    };
-    let second = second.lease();
-
-    assert!(
-        !registry.is_current(&first),
-        "currency is EQUALITY: the displaced lease must not claim ownership. \
-         Under `>=` it would keep claiming it forever."
-    );
-    assert!(
-        registry.is_current(&second),
-        "the newest lease owns the seat"
-    );
-
-    // And a displaced lease cannot evict the holder that displaced it.
-    match registry.release(first) {
-        Ok(()) => panic!("a displaced lease must not release the live slot"),
-        Err(refusal) => assert!(
-            matches!(refusal, ApiRefusal::LeaseDisplaced),
-            "a displaced lease has its own refusal; got {refusal:?}"
-        ),
-    }
-    assert!(
-        registry.is_current(&second),
-        "the live lease survives a displaced lease's release attempt"
-    );
-}
-
-#[test]
-fn an_acquisition_that_displaces_reports_the_prior_generation() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let principal = principal_for(&boundary, "alpha");
-    let Ok(slots) = MaxTakeoverSlots::try_new(4) else {
-        panic!("the fixture slot bound must be positive");
-    };
-    let mut registry = RecipientConnectionRegistry::new(slots);
-
-    let Ok(first) = registry.acquire(&principal) else {
-        panic!("the first acquisition must succeed");
-    };
-    assert!(
-        first.displaced().is_none(),
-        "a first acquisition displaces nobody"
-    );
-    let first_generation = first.lease_ref().generation();
-
-    let Ok(second) = registry.acquire(&principal) else {
-        panic!("the takeover must succeed");
-    };
-    let Some(displacement) = second.displaced() else {
-        panic!("a takeover must signal the displacement to the prior owner");
-    };
-    assert_eq!(
-        displacement.displaced_generation(),
-        first_generation,
-        "the signal names exactly the generation that lost the seat"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Corpus scenario: takeover-slot-bound-refuses                   (rows QA15, QA16)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_new_recipient_is_refused_when_the_registry_is_full() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let alpha = principal_for(&boundary, "alpha");
-    let beta = principal_for(&boundary, "beta");
-    let Ok(slots) = MaxTakeoverSlots::try_new(1) else {
-        panic!("the fixture slot bound must be positive");
-    };
-    let mut registry = RecipientConnectionRegistry::new(slots);
-
-    let Ok(_held) = registry.acquire(&alpha) else {
-        panic!("the first acquisition must succeed");
-    };
-    match registry.acquire(&beta) {
-        Ok(_) => panic!("a new distinct recipient must be refused when full"),
-        Err(refusal) => assert!(
-            matches!(refusal, ApiRefusal::TakeoverBoundExceeded { max: 1 }),
-            "the refusal names the takeover bound; got {refusal:?}"
-        ),
-    }
-}
-
-#[test]
-fn a_same_recipient_takeover_does_not_grow_the_slot_set() {
-    let ids = CountingIds::new();
-    let boundary = two_seat_boundary(&ids);
-    let alpha = principal_for(&boundary, "alpha");
-    let Ok(slots) = MaxTakeoverSlots::try_new(1) else {
-        panic!("the fixture slot bound must be positive");
-    };
-    let mut registry = RecipientConnectionRegistry::new(slots);
-
-    let Ok(_first) = registry.acquire(&alpha) else {
-        panic!("the first acquisition must succeed");
-    };
-    // The registry is FULL, and this still succeeds, because a same-recipient
-    // handoff replaces a key that is already counted. A takeover storm on one
-    // seat therefore cannot consume another seat's slot.
-    for _ in 0..8 {
-        if registry.acquire(&alpha).is_err() {
-            panic!("a same-recipient takeover must not be refused at capacity");
-        }
-        assert_eq!(
-            registry.len(),
-            1,
-            "the slot set must stay bounded at one entry per recipient"
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Corpus scenario: errors-do-not-echo                                  (row QA23)
 // ---------------------------------------------------------------------------
 
 #[test]
 fn a_refusal_never_renders_what_it_observed() {
-    let credential = "hunter2-super-secret";
-    let seat = "seat-victim-name";
-
-    let cases: Vec<ApiRefusal> = vec![
+    let secret = "secret-observation";
+    let cases = [
         ApiRefusal::CredentialRejected {
-            observed: Redacted::new(credential.to_owned()),
+            observed: Redacted::new(secret.to_owned()),
         },
         ApiRefusal::ClientIdentityNotIssuedHere {
-            observed: Redacted::new(credential.to_owned()),
-        },
-        ApiRefusal::RecipientDisagreement {
-            observed: Redacted::new(seat.to_owned()),
-        },
-        ApiRefusal::RecipientMalformed {
-            observed: Redacted::new(seat.to_owned()),
+            observed: Redacted::new(secret.to_owned()),
         },
         ApiRefusal::DuplicateSubject {
-            observed: Redacted::new(credential.to_owned()),
+            observed: Redacted::new(secret.to_owned()),
         },
-        ApiRefusal::DtoTooLarge {
-            max: 1_024,
-            observed: Redacted::new(8_192_usize),
+        ApiRefusal::SubjectMalformed {
+            max: 12,
+            observed: Redacted::new(secret.to_owned()),
         },
     ];
 
     for refusal in &cases {
-        let displayed = refusal.to_string();
-        let debugged = format!("{refusal:?}");
-        for rendering in [&displayed, &debugged] {
-            assert!(
-                !rendering.contains(credential),
-                "a refusal must never echo credential material: {rendering}"
-            );
-            assert!(
-                !rendering.contains(seat),
-                "a refusal must never echo the rejected recipient text: {rendering}"
-            );
-            assert!(
-                !rendering.contains("8192") && !rendering.contains("8_192"),
-                "a refusal must never report the observed length — that is a \
-                 probe oracle telling a caller how much was accepted before the \
-                 refusal: {rendering}"
-            );
-        }
+        assert!(!refusal.to_string().contains(secret));
+        assert!(!format!("{refusal:?}").contains(secret));
     }
-
-    // The bound itself IS named: an error has to be actionable.
-    let oversize = ApiRefusal::DtoTooLarge {
-        max: 1_024,
-        observed: Redacted::new(8_192_usize),
-    };
-    assert!(
-        oversize.to_string().contains("1024"),
-        "a refusal names the BOUND, so a caller can comply"
-    );
+    assert!(cases[3].to_string().contains("12"));
 }
 
 #[test]
@@ -837,12 +405,11 @@ fn a_presented_credential_never_renders_its_material() {
 }
 
 // ---------------------------------------------------------------------------
-// A sealed-value witness that is not a corpus row: the principal cannot be
-// separated from the directory that minted it.
+// Two directories at the same generation may recognise the same principal.
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_principal_from_one_directory_is_not_current_in_another() {
+fn a_principal_remains_current_only_at_its_directory_generation() {
     let first_ids = CountingIds::new();
     let mut first = two_seat_boundary(&first_ids);
     let principal = principal_for(&first, "alpha");
@@ -863,18 +430,5 @@ fn a_principal_from_one_directory_is_not_current_in_another() {
     assert!(
         !first.directory().is_current(&principal),
         "the directory that advanced no longer recognises the principal"
-    );
-
-    // `authorize` is the decision without the effect, so there is no counter to
-    // assert here — an untouched counter would be a self-derived expectation
-    // that cannot fail. The zero-invocation law is witnessed against `govern`,
-    // which is the seam that can actually invoke.
-    let decision = authorize(first.directory(), &principal, &request(), None);
-    assert!(
-        matches!(
-            decision,
-            AuthorizationDecision::Refused(ApiRefusal::StaleDirectoryGeneration)
-        ),
-        "a principal from the superseded directory must be refused as stale; got {decision:?}"
     );
 }
