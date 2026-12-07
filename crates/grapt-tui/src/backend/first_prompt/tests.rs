@@ -4,7 +4,7 @@ use grapt_client::{
     transport::{FramePoll, Transport, TransportError, WireRequest, WireResponse},
     Bounds, ContractDouble, Operation,
 };
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug)]
 struct Peer {
@@ -533,17 +533,11 @@ fn waiting_startup_keeps_its_origin_and_never_consumes_the_human_editor() -> Tes
 
 #[test]
 fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter() -> TestResult {
-    use crate::images::{prepared, Images};
+    use crate::images::Images;
     let mut client = client()?;
     let mut submissions = Submissions::default();
     let mut images = Images::default();
-    let image = |name: &str| {
-        prepared(
-            name.into(),
-            grapt_image::prepare_rgba(2, 2, vec![255; 16]).map_err(|error| error.to_string())?,
-        )
-    };
-    images.add(image("original.png")?)?;
+    images.add(test_attachment("original.png")?)?;
     client.peer_mut().lose_prompt_reply = true;
     submit_image_now(
         &mut submissions,
@@ -564,7 +558,7 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
         .ok_or("uncertain image outcome")?;
     assert!(!images.settle(ticket, result));
     let session_a = client.selected().cloned().ok_or("session A")?;
-    images.add(image("new.png")?)?;
+    images.add(test_attachment("new.png")?)?;
     submit_image_now(
         &mut submissions,
         &mut client,
@@ -634,19 +628,20 @@ fn uncertain_image_retry_settles_only_the_original_images_after_an_edited_enter(
         serde_json::to_value(&remaining.files)?[0]["name"],
         "new.png"
     );
-    assert_following_image_commands(&mut client, &mut submissions, &mut images, image)?;
+    assert_following_image_commands(&mut client, &mut submissions, &mut images)?;
     Ok(())
 }
 
-fn assert_following_image_commands<F>(
+fn test_attachment(name: &str) -> TestResult<crate::images::Attachment> {
+    let pixels = grapt_image::prepare_rgba(2, 2, vec![255; 16])?;
+    Ok(crate::images::prepared(name.into(), pixels)?)
+}
+
+fn assert_following_image_commands(
     client: &mut Client<Peer>,
     submissions: &mut Submissions,
     images: &mut crate::images::Images,
-    image: F,
-) -> TestResult
-where
-    F: Fn(&str) -> Result<crate::images::Attachment, String>,
-{
+) -> TestResult {
     client.enable_commands();
     client.refresh_commands();
     for _ in 0..4 {
@@ -681,7 +676,7 @@ where
             client.peer_mut().prompt_images.last(),
             Some(&vec!["new.png".to_string()])
         );
-        images.add(image("new.png")?)?;
+        images.add(test_attachment("new.png")?)?;
     }
     for command in ["/mcp__book__review", "/mcp read book docs://guide"] {
         submit_image_now(
