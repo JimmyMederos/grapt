@@ -85,10 +85,13 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
             .map_err(|source| OwnerError {
                 reason: format!("checkpoint capture failed: {source}"),
             })?;
-        let attempt = self.attempt.clone().ok_or_else(|| OwnerError {
-            reason: "a checkpoint arrived before any attempt opened".into(),
-        })?;
-        let message = self.message.clone().ok_or_else(|| OwnerError {
+        let attempt = self
+            .streaming_attempt()
+            .cloned()
+            .ok_or_else(|| OwnerError {
+                reason: "a checkpoint arrived before any attempt opened".into(),
+            })?;
+        let message = self.message().cloned().ok_or_else(|| OwnerError {
             reason: "a checkpoint arrived before its assistant opening committed".into(),
         })?;
         let fact =

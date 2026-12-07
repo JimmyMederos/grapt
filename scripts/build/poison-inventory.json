@@ -4528,7 +4528,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 140,
+   "line": 141,
    "function": "run",
    "guard": "observed",
    "kind": "std-lock",
@@ -4545,7 +4545,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 205,
+   "line": 206,
    "function": "local_tool_receives_the_exact_bounded_provider_input",
    "guard": "observed",
    "kind": "std-lock",

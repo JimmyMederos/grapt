@@ -11,9 +11,12 @@ impl<A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'_, A, S
         catalog: &ToolSchemaVersion,
         input: &crate::BoundedToolInput,
     ) -> Result<(), OwnerError> {
-        let attempt = self.attempt.clone().ok_or_else(|| OwnerError {
-            reason: "nested call preceded attempt".into(),
-        })?;
+        let attempt = self
+            .streaming_attempt()
+            .cloned()
+            .ok_or_else(|| OwnerError {
+                reason: "nested call preceded attempt".into(),
+            })?;
         let bound = CaptureBound::new(MAX_TOOL_INPUT_CAPTURE_BYTES, BLOCK_CAPTURE_BUFFER_BYTES)
             .ok_or_else(|| OwnerError {
                 reason: "nested input bound invalid".into(),
