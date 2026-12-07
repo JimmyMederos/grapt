@@ -53,7 +53,7 @@ fn local_request(
 ) -> LocalRequest {
     let mut request = LocalRequest::new(method.as_str(), target);
     for (name, value) in headers {
-        request = request.header(*name, value.clone());
+        request = request.header(name, value.clone());
     }
     match body {
         Some(body) => request.body(body.to_vec()),
