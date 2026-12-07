@@ -497,6 +497,7 @@ async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResul
         let desired = Arc::new(Desired::default());
         desired.set(Activity::Busy);
         let worker = super::spawn_publisher(
+            tokio::runtime::Handle::current(),
             super::SeatConfig {
                 home: root.path().to_owned(),
                 binary: std::fs::read_link(format!("/proc/{pid}/exe"))?,

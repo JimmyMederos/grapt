@@ -77,6 +77,10 @@ pub(crate) fn install(
             return None;
         }
     };
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        warn("runtime-unavailable", "the service runtime is unavailable");
+        return None;
+    };
     let desired = Arc::new(Desired::default());
     let (commands, received) = mpsc::channel(QUEUE);
     let (ending, ended) = channel();
@@ -85,16 +89,14 @@ pub(crate) fn install(
         let _named = agent.set(id.clone());
     }
     let stop = Arc::new(Stop::default());
-    let runtime = tokio::runtime::Handle::try_current();
-    let mail = match (wake, runtime) {
-        (Some(target), Ok(runtime)) => {
+    let mail = match wake {
+        Some(target) => {
             let mail = Mail {
                 config: config.clone(),
                 agent: Arc::clone(&agent),
                 target,
-                runtime,
             };
-            match spawn_mail(mail, Arc::clone(&stop), ending.clone()) {
+            match spawn_mail(runtime.clone(), mail, Arc::clone(&stop), ending.clone()) {
                 Ok(mail) => Some(mail),
                 Err(error) => {
                     warn("mail-unavailable", &error.to_string());
@@ -102,16 +104,13 @@ pub(crate) fn install(
                 }
             }
         }
-        (None, _) => {
+        None => {
             warn("mail-unavailable", NO_SESSIONS);
-            None
-        }
-        (Some(_), Err(_)) => {
-            warn("mail-unavailable", "the service runtime is unavailable");
             None
         }
     };
     let publisher = spawn_publisher(
+        runtime,
         config,
         agent,
         Arc::clone(&desired),
@@ -259,6 +258,7 @@ impl Stop {
 }
 
 fn spawn_publisher(
+    runtime: tokio::runtime::Handle,
     config: SeatConfig,
     agent: Arc<OnceLock<AgentId>>,
     desired: Arc<Desired>,
@@ -270,13 +270,6 @@ fn spawn_publisher(
         .name("grapt-stateengine-seat".into())
         .spawn(move || {
             let _ending = ending;
-            let runtime = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => return warn("runtime-unavailable", &error.to_string()),
-            };
             let mut publisher = Publisher::new(ipc::IpcSeatHost::new(config, agent), desired);
             runtime.block_on(async {
                 let mut turn_unconfirmed = false;
@@ -324,32 +317,26 @@ fn spawn_publisher(
                     Err(_) => warn("final-idle-unconfirmed", "the final Idle reply timed out"),
                 }
             });
-            // A stalled endpoint read must not hold this thread's exit.
-            runtime.shutdown_background();
         })
 }
 
-/// Follow the seat's mail until it stops, on a runtime of this thread's own.
-fn spawn_mail(mail: Mail, stop: Arc<Stop>, ending: Sender<()>) -> std::io::Result<JoinHandle<()>> {
+/// Follow the seat's mail until it stops, on the service's runtime.
+fn spawn_mail(
+    runtime: tokio::runtime::Handle,
+    mail: Mail,
+    stop: Arc<Stop>,
+    ending: Sender<()>,
+) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("grapt-stateengine-seat-mail".into())
         .spawn(move || {
             let _ending = ending;
-            let runtime = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => return warn("mail-runtime-unavailable", &error.to_string()),
-            };
             runtime.block_on(async {
                 tokio::select! {
                     () = stop.until_stopped() => {}
-                    () = follow_mail(mail) => {}
+                    () = follow_mail(mail, &runtime) => {}
                 }
             });
-            // A stalled endpoint read must not hold this thread's exit.
-            runtime.shutdown_background();
         })
 }
 
@@ -358,19 +345,17 @@ struct Mail {
     config: SeatConfig,
     agent: Arc<OnceLock<AgentId>>,
     target: WakeTarget,
-    /// The service's runtime, where wakes run.
-    runtime: tokio::runtime::Handle,
 }
 
 /// Once the service can run Sessions and the seat's agent is known, wake
 /// its bound Sessions for each notice.
-async fn follow_mail(mut mail: Mail) {
+async fn follow_mail(mut mail: Mail, runtime: &tokio::runtime::Handle) {
     let wake = match mail.target.wait_for(Option::is_some).await {
         Ok(ready) => ready.as_ref().map(|(application, principal)| {
             wake::MailWake::new(
                 Arc::clone(application),
                 principal.clone(),
-                mail.runtime.clone(),
+                runtime.clone(),
                 mail.config.project.0.clone(),
             )
         }),
