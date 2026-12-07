@@ -59,9 +59,9 @@ The ordinary credential/launcher filters apply after formatter environment value
 
 ## Initial built-in scope
 
-This slice supports installed `gofmt` and `rustfmt` only. Other languages use
+Grapt supports installed `gofmt` and `rustfmt` only. Other languages use
 explicit user commands; package discovery, automatic installation and additional
-built-in registries are intentionally outside this slice. Commands that infer
+built-in registries are unsupported. Commands that infer
 behavior from the exact original basename, generate companion files or require
 stdin need an explicit wrapper suitable for a disposable sibling copy. Formatter
 process lifetime containment is not a sandbox for a user-authorized executable.

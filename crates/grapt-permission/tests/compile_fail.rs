@@ -1,4 +1,4 @@
-//! Compile-fail probe (review D): the process-local `SessionGrant` lives in a
+//! Compile-fail probe: the process-local `SessionGrant` lives in a
 //! PRIVATE module of this crate with no public constructor, no `Clone`, and no
 //! serialization. External code cannot name, mint, copy, wire, or persist it —
 //! the compiler must reject the probe.

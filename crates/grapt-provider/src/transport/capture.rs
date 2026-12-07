@@ -1,8 +1,7 @@
 //! The narrow capture seam — a bounded, non-blocking byte tap.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md` —
-//! "Complete bounded capture: every provider/tool byte retained inside the hard
-//! I/O bound before unbounded allocation." This crate exposes a narrow capture
+//! Enforce the I/O bound while retaining provider and tool bytes.
+//! This crate exposes a narrow capture
 //! sink seam without owning its storage; raw-byte storage belongs to its consumer.
 //!
 //! # The seam now

@@ -17,8 +17,8 @@ profiles to run; profiles may load credentials or change the environment.
 `cmd` always uses `/D /S /C`, including with explicit `login: true`.
 
 PowerShell also works with `tty: false` for commands that need no console input.
-Use its ordinary absolute Windows path, such as
-`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`. Terminal and pipe
+Use its absolute Windows path. For the system installation, resolve
+`System32\WindowsPowerShell\v1.0\powershell.exe` under `$env:SystemRoot`. Terminal and pipe
 launches resolve that path to the same approved executable. The environment is
 the same filtered parent environment; with `login` false, the child's
 PowerShell profile is not executed.

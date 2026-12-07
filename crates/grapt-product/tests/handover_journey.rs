@@ -287,7 +287,7 @@ fn a_live_incumbent_that_will_not_retire_refuses_the_handover_by_name() {
     // releases it at death — no pid table is consulted. This fixture holds
     // that lock exactly as a real serving process does. It lives until its
     // stdin closes, never on a clock: a fixed 30 s life expired first when
-    // rehearsal took over 63 s (trace 20260924192435-4327654641e44b51).
+    // rehearsal took over 63 s.
     let incumbent_script = format!(
         "{}sys.stdin.buffer.read()\n",
         ELECTION_LOCK_PRELUDE.replace("{path}", "sys.argv[1]")

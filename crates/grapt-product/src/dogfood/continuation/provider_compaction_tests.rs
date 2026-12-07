@@ -338,7 +338,7 @@ async fn sc_an_artifact_without_its_descriptor_changes_nothing() -> Result<(), S
     Ok(())
 }
 
-/// SE's own summary after a provider compaction sets the opaque summary aside
+/// Grapt's own summary after a provider compaction sets the opaque summary aside
 /// and summarizes the durable history: the opaque content is never read as
 /// client text (CONTEXT-QUALITY-01 J04, as revised for server compaction).
 #[tokio::test]
@@ -446,7 +446,7 @@ async fn retention_rounds(label: &str, restart_after: Option<u32>) -> Result<Rou
     fixture.record_exchange().await?;
     let (mut froms, mut requests) = (Vec::new(), Vec::new());
     for round in 0..4u32 {
-        // Two Steps between compactions: SE's own summary would keep the
+        // Two Steps between compactions: Grapt's own summary would keep the
         // newer as an exact tail, which the provider's item already covers.
         if round > 0 {
             for step_number in [2 * round, 2 * round + 1] {

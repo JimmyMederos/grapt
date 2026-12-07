@@ -266,7 +266,7 @@ async fn a_queued_acceptance_exits_with_its_reason_without_history() -> TestResu
     Ok(())
 }
 
-/// Review P-H1 regression: once the queued prompt ran, its own rows are
+/// once the queued prompt ran, its own rows are
 /// the run's, not its older notice.
 #[tokio::test]
 async fn a_prompt_that_ran_after_its_notice_is_a_success() -> TestResult {

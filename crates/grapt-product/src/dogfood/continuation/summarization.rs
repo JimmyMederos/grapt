@@ -144,10 +144,10 @@ pub(super) struct SummaryPreparation {
 /// What a compaction's summary will stand in for, which decides its cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Coverage {
-    /// SE's own summary: the newest cut whose prefix that summary can carry.
+    /// Grapt's own summary: the newest cut whose prefix that summary can carry.
     Text,
     /// A provider's item, which stands in for the whole request it
-    /// compacted: the newest cut past the prior compaction's, whatever SE's
+    /// compacted: the newest cut past the prior compaction's, whatever Grapt's
     /// own summary of that prefix would cost.
     Provider,
 }
@@ -268,7 +268,7 @@ impl DurableContinuation {
             .ok_or("model context cannot fit the bounded summary operation")?;
         // A provider's item stands for the history it covered when the next
         // compaction is the provider's too, on a target that redeems it: that
-        // history is neither read back nor summarized again. SE's own summary
+        // history is neither read back nor summarized again. Grapt's own summary
         // needs text and rebuilds it from the durable rows.
         let provider_summaries = coverage == Coverage::Provider;
         let (context, until) = Self::bounded_context(reader, prompt, provider_summaries)?;
@@ -328,7 +328,7 @@ impl DurableContinuation {
         let scope = (context.ceiling != u64::MAX).then_some(context.ceiling);
         let mut selected = choice.select(bound.into_iter().chain(scope).min())?;
         if selected.is_none() && bound.is_some() && coverage == Coverage::Text {
-            // Nothing the request carried can be summarized on its own: SE's
+            // Nothing the request carried can be summarized on its own: Grapt's
             // summary quotes durable history instead and extends no request.
             if let Some(slot) = &self.coverage {
                 slot.discard_request();
@@ -415,7 +415,7 @@ impl DurableContinuation {
         history.messages().map_err(|error| error.to_string())
     }
 
-    /// The safe cuts, ascending, and the opening of the exact tail SE's own
+    /// The safe cuts, ascending, and the opening of the exact tail Grapt's own
     /// summary keeps verbatim.
     fn candidate_cuts<S: grapt_inbox::ExposedStore>(
         &self,
@@ -474,7 +474,7 @@ impl DurableContinuation {
         // Before the next attempt opens, a fully settled history has a safe
         // final cut too. Otherwise the newest oversized tool result would
         // remain in the suffix until another provider call had already opened.
-        // SE's own summary keeps a small exact tail verbatim instead; a
+        // Grapt's own summary keeps a small exact tail verbatim instead; a
         // provider's item already covers that tail.
         // The exchange the prior compaction kept verbatim at its cut is
         // summarized again only once what it kept is itself past the budget:

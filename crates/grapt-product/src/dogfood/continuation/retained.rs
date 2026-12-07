@@ -12,7 +12,7 @@ pub(super) const MAX_PROVIDER_SUMMARY_BYTES: u64 = 320 * 1024;
 
 /// What a committed compaction left in place of the history it covered.
 pub(super) enum RetainedSummary {
-    /// SE's own summary text.
+    /// a Grapt summary text.
     Text(String),
     /// The provider's opaque compaction items. Only the target that produced
     /// them may be sent them (`ProviderReplay::redeemable_for`).
@@ -29,14 +29,14 @@ pub(super) struct Selection {
     pub admission: Option<AdmissionDiagnosis>,
     /// What provider compaction did for this descriptor, when it was asked to.
     pub server: Option<ServerOutcome>,
-    /// The request planned for SE's own first summary call, so a benchmark can
+    /// The request planned for Grapt's own first summary call, so a benchmark can
     /// count cold summaries by cause. The one retry after
     /// an unusable summary is always cold; the call
     /// count shows whether it ran.
     pub summary_plan: Option<SummaryPlan>,
 }
 
-/// The request planned for a committed SE summary's first call: the cache-warm
+/// The request planned for a committed Grapt summary's first call: the cache-warm
 /// extension of the coding request, or the cold request (history quoted as
 /// data) and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ pub(super) enum ServerOutcome {
         /// nonzero.
         ignored_text_bytes: usize,
     },
-    /// SE's own summary was committed instead, for this reason.
+    /// a Grapt summary was committed instead, for this reason.
     Fallback { reason: String },
 }
 

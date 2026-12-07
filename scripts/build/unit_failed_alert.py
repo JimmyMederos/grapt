@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Send the coordinator one alert for a failed SE Code unit.
+"""Send the coordinator one alert for a failed Grapt unit.
 
 systemd starts this template (secode-unit-failed@.service) only through the
-OnFailure= lines of the SE Code timer-driven units, handing it the failed
+OnFailure= lines of the Grapt timer-driven units, handing it the failed
 invocation as MONITOR_* environment variables. The mail carries only what
 systemd already observed: the unit, its result, its exit code or signal,
 its invocation ID, and the exact command to read that invocation locally.
@@ -50,7 +50,7 @@ def compose(unit, monitor):
     outcome = f'result={monitor["result"]}'
     if monitor['exit_code'] and monitor['exit_status']:
         outcome += f', {monitor["exit_code"]} {monitor["exit_status"]}'
-    lines = [f'secode-unit-failed: SE Code unit {unit} failed: {outcome}.']
+    lines = [f'secode-unit-failed: Grapt unit {unit} failed: {outcome}.']
     if monitor['invocation']:
         lines.append(f'Invocation: {monitor["invocation"]}')
         lines.append(

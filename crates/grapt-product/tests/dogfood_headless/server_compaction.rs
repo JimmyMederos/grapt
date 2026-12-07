@@ -1,7 +1,7 @@
 //! `compaction.server_side` through the real drain: the
 //! same compaction decision sends a compaction_trigger on the Codex route,
 //! commits the provider's opaque item, carries it in the next request and
-//! shows a "compacted by provider" row; any failure falls back to SE's own
+//! shows a "compacted by provider" row; any failure falls back to Grapt's own
 //! summary with the reason recorded; off by default.
 use super::*;
 
@@ -11,8 +11,8 @@ const READS: [(&str, &str); 2] = [("call_sc_a", "a.txt"), ("call_sc_b", "b.txt")
 /// Three more rounds in the same turn, each compacting again: a long text a
 /// summary must carry (tool output it projects to a prefix), then reads of
 /// other files (rereading what a compaction summarized is refused as no
-/// progress). Over SE's summary budget by the fourth compaction, the text
-/// cut SE's own summary could carry stops advancing.
+/// progress). Over Grapt's summary budget by the fourth compaction, the text
+/// cut a Grapt summary could carry stops advancing.
 const MORE_ROUNDS: [[(&str, &str); 2]; 3] = [
     [("call_sc_c", "c.txt"), ("call_sc_d", "d.txt")],
     [("call_sc_e", "e.txt"), ("call_sc_f", "f.txt")],
@@ -344,7 +344,7 @@ fn an_explicit_server_side_false_cannot_bypass_openai_compaction() {
 }
 
 /// Witness (c): by default a provider that refuses compaction falls back to
-/// SE's own summary in the same Step, the reason recorded, and the turn
+/// a Grapt summary in the same Step, the reason recorded, and the turn
 /// completes.
 #[test]
 fn a_refused_default_provider_compaction_falls_back_and_the_turn_completes() {
@@ -518,7 +518,7 @@ fn successive_provider_compactions_each_retain_past_the_prior_cut() {
     );
 }
 
-/// Any provider failure falls back to SE's own summary in the same run, and
+/// Any provider failure falls back to a Grapt summary in the same run, and
 /// the reason is recorded with the descriptor it led to.
 #[test]
 fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
@@ -573,7 +573,7 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         assert!(journey.bodies[1].contains("compaction_trigger"), "{label}");
         assert!(
             journey.bodies[2].contains(SUMMARY_REQUEST),
-            "{label}: SE summary followed"
+            "{label}: Grapt summary followed"
         );
         assert_eq!(journey.compactions.len(), 1, "{label}");
         assert_eq!(journey.compactions[0].0, "clientReadable", "{label}");
@@ -592,7 +592,7 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
 }
 
 /// A provider compaction refused on the first call leaves its receipt on
-/// disk uncommitted; SE's fallback summary commits. After a restart the next
+/// disk uncommitted; Grapt's fallback summary commits. After a restart the next
 /// prompt is answered with no further summary call, and history is
 /// consistent.
 #[test]
@@ -679,7 +679,7 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     assert_eq!(
         bodies.len(),
         5,
-        "reads, refused trigger, SE summary, answer, answer"
+        "reads, refused trigger, Grapt summary, answer, answer"
     );
     assert!(bodies[1].contains("compaction_trigger"));
     assert!(bodies[2].contains(SUMMARY_REQUEST));
@@ -694,7 +694,7 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     }
 }
 
-/// A refused provider compaction falls back to SE's one summary. An empty
+/// A refused provider compaction falls back to Grapt's one summary. An empty
 /// answer stops without publishing a descriptor and is named truthfully.
 #[test]
 fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
@@ -748,12 +748,12 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
         3,
-        "SE's one summary ran, with no repair"
+        "Grapt's one summary ran, with no repair"
     );
     let bodies = locked(&provider.bodies).clone();
     assert!(
         bodies[2].contains(SUMMARY_REQUEST),
-        "SE's own summary was not the fallback"
+        "a Grapt summary was not the fallback"
     );
     let notices: Vec<&serde_json::Value> = history["data"]
         .as_array()

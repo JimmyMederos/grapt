@@ -133,7 +133,7 @@ const ANSWER_MARKER: &str = "ASSISTANT_ONLY_MARKER the request never carried";
 
 /// The fix 2 review hold, the instruction-epoch path: that refusal comes with
 /// no structural boundary, so on fully settled history a provider's item cuts
-/// at its head (SE's own summary keeps an exact tail there instead). The reused
+/// at its head (Grapt's own summary keeps an exact tail there instead). The reused
 /// request was sent before the newest response existed; a cut past that
 /// response's opening would replace text no compaction input held. The
 /// refusal site's own sequence (a new plan, then the reuse) runs on the shared
@@ -310,7 +310,7 @@ async fn a_reused_request_never_covers_an_input_its_context_stopped_before() -> 
 }
 
 /// The third fix 2 review hold: when a prior descriptor leaves no cut inside
-/// the reused request's coverage, SE's own summary falls back to durable
+/// the reused request's coverage, Grapt's own summary falls back to durable
 /// history, but its quoted history still stops at the next input's ceiling.
 /// A cut past a long input that already waits there would replace text the
 /// summary never quoted, so the fallback refuses or keeps the input exact.

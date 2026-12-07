@@ -84,7 +84,7 @@ A second pending request with different instructions returns a conflict.
   healthy session is never compacted on a guess.
 - `server_side` is accepted for config compatibility and reported as ignored.
   OpenAI Responses and ChatGPT/Codex always try provider compaction first; other
-  protocols use SE summary. OpenAI compaction sends a fitting coding request with
+  protocols use Grapt summary. OpenAI compaction sends a fitting coding request with
 a trailing `compaction_trigger`, matching the current Responses V2 path.
   If a new tool result makes that request too large, SE can use the last sent
   prefix while retaining the unseen tail exactly. The opaque item is committed
@@ -92,14 +92,14 @@ a trailing `compaction_trigger`, matching the current Responses V2 path.
   An unsupported request, transient failure or unusable item falls back to SE
   summary in the same Step. Authentication, credit and deterministic context
   failures stop before that fallback. Existing attempt bounds still apply.
-  TUI markers and logs distinguish provider compaction from SE summary, and the
+  TUI markers and logs distinguish provider compaction from Grapt summary, and the
   log records the provider fallback reason.
 - `keep` is ACCEPTED AND IGNORED (named divergence). In the oracle `keep.tokens` sizes
   the one tail that is both retained and published as `recent`. In SE it could only
   size the published `recent`, which history replay recomputes per compaction from a
   constant, so honouring it needs the value recorded per compaction first (backlog,
   Tier 1).
-- SE's own summary request is CACHE-WARM (named divergence). The
+- a Grapt summary request is CACHE-WARM (named divergence). The
   oracle sends its summary as one fresh user message with no tools
   (`session/compaction.ts`: `messages: [Message.user(buildPrompt(...))], tools: []`), so
   nothing in it is cached. Codex instead re-sends the conversation and appends its

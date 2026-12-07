@@ -1,9 +1,8 @@
 //! The one provider adapter: stage an attempt for any route family, send it
 //! once, and hand back a stream.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`. Contract
-//! rule 1 — "One PhysicalAttempt performs exactly one provider `stream(request)`
-//! call" — is enforced here for every family at once, by one capacity registry.
+//! A shared capacity registry enforces exactly one provider
+//! `stream(request)` call per physical attempt across all families.
 //!
 //! # What differs per family, and what does not
 //!

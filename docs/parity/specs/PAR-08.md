@@ -88,7 +88,7 @@ than adding the audit's hypothetical `backend/shell.rs` alongside them.
 | `crates/grapt-client/src/client/user_shell.rs` | Reuse `Client::begin_user_shell(&mut self, &str) -> Result<Option<String>, ClientError>`, `poll_user_shell(...) -> Result<Option<String>, ClientError>`, `cancel_user_shell(...) -> Result<(), ClientError>`, and `user_shell_pending(&self) -> bool`. One `InFlight` owns the original typed Session ID, `FormLocation`, and `MessageWireId`, including uncertain delivery. |
 | `crates/grapt-client/src/wire/user_shell.rs` | Use the public DTOs in `encode_user_shell`, `encode_user_shell_cancel`, and `decode_user_shell`; `user_shell_terminal` matches the exact operation and finished outcome in one bounded history page. No raw alternate schema. |
 | `crates/grapt-tui/src/bridge.rs`, `crates/grapt-client/src/http/recovery.rs` | Retain an already-issued operator request across advisory reconnect only after endpoint, credential, and Product identity verification. Different/unverified identity never inherits the socket. Never resend the command or reset its deadline. Reuse `Bridge::begin_reconnect`, `poll_operator`, and `HttpConnection::replace_attachment`. |
-| `docs/user-shell.md` | Explain typed intent, literal Escape, approval, cancellation uncertainty, bounded foreground operation, and inspection before repeating side effects. Reuse D21's guide. |
+| the shell documentation | Explain typed intent, literal Escape, approval, cancellation uncertainty, bounded foreground operation, and inspection before repeating side effects. Reuse D21's guide. |
 
 Do not put `!` parsing into `backend/commands.rs::parse`, normal API prompt
 routes, startup prompts, or server-side prompt interpretation. Shell selection

@@ -9,8 +9,7 @@ pub const PROTOCOL_VERSION: u16 = 2;
 /// memory. At the base, MemoryMax equaled the threshold and the watchdog
 /// evaluates its OOM branch before its threshold branch, so a ceiling hit
 /// became the first attributable cause of death and preempted the observed
-/// threshold (field: CCM battery run 20260926000830-85b6f235c07245de, the
-/// rss witness at its explicit 128 MB limit failed with the boundary
+/// threshold (field: the RSS test at its explicit 128 MB limit failed with the boundary
 /// message; the PSF battery at loadavg ~10 hit the default 256 MB
 /// threshold-as-ceiling on 22/27 spawns, and the rerun showed the crossing
 /// is a load transient, not steady state). Derived from the 28-parallel

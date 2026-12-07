@@ -1,4 +1,4 @@
-"""Reject inherited product branding on shipped SE Code surfaces."""
+"""Reject inherited product branding on shipped Grapt surfaces."""
 from pathlib import Path
 import json
 import re
@@ -97,7 +97,7 @@ def main():
     problems = check(Path(__file__).resolve().parents[2])
     if problems:
         raise SystemExit('\n'.join(problems))
-    print('Shipped SE Code branding check passed')
+    print('Shipped Grapt branding check passed')
 
 
 if __name__ == '__main__':

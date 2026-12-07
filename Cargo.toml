@@ -144,9 +144,8 @@ debug = false
 
 # Plugin runtime admission verifies the 126 MB Node runtime with three full
 # SHA-256 passes before its first spawn. Unoptimized, each pass took about 8.4 s
-# on the Linux carrier, so the first plugin request outran its 30 s test deadline
-# (R6-CUTOVER-SOAK-01 run 20260924024640-e3722744c75a4005). Only `sha2` is
-# optimized here; every hash still runs, and debug assertions and overflow
+# in a Linux build, so the first plugin request exceeded its 30 s test deadline.
+# Only `sha2` is optimized here. Every hash still runs, and debug assertions and overflow
 # checks keep their development defaults. The test profile inherits this.
 [profile.dev.package.sha2]
 opt-level = 3

@@ -1,4 +1,4 @@
-"""Load the existing SE Code shell defaults without forwarding seat credentials."""
+"""Load the existing Grapt shell defaults without forwarding seat credentials."""
 import argparse
 import json
 import os

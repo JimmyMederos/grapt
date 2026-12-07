@@ -683,7 +683,7 @@ fn a_blocked_prompt_is_queued_with_a_notice_and_answered_after_the_fix() {
     );
 }
 
-/// Review P-H2: even when the not-run-yet notice
+/// even when the not-run-yet notice
 /// cannot be written, an admitted prompt is never refused. The acceptance
 /// itself carries the reason, the run shows it and exits non-zero, no
 /// durable notice exists, and the next turn after the repair answers both.

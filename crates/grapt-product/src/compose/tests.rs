@@ -46,7 +46,7 @@ fn ready_service_root(label: &str) -> PathBuf {
 /// this process's descriptor table, which no parallel test can influence.
 /// Re-binding the released port instead can lose a race to any other test
 /// that takes the same ephemeral port first (EADDRINUSE under full-suite
-/// load, carrier run 20260926023421-4b55f408c5a74d55).
+/// load).
 struct ListenerWitness {
     #[cfg(not(target_os = "linux"))]
     address: std::net::SocketAddr,

@@ -8,9 +8,10 @@ command. Existing profiles and working repositories are not changed.
 On Windows, use the Node runtime and binaries from the supplied package:
 
 ```powershell
-& 'E:\path\package\plugin-runtime\node.exe' 'E:\path\kit\first-request.mjs' `
-  --bundle 'E:\path\package' --accounts 'E:\path\account-inputs' `
-  --output 'E:\Temp\first-request-sol' --model 'openai/gpt-6.1-sol'
+$bundle = (Resolve-Path .\package).Path
+& "$bundle\plugin-runtime\node.exe" .\kit\first-request.mjs `
+  --bundle $bundle --accounts (Resolve-Path .\account-inputs).Path `
+  --output (Join-Path $env:TEMP first-request) --model 'openai/gpt-6.1-sol'
 ```
 
 `--accounts` names an explicit Grapt account-input directory accepted by

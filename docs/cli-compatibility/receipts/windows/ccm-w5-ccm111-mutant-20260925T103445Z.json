@@ -4,7 +4,6 @@
   "mode": "witness",
   "witness": "cli_compatibility::",
   "history_bytes": null,
-  "root": "E:\\cli-matrix\\runs\\ccm-w5-ccm111-mutant-20260925T103445Z",
   "platform": "win32",
   "started_utc": "20260925T103445Z",
   "bounds_s": {

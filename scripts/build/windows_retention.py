@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expire completed native SE Code temporary runs after seven days."""
+"""Expire completed native Grapt temporary runs after seven days."""
 import argparse
 import contextlib
 import json

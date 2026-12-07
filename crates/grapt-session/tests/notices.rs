@@ -494,7 +494,7 @@ fn an_ignored_config_key_is_named_once_per_session() -> Result<(), Box<dyn std::
     let session = create_session(&mut store, &authorities, &seed, &mut [])?.session;
     let first = ExecutionId::new("exe_ignored1").ok_or("execution ID refused")?;
     let second = ExecutionId::new("exe_ignored2").ok_or("execution ID refused")?;
-    let reason = "SE uses its own recent-context retention";
+    let reason = "Grapt uses its own recent-context retention";
     let named = notice::record_config_ignored(
         &mut store,
         &authorities,

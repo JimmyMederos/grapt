@@ -1,4 +1,4 @@
-"""Reclaim only idle one-off evidence/date directories in the SE Code cache.
+"""Reclaim only idle one-off evidence/date directories in the Grapt cache.
 
 This guards against deleting in-use work by accident. A hostile process running
 as the same user is out of scope: it could delete the target itself.

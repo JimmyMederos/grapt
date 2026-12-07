@@ -1,8 +1,6 @@
 //! The emitted request-body key sets, asserted directly.
 //!
-//! Law: `SECODE_RUST_PROVIDER_STREAM_RUNTIME_CONTRACT_2026-08-08.md`
-//! §"Provider request boundary" and its mutation table row "Add
-//! `max_output_tokens` to `ChatGptCodexRequest` -> Rust compile failure."
+//! The ChatGPT/Codex request type excludes `max_output_tokens`.
 //!
 //! # Why a key-set assertion exists beside a compile-fail probe
 //!

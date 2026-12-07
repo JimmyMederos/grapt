@@ -89,7 +89,7 @@ fn reason_from_str(raw: &str) -> Option<FormSuspensionReason> {
     }
 }
 
-/// Session-scoped, exactly-one-row transition guard (review G).
+/// Session-scoped, exactly-one-row transition guard.
 fn affect_one(
     tx: &Transaction<'_>,
     sql: &str,
@@ -354,7 +354,7 @@ impl FormService {
 
     /// Create (issue) a form: one created event + a pending row. `fields` is
     /// the real form field spec and is carried verbatim into the durable event
-    /// (review F) — it must be a JSON array; an empty array is only valid when
+    /// — it must be a JSON array; an empty array is only valid when
     /// the form genuinely has no fields.
     pub fn create(
         &mut self,

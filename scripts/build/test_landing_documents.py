@@ -18,7 +18,7 @@ BASE = 'First notice\n' + '\n'.join(f'Unchanged notice {i}' for i in range(20)) 
 def fixture():
     # Execute the real affected/full planner, runner and verifier on a tiny
     # workspace. The law targets and licensing command are explicit fixture
-    # stand-ins; their real rules run in this slice's repository affected gate.
+    # stand-ins; their real rules run in the repository’s affected gate.
     with compiler_fixture(a_source="pub fn value() -> u32 {\n    1\n}\n") as (outer, canonical, root, _, env):
         (canonical / 'Cargo.toml').write_text('[workspace]\nmembers=["a","b","grapt-types","grapt-store"]\nresolver="2"\n')
         for name, targets in [('grapt-types', ('no_god_files', 'direct_include_format', 'crate_graph', 'structural_laws')),

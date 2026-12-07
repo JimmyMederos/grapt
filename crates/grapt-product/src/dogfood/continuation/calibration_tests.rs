@@ -254,7 +254,7 @@ fn cq_session_calibrations_stay_bounded() -> Result<(), String> {
 }
 
 /// A 128 000-token window: input fits below this with the 16 384 output
-/// reserve and SE's headroom.
+/// reserve and Grapt's headroom.
 const WINDOW: u64 = 128_000;
 /// About 60% of that window, confirmed by the provider for a 280 000-byte
 /// request: 3.65 bytes per token, as in [`PRIOR_CONFIRMED`].

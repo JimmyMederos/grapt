@@ -11,7 +11,7 @@ Implement one small CLI slice: `grapt session list` and `grapt models`, in
 text and JSON, using the running service's existing authenticated HTTP client.
 Session JSON includes the API's existing recorded usage fields. Do not invent a
 separate usage accumulator. Aggregate stats, transcript export and a new
-`session usage` command are separate follow-ups, not requirements of this slice.
+`session usage` command are separate follow-ups, outside this command’s scope.
 
 No HTTP route, database, permission, model discovery, provider request or durable
 write changes. No new dependencies. No server auto-start, profile creation,
@@ -82,7 +82,7 @@ Flags may appear in any order after the command/subcommand. Every flag is
 single-use. Require exactly one connection mode; the remote mode requires both
 its flags. Reuse `ConnectionChoice::{Discover, Remote}` and existing endpoint
 and credential validation. `--embedded` and `--product` are refused. An omitted
-connection is a usage error; this slice does not select a default profile.
+connection is a usage error; the command requires an explicit profile.
 
 `--limit` defaults to 50 and accepts only ASCII decimal digits representing
 1..=128. Reject signs, whitespace, zero, fractions and overflow. Project IDs use

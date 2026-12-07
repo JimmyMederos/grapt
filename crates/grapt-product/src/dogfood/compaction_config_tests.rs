@@ -50,7 +50,7 @@ fn server_side_follows_provider_policy_even_with_legacy_overrides() -> Result<()
     let on = fold(&[r#"{"compaction":{"server_side":true}}"#])?;
     assert!(
         !on.server_side_on(AnthropicMessages),
-        "Anthropic always uses SE summary"
+        "Anthropic always uses Grapt summary"
     );
     Ok(())
 }
