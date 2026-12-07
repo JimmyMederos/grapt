@@ -35,9 +35,9 @@ use turns::{Report, Tracker};
 /// Commands waiting for the publisher; more are dropped and reported.
 const QUEUE: usize = 64;
 /// The longest a stopping service waits for the seat's last report.
-const STOP_WAIT: Duration = Duration::from_secs(1);
-/// Leave time inside `STOP_WAIT` for thread teardown.
-const FINAL_IDLE_BUDGET: Duration = Duration::from_millis(900);
+const STOP_WAIT: Duration = Duration::from_millis(3200);
+/// Allow an authenticated reconnect, leaving time for thread teardown.
+const FINAL_IDLE_BUDGET: Duration = Duration::from_secs(3);
 /// Waits before subscribing again while the hub has no subscriber room.
 const FIRST_RESUBSCRIBE: Duration = Duration::from_millis(100);
 const LAST_RESUBSCRIBE: Duration = Duration::from_secs(30);
