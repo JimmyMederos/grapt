@@ -237,7 +237,7 @@ impl Ending {
 /// call in more than one facet at once; one entry carried through its
 /// phases cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CallPhase {
+enum CallPhase {
     /// Seen in the provider stream; not yet launched or hosted.
     Observed,
     /// A local tool was launched; its terminal has not committed.
