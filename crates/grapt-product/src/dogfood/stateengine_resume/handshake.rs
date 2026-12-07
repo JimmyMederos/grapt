@@ -37,7 +37,7 @@ impl Handshake {
     pub(super) fn new(
         prior: Option<&Checkpoint>,
         packet: Option<&Verified>,
-        boot_fingerprint: Option<&str>,
+        principal: Option<Principal>,
     ) -> Self {
         let mut arguments = json!({"byte_budget": MAX_REPLY});
         if let Some(prior) = prior {
@@ -52,9 +52,7 @@ impl Handshake {
                 .iter()
                 .map(|old| Secret::new(old.cursor.expose().clone()))
                 .collect(),
-            principal: prior
-                .map(|prior| prior.principal.clone())
-                .or_else(|| boot_fingerprint.map(Principal::from_fingerprint)),
+            principal,
             context: String::new(),
             calls: 0,
             resumed_cold: false,

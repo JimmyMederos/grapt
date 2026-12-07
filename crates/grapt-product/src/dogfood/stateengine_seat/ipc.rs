@@ -197,30 +197,27 @@ mod native {
     }
 
     impl IpcSeatHost {
-        /// Run `call` on a live connection within the budget; any failure
-        /// drops the connection.
+        /// Keep the connection only after a complete exchange. Cancellation may
+        /// leave a partial request or an unread receipt, so the future owns it.
         async fn with<T>(
             &mut self,
             call: impl AsyncFnOnce(&mut Connection<NativeStream>) -> Result<T, String>,
         ) -> Result<T, String> {
+            let current = self.connection.take();
             let attempt = async {
-                if self.connection.is_none() {
-                    self.connection = Some(open(&self.config, &OFFERED).await?);
-                }
-                match self.connection.as_mut() {
-                    Some(connection) => call(connection).await,
-                    None => Err("the StateEngine connection is unavailable".to_owned()),
-                }
+                let mut connection = match current {
+                    Some(connection) => connection,
+                    None => open(&self.config, &OFFERED).await?,
+                };
+                let value = call(&mut connection).await?;
+                self.connection = Some(connection);
+                Ok(value)
             };
-            let outcome = tokio::time::timeout(CALL_BUDGET, attempt)
+            tokio::time::timeout(CALL_BUDGET, attempt)
                 .await
                 .unwrap_or_else(|_| {
                     Err(format!("StateEngine did not answer within {CALL_BUDGET:?}"))
-                });
-            if outcome.is_err() {
-                self.connection = None;
-            }
-            outcome
+                })
         }
     }
 

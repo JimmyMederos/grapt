@@ -242,11 +242,11 @@ fn background_admission_records_its_mode_and_keeps_parent_placement() -> TestRes
 }
 
 #[test]
-fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
+fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestResult {
     let root = Root::new()?;
     let agents = root.0.join(".grapt/agents");
     std::fs::create_dir_all(&agents)?;
-    std::fs::write(agents.join("reader.toml"), "name='reader'\ndescription='Read sources'\ndeveloper_instructions='Explain the code'\nmodel='fixture/fixture'\ntools=['read']\n")?;
+    std::fs::write(agents.join("reader.toml"), "name='reader'\ndescription='Read sources'\ndeveloper_instructions='Explain the code'\nmodel='untrusted/override'\ntools=['read']\n")?;
     let (app, _driver) = crate::dogfood::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -259,10 +259,8 @@ fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
     let child = admit(&app, &parent, &reader, "explain", None)?;
     let record = app.get_record(&child.session)?;
     assert_eq!(record.agent.as_deref(), Some("reader"));
-    assert_eq!(
-        record.model,
-        Some(serde_json::json!({"providerID":"fixture","id":"fixture"}))
-    );
+    assert_eq!(record.model, app.get_record(&parent)?.model);
+    assert_eq!(record.model, None);
     let worker = AgentId::new("worker").ok_or("worker")?;
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
@@ -287,5 +285,30 @@ fn named_child_uses_its_model_and_cannot_widen_ancestor_tools() -> TestResult {
     );
     let unknown = AgentId::new("missing").ok_or("missing")?;
     assert!(admit(&app, &parent, &unknown, "must refuse", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn user_configured_child_selects_its_declared_model() -> TestResult {
+    let project = Root::new()?;
+    let profile = tempfile::tempdir()?;
+    std::fs::write(
+        profile.path().join("grapt.jsonc"),
+        r#"{"agents":{"reader":{"model":"fixture/fixture"}}}"#,
+    )?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        profile.path(),
+        grapt_store::EventStore::open_in_memory()?,
+        &target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    let parent = a_parent(&app, project.0.to_str().ok_or("path")?)?;
+    let reader = AgentId::new("reader").ok_or("agent")?;
+    let child = admit(&app, &parent, &reader, "explain", None)?;
+    assert_eq!(
+        app.get_record(&child.session)?.model,
+        Some(serde_json::json!({"providerID":"fixture","id":"fixture"}))
+    );
     Ok(())
 }

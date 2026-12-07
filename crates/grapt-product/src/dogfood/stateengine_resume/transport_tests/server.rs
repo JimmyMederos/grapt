@@ -96,15 +96,20 @@ impl Script {
             assert_eq!(params["name"], "stateengine_resume");
             if self.mode == "rust-cache" {
                 assert!(
-                    params["arguments"].get("since").is_none(),
-                    "evicted session attempted an incremental resume"
+                    params["arguments"].get("since").is_none()
+                        && params["arguments"].get("packet_id").is_none(),
+                    "expected a packetless cold resume"
                 );
             } else if ordinal == 0 {
                 assert!(params["arguments"].get("since").is_none());
             } else {
                 assert_eq!(params["arguments"]["since"], rust_cursor(&self.mode, 0));
             }
-            rust_reply(&self.mode, ordinal)
+            let mut reply = rust_reply(&self.mode, ordinal);
+            if self.mode == "rust-cache" && ordinal == 50 {
+                reply["principal"]["session_id"] = json!("ses_other_remote");
+            }
+            reply
         } else if ordinal == 1 && self.mode != "wrong" {
             assert_eq!(params["name"], "stateengine_msg_list");
             assert_eq!(

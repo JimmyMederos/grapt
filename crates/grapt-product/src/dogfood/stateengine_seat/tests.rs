@@ -262,14 +262,14 @@ fn busy_hub() -> Result<Arc<grapt_api::DogfoodEventHub>, Box<dyn std::error::Err
     Ok(Arc::new(hub))
 }
 
-#[test]
-fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> TestResult {
+#[tokio::test]
+async fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> TestResult {
     let hub = busy_hub()?;
     // The only slot is taken, so the observer waits for room.
     let held = hub.subscribe_host()?;
     let stop = Arc::new(super::Stop::default());
     let desired = Arc::new(Desired::default());
-    let (commands, received) = std::sync::mpsc::sync_channel(8);
+    let (commands, mut received) = tokio::sync::mpsc::channel(8);
     let observer = {
         let (hub, stop, desired) = (Arc::clone(&hub), Arc::clone(&stop), Arc::clone(&desired));
         std::thread::spawn(move || super::observe(&hub, &stop, &desired, &commands))
@@ -285,7 +285,10 @@ fn the_observer_restates_before_deciding_waits_for_room_and_stops_idle() -> Test
     subscribed(&stop, Some(&first))?;
     let wait = Duration::from_secs(10);
     for _ in 0..2 {
-        assert_eq!(received.recv_timeout(wait)?, Command::Reconcile);
+        assert_eq!(
+            tokio::time::timeout(wait, received.recv()).await?,
+            Some(Command::Reconcile)
+        );
         assert_eq!(desired.get(), Some(Activity::Busy));
     }
     stop.stop();
@@ -423,4 +426,131 @@ async fn stopping_the_seat_ends_the_mail_wait_at_once() -> TestResult {
     // A seat already stopping never starts waiting.
     tokio::time::timeout(Duration::from_millis(100), stop.until_stopped()).await?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stopping_with_a_turn_in_flight_reconnects_to_report_idle() -> TestResult {
+    use grapt_stateengine_ipc::{observe_self, wire::StartIdentity, ProjectId};
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    use tokio::{io::AsyncReadExt, net::UnixListener, time::timeout};
+
+    let root = tempfile::Builder::new()
+        .prefix("grapt-seat-")
+        .tempdir_in("/tmp")?;
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
+    let socket = root.path().join("ipc");
+    let listener = UnixListener::bind(&socket)?;
+    let binary = std::fs::read_link("/proc/self/exe")?;
+    let peer = observe_self(1 << 32)?;
+    let StartIdentity::Linux { start_ticks } = peer.started else {
+        return Err("the fixture process has no Linux start identity".into());
+    };
+    let address = |path: &std::path::Path| json!({"encoding":"unix_bytes","units":path.as_os_str().as_bytes()});
+    let epoch = json!({"generation":1,"owner":{
+        "pid":peer.pid,"started":{"os":"linux","start_ticks":start_ticks},
+        "machine":"fixture","boot":"fixture","executable":address(&binary),"argv_sha256":"ab".repeat(32)
+    }});
+    let version = json!({"major":1,"minor":0});
+    let image = peer.image_sha256.to_string();
+    let endpoint = json!({"schema":1,"epoch":epoch,"generation":1,"api":version,
+        "address":{"kind":"unix_socket","path":address(&socket)},"kind":"standalone",
+        "package_version":"0.1.0","listener_port":null,"image_sha256":image});
+    for (name, bytes) in [
+        ("credential", vec![3; 32]),
+        ("endpoint.json", serde_json::to_vec(&endpoint)?),
+    ] {
+        let path = root.path().join(name);
+        std::fs::write(&path, bytes)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let (commands, received) = tokio::sync::mpsc::channel(2);
+    let (ending, ended) = std::sync::mpsc::channel();
+    let stop = Arc::new(super::Stop::default());
+    let desired = Arc::new(Desired::default());
+    desired.set(Activity::Busy);
+    let worker = super::spawn_publisher(
+        super::SeatConfig {
+            home: root.path().to_owned(),
+            binary,
+            project: ProjectId("prj_fixture".into()),
+            agent: AgentSelector::Id(AgentId("ag_fixture".into())),
+        },
+        Arc::default(),
+        desired,
+        received,
+        Arc::clone(&stop),
+        ending,
+    )?;
+    let seat = super::Seat {
+        stop,
+        threads: vec![worker],
+        ended,
+    };
+    let handshake = async |nonce| {
+        let (mut stream, _) = listener.accept().await?;
+        send_wire(
+            &mut stream,
+            json!({"version":version,"epoch":epoch,"nonce":vec![nonce;32],"image_sha256":image}),
+        )
+        .await?;
+        let hello = read_wire(&mut stream).await?;
+        assert_eq!(hello["authority"]["kind"], "owner_proof");
+        send_wire(&mut stream, json!({"version":version,"epoch":epoch,"generation":1,"maximum_reply_bytes":4096,
+            "package_version":"0.1.0","store_id":"store_fixture","capabilities":hello["client_capabilities"]})).await?;
+        Ok::<_, Box<dyn std::error::Error>>(stream)
+    };
+    let activity = async |stream: &mut tokio::net::UnixStream, state: &str| {
+        let request = read_wire(stream).await?;
+        assert_eq!(request["request"]["input"]["state"], state);
+        send_wire(stream, json!({"version":version,"request_id":request["request_id"],"generation":1,
+            "result":{"state":"output","value":{"schema":"se.session-activity/v1","window":null,"value":{
+                "agent_id":"ag_fixture","project_id":"prj_fixture","session_id":"ses_fixture","state":state,"turn_ended":false
+            }}}})).await
+    };
+    timeout(Duration::from_secs(15), async {
+        commands.try_send(turn("exe_in_flight"))?;
+        let mut original = handshake(1_u8).await?;
+        activity(&mut original, "busy").await?;
+        let request = read_wire(&mut original).await?;
+        assert_eq!(
+            request
+                .pointer("/request/input/arguments/vendor_turn_id")
+                .and_then(serde_json::Value::as_str),
+            Some("exe_in_flight"),
+            "{request}"
+        );
+        commands.try_send(turn("exe_queued"))?;
+        let shutdown = tokio::task::spawn_blocking(move || drop(seat));
+        // Hold the first receipt indefinitely and verify no other request uses this stream.
+        assert_eq!(original.read(&mut [0]).await?, 0);
+        let mut fresh = handshake(2_u8).await?;
+        activity(&mut fresh, "idle").await?;
+        assert_eq!(fresh.read(&mut [0]).await?, 0);
+        shutdown.await?;
+        assert!(commands.is_closed());
+        assert_eq!(commands.capacity(), 2);
+        TestResult::Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn send_wire(stream: &mut tokio::net::UnixStream, value: serde_json::Value) -> TestResult {
+    Ok(grapt_stateengine_ipc::write_frame(
+        stream,
+        &serde_json::to_vec(&value)?,
+        grapt_stateengine_ipc::MAX_FRAME_BYTES,
+    )
+    .await?)
+}
+
+#[cfg(target_os = "linux")]
+async fn read_wire(
+    stream: &mut tokio::net::UnixStream,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let frame =
+        grapt_stateengine_ipc::read_frame(stream, grapt_stateengine_ipc::MAX_FRAME_BYTES).await?;
+    Ok(serde_json::from_slice(&frame)?)
 }

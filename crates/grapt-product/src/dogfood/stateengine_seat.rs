@@ -15,12 +15,11 @@ use grapt_api::{DogfoodEventHub, DogfoodEventSubscription, SealedPrincipal, SseE
 use grapt_stateengine_ipc::{AgentId, AgentSelector};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{
-    channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError,
-};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use tokio::sync::mpsc::{self, error::TrySendError};
 
 mod config;
 mod ipc;
@@ -37,6 +36,8 @@ use turns::{Report, Tracker};
 const QUEUE: usize = 64;
 /// The longest a stopping service waits for the seat's last report.
 const STOP_WAIT: Duration = Duration::from_secs(1);
+/// Leave time inside `STOP_WAIT` for thread teardown.
+const FINAL_IDLE_BUDGET: Duration = Duration::from_millis(900);
 /// Waits before subscribing again while the hub has no subscriber room.
 const FIRST_RESUBSCRIBE: Duration = Duration::from_millis(100);
 const LAST_RESUBSCRIBE: Duration = Duration::from_secs(30);
@@ -77,7 +78,7 @@ pub(crate) fn install(
         }
     };
     let desired = Arc::new(Desired::default());
-    let (commands, received) = sync_channel(QUEUE);
+    let (commands, received) = mpsc::channel(QUEUE);
     let (ending, ended) = channel();
     let agent = Arc::new(OnceLock::new());
     if let AgentSelector::Id(id) = &config.agent {
@@ -176,7 +177,7 @@ struct Stop {
     /// Held only while waiting for subscriber room.
     pause: Mutex<()>,
     changed: Condvar,
-    /// Wakes the mail thread's wait.
+    /// Wakes the mail and publisher threads.
     stopping: tokio::sync::Notify,
 }
 
@@ -261,7 +262,7 @@ fn spawn_publisher(
     config: SeatConfig,
     agent: Arc<OnceLock<AgentId>>,
     desired: Arc<Desired>,
-    received: Receiver<Command>,
+    mut received: mpsc::Receiver<Command>,
     stop: Arc<Stop>,
     ending: Sender<()>,
 ) -> std::io::Result<JoinHandle<()>> {
@@ -277,31 +278,52 @@ fn spawn_publisher(
                 Err(error) => return warn("runtime-unavailable", &error.to_string()),
             };
             let mut publisher = Publisher::new(ipc::IpcSeatHost::new(config, agent), desired);
-            loop {
-                let command = match publisher.retry_in() {
-                    None => received.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                    Some(wait) => received.recv_timeout(wait),
-                };
-                match command {
-                    Ok(command) => {
-                        let stopping = runtime.block_on(async {
-                            tokio::select! {
-                                biased;
-                                () = stop.until_stopped() => true,
-                                () = publisher.apply(command) => false,
-                            }
-                        });
-                        if stopping {
-                            break;
+            runtime.block_on(async {
+                let mut turn_unconfirmed = false;
+                tokio::select! {
+                    biased;
+                    () = stop.until_stopped() => {}
+                    () = async {
+                        loop {
+                            let command = match publisher.retry_in() {
+                                None => received.recv().await,
+                                Some(wait) => tokio::select! {
+                                    biased;
+                                    command = received.recv() => command,
+                                    () = tokio::time::sleep(wait) => Some(Command::Reconcile),
+                                },
+                            };
+                            let Some(command) = command else { break };
+                            turn_unconfirmed = matches!(command, Command::Turn(_));
+                            publisher.apply(command).await;
+                            turn_unconfirmed = false;
                         }
-                    }
-                    Err(RecvTimeoutError::Timeout) => {
-                        runtime.block_on(publisher.apply(Command::Reconcile));
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
+                    } => {}
                 }
-            }
-            runtime.block_on(publisher.finish());
+                // Closing the queue fixes the set of accepted commands before counting
+                // them. A canceled exchange may already have reached the host.
+                received.close();
+                let mut queued_turns = 0;
+                while let Some(command) = received.recv().await {
+                    if matches!(command, Command::Turn(_)) {
+                        queued_turns += 1;
+                    }
+                }
+                if turn_unconfirmed || queued_turns > 0 {
+                    warn(
+                        "turns-at-stop",
+                        &format!(
+                            "{} active turn(s) unconfirmed, {queued_turns} queued turn(s) not sent",
+                            u8::from(turn_unconfirmed),
+                        ),
+                    );
+                }
+                match tokio::time::timeout(FINAL_IDLE_BUDGET, publisher.finish()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(reason)) => warn("final-idle-unconfirmed", &reason),
+                    Err(_) => warn("final-idle-unconfirmed", "the final Idle reply timed out"),
+                }
+            });
             // A stalled endpoint read must not hold this thread's exit.
             runtime.shutdown_background();
         })
@@ -370,7 +392,12 @@ async fn follow_mail(mut mail: Mail) {
 /// reconciliation ends a subscription in the ordinary course, and so does an
 /// overflow; the next subscription restates which sessions are busy before
 /// its first live frame, and only then is the seat's state decided again.
-fn observe(hub: &DogfoodEventHub, stop: &Stop, desired: &Desired, commands: &SyncSender<Command>) {
+fn observe(
+    hub: &DogfoodEventHub,
+    stop: &Stop,
+    desired: &Desired,
+    commands: &mpsc::Sender<Command>,
+) {
     let mut dropped = false;
     while let Some(subscription) = stop.subscribe(hub) {
         let mut tracker = Tracker::default();
@@ -411,7 +438,12 @@ fn observe(hub: &DogfoodEventHub, stop: &Stop, desired: &Desired, commands: &Syn
                     warn("queue-full", "a seat turn was dropped");
                 }
                 Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Closed(command)) => {
+                    if matches!(command, Command::Turn(_)) {
+                        warn("queue-closed", "a seat turn was not queued during shutdown");
+                    }
+                    return;
+                }
             }
         }
     }

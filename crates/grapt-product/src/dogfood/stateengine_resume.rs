@@ -41,7 +41,6 @@ pub(super) struct Checkpoint {
     agent: AgentId,
     window: Option<ContextWindowId>,
     launch: LaunchIdentity,
-    principal: Principal,
     cursor: Secret<String>,
     context: Secret<String>,
     packet_prefix_bytes: usize,
@@ -239,7 +238,12 @@ impl ResumeContext {
             })
         });
         let (launch, schema) = self.resume_route().await?;
-        let (capability, prior, packet) = self.held(&binding, &launch, pointer.as_ref())?;
+        let HeldResume {
+            capability,
+            prior,
+            packet,
+            principal,
+        } = self.held(&binding, &launch, pointer.as_ref())?;
         if packet.as_ref().and_then(|packet| packet.id()).is_some()
             && schema
                 .pointer("/properties/packet_id/type")
@@ -254,9 +258,9 @@ impl ResumeContext {
             .transpose()?
             .flatten();
         if boot_fingerprint.is_some_and(|expected| {
-            prior
+            principal
                 .as_ref()
-                .is_some_and(|prior| !prior.principal.matches_fingerprint(expected))
+                .is_some_and(|principal| !principal.matches_fingerprint(expected))
         }) {
             return Err(E::Principal);
         }
@@ -274,8 +278,8 @@ impl ResumeContext {
             project: &project,
             external_agent: &external_agent,
         };
-        let start =
-            handshake::Handshake::new(prior.as_deref(), packet.as_deref(), boot_fingerprint);
+        let principal = principal.or_else(|| boot_fingerprint.map(Principal::from_fingerprint));
+        let start = handshake::Handshake::new(prior.as_deref(), packet.as_deref(), principal);
         let done = self.handshake(&peer, start).await?;
         let (context, packet_prefix_bytes) = packet_prefixed(
             done.context,
@@ -289,13 +293,14 @@ impl ResumeContext {
             agent: self.agent.clone(),
             window,
             launch,
-            principal: done.principal.ok_or(E::Principal)?,
             cursor: done.cursor.ok_or(E::Incomplete)?,
             context: Secret::new(context.clone()),
             packet_prefix_bytes,
             packet,
         };
-        self.publish(checkpoint, capability, packet_source).await?;
+        let principal = done.principal.ok_or(E::Principal)?;
+        self.publish(checkpoint, principal, capability, packet_source)
+            .await?;
         self.input = Some(context_item(context));
         Ok(())
     }
@@ -324,7 +329,13 @@ impl ResumeContext {
         let packet = pointer
             .map(|pointer| held.packets.load(&self.session, binding, pointer))
             .transpose()?;
-        Ok((capability, prior, packet))
+        let principal = held.resume_principals.get(&self.session).cloned();
+        Ok(HeldResume {
+            capability,
+            prior,
+            packet,
+            principal,
+        })
     }
 
     /// Store `checkpoint` only while the durable binding and the process
@@ -333,6 +344,7 @@ impl ResumeContext {
     async fn publish(
         &self,
         checkpoint: Checkpoint,
+        principal: Principal,
         capability: Arc<Secret<String>>,
         packet_source: Option<String>,
     ) -> Result<(), ContinuityUnavailable> {
@@ -358,7 +370,17 @@ impl ResumeContext {
                 let bytes = checkpoint.context.expose().len()
                     + checkpoint.cursor.expose().len()
                     + checkpoint.binding.len();
-                held.resumes.insert(session, checkpoint, bytes)
+                // A parallel refresh may have pinned the capability during I/O.
+                if held
+                    .resume_principals
+                    .get(&session)
+                    .is_some_and(|pinned| pinned != &principal)
+                {
+                    return Err(E::Principal);
+                }
+                held.resumes.insert(session.clone(), checkpoint, bytes)?;
+                held.resume_principals.insert(session, principal);
+                Ok(())
             })
             .await
             .map_err(|_| E::Binding)?
@@ -476,13 +498,13 @@ impl ResumeContext {
     }
 }
 
-/// A Session's capability, its still-valid prior checkpoint, and its
-/// launch packet's verified bytes.
-type HeldResume = (
-    Arc<Secret<String>>,
-    Option<Arc<Checkpoint>>,
-    Option<Arc<packet::Verified>>,
-);
+/// A live capability and the continuity it has verified so far.
+struct HeldResume {
+    capability: Arc<Secret<String>>,
+    prior: Option<Arc<Checkpoint>>,
+    packet: Option<Arc<packet::Verified>>,
+    principal: Option<Principal>,
+}
 
 /// `context` behind a legacy launch packet's context, with its length. The
 /// packet's context waits for the handshake's cursor redactions, and keeps a

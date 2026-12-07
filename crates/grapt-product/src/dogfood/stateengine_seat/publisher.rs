@@ -138,10 +138,9 @@ impl<H: SeatHost> Publisher<H> {
         })
     }
 
-    /// Ask once more now, whatever the wait: the service is stopping.
-    pub(super) async fn finish(&mut self) {
-        self.retry = None;
-        self.apply(Command::Reconcile).await;
+    /// Confirm Idle even if a canceled activity exchange may have changed it.
+    pub(super) async fn finish(&mut self) -> Result<(), String> {
+        self.host.activity(Activity::Idle).await.map(drop)
     }
 
     /// Report the desired state unless the host already holds it, and name

@@ -521,7 +521,7 @@ async fn a_stalled_resume_returns_before_the_step_watchdog(
 }
 
 #[tokio::test]
-async fn fifty_sessions_keep_resuming_after_the_oldest_checkpoints_are_evicted() -> TestResult {
+async fn evicted_checkpoints_keep_the_live_capability_principal_pinned() -> TestResult {
     let directory = "/scc-resume-cache";
     let wired = wire(
         "rust-cache",
@@ -573,12 +573,18 @@ async fn fifty_sessions_keep_resuming_after_the_oldest_checkpoints_are_evicted()
         assert!(resume.take_input()?.is_some());
         sessions.push(resume);
     }
-    for index in [0, 49] {
-        let resume = sessions.get_mut(index).ok_or("missing test session")?;
-        resume.refresh().await.map_err(|error| error.to_string())?;
-        assert!(resume.take_input()?.is_some());
-    }
-    assert_eq!(wired.calls.load(Ordering::SeqCst), 51);
+    let oldest = sessions.first_mut().ok_or("missing oldest session")?;
+    // The fixture changes only the remote session ID, then restores it.
+    assert_eq!(
+        oldest.refresh().await,
+        Err(ContinuityUnavailable::Principal)
+    );
+    oldest.refresh().await.map_err(|error| error.to_string())?;
+    assert!(oldest.take_input()?.is_some());
+    let newest = sessions.last_mut().ok_or("missing newest session")?;
+    newest.refresh().await.map_err(|error| error.to_string())?;
+    assert!(newest.take_input()?.is_some());
+    assert_eq!(wired.calls.load(Ordering::SeqCst), 52);
     wired.peer.abort();
     Ok(())
 }

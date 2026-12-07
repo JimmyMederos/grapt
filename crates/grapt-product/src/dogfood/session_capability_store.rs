@@ -85,6 +85,9 @@ pub(in crate::dogfood) struct SessionCapabilityStore<ResumeProof> {
     pub(in crate::dogfood) producer_bindings:
         BTreeMap<SessionId, Arc<std::sync::atomic::AtomicBool>>,
     pub(in crate::dogfood) native_principals: BTreeMap<SessionId, grapt_api::SealedPrincipal>,
+    /// A verified remote identity lives as long as the capability that earned it.
+    pub(in crate::dogfood) resume_principals:
+        BTreeMap<SessionId, super::continuity_principal::Principal>,
     pub(in crate::dogfood) resumes: ResumeCache<ResumeProof>,
     pub(in crate::dogfood) packets: super::continuity_packet::Cache,
     /// Where each Session's continuity level is published.
@@ -98,6 +101,7 @@ impl<ResumeProof> Default for SessionCapabilityStore<ResumeProof> {
             values: BTreeMap::new(),
             producer_bindings: BTreeMap::new(),
             native_principals: BTreeMap::new(),
+            resume_principals: BTreeMap::new(),
             resumes: ResumeCache::default(),
             packets: Default::default(),
             attention: None,
@@ -139,6 +143,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
         );
         self.native_principals.remove(&session);
         self.bytes = bytes;
+        self.resume_principals.remove(&session);
         self.resumes.remove(&session);
         self.packets.remove(&session);
         Ok(())
@@ -154,6 +159,7 @@ impl<ResumeProof> SessionCapabilityStore<ResumeProof> {
             self.bytes -= capability.expose().len();
         }
         self.native_principals.remove(session);
+        self.resume_principals.remove(session);
         self.resumes.remove(session);
         self.packets.remove(session);
     }
