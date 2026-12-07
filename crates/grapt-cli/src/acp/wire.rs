@@ -299,6 +299,12 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         }
     }
 
+    pub(super) fn has_buffered_frame(&self) -> bool {
+        self.chunk[self.start..self.end]
+            .split_inclusive(|&byte| byte == b'\n')
+            .any(|line| line.ends_with(b"\n") && !matches!(line, b"\n" | b"\r\n"))
+    }
+
     pub async fn next(&mut self) -> std::io::Result<FrameRead> {
         loop {
             if self.start == self.end {

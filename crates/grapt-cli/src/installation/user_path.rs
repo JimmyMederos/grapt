@@ -67,10 +67,65 @@ fn normalize(entry: &str) -> String {
         .replace('/', "\\")
         .to_lowercase()
 }
-fn contains(text: &str, entry: &str) -> bool {
+/// Expand one REG_EXPAND_SZ segment the way the shell will see it. An unknown
+/// or unterminated reference stays literal, matching Windows expansion.
+fn expand_segment(
+    segment: &str,
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    let mut output = String::new();
+    let mut rest = segment;
+    while let Some((literal, tail)) = rest.split_once('%') {
+        output.push_str(literal);
+        let Some((name, after)) = tail.split_once('%') else {
+            output.push('%');
+            rest = tail;
+            break;
+        };
+        match resolve(name)? {
+            Some(value) if !name.is_empty() => output.push_str(&value),
+            _ => {
+                output.push('%');
+                output.push_str(name);
+                output.push('%');
+            }
+        }
+        if output.len() > CAP {
+            return Err("expanded USER Path segment exceeds its bound".into());
+        }
+        rest = after;
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
+/// Index of the first USER Path segment naming `entry`. An expandable value is
+/// compared after expansion, so `%LOCALAPPDATA%\grapt\bin` is recognized.
+fn position(
+    current: &Snapshot,
+    entry: &str,
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<Option<usize>, String> {
+    let text = current.text()?;
     let entry = normalize(entry);
-    text.split(';')
-        .any(|part| !part.is_empty() && normalize(part) == entry)
+    for (index, part) in text.split(';').enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        let part = if current.kind == Some(true) && part.contains('%') {
+            expand_segment(part, resolve)?
+        } else {
+            part.to_owned()
+        };
+        if normalize(&part) == entry {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
+
+fn literal(_: &str) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -186,6 +241,51 @@ fn system_value(name: &str) -> Result<Option<String>, String> {
         return Err("System Path depends on a nested expandable System variable; use a literal System value before installation".into());
     }
     Ok(Some(text))
+}
+
+/// Resolve a USER Path reference as the merged environment will: a USER
+/// variable wins over the System one of the same name.
+#[cfg(not(test))]
+fn user_value(name: &str) -> Result<Option<String>, String> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, KEY_READ},
+        RegKey,
+    };
+    if name.is_empty() || name.len() > 256 || name.contains(['\\', '/', '=', '\0']) {
+        return Ok(None);
+    }
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags("Environment", KEY_READ)
+        .map_err(|error| format!("USER environment cannot be opened: {:?}", error.kind()))?;
+    let value = read_value(key, "USER", name)?;
+    if value.kind.is_some() {
+        return value.text().map(Some);
+    }
+    user_value_fallback(name, system_value(name)?, || {
+        std::env::var_os("LOCALAPPDATA")
+    })
+}
+
+/// Windows constructs LOCALAPPDATA from the signed-in profile. Its process
+/// value is also the authority for the installer's prefix when no registry
+/// environment value overrides it.
+fn user_value_fallback(
+    name: &str,
+    system: Option<String>,
+    local_app_data: impl FnOnce() -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, String> {
+    if system.is_some() || !name.eq_ignore_ascii_case("LOCALAPPDATA") {
+        return Ok(system);
+    }
+    let Some(path) = local_app_data() else {
+        return Ok(None);
+    };
+    if !Path::new(&path).is_absolute() {
+        return Err("LOCALAPPDATA is not an absolute profile directory".into());
+    }
+    path.into_string()
+        .map(Some)
+        .map_err(|_| "LOCALAPPDATA is not Unicode".into())
 }
 
 #[cfg(not(test))]
@@ -345,10 +445,21 @@ fn ownership(prefix: &Path, entry: &str) -> Result<Option<Ownership>, String> {
     Ok(Some(record))
 }
 
+/// Plan against literal segments only: an ownership record is attested
+/// structurally, independent of the environment at verification time.
 fn plan_install(
     current: &Snapshot,
     entry: &str,
     previous: Option<&Ownership>,
+) -> Result<Option<Ownership>, String> {
+    plan_install_resolved(current, entry, previous, &mut literal)
+}
+
+fn plan_install_resolved(
+    current: &Snapshot,
+    entry: &str,
+    previous: Option<&Ownership>,
+    resolve: &mut impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<Option<Ownership>, String> {
     if entry.is_empty()
         || entry.len() > 4096
@@ -375,14 +486,10 @@ fn plan_install(
             return Err("USER Path changed since interrupted installation; its owned intent requires inspection".into());
         }
     }
-    if contains(&text, entry) {
+    if let Some(index) = position(current, entry, resolve)? {
         // Preserve an entry we did not add. Refuse ambiguous precedence rather
         // than silently moving it or accepting an earlier shadowing command.
-        if text
-            .split(';')
-            .next()
-            .is_none_or(|first| normalize(first) != normalize(entry))
-        {
+        if index != 0 {
             return Err("the command directory already occurs behind other USER Path entries that may shadow se or grapt; move that existing entry to the front and retry".into());
         }
         return Ok(None);
@@ -432,7 +539,9 @@ pub(super) async fn install(prefix: &Path) -> Result<String, String> {
     let entry = super::display_path(&prefix.join("bin"));
     let current = read()?;
     let previous = ownership(prefix, &entry)?;
-    if let Some(mut record) = plan_install(&current, &entry, previous.as_ref())? {
+    if let Some(mut record) =
+        plan_install_resolved(&current, &entry, previous.as_ref(), &mut user_value)?
+    {
         let save = |record: &Ownership| {
             io::replace(
                 &prefix.join(RECORD),
@@ -507,14 +616,29 @@ mod tests {
         .with_text(r"%TOOLS%\bin;;C:\Other;")?;
         assert_eq!(snapshot.text()?, r"%TOOLS%\bin;;C:\Other;");
         assert_eq!(snapshot.kind, Some(true));
-        assert!(contains(
-            r#"C:\Other;"c:/users/example/bin/";"#,
-            r"C:\Users\example\bin"
-        ));
-        assert!(!contains(
-            r"C:\Users\example\bin-extra",
-            r"C:\Users\example\bin"
-        ));
+        let literal_path = |text: &str| {
+            Snapshot {
+                kind: Some(false),
+                bytes: Vec::new(),
+            }
+            .with_text(text)
+        };
+        assert_eq!(
+            position(
+                &literal_path(r#"C:\Other;"c:/users/example/bin/";"#)?,
+                r"C:\Users\example\bin",
+                &mut literal
+            )?,
+            Some(1)
+        );
+        assert_eq!(
+            position(
+                &literal_path(r"C:\Users\example\bin-extra")?,
+                r"C:\Users\example\bin",
+                &mut literal
+            )?,
+            None
+        );
         Ok(())
     }
     #[test]
@@ -575,6 +699,35 @@ mod ownership_tests {
         );
         assert!(plan_install(&snapshot(r"C:\Owned\bin;C:\Shadow")?, entry, None)?.is_none());
         assert_eq!(before.text()?, r"C:\Shadow;C:\Owned\bin;C:\Other");
+        Ok(())
+    }
+    #[test]
+    fn expandable_user_entries_are_recognized_after_expansion() -> Result<(), String> {
+        let profile = std::env::temp_dir().join("grapt-profile-fixture");
+        let profile = profile
+            .to_str()
+            .ok_or("fixture profile path is not Unicode")?;
+        let mut environment = |name: &str| user_value_fallback(name, None, || Some(profile.into()));
+        let entry = format!(r"{profile}\grapt\bin");
+        let entry = entry.as_str();
+        let front = snapshot(r"%LOCALAPPDATA%\grapt\bin;C:\Other")?;
+        assert!(
+            plan_install_resolved(&front, entry, None, &mut environment)?.is_none(),
+            "an expandable entry naming this directory must not gain a literal duplicate"
+        );
+        let behind = snapshot(r"C:\Shadow;%LOCALAPPDATA%\grapt\bin")?;
+        assert!(
+            plan_install_resolved(&behind, entry, None, &mut environment)
+                .is_err_and(|reason| reason.contains("may shadow")),
+            "an expandable entry behind other directories must report its precedence"
+        );
+        let unknown = snapshot(r"%UNSET%\grapt\bin;%;C:\Other")?;
+        let plan = plan_install_resolved(&unknown, entry, None, &mut environment)?
+            .ok_or("unknown reference must stay literal and not match")?;
+        assert_eq!(
+            plan.after.text()?,
+            format!(r"{entry};%UNSET%\grapt\bin;%;C:\Other")
+        );
         Ok(())
     }
     #[test]

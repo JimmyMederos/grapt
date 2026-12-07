@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Mutex, Semaphore};
+use tokio::sync::{mpsc, Mutex, Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::diagnostics::DiagnosticOutput;
@@ -64,6 +64,7 @@ where
         semaphore: Arc::new(Semaphore::new(limits.values().acp_inflight)),
         active: Arc::new(Mutex::new(BTreeSet::new())),
         maximum: limits.values().acp_inflight,
+        batch_drained: Arc::new(Notify::new()),
     };
     let mut tasks = JoinSet::new();
     let mut reader = FrameReader::new(input, limits);
@@ -91,6 +92,9 @@ where
                     Ok(frame) => {
                         if let Err(error) = dispatch.frame(frame, &mut tasks).await {
                             break Err(error);
+                        }
+                        if !reader.has_buffered_frame() {
+                            dispatch.batch_drained.notify_waiters();
                         }
                     }
                     Err(error) => break Err(AcpConnectionError::Read(error.kind())),
@@ -121,6 +125,7 @@ struct ConnectionDispatch {
     semaphore: Arc<Semaphore>,
     active: Arc<Mutex<BTreeSet<RpcId>>>,
     maximum: usize,
+    batch_drained: Arc<Notify>,
 }
 
 impl ConnectionDispatch {
@@ -137,16 +142,36 @@ impl ConnectionDispatch {
                 return self.peer.message(Inbound::failure(None, &fault)).await;
             }
         };
-        match Inbound::decode(&frame) {
+        let inbound = Inbound::decode(&frame);
+        if let Ok(Inbound::Request { id, .. }) | Err((Some(id), _)) = &inbound {
+            if !refusal_fits(id, self.peer.frame_limit())? {
+                let fault =
+                    RpcFault::invalid_request("ACP request id exceeds the response frame bound");
+                return self.peer.message(Inbound::failure(None, &fault)).await;
+            }
+        }
+        match inbound {
             Ok(Inbound::Request { id, method, params }) => {
                 self.request(tasks, id, method, params).await
             }
             Ok(Inbound::Notification { method, params }) => {
-                if let Err(fault) = self.service.handle_notification(&method, params).await {
-                    self.peer.diagnostic(format!(
-                        "ACP notification refused: {} ({})",
-                        fault.message, fault.code
-                    ));
+                match self
+                    .service
+                    .clone()
+                    .prepare_notification(&method, params)
+                    .await
+                {
+                    Ok(Some(interrupt)) => {
+                        let peer = self.peer.clone();
+                        tasks.spawn(async move {
+                            if let Err(fault) = interrupt.await {
+                                notification_refused(&peer, fault);
+                            }
+                            Ok(())
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(fault) => notification_refused(&self.peer, fault),
                 }
                 Ok(())
             }
@@ -158,9 +183,13 @@ impl ConnectionDispatch {
                 Ok(())
             }
             Err((id, fault)) => {
-                self.peer
-                    .message(Inbound::failure(id.as_ref(), &fault))
-                    .await
+                send_response(
+                    &self.peer,
+                    id.as_ref(),
+                    Inbound::failure(id.as_ref(), &fault),
+                    None,
+                )
+                .await
             }
         }
     }
@@ -174,24 +203,30 @@ impl ConnectionDispatch {
     ) -> Result<(), AcpConnectionError> {
         let fault = match admit_request(&self.active, &self.semaphore, &id).await {
             RequestAdmission::Admitted(permit) => {
-                let service = self.service.clone();
+                let (timing, batch) = if method == "session/prompt" {
+                    let timing = super::session::session_id(&params)
+                        .ok()
+                        .map(|session| self.service.timing.context(session));
+                    // A task on another worker must not submit before a cancel
+                    // already buffered behind its prompt has been dispatched.
+                    (timing, Some(self.batch_drained.clone().notified_owned()))
+                } else {
+                    (None, None)
+                };
+                let request = self.service.clone().prepare_request(method, params).await;
                 let peer = self.peer.clone();
                 let active = self.active.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    let timing = if method == "session/prompt" {
-                        super::session::session_id(&params)
-                            .ok()
-                            .map(|session| service.timing.context(session))
-                    } else {
-                        None
-                    };
-                    let result = service.handle_request(&method, params).await;
+                    if let Some(batch) = batch {
+                        batch.await;
+                    }
+                    let result = request.await;
                     let message = match result {
                         Ok(result) => Inbound::success(&id, result),
                         Err(fault) => Inbound::failure(Some(&id), &fault),
                     };
-                    let written = peer.message_with_timing(message, timing).await;
+                    let written = send_response(&peer, Some(&id), message, timing).await;
                     remove_active(&active, &id).await;
                     written
                 });
@@ -200,7 +235,48 @@ impl ConnectionDispatch {
             RequestAdmission::Duplicate => RpcFault::invalid_request("duplicate active request id"),
             RequestAdmission::Busy => RpcFault::server_busy(self.maximum),
         };
-        self.peer.message(Inbound::failure(Some(&id), &fault)).await
+        send_response(
+            &self.peer,
+            Some(&id),
+            Inbound::failure(Some(&id), &fault),
+            None,
+        )
+        .await
+    }
+}
+
+fn notification_refused(peer: &Peer, fault: RpcFault) {
+    peer.diagnostic(format!(
+        "ACP notification refused: {} ({})",
+        fault.message, fault.code
+    ));
+}
+
+/// An admitted ID must fit the fallback error with its exact JSON escaping.
+fn refusal_fits(id: &RpcId, maximum: usize) -> Result<bool, AcpConnectionError> {
+    let value = Inbound::failure(Some(id), &response_overflow(maximum));
+    let encoded = serde_json::to_vec(&value).map_err(|_| AcpConnectionError::Task)?;
+    Ok(encoded.len() < maximum)
+}
+
+fn response_overflow(maximum: usize) -> RpcFault {
+    RpcFault::internal(format!(
+        "ACP response exceeded the {maximum}-byte frame bound"
+    ))
+}
+
+async fn send_response(
+    peer: &Peer,
+    id: Option<&RpcId>,
+    message: Value,
+    timing: Option<grapt_types::timing::TimingContext>,
+) -> Result<(), AcpConnectionError> {
+    match peer.message_with_timing(message, timing).await {
+        Err(AcpConnectionError::OutputFrameTooLarge { maximum }) => {
+            peer.message(Inbound::failure(id, &response_overflow(maximum)))
+                .await
+        }
+        result => result,
     }
 }
 
@@ -222,7 +298,11 @@ where
                 timing,
             } => {
                 let result = write_message(&mut output, &value, maximum, timing.as_ref()).await;
-                let failed = result.is_err();
+                // An oversized frame is refused before any byte is written, so
+                // the stream stays intact: only its sender learns of it.
+                let failed = result.as_ref().is_err_and(|error| {
+                    !matches!(error, AcpConnectionError::OutputFrameTooLarge { .. })
+                });
                 let _settled = settled.send(result);
                 let (samples, lost) = observer.drain();
                 for sample in samples {

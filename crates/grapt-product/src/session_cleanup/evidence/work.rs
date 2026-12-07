@@ -26,12 +26,17 @@ pub(super) struct WorkEvidence {
     last_work: Option<u64>,
     execution_terminal: Option<u64>,
     ambiguous: bool,
+    /// Whether the newest owner status, unless an execution terminal
+    /// followed it, still reads running or waiting.
+    status_active: bool,
     pub(super) observed_ms: i64,
 }
 
 impl WorkEvidence {
     pub(super) fn execution_settled(&mut self, seq: u64) {
         self.execution_terminal = Some(seq);
+        // A terminal supersedes the owner status its execution started with.
+        self.status_active = false;
     }
 
     /// False means the event is not understood well enough to permit cleanup.
@@ -123,6 +128,18 @@ impl WorkEvidence {
             EventKind::SessionRequestContextV1 => {
                 grapt_event::request_context::decode(data)?;
             }
+            // Every execution journals its owner's status. It is operational
+            // evidence, not work: it settles only by its newest state.
+            EventKind::SessionStatusStartedV1 | EventKind::SessionStatusChangedV1 => {
+                let Ok(status) = serde_json::from_value::<OwnerStatus>(data.clone()) else {
+                    return Ok(false);
+                };
+                if status.session != session.as_str() || status.execution.is_empty() {
+                    return Err("session status identity differs from its aggregate".into());
+                }
+                self.status_active = status.state.active();
+                return Ok(true);
+            }
             EventKind::SessionConfigBoundV1 | EventKind::SessionInstructionsUpdatedV2 => {
                 validate_session_context(kind, session, data)?;
                 return Ok(true);
@@ -187,6 +204,7 @@ impl WorkEvidence {
         let permission = self.permissions.outcome();
         let messages = self.history.messages().map_err(|error| error.to_string())?;
         Ok(self.ambiguous
+            || self.status_active
             || self.tools.unresolved()
             || !self.inbox_fold.pending.is_empty()
             || self.forms.values().any(|state| !state.is_terminal())
@@ -284,6 +302,16 @@ fn uncertain(reason: &StepTerminalReason) -> bool {
                 effect: ExternalEffectState::Ambiguous { .. }
             }
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerStatus {
+    #[serde(rename = "sessionID")]
+    session: String,
+    #[serde(rename = "executionID")]
+    execution: String,
+    state: grapt_service_state::State,
 }
 
 #[derive(Deserialize)]

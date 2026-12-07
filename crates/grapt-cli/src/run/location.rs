@@ -28,7 +28,11 @@ pub(super) async fn create(runner: &Runner) -> Result<(SessionId, u32), RunError
     })?;
     let created = runner
         .client
-        .create_session_at_selected(directory, &runner.selection)
+        .create_session_at_selected(
+            directory,
+            &runner.selection,
+            grapt_types::SessionLaunch::Headless,
+        )
         .await?;
     Ok((created.data().get().id().get().as_inner().clone(), 1))
 }

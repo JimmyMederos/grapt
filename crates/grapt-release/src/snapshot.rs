@@ -184,6 +184,11 @@ pub(crate) fn revalidate_distinct_physical_files(
     require_distinct_physical_files(identities)
 }
 
+/// Fingerprint a database as SQLite reads it: the main file followed by any
+/// write-ahead log. Committed frames not yet checkpointed live only in `-wal`,
+/// so a main-file-only digest would call a moved database unchanged. The
+/// `-shm` index is derived, rewritten by readers, and deliberately excluded.
+/// The byte count is the main file length.
 pub fn fingerprint_file(path: &Path) -> Result<(u64, DatabaseFingerprint), SnapshotError> {
     let mut file = std::fs::File::open(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -199,12 +204,38 @@ pub fn fingerprint_file(path: &Path) -> Result<(u64, DatabaseFingerprint), Snaps
         )));
     }
     let mut hasher = Sha256::new();
+    let bytes = hash_into(&mut file, &mut hasher)?;
+    match std::fs::File::open(wal_path(path)) {
+        Ok(mut wal) => {
+            if !wal.metadata()?.is_file() {
+                return Err(SnapshotError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "database write-ahead log is not a file",
+                )));
+            }
+            // An empty log carries no frames and reads exactly like an absent
+            // one; only frame bytes enter the digest, behind a separator.
+            let mut log = Sha256::new();
+            if hash_into(&mut wal, &mut log)? > 0 {
+                hasher.update(b"\0grapt-sqlite-wal\0");
+                hasher.update(log.finalize());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(SnapshotError::Io(error)),
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    let fingerprint = DatabaseFingerprint::new(digest).ok_or(SnapshotError::InvalidFingerprint)?;
+    Ok((bytes, fingerprint))
+}
+
+fn hash_into(file: &mut std::fs::File, hasher: &mut Sha256) -> Result<u64, SnapshotError> {
     let mut buffer = [0_u8; HASH_BUFFER_BYTES];
     let mut bytes = 0_u64;
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
-            break;
+            return Ok(bytes);
         }
         let read_u64 = u64::try_from(read).map_err(|_| SnapshotError::ByteCountOverflow)?;
         bytes = bytes
@@ -212,9 +243,12 @@ pub fn fingerprint_file(path: &Path) -> Result<(u64, DatabaseFingerprint), Snaps
             .ok_or(SnapshotError::ByteCountOverflow)?;
         hasher.update(&buffer[..read]);
     }
-    let digest = format!("{:x}", hasher.finalize());
-    let fingerprint = DatabaseFingerprint::new(digest).ok_or(SnapshotError::InvalidFingerprint)?;
-    Ok((bytes, fingerprint))
+}
+
+fn wal_path(database: &Path) -> PathBuf {
+    let mut value = database.as_os_str().to_owned();
+    value.push("-wal");
+    PathBuf::from(value)
 }
 
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, SnapshotError> {

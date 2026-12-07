@@ -30,3 +30,18 @@ fn a_finished_watcher_returns_its_result() -> Result<(), Box<dyn std::error::Err
     assert_eq!(watcher.finish().ok(), Some(true));
     Ok(())
 }
+
+/// A watcher that panics while its owner is not unwinding is never silently
+/// dropped: the panic continues in the owner.
+#[test]
+fn a_dropped_watchers_panic_reaches_its_owner() {
+    let unwound = std::panic::catch_unwind(|| {
+        let _watcher = Watcher::<()>::spawn("test watcher", |_done| {
+            std::panic::panic_any("watcher panicked")
+        });
+    });
+    let Err(payload) = unwound else {
+        panic!("the watcher's panic was dropped with it");
+    };
+    assert_eq!(super::panic_text(payload.as_ref()), "watcher panicked");
+}

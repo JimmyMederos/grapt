@@ -236,8 +236,13 @@ impl AdvisoryEvent {
         )
     }
 
-    pub const fn requires_durable_relist(&self) -> bool {
-        true
+    /// Whether durable history must be read again: after an event that
+    /// carries a durable reference, and after each stream handshake, which
+    /// opens a gap whose events were never seen. Live kinds (deltas, tool
+    /// progress, usage, status) arrive per chunk and change no durable
+    /// history; relisting for each would cost two full reads per chunk.
+    pub fn requires_durable_relist(&self) -> bool {
+        self.durable.is_some() || self.kind == "server.connected"
     }
 
     pub fn cursor_record(&self) -> Result<Option<CursorRecord>, AdvisoryError> {

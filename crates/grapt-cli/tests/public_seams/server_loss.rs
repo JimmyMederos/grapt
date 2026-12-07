@@ -285,6 +285,7 @@ struct TerminalPollLog {
 
 async fn spawn_terminal_poll_server(
     foreign_events: bool,
+    own_progress: bool,
 ) -> TestResult<(
     String,
     tokio::task::JoinHandle<TestResult<TerminalPollLog>>,
@@ -343,9 +344,15 @@ async fn spawn_terminal_poll_server(
                     }
                     _ = beat.tick(), if foreign_events && log.admitted_at.is_some() && log.frames.len() < 60 => {
                         let ordinal = log.frames.len();
-                        let frame = format!(
-                            "event: message\ndata: {{\"type\":\"session.text.delta\",\"id\":\"evt_peer_{ordinal}\",\"created\":1.0,\"data\":{{\"sessionID\":\"ses_peer\",\"assistantMessageID\":\"msg_peer\",\"ordinal\":{ordinal},\"delta\":\".\"}}}}\n\n"
-                        );
+                        let frame = if own_progress {
+                            format!(
+                                "event: message\ndata: {{\"type\":\"session.tool.progress\",\"id\":\"evt_progress_{ordinal}\",\"created\":1.0,\"data\":{{\"sessionID\":\"ses_a\",\"callID\":\"call_a\",\"output\":\".\"}}}}\n\n"
+                            )
+                        } else {
+                            format!(
+                                "event: message\ndata: {{\"type\":\"session.text.delta\",\"id\":\"evt_peer_{ordinal}\",\"created\":1.0,\"data\":{{\"sessionID\":\"ses_peer\",\"assistantMessageID\":\"msg_peer\",\"ordinal\":{ordinal},\"delta\":\".\"}}}}\n\n"
+                            )
+                        };
                         grapt_cli::AdvisoryEvent::decode_sse(frame.as_bytes(), CliLimits::production())?;
                         events.as_mut().ok_or("event stream absent")?.write_all(frame.as_bytes()).await?;
                         log.frames.push(began.elapsed());
@@ -359,12 +366,52 @@ async fn spawn_terminal_poll_server(
     Ok((format!("http://{address}"), server, shutdown))
 }
 
+/// Live, non-durable progress for the run's own Session changes no durable
+/// history, so it costs no durable read: reads track time, not chunk count.
+#[tokio::test]
+async fn live_progress_chunks_cost_no_durable_reads() -> TestResult {
+    let (endpoint, server, shutdown) = spawn_terminal_poll_server(true, true).await?;
+    let mut output = BoundedOutput::new(
+        Vec::new(),
+        Vec::new(),
+        OutputMode::Jsonl,
+        CliLimits::production(),
+    );
+    let result = tokio::time::timeout(Duration::from_secs(4), async {
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+            Runner::new(client(&endpoint)?)
+                .run_selected("ses_a".parse()?, 1, "hello".to_owned(), &mut output)
+                .await?,
+        )
+    })
+    .await;
+    let stopped = shutdown.send(());
+    let log = server.await??;
+    stopped.map_err(|_| "terminal-poll server ended before joined cleanup")?;
+    let receipt = result.map_err(|_| format!("run did not finish: {log:?}"))??;
+    assert_eq!(receipt.exit, ExitClass::Success, "{log:?}");
+    assert!(log.frames.len() >= 5, "too little live traffic: {log:?}");
+    let reads = log
+        .requests
+        .iter()
+        .filter(|(request, _, _)| request == "GET /api/session/ses_a/message")
+        .count();
+    // One terminal read, plus at most one per activity poll: never one per chunk.
+    assert!(
+        reads <= 3,
+        "{reads} durable message reads for {} live chunks: {log:?}",
+        log.frames.len()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn foreign_session_events_do_not_delay_an_inactive_runs_receipt() -> TestResult {
     let mut outcomes = Vec::new();
     // Run and join both controls before asserting either outcome.
     for foreign_events in [false, true] {
-        let (endpoint, server, shutdown) = spawn_terminal_poll_server(foreign_events).await?;
+        let (endpoint, server, shutdown) =
+            spawn_terminal_poll_server(foreign_events, false).await?;
         let mut output = BoundedOutput::new(
             Vec::new(),
             Vec::new(),

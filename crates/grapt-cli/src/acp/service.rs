@@ -1,6 +1,7 @@
 //! Connection-local state and request dispatch.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -10,6 +11,7 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex, OnceCell};
 
 use super::peer::{AcpConnectionError, Peer};
+use super::session::session_id;
 use super::session_state::AttachedSession;
 use super::timing;
 use super::wire::{RpcFault, ACP_PROTOCOL_VERSION};
@@ -25,6 +27,8 @@ pub(crate) struct AcpService {
     pub(super) registered_mcp: Mutex<BTreeMap<grapt_types::SessionId, BTreeSet<String>>>,
     /// A window lease on each attached Session, released as it detaches.
     pub(super) windows: super::window::Windows,
+    /// Serialized prompt turns and their cancels, per attached Session.
+    pub(super) prompt_gates: super::turns::PromptGates,
     peer: OnceCell<Peer>,
 }
 
@@ -43,6 +47,7 @@ impl AcpService {
             sessions: Mutex::new(BTreeMap::new()),
             registered_mcp: Mutex::new(BTreeMap::new()),
             windows: super::window::Windows::default(),
+            prompt_gates: super::turns::PromptGates::default(),
             peer: OnceCell::new(),
         })
     }
@@ -51,11 +56,42 @@ impl AcpService {
         self.initialized.load(Ordering::Acquire)
     }
 
-    pub(crate) async fn handle_request(
-        &self,
-        method: &str,
+    /// Register a prompt on the inbound reader before handing its work to a task.
+    pub(super) async fn prepare_request(
+        self: Arc<Self>,
+        method: String,
         params: Value,
-    ) -> Result<Value, RpcFault> {
+    ) -> impl Future<Output = Result<Value, RpcFault>> {
+        let prompt = if method == "session/prompt" {
+            Some(self.register_prompt(&params).await)
+        } else {
+            None
+        };
+        async move {
+            if let Some(registered) = prompt {
+                let (state, intent) = registered?;
+                return self.prompt(params, state, intent).await;
+            }
+            self.handle_request(&method, params).await
+        }
+    }
+
+    async fn register_prompt(
+        &self,
+        params: &Value,
+    ) -> Result<(AttachedSession, super::turns::PromptIntent), RpcFault> {
+        if !self.is_initialized() {
+            return Err(RpcFault::invalid_request(
+                "initialize must be the first ACP request",
+            ));
+        }
+        let session = session_id(params)?;
+        let state = self.require_session(&session).await?;
+        let intent = self.prompt_gates.get(&session).await.register();
+        Ok((state, intent))
+    }
+
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcFault> {
         match method {
             "initialize" => self.initialize(params),
             "authenticate" => self.authenticate(params),
@@ -71,23 +107,22 @@ impl AcpService {
             "session/close" => self.close_session(params).await,
             "session/set_mode" => self.set_session_mode(params).await,
             "session/set_config_option" => self.set_config_option(params).await,
-            "session/prompt" => self.prompt(params).await,
             _ => Err(RpcFault::method_not_found(method)),
         }
     }
 
-    pub(crate) async fn handle_notification(
-        &self,
+    pub(super) async fn prepare_notification(
+        self: Arc<Self>,
         method: &str,
         params: Value,
-    ) -> Result<(), RpcFault> {
+    ) -> Result<Option<impl Future<Output = Result<(), RpcFault>>>, RpcFault> {
         if !self.is_initialized() {
             return Err(RpcFault::invalid_request(
                 "initialize must precede ACP notifications",
             ));
         }
         match method {
-            "session/cancel" => self.cancel(params).await,
+            "session/cancel" => self.prepare_cancel(params).await,
             _ => Err(RpcFault::method_not_found(method)),
         }
     }

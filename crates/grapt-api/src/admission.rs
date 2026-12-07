@@ -41,8 +41,11 @@ use hyper::body::{Frame, Incoming, SizeHint};
 use hyper::service::Service;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::deadline::DeadlineDriver;
 use crate::limits::{MaxInflightRequests, MaxInflightStreams, MaxRequestsPerConnection};
 use crate::stream::{HeartbeatBody, StreamConnection};
+use core::time::Duration;
+use hyper::rt::Sleep;
 
 /// Why a request was refused before it reached the authenticated service.
 ///
@@ -322,6 +325,80 @@ pub struct AdmissionService<S> {
     counters: Arc<HostCounters>,
     peer: Option<TransportPeer>,
     streams: Option<(RequestPermits, Arc<StreamConnection>)>,
+    /// How long a request body may go without delivering a byte.
+    body_progress: Option<BodyProgress>,
+}
+
+#[derive(Clone)]
+struct BodyProgress {
+    driver: Arc<dyn DeadlineDriver>,
+    allowance: Duration,
+}
+
+/// A request body that fails once its peer stalls for a whole allowance.
+///
+/// A peer that declares a body and then sends it slowly, or not at all,
+/// would otherwise hold its connection and request permit forever: the head
+/// deadline ends at the blank line. The stall clock restarts on every frame,
+/// and runs only while the handler is actually waiting for body bytes.
+pub struct ProgressBody<B> {
+    inner: B,
+    progress: Option<BodyProgress>,
+    stall: Option<Pin<Box<dyn Sleep>>>,
+}
+
+impl<B> fmt::Debug for ProgressBody<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProgressBody")
+            .field("bounded", &self.progress.is_some())
+            .field("stalling", &self.stall.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<B> hyper::body::Body for ProgressBody<B>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<axum::BoxError>,
+{
+    type Data = Bytes;
+    type Error = axum::BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(frame) => {
+                this.stall = None;
+                return Poll::Ready(frame.map(|frame| frame.map_err(Into::into)));
+            }
+            Poll::Pending => {}
+        }
+        let Some(progress) = &this.progress else {
+            return Poll::Pending;
+        };
+        let stall = this
+            .stall
+            .get_or_insert_with(|| progress.driver.sleep(progress.allowance));
+        if Future::poll(stall.as_mut(), cx).is_ready() {
+            return Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the request body stalled beyond its allowance",
+            )
+            .into())));
+        }
+        Poll::Pending
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Where a request came from, as the transport observed it: never derived
@@ -371,7 +448,18 @@ impl<S> AdmissionService<S> {
             counters,
             streams: None,
             peer: None,
+            body_progress: None,
         }
+    }
+
+    /// Bound every admitted request body's stalls by `allowance`.
+    pub(crate) fn with_body_allowance(
+        mut self,
+        driver: Arc<dyn DeadlineDriver>,
+        allowance: Option<Duration>,
+    ) -> Self {
+        self.body_progress = allowance.map(|allowance| BodyProgress { driver, allowance });
+        self
     }
 
     pub(crate) fn with_peer(mut self, peer: std::net::SocketAddr) -> Self {
@@ -467,7 +555,9 @@ where
 
 impl<S, B> Service<Request<Incoming>> for AdmissionService<S>
 where
-    S: Service<Request<Incoming>, Response = Response<B>, Error = Infallible> + Send + Sync,
+    S: Service<Request<ProgressBody<Incoming>>, Response = Response<B>, Error = Infallible>
+        + Send
+        + Sync,
     S::Future: Send + 'static,
     B: hyper::body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<axum::BoxError>,
@@ -508,6 +598,12 @@ where
         };
         self.counters.admit_request();
         let stream = stream.map(|(_, connection)| Arc::clone(connection));
+        let progress = self.body_progress.clone();
+        let request = request.map(|inner| ProgressBody {
+            inner,
+            progress,
+            stall: None,
+        });
         let future = self.inner.call(request);
         Box::pin(async move {
             let response = future.await?;

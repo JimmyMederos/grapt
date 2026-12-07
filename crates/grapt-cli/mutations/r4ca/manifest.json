@@ -121,11 +121,11 @@
     },
     {
       "id": "R4CA15",
-      "law": "Every advisory live event triggers reconciliation from durable truth.",
+      "law": "Durable advisory events and stream handshakes trigger reconciliation from durable truth.",
       "file": "crates/grapt-cli/src/events.rs",
       "test": "advisory_sse_is_typed_and_requires_durable_relist",
-      "old": "    pub const fn requires_durable_relist(&self) -> bool {\n        true\n    }",
-      "new": "    pub const fn requires_durable_relist(&self) -> bool {\n        false\n    }"
+      "old": "    pub fn requires_durable_relist(&self) -> bool {\n        self.durable.is_some() || self.kind == \"server.connected\"\n    }",
+      "new": "    pub fn requires_durable_relist(&self) -> bool {\n        false\n    }"
     },
     {
       "id": "R4CA16",

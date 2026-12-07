@@ -13,8 +13,12 @@ use serde::Serialize;
 
 impl ApiClient {
     pub async fn create_session(&self) -> Result<SessionResponseDto, ApiClientError> {
-        self.create_session_with(OptionalNullable::absent(), &StartupSelection::default())
-            .await
+        self.create_session_with(
+            OptionalNullable::absent(),
+            &StartupSelection::default(),
+            grapt_types::SessionLaunch::Headless,
+        )
+        .await
     }
 
     /// Creates a Session at an explicit directory; the server resolves its project.
@@ -22,18 +26,25 @@ impl ApiClient {
         &self,
         directory: DtoString,
     ) -> Result<SessionResponseDto, ApiClientError> {
-        self.create_session_at_selected(directory, &StartupSelection::default())
-            .await
+        self.create_session_at_selected(
+            directory,
+            &StartupSelection::default(),
+            grapt_types::SessionLaunch::Headless,
+        )
+        .await
     }
 
     /// The server validates both choices before creating the Session.
+    /// `launch` is how the Session will be driven: a launcher that opens the
+    /// terminal interface states `interactive`, a headless run `headless`.
     pub async fn create_session_at_selected(
         &self,
         directory: DtoString,
         selection: &StartupSelection,
+        launch: grapt_types::SessionLaunch,
     ) -> Result<SessionResponseDto, ApiClientError> {
         let location = LocationRefDto::new(Required::new(directory), Optional::absent());
-        self.create_session_with(OptionalNullable::value(location), selection)
+        self.create_session_with(OptionalNullable::value(location), selection, launch)
             .await
     }
 
@@ -41,6 +52,7 @@ impl ApiClient {
         &self,
         location: OptionalNullable<LocationRefDto, U3aSessionCreateLocation>,
         selection: &StartupSelection,
+        launch: grapt_types::SessionLaunch,
     ) -> Result<SessionResponseDto, ApiClientError> {
         let agent = match &selection.agent {
             Some(agent) => OptionalNullable::value(
@@ -62,13 +74,11 @@ impl ApiClient {
             None => OptionalNullable::absent(),
         };
         let body = SessionCreateRequestDto::new(OptionalNullable::absent(), agent, model, location);
-        // The headless CLI is a launcher that may legitimately run with no
-        // window. Stating that here is what stops a window which later attaches
-        // and leaves from ending the Session: the server records the mode at
-        // admission. This client never runs a window of its own, so it states
-        // `headless`; a client that does run one states `interactive`.
-        self.post_create(grapt_types::SessionLaunch::Headless, &body)
-            .await
+        // The server records the stated mode at admission. A headless run may
+        // legitimately have no window, so a window that later attaches and
+        // leaves must not end it; a Session created for the terminal interface
+        // is interactive and ends with its window.
+        self.post_create(launch, &body).await
     }
 }
 

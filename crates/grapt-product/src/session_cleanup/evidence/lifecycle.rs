@@ -186,6 +186,9 @@ impl SessionEvidence {
             && data.pointer("/state/reason").and_then(Value::as_str) == Some("process-loss");
         if matches_session && matches_execution && is_process_loss_disconnect {
             self.open_execution = None;
+            // Recovery closes the execution without a terminal: what its
+            // effects did before the loss is unknown, so the session stays.
+            self.retain(RetentionReason::IncompleteExecution);
         }
     }
 }

@@ -48,7 +48,6 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode};
 use axum::Router;
-use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::Service;
 use hyper_util::service::TowerToHyperService;
@@ -408,12 +407,16 @@ fn desktop_preflight<B>(request: &Request<B>) -> Option<Response<Body>> {
     Some(response)
 }
 
-impl Service<Request<Incoming>> for AuthenticatedApiService {
+impl<B> Service<Request<B>> for AuthenticatedApiService
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<axum::BoxError>,
+{
     type Response = Response<Body>;
     type Error = Infallible;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
-    fn call(&self, request: Request<Incoming>) -> Self::Future {
+    fn call(&self, request: Request<B>) -> Self::Future {
         self.dispatch(request)
     }
 }

@@ -97,7 +97,12 @@ fn interface(
     let status = serve_interface(service, credential, arguments);
     let watched = watcher
         .finish()
-        .map_err(|_| ended("its watcher panicked; see the profile's server log"))
+        .map_err(|payload| {
+            ended(&format!(
+                "its watcher panicked ({}); see the profile's server log",
+                crate::watcher::panic_text(payload.as_ref())
+            ))
+        })
         .and_then(|watched| watched);
     let mut failures = Vec::new();
     let status = status
