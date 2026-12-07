@@ -22,6 +22,8 @@ pub enum PublicationReadError {
     DuplicateAssistantOpening,
     #[error("malformed JSON")]
     InvalidAssistantOpeningJson(#[source] Option<serde_json::Error>),
+    #[error("malformed JSON")]
+    AssistantOpeningTooLarge,
     #[error("tool commit is missing")]
     MissingToolCommit,
     #[error("tool commit has invalid time or duplicate identity")]
@@ -144,18 +146,24 @@ pub fn assistant_opening(
     session: &SessionId,
     step: StepNumber,
 ) -> Result<AssistantOpening, PublicationReadError> {
+    const TRANSFER_LIMIT_BYTES: i64 = 4096;
+
     // Match SQLite's JSON5/JSONB input support. Surface malformed rows in
     // sequence order while leaving the payload transfer subject to its bound.
     let mut statement = store.connection().prepare(
         "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
-            created, seq, CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END, type,
-            json_valid(data, 10)
+            created, seq, CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END, type,
+            json_valid(data, 10), coalesce(length(CAST(data AS BLOB)) > ?3, 0)
          FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
            AND type IN ('session.assistant-message.opened.1', 'session.assistant-message.opened.2')
            AND CASE WHEN json_valid(data, 10) THEN json_extract(data, '$.step') = ?2 ELSE 1 END
          ORDER BY seq LIMIT 2",
     )?;
-    let mut rows = statement.query((session.as_str(), i64::from(step.value())))?;
+    let mut rows = statement.query((
+        session.as_str(),
+        i64::from(step.value()),
+        TRANSFER_LIMIT_BYTES,
+    ))?;
     let row = rows
         .next()?
         .ok_or(PublicationReadError::MissingAssistantOpening)?;
@@ -177,6 +185,9 @@ pub fn assistant_opening(
 fn check_opening_json(row: &rusqlite::Row<'_>) -> Result<(), PublicationReadError> {
     if row.get(5)? {
         return Ok(());
+    }
+    if row.get(6)? {
+        return Err(PublicationReadError::AssistantOpeningTooLarge);
     }
     use rusqlite::types::ValueRef;
     let cause = match row.get_ref(3)? {
@@ -239,39 +250,4 @@ pub fn tool_position(
         seq: u64::try_from(seq)?,
         created_ms: created,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error;
-
-    #[test]
-    fn malformed_assistant_opening_keeps_its_parse_cause() -> Result<(), Box<dyn Error>> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("events.db");
-        let store = EventStore::open(&path, "test")?;
-        let raw = rusqlite::Connection::open(&path)?;
-        let session: SessionId = "ses_malformed".parse()?;
-        raw.execute_batch(
-            "INSERT INTO event_sequence (aggregate_family, aggregate_id, seq)
-             VALUES ('session', 'ses_malformed', 1);
-             INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch)
-             VALUES ('evt_valid', 'session', 'ses_malformed', 0, 1, 'session.assistant-message.opened.1', '{\"step\":1}', 1),
-                    ('evt_bad', 'session', 'ses_malformed', 1, 1, 'session.assistant-message.opened.2', '{\"step\":', 1);",
-        )?;
-        let step = StepNumber::new(1).ok_or("valid step")?;
-        let error = assistant_opening(&store, &session, step)
-            .err()
-            .ok_or("malformed opening was accepted")?;
-        assert!(matches!(
-            error,
-            PublicationReadError::InvalidAssistantOpeningJson(_)
-        ));
-        assert_eq!(error.to_string(), "malformed JSON");
-        assert!(error
-            .source()
-            .is_some_and(|source| source.is::<serde_json::Error>()));
-        Ok(())
-    }
 }

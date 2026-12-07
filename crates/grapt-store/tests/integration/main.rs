@@ -7,6 +7,8 @@ mod attempt_receipt_crash_cuts;
 mod compaction_fact;
 #[path = "../event_feed.rs"]
 mod event_feed;
+#[path = "../event_publication.rs"]
+mod event_publication;
 #[path = "../governed_writes.rs"]
 mod governed_writes;
 #[path = "../hot_journal_recovery.rs"]
