@@ -29,7 +29,7 @@ pub(super) struct Selection {
     pub admission: Option<AdmissionDiagnosis>,
     /// What provider compaction did for this descriptor, when it was asked to.
     pub server: Option<ServerOutcome>,
-    /// The request planned for SE's own first summary call, so a benchmark can
+    /// The request planned for Grapt's own first summary call, so a benchmark can
     /// count cold summaries by cause. The one retry after
     /// an unusable summary is always cold; the call
     /// count shows whether it ran.

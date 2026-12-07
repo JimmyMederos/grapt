@@ -5,34 +5,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 import publication_scan
 
 
 def git(root, *args):
     return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
-
-
-class AddedLineTests(unittest.TestCase):
-    def test_a_moved_file_adds_only_the_lines_its_move_edits(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            git(root, "init", "-q")
-            git(root, "config", "user.email", "fixture@example.invalid")
-            git(root, "config", "user.name", "fixture")
-            body = "".join(f"line {n}\n" for n in range(40))
-            (root / "old").mkdir()
-            (root / "old" / "lib.rs").write_text(body)
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "seed")
-            (root / "new").mkdir()
-            git(root, "mv", "old/lib.rs", "new/lib.rs")
-            (root / "new" / "lib.rs").write_text(body.replace("line 7\n", "line seven\n"))
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "move")
-            with patch.object(publication_scan, "_git",
-                              lambda *args: subprocess.check_output(["git", *args], cwd=root).decode()):
-                added = publication_scan.commit_added_lines(git(root, "rev-parse", "HEAD"))
-            self.assertEqual(added, [("new/lib.rs", "line seven")])
 
 
 class HygieneTests(unittest.TestCase):
@@ -109,7 +88,7 @@ class HygieneTests(unittest.TestCase):
                     f'"{key}"', "fixture", path+".copy"), "seat-folder")
 
     def test_held_windows_root_does_not_exempt_a_sibling_directory(self):
-        root = "E:/temp/" + "ka" + "ppa-perf-bench02-20261024"
+        root = "E:" + "/temp/" + "ka" + "ppa-perf-bench02-20261024"
         worker = "scripts/build/windows_native_worker.py"
         self.assertIsNone(publication_scan._hygiene_violation(
             root + "/.pc-run.lock", "fixture", worker))
@@ -156,7 +135,8 @@ class ExemptDataThroughCommitsTests(unittest.TestCase):
         beta, alpha = "Be" + "ta", "Al" + "pha"
         clean = f'{{"name":"Grok 4.20 {beta} Reasoning"}}'
         for added, expected in ((clean, []), (clean + f" // {alpha} ruled this change", ["seat-name"])):
-            with patch.object(publication_scan, "commit_added_lines", return_value=[(path, added)]), \
+            with patch.object(publication_scan, "_commit_changes", return_value=[(path,)]), \
+                 patch.object(publication_scan, "_changed_lines", return_value=[added]), \
                  patch.object(publication_scan, "_scan_commit", return_value=[]):
                 found = publication_scan.check_commits(["0" * 40], ("fixture", "fixture@example.invalid"))
             self.assertEqual([line.split(": ")[3] for line in found], expected, added)
@@ -178,8 +158,10 @@ class ContributorTests(unittest.TestCase):
             git(root, "add", "-A")
             git(root, *outsider, "commit", "-q", "-m",
                 "Fix a typo\n\nSigned-off-by: Outside Contributor <outside@example.invalid>")
-            run = (lambda *args: subprocess.check_output(["git", *args], cwd=root).decode())
-            with patch.object(publication_scan, "_git", run), \
+            def run(*args):
+                return subprocess.check_output(["git", *args], cwd=root)
+
+            with patch.object(publication_scan, "_git_bytes", run), \
                  patch.object(publication_scan, "REQUIRED_AUTHOR_NAME", "Fixture"), \
                  patch.object(publication_scan, "REQUIRED_AUTHOR_EMAIL", "1+fixture@users.noreply.github.com"):
                 self.assertEqual(publication_scan.check(base, contributor=True), [])
@@ -267,6 +249,131 @@ class PublicCopyGateTests(unittest.TestCase):
         for name, line, result in cases:
             with self.subTest(path=name, line=line):
                 self.assertEqual(publication_scan._publication_violation(line, name), result)
+
+
+@pytest.fixture
+def repository(tmp_path, monkeypatch):
+    monkeypatch.delenv("SECODE_COMMIT_AUTHOR_NAME", raising=False)
+    monkeypatch.delenv("SECODE_COMMIT_AUTHOR_EMAIL", raising=False)
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "Fixture")
+    git(tmp_path, "config", "user.email", "1+fixture@users.noreply.github.com")
+    return tmp_path
+
+
+def write(root, path, text):
+    file = root / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(text.encode("utf-8"))
+    git(root, "add", "--", path)
+
+
+def commit(root, summary):
+    git(root, "commit", "--allow-empty", "-qm", f"docs(test): {summary}\n\n"
+        "Co-Authored-By: Codex <noreply@openai.com>")
+    return git(root, "rev-parse", "HEAD")
+
+
+def scans(root, base):
+    scanner = Path(publication_scan.__file__).resolve()
+    for args in ((), (base,), (base, "--contributor")):
+        yield subprocess.run([sys.executable, str(scanner), *args], cwd=root,
+                             capture_output=True, text=True, check=False)
+
+
+def assert_rejected(root, base, path, rule):
+    for result in scans(root, base):
+        assert result.returncode == 1, (result.args, result.stdout, result.stderr)
+        assert len(result.stdout.splitlines()) == 1, result.stdout
+        assert path in result.stdout and rule in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("attribute,prefix", [("-diff", ""), ("binary", ""), ("binary", "\0")])
+def test_tracked_markdown_content_ignores_binary_attributes(repository, attribute, prefix):
+    path = "docs/quoted café.md"
+    write(repository, path, "seed\n")
+    base = commit(repository, "seed")
+    write(repository, ".gitattributes", f"*.md {attribute}\n")
+    write(repository, path, f"seed\n{prefix}SE " + "Code\n")
+    commit(repository, "edit and change attributes")
+    assert "Binary files" in git(repository, "diff", base, "HEAD", "--", path)
+    assert_rejected(repository, base, path, "legacy-product-copy")
+
+
+def test_a_pure_move_rechecks_content_under_the_destination_rules(repository):
+    source = "third-party/windows-spawn-0.1.0/PROVENANCE.md"
+    destination = "public notes.md"
+    write(repository, source, "SE " + "Code adds scoped, bounded observations of failed native calls, preserving the\n")
+    base = commit(repository, "seed")
+    for result in scans(repository, base):
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    git(repository, "mv", "--", source, destination)
+    commit(repository, "move without edits")
+    assert git(repository, "diff", "-M", "--name-status", base, "HEAD").startswith("R100\t")
+    assert_rejected(repository, base, destination, "legacy-product-copy")
+
+
+@pytest.mark.parametrize("path,baseline,leak,rule", [
+    ("crates/grapt-cli/src/installation/acl/tests.rs",
+     r'let path = "C:' + r'\\WINDOWS\\System32";',
+     "Q:" + r"\private\new-profile", "windows-drive-path"),
+    ("fixtures/qualification-custody/qcu201-genuine-receipt.json", "{}",
+     "20990101010101-" + "aabbccddeeff1234", "fleet-run-id"),
+    ("third-party/windows-spawn-0.1.0/src/diagnostics.rs",
+     "//! SE " + "Code's diagnostic-only addition. Native calls and their error values",
+     "SE " + "Code debug output", "legacy-product-copy"),
+])
+def test_pinned_paths_reject_fresh_leaks(repository, path, baseline, leak, rule):
+    write(repository, path, baseline + "\n")
+    base = commit(repository, "seed")
+    for result in scans(repository, base):
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    write(repository, path, baseline + "\n" + leak + "\n")
+    commit(repository, "append a different value")
+    assert_rejected(repository, base, path, rule)
+
+
+@pytest.mark.parametrize("value,rule", [
+    ("E:" + "/private/new-profile", "windows-drive-path"),
+    ("SE" + "'s own summary", "legacy-product-copy"),
+    ("SE" + "’s own summary", "legacy-product-copy"),
+    ('let title = "SE' + r'\x20' + 'Code";', "legacy-product-copy"),
+    ('let title = "SE' + r'\u{20}' + 'Code";', "legacy-product-copy"),
+    ("sig" + "ma-seat", "seat-folder"),
+    ("del" + "ta-seat", "seat-folder"),
+    ("ome" + "ga-r2", "seat-folder"),
+    ("Sig" + "ma confirmed", "seat-name"),
+])
+def test_checkout_and_range_share_publication_rules(repository, value, rule):
+    base = commit(repository, "seed")
+    path = "sample.rs"
+    write(repository, path, value + "\n")
+    commit(repository, "add sample")
+    assert_rejected(repository, base, path, rule)
+
+
+def test_filename_rules_cover_binary_paths(repository):
+    base = commit(repository, "seed")
+    path = "artifacts/capture_" + "20990101010101-" + "aabbccddeeff1234.bin"
+    write(repository, path, "\0binary")
+    commit(repository, "add binary")
+    assert_rejected(repository, base, path, "fleet-run-id")
+
+
+def test_ordinary_prose_and_unchanged_lines_pass_range_scans(repository):
+    path = "ordinary.md"
+    old = "SE " + "Code\n"
+    write(repository, path, old)
+    base = commit(repository, "seed")
+    prose = "Copy " + "this slice before sorting it\nReview " + "A proposal\n"
+    write(repository, path, old + prose)
+    commit(repository, "add ordinary prose")
+    for result in list(scans(repository, base))[1:]:
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    write(repository, path, prose)
+    commit(repository, "remove the old line")
+    for result in scans(repository, base):
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
 
 
 if __name__ == "__main__":

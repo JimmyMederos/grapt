@@ -638,7 +638,7 @@ fn an_oversize_summary_is_refused_and_nothing_is_committed() {
     );
 }
 
-/// Fresh-token slice #1: SE's own summary call is
+/// Fresh-token slice #1: Grapt's own summary call is
 /// cache-warm. The matched C04 Luna pairs spent 123k of 313k fresh input on
 /// three summary calls that cached nothing; the provider arm's cached all but
 /// ~5k each. The summary request is the coding request it follows, with the

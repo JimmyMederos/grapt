@@ -270,7 +270,7 @@ Read `openai/codex` at `bb64b894fd67158be0f874872e6d7bfe717e7368`:
 `codex-rs/exec/src/lib.rs::build_review_request`, and
 `codex-rs/prompts/src/review_request.rs::review_prompt`. Its `LICENSE` at that
 commit is Apache-2.0. Reuse its closed, mutually exclusive target model and
-merge-base resolution concept, adapted to SE's existing run/agent/permission
+merge-base resolution concept, adapted to the existing run/agent/permission
 owners and stricter pre-provider refusals. Do not copy its unrestricted custom
 prompt path or add a second runtime. Any copied implementation must retain the
 Apache notice and name the upstream path and exact commit in its commit body.

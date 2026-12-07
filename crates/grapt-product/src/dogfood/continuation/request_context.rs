@@ -81,7 +81,7 @@ struct RetainedParts {
 
 impl DurableContinuation {
     /// `provider_summaries`: whether a provider compaction may stand for the
-    /// history it covered. SE's own summarizer, which needs text, and a target
+    /// history it covered. Grapt's own summarizer, which needs text, and a target
     /// that cannot redeem it rebuild from that durable history instead.
     fn request_context_at<S: grapt_inbox::ExposedStore>(
         &self,

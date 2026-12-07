@@ -168,7 +168,7 @@ python3 bench/replay_cache.py docs/benchmarks/data/2026-10-07-weekly-complete.js
   --output /tmp/new-weekly-cache.json --markdown /tmp/new-weekly-cache.md
 ```
 
-Historical Sonnet labels stay Sonnet. SE's historical missing usage stays missing;
+Historical Sonnet labels stay Sonnet. Missing usage stays missing in the historical baseline;
 OpenCode's missing Anthropic write duration stays unknown. The next scheduled
 weekly is October 12, with Haiku for the Anthropic cohort; this replay makes no calls.
 
@@ -317,7 +317,7 @@ publishes that window and output ceiling, and rejects input exceeding the window
 The input value maps that published bound into OpenCode's `limit.input`; it is
 not a separately advertised input field or a shrunken context window. A fresh
 network-disabled native witness resolves all three values, so OpenCode's buffer
-968000 controls its native total count at 32000. SE's input-pressure buffer stays
+968000 controls its native total count at 32000. The historical input-pressure buffer stays
 901616. These different native counters remain disclosed; a settings preflight
 does not prove a real compaction occurred. Historical Sonnet rows are unchanged.
 SE leaves 32000 input without editing the actual model limit. These values

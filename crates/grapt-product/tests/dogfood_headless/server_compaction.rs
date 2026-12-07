@@ -1,7 +1,7 @@
 //! `compaction.server_side` through the real drain: the
 //! same compaction decision sends a compaction_trigger on the Codex route,
 //! commits the provider's opaque item, carries it in the next request and
-//! shows a "compacted by provider" row; any failure falls back to SE's own
+//! shows a "compacted by provider" row; any failure falls back to Grapt's own
 //! summary with the reason recorded; off by default.
 use super::*;
 
@@ -11,7 +11,7 @@ const READS: [(&str, &str); 2] = [("call_sc_a", "a.txt"), ("call_sc_b", "b.txt")
 /// Three more rounds in the same turn, each compacting again: a long text a
 /// summary must carry (tool output it projects to a prefix), then reads of
 /// other files (rereading what a compaction summarized is refused as no
-/// progress). Over SE's summary budget by the fourth compaction, the text
+/// progress). Over Grapt's summary budget by the fourth compaction, the text
 /// cut a Grapt summary could carry stops advancing.
 const MORE_ROUNDS: [[(&str, &str); 2]; 3] = [
     [("call_sc_c", "c.txt"), ("call_sc_d", "d.txt")],
@@ -592,7 +592,7 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
 }
 
 /// A provider compaction refused on the first call leaves its receipt on
-/// disk uncommitted; SE's fallback summary commits. After a restart the next
+/// disk uncommitted; Grapt's fallback summary commits. After a restart the next
 /// prompt is answered with no further summary call, and history is
 /// consistent.
 #[test]
@@ -694,7 +694,7 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     }
 }
 
-/// A refused provider compaction falls back to SE's one summary. An empty
+/// A refused provider compaction falls back to Grapt's one summary. An empty
 /// answer stops without publishing a descriptor and is named truthfully.
 #[test]
 fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
@@ -748,7 +748,7 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
         3,
-        "SE's one summary ran, with no repair"
+        "Grapt's one summary ran, with no repair"
     );
     let bodies = locked(&provider.bodies).clone();
     assert!(
