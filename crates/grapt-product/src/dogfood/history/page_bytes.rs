@@ -2,10 +2,17 @@
 // Cursor anchors follow returned rows.
 // Modified by Grapt: exact encoded-byte accounting and bidirectional byte cuts.
 use super::*;
+use crate::dogfood::history_notices::HistoryNoticeError;
 use grapt_api::u3a::{
     encode_page, DtoCodecError, DtoString, SessionMessageInfoDto, SessionMessagesResponseDtoCursor,
     U3aLimits, U3A_PRODUCTION_LIMITS,
 };
+
+impl From<HistoryNoticeError> for PageRefusal {
+    fn from(error: HistoryNoticeError) -> Self {
+        Self::from(error.to_string())
+    }
+}
 
 /// One kept row: the typed DTO its byte accounting already decoded, and the
 /// exact wire text the legacy page serves for it.

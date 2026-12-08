@@ -1518,7 +1518,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/history_notices.rs",
-   "line": 79,
+   "line": 73,
    "function": "log_omissions",
    "guard": "OMITTED_ROWS_SEEN",
    "kind": "std-lock",
@@ -1535,7 +1535,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/history_notices.rs",
-   "line": 384,
+   "line": 378,
    "function": "append",
    "guard": "SKIPPED_NOTICES_SEEN",
    "kind": "std-lock",

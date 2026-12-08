@@ -29,12 +29,6 @@ pub(super) enum HistoryNoticeError {
     ProviderErrorDetailRow(String),
 }
 
-impl From<HistoryNoticeError> for super::history::PageRefusal {
-    fn from(error: HistoryNoticeError) -> Self {
-        Self::from(error.to_string())
-    }
-}
-
 fn system_row(value: serde_json::Value) -> Result<String, HistoryNoticeError> {
     let message: grapt_api::u3a::SessionMessageSystemDto =
         serde_json::from_value(value).map_err(HistoryNoticeError::Decode)?;
