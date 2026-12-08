@@ -15,10 +15,9 @@ use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
-        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-        OPEN_EXISTING, SYNCHRONIZE,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType, OPEN_EXISTING, SYNCHRONIZE,
     },
 };
 
@@ -252,9 +251,10 @@ fn open_root(root: &[u16]) -> Result<File, Error> {
 /// The ancestor directory `name` under `parent`. A link or junction is
 /// followed only when the current user, the local system account or the
 /// Administrators group owns both the link and what it resolves to, and no
-/// one else may modify the link. The link stays opened without write or delete
-/// sharing across both opens. The second open must identify the same directory
-/// as the retained first handle whose volume and owner were verified.
+/// one else may modify the link. The link stays opened without delete sharing
+/// until it has been followed, and no one else can rewrite it in place, so
+/// its own target is the one approved. What it resolves to must be on a local
+/// volume, which is checked before its owner is trusted.
 ///
 /// Limitation: Windows resolves any further links inside that target in one
 /// open, and those intermediate hops are not checked one by one. They are
@@ -280,91 +280,14 @@ fn ancestor(parent: &File, name: &mut [u16]) -> Result<File, Error> {
         return Err(Error::new(ErrorKind::Changed, OPERATION));
     }
     security::verify_trusted_link(link.as_raw_handle())?;
-    let mut follow = || {
-        nt::open_relative(
-            parent,
-            name,
-            nt::Relative::Ancestor { follow: true },
-            OPERATION,
-        )
-    };
-    let verified = follow()?;
-    volume::require_local(&verified, OPERATION)?;
-    security::verify_trusted_ancestor(verified.as_raw_handle())?;
-    let expected = target_identity(&verified)?;
-
-    let target = follow()?;
+    let target = nt::open_relative(
+        parent,
+        name,
+        nt::Relative::Ancestor { follow: true },
+        OPERATION,
+    )?;
     volume::require_local(&target, OPERATION)?;
-    verify_target_identity(&target, expected)?;
+    security::verify_trusted_ancestor(target.as_raw_handle())?;
     drop(link);
     Ok(target)
-}
-
-const VERIFY_TARGET: &str = "verify linked ancestor identity";
-
-#[derive(PartialEq, Eq)]
-struct TargetIdentity {
-    volume: u64,
-    file_id: [u8; 16],
-}
-
-fn target_identity(file: &File) -> Result<TargetIdentity, Error> {
-    let mut info = FILE_ID_INFO::default();
-    // SAFETY: the borrowed file retains the handle, and the output pointer and
-    // capacity describe the initialized FILE_ID_INFO for FileIdInfo.
-    if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut info).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    } == 0
-    {
-        return Err(security::last(ErrorKind::Unreadable, VERIFY_TARGET));
-    }
-    Ok(TargetIdentity {
-        volume: info.VolumeSerialNumber,
-        file_id: info.FileId.Identifier,
-    })
-}
-
-fn verify_target_identity(file: &File, expected: TargetIdentity) -> Result<(), Error> {
-    if target_identity(file)? != expected {
-        return Err(Error::new(ErrorKind::Changed, VERIFY_TARGET));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{fs, os::windows::fs::OpenOptionsExt};
-
-    #[test]
-    fn a_different_directory_handle_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
-        let parent = std::env::temp_dir();
-        let child = parent.join(format!("se-target-identity-{}", std::process::id()));
-        fs::create_dir(&child)?;
-        let verdict = (|| -> Result<_, Box<dyn std::error::Error>> {
-            let open = |path: &Path| {
-                fs::OpenOptions::new()
-                    .access_mode(FILE_READ_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(path)
-            };
-            let verified = open(&child)?;
-            verify_target_identity(&open(&child)?, target_identity(&verified)?)?;
-            Ok(verify_target_identity(
-                &open(&parent)?,
-                target_identity(&verified)?,
-            ))
-        })();
-        fs::remove_dir(&child)?;
-        assert_eq!(
-            verdict?.err().map(|error| error.kind()),
-            Some(ErrorKind::Changed)
-        );
-        Ok(())
-    }
 }

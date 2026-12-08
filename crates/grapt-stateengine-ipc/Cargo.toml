@@ -26,7 +26,7 @@ rustix = { workspace = true, features = ["fs", "std"] }
 # The Windows checks of the host's private state and of the connected pipe's
 # server, with the native calls they need kept outside this crate.
 [target.'cfg(windows)'.dependencies]
-se-windows-ipc-client = { path = "../../third-party/se-windows-ipc-client-0.1.4", features = ["tokio"] }
+se-windows-ipc-client = { path = "../../third-party/se-windows-ipc-client-0.1.4" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

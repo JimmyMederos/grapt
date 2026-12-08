@@ -84,7 +84,7 @@ pub fn discover(state_home: &Path, principal: &Principal) -> Result<Endpoint, Ip
     validate(&file).map_err(IpcError::Endpoint)?;
     match &file.address {
         Address::UnixSocket { path } => unix_socket(path, principal),
-        Address::WindowsPipe { name } => pipe_name(name),
+        Address::WindowsPipe { name } => validate_pipe_name(name),
     }
     .map_err(IpcError::Endpoint)?;
     let credential = OwnerCredential::read(&directory, state_home)?;
@@ -127,17 +127,16 @@ fn unix_socket(_path: &NativePath, _principal: &Principal) -> Result<(), String>
     Err("a Unix socket endpoint cannot be reached from this platform".into())
 }
 
-fn pipe_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_pipe_name(name: &str) -> Result<(), String> {
     let segment = name
         .strip_prefix(PIPE_PREFIX)
-        .ok_or_else(|| format!("the pipe name does not start with {PIPE_PREFIX}"))?;
+        .ok_or_else(|| format!("the local pipe name does not start with {PIPE_PREFIX}"))?;
     if segment.is_empty()
-        || segment == "."
-        || segment == ".."
+        || segment.ends_with(['.', ' '])
         || segment.contains(['\0', '/', '\\'])
         || name.encode_utf16().count() > MAX_PIPE_UNITS
     {
-        return Err("the pipe name is not one valid segment within 1024 UTF-16 units".into());
+        return Err("the local pipe name is not one valid segment within 1024 UTF-16 units".into());
     }
     Ok(())
 }

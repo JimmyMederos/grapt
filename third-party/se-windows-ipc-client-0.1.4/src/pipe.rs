@@ -41,31 +41,6 @@ pub struct VerifiedPipeServer {
 /// `OpenOptions::open` would let any process serving the name do before
 /// verification runs. Only the local pipe namespace is accepted.
 pub fn connect_pipe(name: &OsStr) -> Result<File> {
-    open_pipe(name, 0)
-}
-
-/// Open with the same local-name and identification policy as [`connect_pipe`],
-/// then register the overlapped handle with the current Tokio I/O driver.
-///
-/// # Panics
-///
-/// Requires a Tokio runtime with I/O enabled.
-#[cfg(feature = "tokio")]
-pub fn connect_pipe_overlapped(
-    name: &OsStr,
-) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
-    use std::os::windows::io::IntoRawHandle;
-    use tokio::net::windows::named_pipe::NamedPipeClient;
-    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
-
-    let pipe = open_pipe(name, FILE_FLAG_OVERLAPPED)?;
-    // SAFETY: this fresh client handle was opened for overlapped I/O. Tokio
-    // takes sole ownership before reactor registration, including on error.
-    unsafe { NamedPipeClient::from_raw_handle(pipe.into_raw_handle()) }
-        .map_err(|cause| Error::with_source(ErrorKind::Unreadable, "register local pipe", cause))
-}
-
-fn open_pipe(name: &OsStr, flags: u32) -> Result<File> {
     const OPERATION: &str = "connect to local pipe";
     const LOCAL: &str = r"\\.\pipe\";
     // Win32 maps `/` to `\`, collapses `.`/`..` and trims trailing dots and
@@ -88,7 +63,6 @@ fn open_pipe(name: &OsStr, flags: u32) -> Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
-        .custom_flags(flags)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name)
         .map_err(|cause| {

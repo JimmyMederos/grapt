@@ -42,8 +42,6 @@ mod state_dir;
 #[cfg(windows)]
 mod volume;
 
-#[cfg(all(windows, feature = "tokio"))]
-pub use pipe::connect_pipe_overlapped;
 #[cfg(windows)]
 pub use pipe::{VerifiedPipeServer, connect_pipe, verify_connected_pipe};
 #[cfg(windows)]

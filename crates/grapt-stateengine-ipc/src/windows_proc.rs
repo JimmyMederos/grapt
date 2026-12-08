@@ -5,18 +5,20 @@
 use crate::peer::{PeerBinding, Principal};
 use crate::wire::StartIdentity;
 use crate::{IpcError, Sha256Hex, HELLO_TIMEOUT};
-use se_windows_ipc_client::{connect_pipe_overlapped, ErrorKind};
-use std::ffi::OsStr;
+use se_windows_ipc_client::ErrorKind;
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::windows::named_pipe::NamedPipeClient;
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::task::AbortHandle;
 
 /// All pipe instances are busy: another client is being served.
 const ERROR_PIPE_BUSY: i32 = 231;
+
+/// A server can identify this client before verification without impersonating it.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 /// This process's own peer binding, hashing at most `max_image_bytes` of the
 /// executable the kernel mapped to start it.
@@ -58,7 +60,8 @@ impl Drop for PipeOpenGuard {
 
 /// Open the pipe `name`, waiting out busy instances within the hello bound.
 pub(crate) async fn open(name: &str) -> Result<NamedPipeClient, IpcError> {
-    let name = Arc::<OsStr>::from(OsStr::new(name));
+    crate::endpoint::validate_pipe_name(name).map_err(IpcError::Endpoint)?;
+    let name = Arc::<str>::from(name);
     let attempt = async {
         loop {
             let name = Arc::clone(&name);
@@ -68,7 +71,9 @@ pub(crate) async fn open(name: &str) -> Result<NamedPipeClient, IpcError> {
                 if worker_cancelled.load(Ordering::Acquire) {
                     return None;
                 }
-                let result = connect_pipe_overlapped(&name);
+                let result = ClientOptions::new()
+                    .security_qos_flags(SECURITY_IDENTIFICATION)
+                    .open(name.as_ref());
                 // Tokio can only abort a blocking task before it starts.
                 // Drop any client here if its waiter left during the open.
                 (!worker_cancelled.load(Ordering::Acquire)).then_some(result)
@@ -86,16 +91,7 @@ pub(crate) async fn open(name: &str) -> Result<NamedPipeClient, IpcError> {
                 Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                Err(error) if error.kind() == ErrorKind::InvalidInput => {
-                    return Err(IpcError::Endpoint(error.to_string()));
-                }
-                Err(error) => {
-                    return Err(error.raw_os_error().map_or_else(
-                        || std::io::Error::other(error).into(),
-                        |code| std::io::Error::from_raw_os_error(code).into(),
-                    ));
-                }
-                Ok(pipe) => return Ok(pipe),
+                opened => return opened.map_err(IpcError::from),
             }
         }
     };
@@ -182,11 +178,13 @@ mod tests {
     async fn local_pipe_rejects_ambiguous_name_and_transfers_bytes(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let name = format!(r"\\.\pipe\grapt-ipc-client-{}", std::process::id());
-        let rejected = open(&format!("{name}.")).await;
-        assert!(
-            matches!(&rejected, Err(IpcError::Endpoint(reason)) if reason.contains("local pipe name")),
-            "{rejected:?}"
-        );
+        for suffix in ['.', ' '] {
+            let rejected = open(&format!("{name}{suffix}")).await;
+            assert!(
+                matches!(&rejected, Err(IpcError::Endpoint(reason)) if reason.contains("local pipe name")),
+                "{rejected:?}"
+            );
+        }
 
         let mut server = ServerOptions::new()
             .first_pipe_instance(true)
