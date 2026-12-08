@@ -72,9 +72,10 @@ pub(super) fn rows(
             if !content.is_empty() {
                 content.push('\n');
             }
-            content.push_str(&grapt_runtime::mailbox::presentation::render_notification(
-                &record,
-            )?);
+            content.push_str(
+                &grapt_runtime::mailbox::presentation::render_notification(&record)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         rows.push((
             seq,

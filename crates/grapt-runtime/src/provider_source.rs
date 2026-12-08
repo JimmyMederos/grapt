@@ -359,9 +359,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             opened.cache_fingerprint(),
         ) {
             Ok(reservation) => reservation,
-            Err(detail) => {
+            Err(error) => {
                 return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
-                    detail,
+                    detail: error.to_string(),
                 })
             }
         };
@@ -429,13 +429,14 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
                 self.unanswered = None;
                 Ok(())
             }
-            Err(reservation::ReserveFailure::Refused(detail)) => {
-                self.unanswered = None;
-                self.ledger.forget(attempt);
-                Err(AttemptAdmissionRefusal::StoreRefused { detail })
-            }
-            Err(reservation::ReserveFailure::Unknown(detail)) => {
-                Err(AttemptAdmissionRefusal::StoreRefused { detail })
+            Err(error) => {
+                if error.nothing_committed() {
+                    self.unanswered = None;
+                    self.ledger.forget(attempt);
+                }
+                Err(AttemptAdmissionRefusal::StoreRefused {
+                    detail: error.to_string(),
+                })
             }
         }
     }
@@ -494,17 +495,17 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Option<&grapt_session::inbox::operation_mail::OperationMailBatch>,
         ),
         fingerprint: Option<grapt_types::request_cache::RequestCacheFingerprint>,
-    ) -> Result<reservation::Reservation, String> {
+    ) -> Result<reservation::Reservation, ReservationBoundsError> {
         let Some(maximum) = NonZeroU32::new(self.ceiling.get()) else {
-            return Err("the attempt record ceiling is zero".to_owned());
+            return Err(ReservationBoundsError::ZeroCeiling);
         };
         let Some(ordinal) = AttemptOrdinal::new(ordinal) else {
-            return Err("attempt ordinals are 1-based".to_owned());
+            return Err(ReservationBoundsError::ZeroOrdinal);
         };
         let bounded_attempt = BoundedAttemptId::new(attempt.clone(), maximum)
-            .map_err(|error| format!("attempt identity refuses the ceiling: {error:?}"))?;
+            .map_err(ReservationBoundsError::Attempt)?;
         let bounded_session = BoundedSessionId::new(self.session.clone(), maximum)
-            .map_err(|error| format!("session identity refuses the ceiling: {error:?}"))?;
+            .map_err(ReservationBoundsError::Session)?;
         let reserved = ReservedMarker::new(Timestamp::from_millis(self.clock.now_ms()));
         Ok(reservation::Reservation {
             session: self.session.clone(),
@@ -527,6 +528,18 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             clock: Arc::clone(&self.clock),
         })
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReservationBoundsError {
+    #[error("the attempt record ceiling is zero")]
+    ZeroCeiling,
+    #[error("attempt ordinals are 1-based")]
+    ZeroOrdinal,
+    #[error("attempt identity refuses the ceiling: {0:?}")]
+    Attempt(grapt_types::IdTooLong),
+    #[error("session identity refuses the ceiling: {0:?}")]
+    Session(grapt_types::IdTooLong),
 }
 
 /// Fault injection for the admission-refusal witness: the open step refuses
@@ -554,7 +567,10 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         Some(self.session.as_str())
     }
 
-    fn promote_input(&mut self, input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(
+        &mut self,
+        input: &grapt_types::MessageId,
+    ) -> Result<(), crate::step::InputContextError> {
         self.plan_state.clear();
         self.planner.promote_input(input)
     }
@@ -628,7 +644,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         })
     }
 
-    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         self.plan_state.clear();
         self.planner.shutdown()
     }
@@ -639,7 +655,10 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         self.capacity_error = None;
     }
 
-    fn finish_context(&mut self, cancelled: bool) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn finish_context(
+        &mut self,
+        cancelled: bool,
+    ) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         if cancelled {
             self.plan_state.clear();
         }

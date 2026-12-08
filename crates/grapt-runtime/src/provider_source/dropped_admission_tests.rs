@@ -242,53 +242,55 @@ async fn commit_descriptor(gateway: &InboxGateway, session: SessionId, step: Ste
         NextRequestRef, RetainedHistory, RetentionPolicyVersion,
     };
     let committed = gateway
-        .exclusive(move |inbox| -> Result<(), String> {
-            let id = |value: &str| value.to_owned();
-            let artifact = ArtifactRef::new(
-                ArtifactId::new(id("overlap")).ok_or("artifact")?,
-                12,
-                ArtifactDigest::new(id("fixture-overlap")).ok_or("digest")?,
-            );
-            let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
-                id: CompactionId::new(id("overlap")).ok_or("compaction")?,
-                source_session: session.clone(),
-                source_epoch: ContextEpoch::FIRST,
-                target_window: ContextWindowId::new(id("overlap")).ok_or("window")?,
-                target_epoch: ContextEpoch::new(1),
-                trigger: CompactionTrigger::ContextOverflow,
-                retention_policy: RetentionPolicyVersion::new(id("fixture")).ok_or("policy")?,
-                summary: CompactionSummary::ClientReadable {
-                    artifact: artifact.clone(),
-                },
-                retained: RetainedHistory::DeterministicSelection {
-                    descriptor: artifact.clone(),
-                },
-                baseline: artifact.clone(),
-                next_request: NextRequestRef::new(step, artifact),
-            })
-            .map_err(|error| format!("{error:?}"))?;
-            let store = inbox.store_mut();
-            let writer = store
-                .fencing_token(&AggregateId::Session(session))
+        .exclusive(
+            move |inbox| -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+                let id = |value: &str| value.to_owned();
+                let artifact = ArtifactRef::new(
+                    ArtifactId::new(id("overlap")).ok_or("artifact")?,
+                    12,
+                    ArtifactDigest::new(id("fixture-overlap")).ok_or("digest")?,
+                );
+                let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
+                    id: CompactionId::new(id("overlap")).ok_or("compaction")?,
+                    source_session: session.clone(),
+                    source_epoch: ContextEpoch::FIRST,
+                    target_window: ContextWindowId::new(id("overlap")).ok_or("window")?,
+                    target_epoch: ContextEpoch::new(1),
+                    trigger: CompactionTrigger::ContextOverflow,
+                    retention_policy: RetentionPolicyVersion::new(id("fixture")).ok_or("policy")?,
+                    summary: CompactionSummary::ClientReadable {
+                        artifact: artifact.clone(),
+                    },
+                    retained: RetainedHistory::DeterministicSelection {
+                        descriptor: artifact.clone(),
+                    },
+                    baseline: artifact.clone(),
+                    next_request: NextRequestRef::new(step, artifact),
+                })
+                .map_err(|error| format!("{error:?}"))?;
+                let store = inbox.store_mut();
+                let writer = store
+                    .fencing_token(&AggregateId::Session(session))
+                    .map_err(|error| error.to_string())?;
+                let event: EventId = "evt_overlap_committed"
+                    .parse()
+                    .map_err(|_| "event identity")?;
+                let tx = store
+                    .governed_transaction()
+                    .map_err(|error| error.to_string())?;
+                grapt_store::compaction::record(
+                    &tx,
+                    &event,
+                    writer,
+                    1_724_000_000,
+                    grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
+                    &mut [],
+                )
                 .map_err(|error| error.to_string())?;
-            let event: EventId = "evt_overlap_committed"
-                .parse()
-                .map_err(|_| "event identity")?;
-            let tx = store
-                .governed_transaction()
-                .map_err(|error| error.to_string())?;
-            grapt_store::compaction::record(
-                &tx,
-                &event,
-                writer,
-                1_724_000_000,
-                grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-                &mut [],
-            )
-            .map_err(|error| error.to_string())?;
-            tx.commit().map_err(|error| error.to_string())?.discard();
-            Ok(())
-        })
+                tx.commit().map_err(|error| error.to_string())?.discard();
+                Ok(())
+            },
+        )
         .await;
     if !matches!(committed, Ok(Ok(()))) {
         panic!("the descriptor must commit: {committed:?}");

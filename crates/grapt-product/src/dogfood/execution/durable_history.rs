@@ -15,7 +15,10 @@ pub(super) struct DurableHistory {
 }
 
 impl HistorySource for DurableHistory {
-    fn promote_input(&mut self, input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(
+        &mut self,
+        input: &grapt_types::MessageId,
+    ) -> Result<(), grapt_runtime::InputContextError> {
         self.compactor.promote_input(input)
     }
 

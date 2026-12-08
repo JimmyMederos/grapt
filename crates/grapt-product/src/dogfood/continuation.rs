@@ -268,15 +268,16 @@ impl DurableContinuation {
     }
 
     /// Read the promoted input before replacing this chain's context coordinate.
-    pub(super) fn promote_input(&mut self, input: &MessageId) -> Result<String, String> {
+    pub(super) fn promote_input(
+        &mut self,
+        input: &MessageId,
+    ) -> Result<String, grapt_runtime::InputContextError> {
         let session = self.session.clone();
         let promoted_input = input.clone();
         let promoted = crate::dogfood::read_projection::blocking(|| {
             self.gateway
                 .exclusive_blocking(move |inbox| inbox.promoted_input(&session, &promoted_input))
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("promoted recovery input is unreadable: {error}"))?;
+        })??;
         self.input = input.clone();
         if let Some(recovery) = &mut self.recovery {
             recovery.promote_input(input);

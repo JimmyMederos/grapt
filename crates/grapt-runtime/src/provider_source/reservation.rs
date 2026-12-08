@@ -9,10 +9,10 @@
 use std::sync::Arc;
 
 use grapt_session::inbox::InboxGateway;
-use grapt_store::gateway::WriteFailure;
+use grapt_store::gateway::{GatewayError, WriteFailure};
 use grapt_store::{
     AggregateId, AttemptRecordCeiling, EventStore, FencedWriter, GovernedTransaction, ReserveInput,
-    TerminalCoordinates,
+    TerminalCoordinates, WriteError,
 };
 use grapt_types::{
     DurableAttemptReceipt, IdAuthority, PhysicalAttemptId, RequestSentMarker, SessionId,
@@ -39,11 +39,55 @@ pub(super) struct Reservation {
 }
 
 /// Why an admission did not commit, told apart by what the store can know.
+#[derive(Debug, thiserror::Error)]
 pub(super) enum ReserveFailure {
     /// Nothing was committed.
-    Refused(String),
+    #[error("{0}")]
+    Refused(#[source] ReservationWriteError),
+    #[error("attempt transaction refused: {0}")]
+    GatewayRefused(#[source] GatewayError),
     /// The admission may have committed: the answer cannot rule it out.
-    Unknown(String),
+    #[error("attempt admission outcome unknown: {0}")]
+    Unknown(#[source] GatewayError),
+}
+
+impl ReserveFailure {
+    pub(super) fn nothing_committed(&self) -> bool {
+        match self {
+            Self::Refused(_) | Self::GatewayRefused(_) => true,
+            Self::Unknown(_) => false,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReservationWriteError {
+    #[error("{0}")]
+    Cache(#[from] request_cache::RequestCacheError),
+    #[error("{0}")]
+    Context(#[from] RequestContextError),
+    #[error("reserve refused: {0}")]
+    Reserve(#[source] WriteError),
+    #[error("send permit refused: {0}")]
+    Permit(#[source] WriteError),
+    #[error("agent mail capture refused: {0}")]
+    Mail(#[source] grapt_session::inbox::operation_mail::OperationMailError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RequestContextError {
+    #[error("{0}")]
+    Descriptor(#[from] grapt_store::compaction::CompactionError),
+    #[error("request context has no committed descriptor")]
+    MissingDescriptor,
+    #[error("request context generation changed before admission")]
+    StaleDescriptor,
+    #[error("request context event identity invalid")]
+    EventId(#[source] grapt_types::IdError),
+    #[error("event version")]
+    Version,
+    #[error("{0}")]
+    Append(#[from] WriteError),
 }
 
 /// Commit `reservation` with `Durability::Full`: it carries the send permit.
@@ -59,17 +103,15 @@ pub(super) async fn reserve(
             Ok(())
         }
         Err(WriteFailure::Refused(detail)) => Err(ReserveFailure::Refused(detail)),
-        Err(WriteFailure::Gateway(error)) if error.nothing_committed() => Err(
-            ReserveFailure::Refused(format!("attempt transaction refused: {error}")),
-        ),
-        Err(WriteFailure::Gateway(error)) => Err(ReserveFailure::Unknown(format!(
-            "attempt admission outcome unknown: {error}"
-        ))),
+        Err(WriteFailure::Gateway(error)) if error.nothing_committed() => {
+            Err(ReserveFailure::GatewayRefused(error))
+        }
+        Err(WriteFailure::Gateway(error)) => Err(ReserveFailure::Unknown(error)),
     }
 }
 
 impl Reservation {
-    fn write(&self, tx: &GovernedTransaction<'_>) -> Result<(), String> {
+    fn write(&self, tx: &GovernedTransaction<'_>) -> Result<(), ReservationWriteError> {
         let aggregate = AggregateId::Session(self.session.clone());
         let writer = self.writer;
         request_cache::record(
@@ -96,10 +138,10 @@ impl Reservation {
                 ceiling: self.ceiling,
             },
         )
-        .map_err(|error| format!("reserve refused: {error}"))?;
+        .map_err(ReservationWriteError::Reserve)?;
         let permit = RequestSentMarker::new(Timestamp::from_millis(self.clock.now_ms()));
         EventStore::permit_attempt_send_within(tx, &self.attempt, writer, self.ceiling, permit)
-            .map_err(|error| format!("send permit refused: {error}"))?;
+            .map_err(ReservationWriteError::Permit)?;
         if let Some(mail) = &self.operation_mail {
             mail.capture_within(
                 tx,
@@ -109,7 +151,7 @@ impl Reservation {
                 self.ceiling,
                 self.clock.now_ms(),
             )
-            .map_err(|error| format!("agent mail capture refused: {error}"))?;
+            .map_err(ReservationWriteError::Mail)?;
         }
         Ok(())
     }
@@ -119,19 +161,18 @@ impl Reservation {
         tx: &GovernedTransaction<'_>,
         aggregate: &AggregateId,
         context: &grapt_types::RequestContextIdentity,
-    ) -> Result<(), String> {
-        let current = grapt_store::compaction::latest_descriptor(tx, &self.session)
-            .map_err(|error| error.to_string())?
-            .ok_or("request context has no committed descriptor")?;
+    ) -> Result<(), RequestContextError> {
+        let current = grapt_store::compaction::latest_descriptor(tx, &self.session)?
+            .ok_or(RequestContextError::MissingDescriptor)?;
         if current.0 != context.descriptor
             || current.2.target_window() != &context.window
             || current.2.target_epoch() != context.epoch
         {
-            return Err("request context generation changed before admission".to_owned());
+            return Err(RequestContextError::StaleDescriptor);
         }
         let event = format!("evt_{}", self.ids.mint().as_str())
             .parse::<grapt_types::EventId>()
-            .map_err(|_| "request context event identity invalid")?;
+            .map_err(RequestContextError::EventId)?;
         let data = grapt_store::event::request_context::encode(context, &self.attempt, self.step);
         EventStore::append_within(
             tx,
@@ -140,13 +181,12 @@ impl Reservation {
                 aggregate: aggregate.clone(),
                 writer: self.writer,
                 kind_name: "session.request.context",
-                version: grapt_types::EventVersion::new(1).ok_or("event version")?,
+                version: grapt_types::EventVersion::new(1).ok_or(RequestContextError::Version)?,
                 created_ms: self.clock.now_ms(),
                 data: &data,
             },
             &mut [],
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(())
     }
 }

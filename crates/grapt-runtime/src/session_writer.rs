@@ -32,8 +32,12 @@ pub enum SessionWriterError {
         source: WriteError,
     },
     /// The write joined to the election refused; neither committed.
-    #[error("session {session}: {reason}; its writer was not elected")]
-    Joined { session: String, reason: String },
+    #[error("session {session}: {source}; its writer was not elected")]
+    Joined {
+        session: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
 }
 
 impl SessionWriterError {
@@ -98,13 +102,14 @@ impl SessionWriter {
     /// Elect as [`Self::elect`] does, and run `work` with the new token in
     /// the same transaction: both commit, or neither does and the store's
     /// writer and this instance's held epoch stay as they were.
-    pub async fn elect_with<T, F>(
+    pub async fn elect_with<T, F, E>(
         gateway: InboxGateway,
         session: SessionId,
         work: F,
     ) -> Result<(Self, T), SessionWriterError>
     where
-        F: FnOnce(&GovernedTransaction<'_>, FencedWriter) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&GovernedTransaction<'_>, FencedWriter) -> Result<T, E> + Send + 'static,
+        E: std::error::Error + Send + Sync + 'static,
         T: Send + 'static,
     {
         let aggregate = AggregateId::Session(session.clone());
@@ -126,9 +131,9 @@ impl SessionWriter {
                 session: session.as_str().to_owned(),
                 source,
             })?
-            .map_err(|reason| SessionWriterError::Joined {
+            .map_err(|source| SessionWriterError::Joined {
                 session: session.as_str().to_owned(),
-                reason,
+                source: Box::new(source),
             })?;
         Ok((
             Self {

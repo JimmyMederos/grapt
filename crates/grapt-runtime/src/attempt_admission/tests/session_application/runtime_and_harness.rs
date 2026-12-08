@@ -275,7 +275,7 @@ struct ScriptedAttempts {
 impl AttemptSource for ScriptedAttempts {
     type Reader = ScriptReader;
 
-    fn shutdown(&mut self) -> BoxFuture<'_, Result<(), String>> {
+    fn shutdown(&mut self) -> BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async move {
             locked(&self.log).shutdowns += 1;
             Ok(())

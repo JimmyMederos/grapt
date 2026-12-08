@@ -81,6 +81,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use grapt_session::SessionStoreError;
 use grapt_types::{DeliveryMode, InterruptionSource, LocationId, PendingInputId, SessionId};
 use tokio::sync::{watch, Semaphore};
 
@@ -125,6 +126,39 @@ pub enum RunOutcome {
     Interrupted,
 }
 
+/// The same store failure can reach both a drain owner and its joiners.
+#[derive(Debug, Clone)]
+pub struct SharedSessionStoreError(Arc<SessionStoreError>);
+
+impl From<SessionStoreError> for SharedSessionStoreError {
+    fn from(error: SessionStoreError) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+// Dereference to the actual cause so thiserror exposes SessionStoreError.
+impl std::ops::Deref for SharedSessionStoreError {
+    type Target = SessionStoreError;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SharedSessionStoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.0.as_ref(), formatter)
+    }
+}
+
+impl PartialEq for SharedSessionStoreError {
+    fn eq(&self, other: &Self) -> bool {
+        self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for SharedSessionStoreError {}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CoordinatorError {
     /// A public request named a Session this process cannot see. Typed
@@ -133,9 +167,21 @@ pub enum CoordinatorError {
     UnknownSession { session: String },
     #[error("placement lookup failed for {session}: {reason}")]
     Placement { session: String, reason: String },
+    #[error("placement lookup failed for {session}: {source}")]
+    PlacementStore {
+        session: SessionId,
+        #[source]
+        source: SharedSessionStoreError,
+    },
     /// The inbox could not be read. Never collapsed into "no work eligible".
     #[error("inbox read failed for {session}: {reason}")]
     Inbox { session: String, reason: String },
+    #[error("inbox read failed for {session}: {source}")]
+    InboxStore {
+        session: SessionId,
+        #[source]
+        source: SharedSessionStoreError,
+    },
     /// Running a promotion failed. Never collapsed into a successful outcome.
     #[error("run failed for {session}: {reason}")]
     Run { session: String, reason: String },

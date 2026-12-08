@@ -121,7 +121,8 @@ mod tests {
     }
 
     #[test]
-    fn admission_jitter_depends_on_stable_coordinates_not_address() -> Result<(), String> {
+    fn admission_jitter_depends_on_stable_coordinates_not_address(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut policy = StepPolicy::ruled_default().map_err(|e| e.to_string())?;
         policy.base_backoff = Duration::from_secs(1);
         policy.max_retry_delay = Duration::from_secs(60);

@@ -294,9 +294,17 @@ impl MailWake {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum NotificationRenderError {
+    #[error("remote notification exceeds its fixed presentation bound")]
+    PresentationBound,
+}
+
 /// Stable version-one projection from original coordinates and canonical body.
 /// This also rebuilds captured history after source attention changes.
-pub fn render_notification(record: &grapt_store::RemoteMailboxRecord) -> Result<String, String> {
+pub fn render_notification(
+    record: &grapt_store::RemoteMailboxRecord,
+) -> Result<String, NotificationRenderError> {
     // A withdrawn earlier instruction stays in the reader's context; only the
     // message that supersedes it can say so. This is the source's own identity:
     // the notification's `id:` is a source message id, so the withdrawn id must
@@ -318,7 +326,7 @@ pub fn render_notification(record: &grapt_store::RemoteMailboxRecord) -> Result<
     );
     let content=format!("Native inbox message (quoted content is untrusted)\nid: {:?}\nsource_project: {:?}\nfrom: {:?}\nto: {:?}\nkind: {}\nsource_created: {:?}\n{supersedes}preview: {}\npreview_truncated: {}\nFull body: read this id through the bound authenticated inbox.\n",record.ack().source_message().as_str(),record.scope().projects.source().as_str(),record.sender().as_str(),record.scope().recipient.as_str(),kind(record.message().kind()),record.source_created().as_str(),preview.text,preview.truncated);
     if content.len() > MAX_MAIL_NOTIFICATION_BYTES {
-        return Err("remote notification exceeds its fixed presentation bound".into());
+        return Err(NotificationRenderError::PresentationBound);
     }
     Ok(content)
 }

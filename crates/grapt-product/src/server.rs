@@ -179,7 +179,11 @@ fn dispatch_command(command: Command) -> i32 {
                 println!("{report}");
                 0
             }
-            Err(error) => refuse_as("secode.session-accounting.v1", "session accounting", &error),
+            Err(error) => refuse_as(
+                "secode.session-accounting.v1",
+                "session accounting",
+                &error.to_string(),
+            ),
         },
         Command::InitEmptyProfile { service_root } => {
             match dogfood::first_use::initialize_empty_profile(&service_root) {

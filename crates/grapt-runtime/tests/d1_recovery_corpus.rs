@@ -301,7 +301,7 @@ fn recover(row: &Value, state: &mut ScenarioState) -> RunResult<()> {
         state.inbox.store_mut(),
         &clock,
         ceiling(row)?,
-        &mut |_, _| Ok(()),
+        &mut |_, _| Ok::<_, std::convert::Infallible>(()),
     )
     .map_err(|error| error.to_string())?;
     state.recovery_reports.push(report);

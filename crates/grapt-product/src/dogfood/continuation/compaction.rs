@@ -128,7 +128,10 @@ impl ProductCompactor {
         self
     }
 
-    pub(in crate::dogfood) fn promote_input(&mut self, input: &MessageId) -> Result<(), String> {
+    pub(in crate::dogfood) fn promote_input(
+        &mut self,
+        input: &MessageId,
+    ) -> Result<(), grapt_runtime::InputContextError> {
         self.prompt = self.continuation.promote_input(input)?;
         let hub = self.hub.clone();
         let session = self.continuation.session.clone();

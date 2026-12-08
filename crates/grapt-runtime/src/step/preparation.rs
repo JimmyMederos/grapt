@@ -144,7 +144,9 @@ pub(super) async fn prepare<S: AttemptSource>(
             )
         }),
         Ok(Err(detail)) => Ok(Ok(AttemptPreparation::refused(
-            AttemptAdmissionRefusal::PlanRefused { detail },
+            AttemptAdmissionRefusal::PlanRefused {
+                detail: detail.to_string(),
+            },
         ))),
         Err(_) => Ok(Ok(AttemptPreparation::refused(
             AttemptAdmissionRefusal::PlanRefused {

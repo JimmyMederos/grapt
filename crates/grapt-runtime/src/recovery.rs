@@ -74,10 +74,10 @@ impl std::fmt::Display for RecoveryWarning {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessLossRecoveryError {
-    #[error(transparent)]
+    #[error("{0}")]
     Store(#[from] WriteError),
     #[error("attempt recovery refused: {0}")]
-    Attempt(String),
+    Attempt(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(
         "attempt recovery row declares {declared} bytes, more than an empty page's {remaining}, \
          though the store admits no receipt over that"
@@ -100,11 +100,11 @@ pub enum ProcessLossRecoveryError {
 /// the report and left durable for the next start. The database itself
 /// failing (read-only, missing schema, unreadable) is an error, as is a
 /// failure to enumerate Sessions at all.
-pub fn recover_process_loss_attempts(
+pub fn recover_process_loss_attempts<E: std::error::Error>(
     store: &mut EventStore,
     clock: &dyn ClockAuthority,
     ceiling: AttemptRecordCeiling,
-    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), String>,
+    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), E>,
 ) -> Result<ProcessLossRecoveryReport, ProcessLossRecoveryError> {
     let mut report = ProcessLossRecoveryReport::default();
     let mut page = Page::default();
@@ -144,11 +144,11 @@ pub fn recover_process_loss_attempts(
 
 /// Elect the Session's writer, run `first`, then settle its receipts. Errors
 /// only when the database itself failed.
-fn visit(
+fn visit<E: std::error::Error>(
     store: &mut EventStore,
     clock: &dyn ClockAuthority,
     ceiling: AttemptRecordCeiling,
-    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), String>,
+    first: &mut dyn FnMut(&mut EventStore, &SessionId) -> Result<(), E>,
     session: &SessionId,
     page: &mut Page,
     report: &mut ProcessLossRecoveryReport,
@@ -318,7 +318,7 @@ fn reconcile_row(
                 {
                     ProcessLossRecoveryError::Store(write)
                 }
-                other => ProcessLossRecoveryError::Attempt(other.to_string()),
+                other => ProcessLossRecoveryError::Attempt(Box::new(other)),
             })?;
             if settlement == AttemptSettlement::Settled {
                 report.settled = report.settled.saturating_add(1);

@@ -107,16 +107,19 @@ impl LifecyclePlan {
             None => Ok(()),
         }
     }
-    pub(in crate::dogfood) async fn stop(&self) -> Result<(), String> {
+    pub(in crate::dogfood) async fn stop(&self) -> Result<(), super::HookDispatchError> {
         if !self.attached {
             return Ok(());
         }
-        let stop = self.runtime.fire(Event::Stop, &self.session, None).await;
+        let stop = self
+            .runtime
+            .dispatch(Event::Stop, &self.session, None, None, None)
+            .await;
         // Always notify, even when Stop failed. No hook may restart a turn or
         // cause a tool to be retried after it already ran.
         let notification = self
             .runtime
-            .fire(Event::Notification, &self.session, None)
+            .dispatch(Event::Notification, &self.session, None, None, None)
             .await;
         match (stop, notification) {
             (Err(reason), _) | (_, Err(reason)) => Err(reason),

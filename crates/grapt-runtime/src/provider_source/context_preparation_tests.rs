@@ -86,7 +86,10 @@ impl AttemptPlan for ClosingPlan {
             Ok(())
         })
     }
-    fn finish_context(&mut self, cancelled: bool) -> BoxFuture<'_, Result<(), String>> {
+    fn finish_context(
+        &mut self,
+        cancelled: bool,
+    ) -> BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async move {
             assert!(
                 !self.active.load(Ordering::SeqCst),

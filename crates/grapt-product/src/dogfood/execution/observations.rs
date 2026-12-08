@@ -50,9 +50,7 @@ pub(super) async fn elect_and_begin(
             return Ok(None);
         }
         let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run)
-            .map(Some)
-            .map_err(|error| error.to_string())
+        service_state::lifecycle::begin_within(tx, writer, &authorities, &owner, &run).map(Some)
     })
     .await;
     match elected {
@@ -500,7 +498,9 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
         // cannot be added without deciding what the reader is told.
         CoordinatorError::UnknownSession { .. }
         | CoordinatorError::Placement { .. }
+        | CoordinatorError::PlacementStore { .. }
         | CoordinatorError::Inbox { .. }
+        | CoordinatorError::InboxStore { .. }
         | CoordinatorError::Run { .. }
         | CoordinatorError::OwnerAbandoned { .. }
         | CoordinatorError::DrainAbandoned { .. }
