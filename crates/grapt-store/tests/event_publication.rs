@@ -41,9 +41,8 @@ fn malformed_assistant_opening_distinguishes_the_transfer_limit() -> Result<(), 
         PublicationReadError::InvalidAssistantOpeningJson(_)
     ));
     assert_eq!(error.to_string(), "malformed JSON");
-    assert!(error
-        .source()
-        .is_some_and(|source| source.is::<serde_json::Error>()));
+    let cause = error.source().ok_or("missing malformed JSON cause")?;
+    assert!(cause.is::<serde_json::Error>());
 
     data.push(' ');
     assert_eq!(data.len(), 4097);
