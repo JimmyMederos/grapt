@@ -203,39 +203,169 @@ fn lock_current_state(
     }
 }
 
-/// Only an empty directory with this adapter's exact inode record is
-/// synthetic. Repository discovery must not treat our temporary mount target
-/// as a new .git entry while a command is still using it.
-pub(super) fn synthetic_directory(target: &Path) -> Result<bool, SandboxError> {
+/// What a protected name holds when no placeholder setup or teardown is
+/// mid-transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetEntry {
+    /// Nothing is at the name.
+    Absent,
+    /// This adapter's still-empty, inode-recorded mount target.
+    Placeholder,
+    /// A real entry this adapter does not own.
+    Present,
+}
+
+fn unreadable(error: std::io::Error) -> SandboxError {
+    SandboxError::Preparation(format!("sandbox target directory unreadable: {error}"))
+}
+
+/// Whether `target` is a populated directory, a non-directory, or absent,
+/// without consulting the registry. `None` is an empty directory. A symlink,
+/// even dangling or to an empty directory, is never ours and stays real.
+fn without_registry(target: &Path) -> Result<Option<TargetEntry>, SandboxError> {
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(TargetEntry::Absent))
+        }
+        Err(error) => return Err(unreadable(error)),
+        Ok(metadata) if !metadata.is_dir() => return Ok(Some(TargetEntry::Present)),
+        Ok(_) => {}
+    }
+    match fs::read_dir(target).and_then(|mut entries| entries.next().transpose()) {
+        Ok(Some(_)) => Ok(Some(TargetEntry::Present)),
+        Ok(None) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(TargetEntry::Absent)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+            Ok(Some(TargetEntry::Present))
+        }
+        Err(error) => Err(unreadable(error)),
+    }
+}
+
+fn lock_shared(file: &File, deadline: Instant) -> Result<(), SandboxError> {
+    loop {
+        match file.try_lock_shared() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(SandboxError::Preparation(format!(
+                    "sandbox target lock unavailable: {error}"
+                )))
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(SandboxError::Preparation(
+                "sandbox target setup is busy".into(),
+            ));
+        }
+        std::thread::sleep(LOCK_RETRY.min(remaining));
+    }
+}
+
+/// Cleanup yields to a setup or another closer, which own the next step, but
+/// waits out a classifier's brief shared hold instead of stranding the target.
+fn lock_for_cleanup(file: &File) -> Result<(), SandboxError> {
+    let deadline = Instant::now() + SETUP_BOUND;
+    loop {
+        if try_exclusive(file)? {
+            return Ok(());
+        }
+        match file.try_lock_shared() {
+            Ok(()) => file.unlock().map_err(|error| {
+                SandboxError::Preparation(format!("sandbox target lock unavailable: {error}"))
+            })?,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(SandboxError::Preparation(
+                    "sandbox target setup is busy".into(),
+                ))
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(SandboxError::Preparation(format!(
+                    "sandbox target lock unavailable: {error}"
+                )))
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(SandboxError::Preparation(
+                "sandbox target setup is busy".into(),
+            ));
+        }
+        std::thread::sleep(LOCK_RETRY);
+    }
+}
+
+/// Classify `target` against this adapter's registry. Setup creates the
+/// state record before the directory and cleanup removes the directory
+/// before the record, both under the record's exclusive lock; a shared lock
+/// therefore observes a placeholder only whole, never half made or half gone.
+/// Repository discovery must not treat our temporary mount target as a new
+/// entry while a command is still using it.
+pub(super) fn entry(target: &Path) -> Result<TargetEntry, SandboxError> {
     // Ordinary populated repositories never depend on the sandbox registry.
-    if fs::read_dir(target)
-        .and_then(|mut entries| entries.next().transpose())
-        .map_err(|error| {
-            SandboxError::Preparation(format!("sandbox target directory unreadable: {error}"))
-        })?
-        .is_some()
-    {
-        return Ok(false);
+    if let Some(entry) = without_registry(target)? {
+        return Ok(entry);
     }
     let root = registry()?;
     let (state, _) = paths(&root, target);
-    let mut guard = match OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(&state)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(SandboxError::Preparation(format!(
-                "sandbox target ownership unavailable: {error}"
-            )))
+    let deadline = Instant::now() + SETUP_BOUND;
+    loop {
+        let guard = match OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW)
+            .open(&state)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The record outlives its placeholder on both ends. Absent
+                // before and after the name was seen, it never held this name.
+                let seen = without_registry(target)?;
+                match fs::symlink_metadata(&state) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(seen.unwrap_or(TargetEntry::Present));
+                    }
+                    Err(error) => {
+                        return Err(SandboxError::Preparation(format!(
+                            "sandbox target ownership unavailable: {error}"
+                        )))
+                    }
+                    Ok(_) => {}
+                }
+                if Instant::now() >= deadline {
+                    return Err(SandboxError::Preparation(
+                        "sandbox target registry kept changing during setup".into(),
+                    ));
+                }
+                continue;
+            }
+            Err(error) => {
+                return Err(SandboxError::Preparation(format!(
+                    "sandbox target ownership unavailable: {error}"
+                )))
+            }
+        };
+        lock_shared(&guard, deadline)?;
+        if !current(&guard, &state) {
+            // Cleanup unlinked the record before we held its lock.
+            if Instant::now() >= deadline {
+                return Err(SandboxError::Preparation(
+                    "sandbox target registry kept changing during setup".into(),
+                ));
+            }
+            continue;
         }
-    };
+        return locked_entry(target, guard);
+    }
+}
+
+/// With the record's shared lock held, no lifecycle step can interleave.
+fn locked_entry(target: &Path, mut guard: File) -> Result<TargetEntry, SandboxError> {
     let metadata = match fs::symlink_metadata(target) {
         Ok(metadata) if metadata.is_dir() => metadata,
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Ok(_) => return Ok(TargetEntry::Present),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(TargetEntry::Absent)
+        }
         Err(error) => {
             return Err(SandboxError::Preparation(format!(
                 "sandbox target unavailable: {error}"
@@ -248,19 +378,19 @@ pub(super) fn synthetic_directory(target: &Path) -> Result<bool, SandboxError> {
         .map_err(|error| {
             SandboxError::Preparation(format!("sandbox target ownership unreadable: {error}"))
         })?;
-    if !current(&guard, &state) || contents != record(target, &metadata) {
-        return Ok(false);
+    if contents != record(target, &metadata) {
+        return Ok(TargetEntry::Present);
     }
-    let empty = fs::read_dir(target)
-        .and_then(|mut entries| entries.next().transpose())
-        .map_err(|error| {
-            SandboxError::Preparation(format!("sandbox target directory unreadable: {error}"))
-        })?
-        .is_none();
-    Ok(empty
-        && current(&guard, &state)
-        && fs::symlink_metadata(target)
-            .is_ok_and(|named| named.is_dir() && identity(&named) == identity(&metadata)))
+    // A user may still fill or replace a recorded directory; that is theirs.
+    match without_registry(target)? {
+        Some(entry) => Ok(entry),
+        None if fs::symlink_metadata(target)
+            .is_ok_and(|named| named.is_dir() && identity(&named) == identity(&metadata)) =>
+        {
+            Ok(TargetEntry::Placeholder)
+        }
+        None => Ok(TargetEntry::Present),
+    }
 }
 
 pub(super) struct Target {
@@ -381,11 +511,7 @@ impl Target {
         self.file
             .unlock()
             .map_err(|e| SandboxError::Preparation(e.to_string()))?;
-        if !try_exclusive(&guard)? {
-            return Err(SandboxError::Preparation(
-                "sandbox target setup is busy".into(),
-            ));
-        }
+        lock_for_cleanup(&guard)?;
         if !current(&guard, &self.state) {
             return Ok(());
         }
@@ -593,6 +719,126 @@ mod tests {
             stranded.clean()?;
         }
         assert!(!path.try_exists()?);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    fn scratch(name: &str) -> Result<PathBuf, SandboxError> {
+        let root = std::env::temp_dir().join(format!("grapt-target-{name}-{}", std::process::id()));
+        private_directory(&root, nix::unistd::getuid().as_raw())?;
+        Ok(root)
+    }
+
+    /// Setup holds the record's lock from `create_dir` until its record is
+    /// published. A reader in between must wait, never call it a real entry.
+    #[test]
+    fn a_placeholder_mid_creation_is_never_a_real_directory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("mid-create")?;
+        let target = root.join("grapt.jsonc");
+        let (state, _) = paths(&registry()?, &target);
+        let deadline = Some(Instant::now() + SETUP_BOUND);
+        let mut guard = lock_current_state(&state, true, deadline)?.ok_or("state lock")?;
+        fs::create_dir(&target)?;
+        let publisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let metadata = fs::symlink_metadata(&target)
+                .map_err(|e| SandboxError::Preparation(e.to_string()))?;
+            publish(&mut guard, &record(&target, &metadata))
+        });
+        let seen = entry(&root.join("grapt.jsonc"));
+        publisher
+            .join()
+            .map_err(|_| SandboxError::Preparation("publisher panicked".into()))??;
+        assert_eq!(seen?, TargetEntry::Placeholder);
+        fs::remove_dir(root.join("grapt.jsonc"))?;
+        fs::remove_file(&state)?;
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// Cleanup removes the directory, then its record, under the record's
+    /// lock. A reader that saw the directory converges on absence.
+    #[test]
+    fn a_placeholder_mid_removal_is_absent_not_a_real_directory(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("mid-remove")?;
+        let registry = registry()?;
+        let target = root.join("grapt.jsonc");
+        let lease = Target::acquire(&registry, &target, Some(Placeholder::Directory))?
+            .ok_or("placeholder lease")?;
+        assert_eq!(entry(&target)?, TargetEntry::Placeholder);
+        let (state, lease_path) = paths(&registry, &target);
+        let deadline = Some(Instant::now() + SETUP_BOUND);
+        let guard = lock_current_state(&state, false, deadline)?.ok_or("state lock")?;
+        let remover = std::thread::spawn({
+            let target = target.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(200));
+                fs::remove_dir(&target)?;
+                fs::remove_file(&lease_path)?;
+                fs::remove_file(&state)?;
+                drop(guard);
+                Ok::<(), std::io::Error>(())
+            }
+        });
+        let seen = entry(&target);
+        remover
+            .join()
+            .map_err(|_| SandboxError::Preparation("remover panicked".into()))??;
+        assert_eq!(seen?, TargetEntry::Absent);
+        drop(lease);
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    /// Only the exact recorded, empty inode is ours. A user's directory,
+    /// file or FIFO at a name with a stale record stays a real entry.
+    #[test]
+    fn user_entries_at_a_recorded_name_stay_real() -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch("user-entry")?;
+        let registry = registry()?;
+        let target = root.join("grapt.jsonc");
+        assert_eq!(entry(&target)?, TargetEntry::Absent);
+        fs::create_dir(&target)?;
+        assert_eq!(
+            entry(&target)?,
+            TargetEntry::Present,
+            "unrecorded empty directory"
+        );
+        fs::remove_dir(&target)?;
+        let lease = Target::acquire(&registry, &target, Some(Placeholder::Directory))?
+            .ok_or("placeholder lease")?;
+        fs::write(target.join("user"), "data")?;
+        assert_eq!(
+            entry(&target)?,
+            TargetEntry::Present,
+            "populated placeholder"
+        );
+        fs::remove_file(target.join("user"))?;
+        // Replace the recorded inode while the record still names the old
+        // one. Both exist at once, so the replacement cannot reuse its number.
+        fs::create_dir(root.join("replacement"))?;
+        fs::remove_dir(&target)?;
+        fs::rename(root.join("replacement"), &target)?;
+        assert_eq!(entry(&target)?, TargetEntry::Present, "replaced directory");
+        fs::remove_dir(&target)?;
+        nix::unistd::mkfifo(&target, nix::sys::stat::Mode::S_IRWXU)?;
+        assert_eq!(entry(&target)?, TargetEntry::Present, "FIFO");
+        fs::remove_file(&target)?;
+        std::os::unix::fs::symlink(root.join("missing"), &target)?;
+        assert_eq!(entry(&target)?, TargetEntry::Present, "dangling symlink");
+        fs::remove_file(&target)?;
+        fs::create_dir(root.join("empty"))?;
+        std::os::unix::fs::symlink(root.join("empty"), &target)?;
+        assert_eq!(
+            entry(&target)?,
+            TargetEntry::Present,
+            "symlink to empty dir"
+        );
+        fs::remove_file(&target)?;
+        fs::remove_dir(root.join("empty"))?;
+        drop(lease);
         fs::remove_dir_all(&root)?;
         Ok(())
     }

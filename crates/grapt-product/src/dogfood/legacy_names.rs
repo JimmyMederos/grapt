@@ -66,13 +66,13 @@ fn probe(path: &Path) -> Probe {
         // A running sandboxed command holds a missing protected name with an
         // empty placeholder directory; it never decides which name is read.
         #[cfg(target_os = "linux")]
-        Ok(metadata) if metadata.is_dir() => {
-            match grapt_sandbox::Bwrap::synthetic_directory(path) {
-                Ok(true) => Probe::Absent,
-                Ok(false) => Probe::Present,
-                Err(_) => Probe::Unknown,
+        Ok(metadata) if metadata.is_dir() => match grapt_sandbox::Bwrap::target_entry(path) {
+            Ok(grapt_sandbox::TargetEntry::Absent | grapt_sandbox::TargetEntry::Placeholder) => {
+                Probe::Absent
             }
-        }
+            Ok(grapt_sandbox::TargetEntry::Present) => Probe::Present,
+            Err(_) => Probe::Unknown,
+        },
         Ok(_) => Probe::Present,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Probe::Absent,
         Err(_) => Probe::Unknown,
