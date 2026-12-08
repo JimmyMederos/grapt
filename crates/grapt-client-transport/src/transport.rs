@@ -35,6 +35,9 @@ use crate::contract::Operation;
 
 use thiserror::Error;
 
+mod response_framing;
+pub use response_framing::{ChunkError, ResponseFramingError};
+
 mod integration;
 
 /// One addressed request, resolved against the frozen route table.
@@ -232,6 +235,10 @@ pub enum TransportError {
     /// happened" (a dry run: an admitted prompt looked refused).
     #[error("no reply after the request was sent: {reason}")]
     AfterSend { reason: String },
+    #[error("no reply after the request was sent: {0}")]
+    AfterSendFraming(#[from] ResponseFramingError),
+    #[error("transport temporarily unavailable: {0}")]
+    UnavailableFraming(#[source] ResponseFramingError),
     #[error("response body exceeded the {bound}-byte bound before allocation")]
     ResponseTooLarge { bound: usize },
     #[error("stream frame exceeded the {bound}-byte bound before allocation")]
@@ -249,13 +256,20 @@ pub enum TransportError {
 
 impl TransportError {
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Unavailable { .. } | Self::NotConnected)
-            || matches!(
-                self,
-                Self::Status {
-                    status: 408 | 429 | 500 | 502 | 503 | 504
-                }
-            )
+        matches!(
+            self,
+            Self::Unavailable { .. } | Self::UnavailableFraming(_) | Self::NotConnected
+        ) || matches!(
+            self,
+            Self::Status {
+                status: 408 | 429 | 500 | 502 | 503 | 504
+            }
+        )
+    }
+
+    /// The request was sent, but no complete reply arrived.
+    pub fn is_after_send(&self) -> bool {
+        matches!(self, Self::AfterSend { .. } | Self::AfterSendFraming(_))
     }
 
     pub(crate) fn from_io(phase: &str, error: std::io::Error) -> Self {

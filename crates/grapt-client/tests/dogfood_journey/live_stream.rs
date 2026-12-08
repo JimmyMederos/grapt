@@ -6,6 +6,67 @@
 use super::*;
 
 #[test]
+fn hyper_chunked_sse_reports_typed_truncation_after_the_server_exits() -> std::io::Result<()> {
+    use grapt_client::http::{Endpoint, ReplyReader, ResponseFramingError};
+    use std::{error::Error, io::Error as IoError};
+
+    let (product, address) = serve("chunked-truncation");
+    let request =
+        WireRequest::new(Operation::EventSubscribe, None, None).map_err(IoError::other)?;
+    let target = request.target();
+    let bytes = Endpoint::new(address, Some(credential())).request_bytes(
+        &request,
+        &target,
+        &[],
+        "text/event-stream",
+    );
+    let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+    socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    socket.write_all(&bytes)?;
+    let mut reply = ReplyReader::new();
+    let mut buffer = [0; 1_024];
+    let mut wire = Vec::new();
+    let mut body = Vec::new();
+    for _ in 0..16 {
+        let count = socket.read(&mut buffer)?;
+        assert_ne!(count, 0, "Hyper closed before sending its first event");
+        wire.extend_from_slice(&buffer[..count]);
+        reply.push(&buffer[..count]).map_err(IoError::other)?;
+        body.extend(reply.take_body());
+        if body.ends_with(b"\n\n") {
+            break;
+        }
+    }
+    assert!(String::from_utf8_lossy(&wire)
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked\r\n"));
+    assert!(String::from_utf8_lossy(&body).contains("server.connected"));
+    assert_eq!(reply.head().map(|head| head.status), Some(200));
+    assert!(!reply.ended());
+    drop(product);
+    wire.clear();
+    let mut remaining = socket.take(8_192);
+    remaining.read_to_end(&mut wire)?;
+    assert!(remaining.limit() > 0, "expected Hyper EOF");
+    reply.push(&wire).map_err(IoError::other)?;
+    let Err(error) = reply.close() else {
+        panic!("an unterminated chunked stream was accepted")
+    };
+    assert!(matches!(
+        error,
+        TransportError::AfterSendFraming(ResponseFramingError::TruncatedBody)
+    ));
+    assert_eq!(
+        error.to_string(),
+        "no reply after the request was sent: the reply ended before its declared body"
+    );
+    let source = error.source().and_then(|cause| cause.downcast_ref());
+    assert_eq!(source, Some(&ResponseFramingError::TruncatedBody));
+    Ok(())
+}
+
+#[test]
 fn a_subscription_opened_before_the_session_still_delivers_live_frames() {
     // The SHIPPED ORDER, which no witness covered. `main.rs` opens the event
     // subscription once, before the screen is taken and therefore before any

@@ -3,11 +3,8 @@ use super::prepared::{Accepted, Done, Route, Step};
 use super::*;
 
 impl<C: Connection> Client<C> {
-    pub fn status_account(&self) -> Result<Option<&str>, &str> {
-        self.status_account
-            .as_ref()
-            .map(|value| value.as_deref())
-            .map_err(String::as_str)
+    pub fn status_account(&self) -> Result<Option<&str>, &ClientError> {
+        self.status_account.as_ref().map(Option::as_deref)
     }
 
     /// Build `/status`'s reads as prepared steps: the selected Session's
@@ -35,7 +32,7 @@ impl<C: Connection> Client<C> {
         Ok(
             match answer.and_then(|bytes| self.install_session_model(&bytes)) {
                 Ok(()) => self.prepare_status_account(Some(session.clone())),
-                Err(error) => self.status_failed(&error),
+                Err(error) => self.status_failed(error),
             },
         )
     }
@@ -47,9 +44,8 @@ impl<C: Connection> Client<C> {
         answer: Result<Vec<u8>, ClientError>,
     ) -> Result<Accepted, ClientError> {
         status_for(self.selected.as_ref(), session)?;
-        self.status_account = answer
-            .and_then(|bytes| Ok(crate::wire::decode_provider_account(&bytes, provider)?))
-            .map_err(|error| error.to_string());
+        self.status_account =
+            answer.and_then(|bytes| Ok(crate::wire::decode_provider_account(&bytes, provider)?));
         Ok(Accepted::Done(Done::Applied))
     }
 
@@ -77,12 +73,12 @@ impl<C: Connection> Client<C> {
         })();
         match call {
             Ok(call) => Accepted::Next(call),
-            Err(error) => self.status_failed(&error),
+            Err(error) => self.status_failed(error),
         }
     }
 
-    fn status_failed(&mut self, error: &ClientError) -> Accepted {
-        self.status_account = Err(error.to_string());
+    fn status_failed(&mut self, error: ClientError) -> Accepted {
+        self.status_account = Err(error);
         Accepted::Done(Done::Applied)
     }
 }

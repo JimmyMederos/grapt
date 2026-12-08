@@ -247,7 +247,7 @@ impl<C: Connection> Client<C> {
                 if error.is_transient()
                     || matches!(
                         error,
-                        ClientError::Transport(TransportError::AfterSend { .. })
+                        ClientError::Transport(ref source) if source.is_after_send()
                     ) =>
             {
                 self.connection.cancel_read();

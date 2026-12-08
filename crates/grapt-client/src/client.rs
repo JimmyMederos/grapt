@@ -34,6 +34,7 @@ use crate::transport::{FramePoll, TransportError, WireRequest, WireResponse};
 mod claude_plugin;
 mod grants;
 use crate::wire::{PermissionWireId, SessionWireId};
+pub use grants::{GrantError, GrantRevocationBodyError};
 
 use history::Page;
 use thiserror::Error;
@@ -194,7 +195,7 @@ pub enum ClientError {
     RewindUnconfirmed,
     #[error("File undo has an unconfirmed outcome. Use /undo apply to reconcile before sending another prompt.")]
     UndoUnconfirmed,
-    #[error(transparent)]
+    #[error("{0}")]
     Transport(#[from] TransportError),
     #[error(transparent)]
     Projection(#[from] ProjectionError),
@@ -224,6 +225,8 @@ pub enum ClientError {
         operation: &'static str,
         reason: String,
     },
+    #[error("{0}")]
+    GrantRevokeBody(#[from] GrantRevocationBodyError),
     #[error("no session is selected")]
     NoSelection,
     #[error("{0}")]
@@ -256,7 +259,7 @@ pub enum ClientError {
     InputIdentityUnavailable,
     #[error("{held} sessions hold a prompt the server never confirmed; send one of those again before starting another")]
     UnconfirmedElsewhere { held: usize },
-    #[error(transparent)]
+    #[error("{0}")]
     Wire(#[from] crate::wire::WireError),
 }
 
@@ -383,8 +386,8 @@ pub struct Client<C: Connection> {
     worktree: worktree::State,
     claude_plugin: claude_plugin::State,
     mcp_read: Option<catalogs::McpRead>,
-    status_account: Result<Option<String>, String>,
-    workspace_diff: Result<Option<crate::wire::WorkspaceDiff>, String>,
+    status_account: Result<Option<String>, ClientError>,
+    workspace_diff: Result<Option<crate::wire::WorkspaceDiff>, ClientError>,
     /// Where a prompt's input id comes from ([`crate::input_ids`]).
     input_ids: Option<std::sync::Arc<dyn grapt_types::IdAuthority + Send + Sync>>,
     /// Unresolved submissions retain their original text and identity per session.
@@ -940,7 +943,7 @@ mod catalog_refresh;
 mod catalogs;
 mod command_catalog;
 mod creation;
-pub use creation::draft_unfinished;
+pub use creation::{draft_unfinished, DraftCreationError};
 mod fork;
 mod gateway;
 mod history;

@@ -53,6 +53,44 @@ struct Job {
     session: Option<SessionWireId>,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum CatalogCacheError {
+    #[error("catalog cache is not a regular file")]
+    NotRegularFile,
+    #[error("catalog cache metadata: {:?}", .0.kind())]
+    Metadata(#[source] std::io::Error),
+    #[error("catalog cache read: {:?}", .0.kind())]
+    Open(#[source] std::io::Error),
+    #[error("{0}")]
+    Read(#[source] std::io::Error),
+    #[error("catalog cache exceeds its byte bound")]
+    FileTooLarge,
+    #[error("catalog cache is invalid")]
+    InvalidDocument(#[source] serde_json::Error),
+    #[error("catalog cache response exceeds its byte bound")]
+    ResponseTooLarge,
+    #[error("cached agent catalog is invalid")]
+    CachedAgents(#[source] crate::wire::WireError),
+    #[error("cached model catalog is invalid")]
+    CachedModels(#[source] crate::wire::WireError),
+    #[error("cached default model is invalid")]
+    CachedDefault(#[source] crate::wire::WireError),
+    #[error("invalid agent catalog")]
+    InvalidAgents(#[source] serde_json::Error),
+    #[error("invalid model catalog")]
+    InvalidModels(#[source] serde_json::Error),
+    #[error("invalid default model")]
+    InvalidDefault(#[source] serde_json::Error),
+    #[error("catalog cache encoding failed")]
+    Encode(#[source] serde_json::Error),
+    #[error("catalog cache write count exhausted")]
+    WriteCountExhausted,
+    #[error("catalog cache create: {:?}", .0.kind())]
+    Create(#[source] std::io::Error),
+    #[error("catalog cache write: {:?}", .0.kind())]
+    Write(#[source] std::io::Error),
+}
+
 #[derive(Debug, Default)]
 struct Snapshot {
     agents: Vec<u8>,
@@ -84,17 +122,17 @@ impl Choice {
 }
 
 impl Snapshot {
-    fn validate(&self, bound: usize) -> Result<(), String> {
+    fn validate(&self, bound: usize) -> Result<(), CatalogCacheError> {
         if [&self.agents, &self.models, &self.default]
             .iter()
             .any(|body| body.len() > bound)
         {
-            return Err("catalog cache response exceeds its byte bound".into());
+            return Err(CatalogCacheError::ResponseTooLarge);
         }
-        crate::wire::decode_agents(&self.agents).map_err(|_| "cached agent catalog is invalid")?;
-        crate::wire::decode_models(&self.models).map_err(|_| "cached model catalog is invalid")?;
+        crate::wire::decode_agents(&self.agents).map_err(CatalogCacheError::CachedAgents)?;
+        crate::wire::decode_models(&self.models).map_err(CatalogCacheError::CachedModels)?;
         crate::wire::decode_model_default(&self.default)
-            .map_err(|_| "cached default model is invalid")?;
+            .map_err(CatalogCacheError::CachedDefault)?;
         Ok(())
     }
 }

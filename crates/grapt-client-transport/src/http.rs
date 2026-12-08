@@ -58,6 +58,7 @@ pub enum TransportStage {
 pub struct TransportFailure {
     request: String,
     stage: TransportStage,
+    #[source]
     error: TransportError,
 }
 
@@ -87,6 +88,7 @@ impl TransportFailure {
 
 mod exchange;
 mod framing;
+pub use crate::transport::{ChunkError, ResponseFramingError};
 #[cfg(test)]
 mod head_tests;
 pub use crate::watched::WatchedSessions;

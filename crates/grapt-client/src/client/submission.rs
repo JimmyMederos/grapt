@@ -462,11 +462,11 @@ fn settled(retry: Option<bool>) -> Done {
 pub(super) fn uncertain(error: &ClientError) -> bool {
     matches!(
         error,
-        ClientError::Transport(
-            TransportError::AfterSend { .. }
-                | TransportError::ResponseTooLarge { .. }
-                | TransportError::NotUtf8 { .. }
-        ) | ClientError::Status {
+        ClientError::Transport(error) if error.is_after_send()
+            || matches!(error, TransportError::ResponseTooLarge { .. } | TransportError::NotUtf8 { .. })
+    ) || matches!(
+        error,
+        ClientError::Status {
             status: 408 | 500..=599,
             ..
         }

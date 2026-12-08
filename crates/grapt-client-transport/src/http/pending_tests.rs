@@ -99,9 +99,53 @@ fn declared_and_undeclared_oversize_are_refused() {
 
 #[test]
 fn truncated_body_is_retryable_but_malformed_status_is_fatal() {
-    assert!(acquire(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nx", 8)
-        .is_err_and(|error| error.is_transient()));
+    use std::error::Error;
+    let Err(truncated) = acquire(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nx", 8) else {
+        panic!("an incomplete body must fail");
+    };
+    assert!(truncated.is_transient());
+    assert!(matches!(
+        truncated,
+        TransportError::UnavailableFraming(ResponseFramingError::TruncatedBody)
+    ));
+    assert_eq!(
+        truncated.to_string(),
+        "transport temporarily unavailable: the reply ended before its declared body"
+    );
+    assert_eq!(
+        truncated.source().and_then(|source| source.downcast_ref()),
+        Some(&ResponseFramingError::TruncatedBody)
+    );
     assert!(acquire(b"not-an-http-status\r\n\r\n", 8).is_err_and(|error| !error.is_transient()));
+}
+
+#[test]
+fn chunk_size_overflow_keeps_its_parse_error_through_tcp() {
+    use std::error::Error;
+    let Err(error) = acquire(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFFFFFFFFF\r\n",
+        8,
+    ) else {
+        panic!("a chunk size outside the platform range must fail");
+    };
+    assert!(matches!(
+        error,
+        TransportError::UnavailableFraming(ResponseFramingError::Chunk(
+            ChunkError::SizeOutOfRange(_)
+        ))
+    ));
+    assert_eq!(
+        error.to_string(),
+        "transport temporarily unavailable: malformed chunked body: a chunk size exceeded this platform's range"
+    );
+    let parse = error
+        .source()
+        .and_then(|error| error.downcast_ref::<ResponseFramingError>())
+        .and_then(Error::source)
+        .and_then(|error| error.downcast_ref::<ChunkError>())
+        .and_then(Error::source)
+        .and_then(|error| error.downcast_ref::<std::num::ParseIntError>());
+    assert!(parse.is_some_and(|error| *error.kind() == std::num::IntErrorKind::PosOverflow));
 }
 
 #[test]

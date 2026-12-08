@@ -10,6 +10,21 @@ pub(super) enum Draft {
     Unconfirmed,
 }
 
+/// Why a draft could not open its Session yet.
+#[derive(Debug, Error)]
+pub enum DraftCreationError {
+    #[error(
+        "Session creation is unconfirmed. Draft kept; open Sessions to choose it before sending."
+    )]
+    Unconfirmed,
+    #[error("Draft kept. Choose an agent and model after the catalog loads.")]
+    SelectionIncomplete,
+    #[error("{0}")]
+    LaunchEffort(#[source] ClientError),
+    #[error("Draft kept; session creation could not finish: {0}")]
+    Creation(#[source] ClientError),
+}
+
 impl<C: Connection> Client<C> {
     /// Start a NEW session at an explicit backend directory on the independent
     /// operator lane. Poll with `poll_worktree`; never relocate a saved session.
@@ -64,11 +79,12 @@ impl<C: Connection> Client<C> {
         Ok(id)
     }
 
-    pub fn create_draft_session(&mut self) -> Result<(), String> {
+    pub fn create_draft_session(&mut self) -> Result<(), DraftCreationError> {
         if !self.draft_ready()? {
             return Ok(());
         }
-        self.create_session().map_err(draft_unfinished)?;
+        self.create_session()
+            .map_err(DraftCreationError::Creation)?;
         self.draft_creation = Draft::Inactive;
         Ok(())
     }
@@ -77,7 +93,7 @@ impl<C: Connection> Client<C> {
     /// Session list, then the open. Settled at once when no draft waits. A
     /// refusal before the create is the draft's notice; a step's failure is
     /// told through [`draft_unfinished`].
-    pub fn prepare_draft_session(&mut self) -> Result<Accepted, String> {
+    pub fn prepare_draft_session(&mut self) -> Result<Accepted, DraftCreationError> {
         if !self.draft_ready()? {
             return Ok(Accepted::Done(Done::Applied));
         }
@@ -85,7 +101,7 @@ impl<C: Connection> Client<C> {
         // host never sends leaves nothing uncertain.
         self.prepare_create_session()
             .map(Accepted::Next)
-            .map_err(draft_unfinished)
+            .map_err(DraftCreationError::Creation)
     }
 
     /// Build `/new`: the create, the Session list, then entering the new
@@ -105,21 +121,21 @@ impl<C: Connection> Client<C> {
 
     /// Whether the draft still needs its Session, refused with the draft's
     /// notice when it cannot be created now.
-    fn draft_ready(&mut self) -> Result<bool, String> {
+    fn draft_ready(&mut self) -> Result<bool, DraftCreationError> {
         if self.selected.is_some() || matches!(self.draft_creation, Draft::Inactive) {
             return Ok(false);
         }
         if matches!(self.draft_creation, Draft::Unconfirmed) {
-            return Err("Session creation is unconfirmed. Draft kept; open Sessions to choose it before sending.".into());
+            return Err(DraftCreationError::Unconfirmed);
         }
         if !self.ready_to_chat() {
-            return Err("Draft kept. Choose an agent and model after the catalog loads.".into());
+            return Err(DraftCreationError::SelectionIncomplete);
         }
         // Resolve an explicit launch override against the cached offers before
         // encoding the creation. An unsupported choice keeps the draft and may
         // become available when the background catalog arrives.
         self.apply_launch_effort()
-            .map_err(|error| error.to_string())?;
+            .map_err(DraftCreationError::LaunchEffort)?;
         Ok(true)
     }
 
@@ -277,7 +293,7 @@ fn unentered(session: &SessionWireId, why: &str) -> Accepted {
 
 /// The notice a draft's Session creation leaves when one of its steps fails.
 pub fn draft_unfinished(error: ClientError) -> String {
-    format!("Draft kept; session creation could not finish: {error}")
+    DraftCreationError::Creation(error).to_string()
 }
 
 fn definitely_unsent(error: &ClientError) -> bool {
@@ -286,6 +302,7 @@ fn definitely_unsent(error: &ClientError) -> bool {
         ClientError::Transport(
             TransportError::NotConnected
                 | TransportError::Unavailable { .. }
+                | TransportError::UnavailableFraming(_)
                 | TransportError::Io { .. }
                 | TransportError::Contract(_)
         )

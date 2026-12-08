@@ -5,11 +5,42 @@ use grapt_api::u3a::{
     SandboxGrantDto, SandboxGrantListResponseDto, SandboxGrantRevokeResponseDto,
     SandboxGrantRevokeStateDto,
 };
+use std::sync::Arc;
+
+/// Why the service's sandbox grants could not be read or revoked.
+#[derive(Debug, Error)]
+pub enum GrantError {
+    #[error("Choose a session before inspecting permissions")]
+    NoSessionToInspect,
+    #[error("Choose a session before revoking a grant")]
+    NoSessionToRevoke,
+    #[error("{0}")]
+    Client(#[from] ClientError),
+    #[error("{0}")]
+    ListBody(#[source] serde_json::Error),
+    #[error("{0}")]
+    EncodeRevocation(#[source] serde_json::Error),
+}
+
+/// The grant revocation route refused the request or response JSON.
+#[derive(Debug, Error)]
+#[error("sandbox grant revoke returned a body this client cannot read: {0}")]
+pub struct GrantRevocationBodyError(#[source] serde_json::Error);
+
+// Keep ClientError comparable by the diagnostic it formerly stored for this
+// route. The original codec error remains available to Error::source.
+impl PartialEq for GrantRevocationBodyError {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for GrantRevocationBodyError {}
 
 #[derive(Debug)]
 pub(super) struct State {
     session: Option<SessionWireId>,
-    rows: Result<Vec<SandboxGrantDto>, String>,
+    rows: Result<Vec<SandboxGrantDto>, Arc<GrantError>>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -21,7 +52,7 @@ impl Default for State {
 }
 
 impl<C: Connection> Client<C> {
-    pub fn sandbox_grants(&self) -> Result<Option<&[SandboxGrantDto]>, &str> {
+    pub fn sandbox_grants(&self) -> Result<Option<&[SandboxGrantDto]>, Arc<GrantError>> {
         if self.grants.session.as_ref() != self.selected.as_ref() || self.grants.session.is_none() {
             return Ok(None);
         }
@@ -29,14 +60,14 @@ impl<C: Connection> Client<C> {
             .rows
             .as_ref()
             .map(|rows| Some(rows.as_slice()))
-            .map_err(String::as_str)
+            .map_err(Arc::clone)
     }
 
-    pub fn refresh_sandbox_grants(&mut self) -> Result<(), String> {
+    pub fn refresh_sandbox_grants(&mut self) -> Result<(), Arc<GrantError>> {
         let session = self
             .selected
             .clone()
-            .ok_or("Choose a session before inspecting permissions")?;
+            .ok_or(GrantError::NoSessionToInspect)?;
         let result = self.ingest(
             Operation::SandboxGrantList,
             Some(&session),
@@ -76,41 +107,36 @@ impl<C: Connection> Client<C> {
         &mut self,
         session: SessionWireId,
         answer: Result<Vec<u8>, ClientError>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Arc<GrantError>> {
         let result = answer
-            .map_err(|error| error.to_string())
+            .map_err(GrantError::Client)
             .and_then(|bytes| {
                 serde_json::from_slice::<SandboxGrantListResponseDto>(&bytes)
-                    .map_err(|error| error.to_string())
+                    .map_err(GrantError::ListBody)
             })
             .map(|response| response.data().get().as_slice().to_vec());
         self.grants.session = Some(session);
-        self.grants.rows = result;
+        self.grants.rows = result.map_err(Arc::new);
         self.grants.rows.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
-    pub fn revoke_sandbox_grant(&mut self, grant: &SandboxGrantDto) -> Result<String, String> {
-        let session = self
-            .selected
-            .clone()
-            .ok_or("Choose a session before revoking a grant")?;
-        let body = serde_json::to_vec(grant).map_err(|error| error.to_string())?;
+    pub fn revoke_sandbox_grant(&mut self, grant: &SandboxGrantDto) -> Result<String, GrantError> {
+        let session = self.selected.clone().ok_or(GrantError::NoSessionToRevoke)?;
+        let body = serde_json::to_vec(grant).map_err(GrantError::EncodeRevocation)?;
         let mut message = String::new();
         // Each server request is bounded; large legacy rules may require more
         // than one event. Never report completion from a pending response.
         for _ in 0..REVOKE_ROUNDS {
-            let bytes = self
-                .ingest(
-                    Operation::SandboxGrantRevoke,
-                    Some(&session),
-                    None,
-                    Some(body.clone()),
-                    None,
-                    None,
-                )
-                .map_err(|error| error.to_string())?;
+            let bytes = self.ingest(
+                Operation::SandboxGrantRevoke,
+                Some(&session),
+                None,
+                Some(body.clone()),
+                None,
+                None,
+            )?;
             let complete;
-            (message, complete) = revoked(&bytes).map_err(|error| error.to_string())?;
+            (message, complete) = revoked(&bytes)?;
             if complete {
                 break;
             }
@@ -128,10 +154,7 @@ impl<C: Connection> Client<C> {
         grant: &SandboxGrantDto,
     ) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
-        let body = serde_json::to_vec(grant).map_err(|error| ClientError::Body {
-            operation: "sandbox grant revoke",
-            reason: error.to_string(),
-        })?;
+        let body = serde_json::to_vec(grant).map_err(GrantRevocationBodyError)?;
         self.revoke_round(Revoke {
             session,
             body,
@@ -171,10 +194,7 @@ const REVOKE_ROUNDS: u8 = 4;
 /// The service's message on a revocation, and whether it is complete.
 fn revoked(bytes: &[u8]) -> Result<(String, bool), ClientError> {
     let response: SandboxGrantRevokeResponseDto =
-        serde_json::from_slice(bytes).map_err(|error| ClientError::Body {
-            operation: "sandbox grant revoke",
-            reason: error.to_string(),
-        })?;
+        serde_json::from_slice(bytes).map_err(GrantRevocationBodyError)?;
     let complete = *response.state().get() == SandboxGrantRevokeStateDto::Complete;
     Ok((response.message().get().as_str().to_owned(), complete))
 }

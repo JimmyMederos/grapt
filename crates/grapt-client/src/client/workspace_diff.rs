@@ -2,11 +2,8 @@
 use super::prepared::{Accepted, Done, Route, Step};
 use super::*;
 impl<C: Connection> Client<C> {
-    pub fn workspace_diff(&self) -> Result<Option<&crate::wire::WorkspaceDiff>, &str> {
-        self.workspace_diff
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(String::as_str)
+    pub fn workspace_diff(&self) -> Result<Option<&crate::wire::WorkspaceDiff>, &ClientError> {
+        self.workspace_diff.as_ref().map(Option::as_ref)
     }
     /// Build `/diff`'s read as a prepared step. A failure is kept as the
     /// diff's error, which the view shows; the command settles.
@@ -48,8 +45,7 @@ impl<C: Connection> Client<C> {
     fn install_workspace_diff(&mut self, answer: Result<Vec<u8>, ClientError>) -> Accepted {
         self.workspace_diff = answer
             .and_then(|bytes| Ok(crate::wire::decode_workspace_diff(&bytes)?))
-            .map(Some)
-            .map_err(|error| error.to_string());
+            .map(Some);
         Accepted::Done(Done::Applied)
     }
 }

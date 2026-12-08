@@ -66,7 +66,7 @@ pub(in crate::backend) fn begin<C: Connection>(
         Setting::Permissions(preset) => match client.prepare_draft_session() {
             Ok(first) => (Stage::Draft(preset), Ok(first)),
             Err(refusal) => {
-                permissions::refuse(&mut done, refusal);
+                permissions::refuse(&mut done, refusal.to_string());
                 return Turn::Settle(done);
             }
         },
