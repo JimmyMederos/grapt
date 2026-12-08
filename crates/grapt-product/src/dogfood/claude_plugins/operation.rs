@@ -204,7 +204,7 @@ fn install(
     config: &Path,
     prepared: Option<remote::Prepared>,
 ) -> Result<String, String> {
-    let identity = PluginId::new(id)?;
+    let identity = PluginId::new(id).map_err(|error| error.to_string())?;
     let name = identity.name();
     let market_name = identity.marketplace();
     if let Some(previous) = registry.installed.get(&identity) {
@@ -240,7 +240,9 @@ fn install(
             if source.remote.is_some() {
                 return Err("remote plugin requires acquisition before publication".into());
             }
-            let relative = market.local_source(name)?;
+            let relative = market
+                .local_source(name)
+                .map_err(|error| error.to_string())?;
             let root = source.root.join(relative);
             if !std::fs::canonicalize(&root)
                 .map_err(io)?

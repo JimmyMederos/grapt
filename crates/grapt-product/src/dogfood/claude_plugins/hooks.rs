@@ -25,7 +25,8 @@ pub(super) fn documents(
                     }
                     return Err("declared plugin hooks file is absent".into());
                 };
-                let mut value = grapt_plugin::claude::document(bytes)?;
+                let mut value =
+                    grapt_plugin::claude::document(bytes).map_err(|error| error.to_string())?;
                 let object = value
                     .as_object_mut()
                     .ok_or("plugin hook file must be an object")?;

@@ -19,7 +19,7 @@ pub use declaration::{
     resolve_declarations, ConfigDocument, DeclarationError, PluginDeclaration, PluginOrigin,
     PluginSource, ResolvedDeclarations,
 };
-pub use error::PluginError;
+pub use error::{AccessError, BridgeError, ClaudeError, NetworkError, PluginError};
 pub use generation::{
     ActivePlugin, PluginCallback, PluginGeneration, PluginGenerationId, PluginRegistration,
     PluginTool, PluginToolRoute,

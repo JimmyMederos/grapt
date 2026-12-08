@@ -5,6 +5,7 @@
 //! same gate as production.
 
 use super::*;
+use std::error::Error;
 use std::process::Child;
 use std::sync::atomic::AtomicU64;
 
@@ -30,7 +31,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(script: &str, labels: &[&str]) -> Result<Self, String> {
+    fn start(script: &str, labels: &[&str]) -> Result<Self, Box<dyn Error>> {
         let mut fixture = Self::spawn(script)?;
         let pids = fixture.read_pids_within(labels, FIXTURE_OUTPUT_BOUND)?;
         let table = snapshot(&mut System::new());
@@ -44,7 +45,7 @@ impl Fixture {
     }
 
     /// Start the script and pin its group; nothing is read yet.
-    fn spawn(script: &str) -> Result<Self, String> {
+    fn spawn(script: &str) -> Result<Self, Box<dyn Error>> {
         let output = std::env::temp_dir().join(format!(
             "secode-plugin-fixture-{}-{}",
             std::process::id(),
@@ -74,7 +75,7 @@ impl Fixture {
         }
         fixture.floor = match signal::Probe::observe(&Live, leader) {
             Seen::Alive { started, .. } => started,
-            other => return Err(format!("fixture leader unreadable: {other:?}")),
+            other => return Err(format!("fixture leader unreadable: {other:?}").into()),
         };
         Ok(fixture)
     }
@@ -84,7 +85,7 @@ impl Fixture {
         &self,
         labels: &[&str],
         bound: Duration,
-    ) -> Result<BTreeMap<String, u32>, String> {
+    ) -> Result<BTreeMap<String, u32>, Box<dyn Error>> {
         let deadline = tokio::time::Instant::now() + bound;
         loop {
             let mut pids = BTreeMap::new();
@@ -115,29 +116,29 @@ impl Fixture {
                 return Ok(pids);
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err("fixture did not report its pids within its bound".to_owned());
+                return Err("fixture did not report its pids within its bound".into());
             }
             thread::sleep(Duration::from_millis(20));
         }
     }
 
-    fn pid(&self, label_pid: u32) -> Result<u32, String> {
+    fn pid(&self, label_pid: u32) -> Result<u32, Box<dyn Error>> {
         self.owned
             .contains_key(&label_pid)
             .then_some(label_pid)
-            .ok_or_else(|| format!("{label_pid} is not a fixture process"))
+            .ok_or_else(|| format!("{label_pid} is not a fixture process").into())
     }
 
     /// Hand the leader to production custody; the group stays pinned here.
-    fn take_child(&mut self) -> Result<Child, String> {
+    fn take_child(&mut self) -> Result<Child, Box<dyn Error>> {
         self.child
             .take()
-            .ok_or_else(|| "fixture leader already taken".to_owned())
+            .ok_or_else(|| "fixture leader already taken".to_owned().into())
     }
 
     /// Kill and reap the leader within the declared bound.
-    fn reap(&mut self) -> Result<(), String> {
-        release(&mut self.child, FIXTURE_REAP, "fixture leader").map_err(|error| error.to_string())
+    fn reap(&mut self) -> Result<(), Box<dyn Error>> {
+        release(&mut self.child, FIXTURE_REAP, "fixture leader").map_err(|error| error.into())
     }
 }
 
@@ -158,14 +159,14 @@ impl Drop for Fixture {
 }
 
 /// Every label's pid from the fixture's recorded processes.
-fn labelled(fixture: &Fixture, labels: &[&str]) -> Result<Vec<u32>, String> {
+fn labelled(fixture: &Fixture, labels: &[&str]) -> Result<Vec<u32>, Box<dyn Error>> {
     let pids = fixture.read_pids_within(labels, FIXTURE_OUTPUT_BOUND)?;
     labels
         .iter()
         .map(|label| {
             pids.get(*label)
                 .copied()
-                .ok_or(format!("no {label} pid"))
+                .ok_or(format!("no {label} pid").into())
                 .and_then(|pid| fixture.pid(pid))
         })
         .collect()
@@ -204,7 +205,7 @@ fn gone_within(pid: u32, bound: Duration) -> bool {
 }
 
 /// Production custody of a fixture leader: its own sentinel and floor.
-fn control_for(fixture: &mut Fixture) -> Result<ProcessControl, String> {
+fn control_for(fixture: &mut Fixture) -> Result<ProcessControl, Box<dyn Error>> {
     let child = fixture.take_child()?;
     let leader = child.id();
     let sentinel = pin_group(leader).map_err(|error| error.to_string())?;
@@ -243,7 +244,7 @@ fn watched(control: ProcessControl) -> Watched {
     }
 }
 
-fn act(actions: Vec<Action>) -> Result<(), String> {
+fn act(actions: Vec<Action>) -> Result<(), Box<dyn Error>> {
     for action in actions {
         match action {
             Action::Stop(control) => control.terminate(),
@@ -276,13 +277,13 @@ fn a_fixture_refuses_pid_zero_and_one_before_recording_or_signalling_them() {
 }
 
 #[test]
-fn a_forked_descendant_is_in_the_tree_and_dies_with_it() -> Result<(), String> {
+fn a_forked_descendant_is_in_the_tree_and_dies_with_it() -> Result<(), Box<dyn Error>> {
     let mut fixture = Fixture::start(
         "sleep 60 & echo child $! >> \"$FIXTURE_OUT\"; wait",
         &["child"],
     )?;
     let [child] = labelled(&fixture, &["child"])?[..] else {
-        return Err("one child pid".to_owned());
+        return Err("one child pid".into());
     };
     let tree = tree::members(&snapshot(&mut System::new()), fixture.leader);
     let pids: Vec<u32> = tree.iter().map(|entry| entry.pid).collect();
@@ -311,10 +312,10 @@ fn a_forked_descendant_is_in_the_tree_and_dies_with_it() -> Result<(), String> {
 /// any sample tracked its tree. Held custody still kills the group member it
 /// left behind, through the watchdog's own tick.
 #[test]
-fn a_leader_that_exits_before_any_sample_cannot_strand_its_group() -> Result<(), String> {
+fn a_leader_that_exits_before_any_sample_cannot_strand_its_group() -> Result<(), Box<dyn Error>> {
     let mut fixture = Fixture::start("sleep 60 & echo child $! >> \"$FIXTURE_OUT\"", &["child"])?;
     let [child] = labelled(&fixture, &["child"])?[..] else {
-        return Err("one child pid".to_owned());
+        return Err("one child pid".into());
     };
     let mut registry = vec![watched(control_for(&mut fixture)?)];
     let aggregate = Aggregate::new(&crate::protocol::DEFAULT_SUPERVISOR_BUDGET);
@@ -333,13 +334,13 @@ fn a_leader_that_exits_before_any_sample_cannot_strand_its_group() -> Result<(),
 }
 
 #[test]
-fn without_custody_no_group_is_signalled() -> Result<(), String> {
+fn without_custody_no_group_is_signalled() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::start(
         "sleep 60 & echo child $! >> \"$FIXTURE_OUT\"; wait",
         &["child"],
     )?;
     let [child] = labelled(&fixture, &["child"])?[..] else {
-        return Err("one child pid".to_owned());
+        return Err("one child pid".into());
     };
     // No sentinel and nothing tracked: the group ID proves nothing, so the
     // teardown must leave the group alone (the fixture's own custody cleans up).
@@ -359,7 +360,7 @@ fn without_custody_no_group_is_signalled() -> Result<(), String> {
 
 #[test]
 fn a_setsid_child_is_contained_by_its_chain_and_reported_and_killed_once_it_escapes(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn Error>> {
     let mut fixture = Fixture::start(
         // The escapee names itself only once it has left the group.
         "(perl -MPOSIX -e 'POSIX::setsid(); open(my $out, \">>\", $ENV{FIXTURE_OUT}) or die; \
@@ -368,7 +369,7 @@ fn a_setsid_child_is_contained_by_its_chain_and_reported_and_killed_once_it_esca
         &["escapee", "parent"],
     )?;
     let [escapee, parent] = labelled(&fixture, &["escapee", "parent"])?[..] else {
-        return Err("escapee and parent pids".to_owned());
+        return Err("escapee and parent pids".into());
     };
     let mut watch = Watch::new(fixture.leader, &crate::protocol::DEFAULT_BRIDGE_LIMITS, 4.0);
     let table = snapshot(&mut System::new());
@@ -427,7 +428,7 @@ fn a_setsid_child_is_contained_by_its_chain_and_reported_and_killed_once_it_esca
 }
 
 #[test]
-fn one_tick_terminates_the_largest_tree_past_the_aggregate_budget() -> Result<(), String> {
+fn one_tick_terminates_the_largest_tree_past_the_aggregate_budget() -> Result<(), Box<dyn Error>> {
     let mut small = Fixture::start(
         "echo ready $$ >> \"$FIXTURE_OUT\"; exec sleep 60",
         &["ready"],
@@ -471,7 +472,7 @@ fn one_tick_terminates_the_largest_tree_past_the_aggregate_budget() -> Result<()
 /// its read bound, and dropping it still kills its whole group and reaps its
 /// leader within the reap bound.
 #[test]
-fn a_fixture_that_fails_to_start_is_cleaned_up_within_its_bounds() -> Result<(), String> {
+fn a_fixture_that_fails_to_start_is_cleaned_up_within_its_bounds() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::spawn("sleep 60 & echo child $! >> \"$FIXTURE_OUT\"; exec sleep 60")?;
     let leader = fixture.leader;
     let started = tokio::time::Instant::now();
@@ -504,13 +505,14 @@ fn a_fixture_that_fails_to_start_is_cleaned_up_within_its_bounds() -> Result<(),
 /// whole parent chain no longer reaches the leader, is in the tree only by
 /// its group.
 #[test]
-fn a_group_member_outside_the_parent_chain_is_in_the_tree_by_its_group() -> Result<(), String> {
+fn a_group_member_outside_the_parent_chain_is_in_the_tree_by_its_group(
+) -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::start(
         "(sleep 60 & echo orphan $! >> \"$FIXTURE_OUT\"); exec sleep 60",
         &["orphan"],
     )?;
     let [orphan] = labelled(&fixture, &["orphan"])?[..] else {
-        return Err("one orphan pid".to_owned());
+        return Err("one orphan pid".into());
     };
     // The subshell exits on its own; wait, within a bound, until no ancestor
     // of the orphan is the leader.
@@ -521,7 +523,7 @@ fn a_group_member_outside_the_parent_chain_is_in_the_tree_by_its_group() -> Resu
             break table;
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err("the orphan's parent chain still reaches the leader".to_owned());
+            return Err("the orphan's parent chain still reaches the leader".into());
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -556,7 +558,7 @@ fn chain_reaches(table: &Table, pid: u32, leader: u32) -> bool {
 /// nonce tag through the census, the sentinel leads its own group, and the
 /// INT_MAX interval keeps it alive (Apple's sleep accepts it).
 #[test]
-fn a_sentinel_carries_its_tag_leads_its_group_and_stays_alive() -> Result<(), String> {
+fn a_sentinel_carries_its_tag_leads_its_group_and_stays_alive() -> Result<(), Box<dyn Error>> {
     let tag = format!("{}smoke{}", journal::SENTINEL_TAG, std::process::id());
     let mut sentinel = Some(spawn_sentinel(&tag).map_err(|error| error.to_string())?);
     let pid = sentinel.as_ref().map(Child::id).ok_or("sentinel")?;
@@ -575,7 +577,7 @@ fn a_sentinel_carries_its_tag_leads_its_group_and_stays_alive() -> Result<(), St
 /// longer matches (a dead owner); the sentinel and its group member are this
 /// test's children, so reaper threads stand in for launchd.
 #[test]
-fn a_journalled_orphan_is_reclaimed_by_its_group() -> Result<(), String> {
+fn a_journalled_orphan_is_reclaimed_by_its_group() -> Result<(), Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("grapt-reclaim-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir(&root).map_err(|error| error.to_string())?;
@@ -635,7 +637,7 @@ impl journal::Launcher for Real {
     }
 }
 
-fn journey(root: &std::path::Path) -> Result<(), String> {
+fn journey(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let uid = getuid().as_raw();
     let journal = Journal::open(&root.join("plugin-recovery"), uid).map_err(|e| e.to_string())?;
     let nonce = format!("journey{}", std::process::id());
@@ -644,7 +646,7 @@ fn journey(root: &std::path::Path) -> Result<(), String> {
         ..
     } = signal::Probe::observe(&Live, std::process::id())
     else {
-        return Err("own identity".to_owned());
+        return Err("own identity".into());
     };
     let intent = Record {
         version: journal::RECORD_VERSION,
@@ -706,7 +708,7 @@ fn journey(root: &std::path::Path) -> Result<(), String> {
 /// (here a zero reap bound) stays held, and its record is not proven ended,
 /// so it stays until the sentinel is actually reaped.
 #[test]
-fn a_failed_release_keeps_both_the_sentinel_and_its_record() -> Result<(), String> {
+fn a_failed_release_keeps_both_the_sentinel_and_its_record() -> Result<(), Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("grapt-release-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir(&root).map_err(|error| error.to_string())?;
@@ -718,7 +720,7 @@ fn a_failed_release_keeps_both_the_sentinel_and_its_record() -> Result<(), Strin
     let pid = sentinel.id();
     let mut held = Held(vec![sentinel]);
     let Seen::Alive { started, .. } = signal::Probe::observe(&Live, pid) else {
-        return Err("sentinel identity".to_owned());
+        return Err("sentinel identity".into());
     };
     let record = Record {
         version: journal::RECORD_VERSION,
@@ -748,5 +750,85 @@ fn a_failed_release_keeps_both_the_sentinel_and_its_record() -> Result<(), Strin
         .retire_record(proof)
         .map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// A teardown refusal walks to the typed refusal and, for a failed kill,
+/// on to the kernel's own errno — the chain the string seam dropped.
+#[test]
+fn a_teardown_refusal_walks_to_the_typed_refusal_and_kernel_errno(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Alive exactly as recorded, adopted by launchd.
+    struct Recorded;
+    impl signal::Probe for Recorded {
+        fn observe(&self, _pid: u32) -> Seen {
+            Seen::Alive {
+                started: 100,
+                parent: Some(1),
+            }
+        }
+        fn group_of(&self, _pid: u32) -> Option<u32> {
+            None
+        }
+    }
+    struct Refusing;
+    impl signal::Signals for Refusing {
+        fn kill(&mut self, _pid: i32) -> Result<(), signal::KillFailure> {
+            Err(signal::KillFailure::new(Errno::EPERM))
+        }
+        fn kill_group(&mut self, _group: i32) -> Result<(), signal::KillFailure> {
+            Err(signal::KillFailure::new(Errno::EPERM))
+        }
+    }
+    // A PID no live process holds, distinct from the supervisor's own.
+    let bridge_pid = 424_242;
+    let target = Target::Process {
+        identity: signal::Identity {
+            pid: bridge_pid,
+            started: 100,
+            parent: None,
+            parent_started: None,
+        },
+        floor: 50,
+    };
+    let error = kill_all_with(
+        vec![target],
+        Duration::from_millis(50),
+        &Recorded,
+        &mut Refusing,
+    )
+    .err()
+    .ok_or("the sweep must refuse the unverified target")?;
+    let refusal = Refusal::Failed(bridge_pid, signal::KillFailure::new(Errno::EPERM));
+    // Byte-identical to the Protocol text the string seam produced.
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "plugin bridge protocol refused: plugin teardown refused unverified targets: {refusal}"
+        )
+    );
+    // The walk reaches the typed refusals...
+    let targets = error
+        .source()
+        .and_then(|source| source.downcast_ref::<UnverifiedTargets>());
+    assert!(targets.is_some(), "the typed refusals ride the source walk");
+    let walked = targets
+        .and_then(|targets| targets.source())
+        .and_then(|source| source.downcast_ref::<Refusal>());
+    assert_eq!(
+        walked,
+        Some(&refusal),
+        "the first typed refusal is the walk's cause"
+    );
+    // The failed kill's walk reaches the kernel's own errno.
+    let errno = walked
+        .and_then(|refusal| refusal.source())
+        .and_then(|source| source.source())
+        .and_then(|source| source.downcast_ref::<Errno>());
+    assert_eq!(
+        errno,
+        Some(&Errno::EPERM),
+        "the kernel's errno is the walk's leaf"
+    );
     Ok(())
 }

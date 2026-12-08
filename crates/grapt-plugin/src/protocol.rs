@@ -1,3 +1,4 @@
+use crate::error::BridgeError;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u16 = 2;
@@ -184,9 +185,8 @@ pub(crate) struct BridgeHello {
 
 impl BridgeHello {
     /// The exact line prefix (`<channel> `) that marks this launch's frames.
-    pub(crate) fn frame_prefix(line: &[u8]) -> Result<Vec<u8>, String> {
-        let hello = serde_json::from_slice::<Self>(line)
-            .map_err(|error| format!("plugin bridge greeting is malformed: {error}"))?;
+    pub(crate) fn frame_prefix(line: &[u8]) -> Result<Vec<u8>, BridgeError> {
+        let hello = serde_json::from_slice::<Self>(line).map_err(BridgeError::GreetingMalformed)?;
         if hello.kind != "bridge-hello"
             || hello.version != PROTOCOL_VERSION
             || hello.channel.len() != 32
@@ -195,10 +195,7 @@ impl BridgeHello {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            return Err(
-                "plugin bridge greeting does not match this protocol version; reinstall Grapt so the bridge and supervisor agree"
-                    .to_owned(),
-            );
+            return Err(BridgeError::GreetingMismatch);
         }
         let mut prefix = hello.channel.into_bytes();
         prefix.push(b' ');

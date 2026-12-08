@@ -49,19 +49,20 @@ fn snapshot(system: &mut System) -> Table {
 struct Kernel;
 
 impl signal::Signals for Kernel {
-    fn kill(&mut self, pid: i32) -> Result<(), String> {
+    fn kill(&mut self, pid: i32) -> Result<(), signal::KillFailure> {
         sent(kill(NixPid::from_raw(pid), Signal::SIGKILL))
     }
 
-    fn kill_group(&mut self, group: i32) -> Result<(), String> {
+    fn kill_group(&mut self, group: i32) -> Result<(), signal::KillFailure> {
         sent(killpg(NixPid::from_raw(group), Signal::SIGKILL))
     }
 }
 
-fn sent(outcome: nix::Result<()>) -> Result<(), String> {
+fn sent(outcome: nix::Result<()>) -> Result<(), signal::KillFailure> {
     match outcome {
         Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        Err(error) => Err(error.to_string()),
+        // The typed errno rides with the failure; no raw integer seam.
+        Err(error) => Err(signal::KillFailure::new(error)),
     }
 }
 
@@ -181,24 +182,81 @@ pub(super) fn own() -> Own {
 /// until `settle`. A reused PID is not the bridge's and is skipped; anything
 /// else refused is reported as unverified.
 fn kill_all(targets: Vec<Target>, settle: Duration) -> Result<(), PluginError> {
+    kill_all_with(targets, settle, &Live, &mut Kernel)
+}
+
+/// The sweep with injected probe and signals, so the refusal chain the
+/// teardown reports can be witnessed without a live process.
+fn kill_all_with(
+    targets: Vec<Target>,
+    settle: Duration,
+    probe: &impl signal::Probe,
+    signals: &mut impl signal::Signals,
+) -> Result<(), PluginError> {
     let own = own();
     let deadline = tokio::time::Instant::now()
         .checked_add(settle)
         .ok_or(PluginError::Timeout("process cleanup"))?;
     let mut unverified = Vec::new();
     for target in targets {
-        match signal::signal_settled(target, own, &Live, &mut Kernel, deadline) {
+        match signal::signal_settled(target, own, probe, signals, deadline) {
             Ok(Sent::Signalled | Sent::Gone) | Err(Refusal::Reused(_)) => {}
-            Err(refusal) => unverified.push(refusal.to_string()),
+            // Every refusal is listed so a new `Refusal` variant fails
+            // here with E0004 until its teardown policy is decided. The
+            // typed refusals ride the error's `source()` walk, never just
+            // text.
+            Err(
+                refusal @ (Refusal::NotABridgeId(_)
+                | Refusal::Own(_)
+                | Refusal::BeforeLeader(_)
+                | Refusal::ParentChanged(_)
+                | Refusal::Unverified(_)
+                | Refusal::Failed(..)),
+            ) => unverified.push(refusal),
         }
     }
     if unverified.is_empty() {
         Ok(())
     } else {
-        Err(PluginError::Protocol(format!(
-            "plugin teardown refused unverified targets: {}",
-            unverified.join("; ")
+        Err(PluginError::ProtocolCause(Box::new(
+            UnverifiedTargets::new(unverified),
         )))
+    }
+}
+
+/// The unverified-target refusals one teardown sweep collected. The
+/// diagnostic is the exact text the string seam produced — the joined
+/// refusal list — and the `source()` walk reaches the first typed refusal;
+/// a failed kill's walk goes on to the kernel's own errno.
+#[derive(Debug)]
+struct UnverifiedTargets(Vec<Refusal>);
+
+impl UnverifiedTargets {
+    fn new(refusals: Vec<Refusal>) -> Self {
+        Self(refusals)
+    }
+}
+
+impl std::fmt::Display for UnverifiedTargets {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "plugin teardown refused unverified targets: {}",
+            self.0
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    }
+}
+
+impl std::error::Error for UnverifiedTargets {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self.0.first() {
+            Some(refusal) => Some(refusal),
+            None => None,
+        }
     }
 }
 

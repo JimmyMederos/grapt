@@ -217,6 +217,89 @@ fn an_unterminated_oversized_frame_is_refused_before_it_can_grow() -> Result<(),
     Ok(())
 }
 
+/// True when the error's `source()` walk reaches a real `serde_json::Error`
+/// — the decoder's own error, not a folded string.
+fn walks_to_decoder(error: &PluginError) -> bool {
+    let mut cause = error.source();
+    while let Some(current) = cause {
+        if current.downcast_ref::<serde_json::Error>().is_some() {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
+}
+
+/// A real malformed greeting over the wire reaches the caller with the
+/// decoder's own error on the `source()` walk, behind the exact original
+/// diagnostic.
+#[test]
+fn a_malformed_bridge_greeting_reaches_the_caller_with_the_decoder_cause(
+) -> Result<(), Box<dyn Error>> {
+    let (root, plugin) = fixture(
+        "malformed-greeting",
+        "export default {id:'unused',setup(){}}\n",
+    )?;
+    // No speaking preamble: the first line the supervisor reads is the
+    // malformed greeting itself.
+    let bridge = root.join("bridge-malformed-greeting.mjs");
+    std::fs::write(
+        &bridge,
+        "process.stdout.write('{not json\\n');\nsetInterval(() => {}, 1000);\n",
+    )?;
+    let (runtime, _root_cleanup) = runtime_for(&bridge)?;
+    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
+    let refused = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}));
+    let error = refused
+        .err()
+        .ok_or("a malformed greeting was not refused")?;
+    assert!(
+        error
+            .to_string()
+            .starts_with("plugin bridge protocol refused: plugin bridge greeting is malformed:"),
+        "the greeting refusal lost its exact diagnostic: {error}"
+    );
+    assert!(
+        walks_to_decoder(&error),
+        "the greeting refusal did not walk to the decoder's error: {error:?}"
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// A real malformed frame over the wire reaches the caller with the
+/// decoder's own error on the `source()` walk, behind the exact original
+/// diagnostic.
+#[test]
+fn a_malformed_bridge_frame_reaches_the_caller_with_the_decoder_cause() -> Result<(), Box<dyn Error>>
+{
+    let (root, plugin) = fixture(
+        "malformed-frame",
+        "export default {id:'unused',setup(){}}\n",
+    )?;
+    let bridge = custom_bridge(
+        &root,
+        "malformed-frame",
+        "send('{not json\\n');\nsetInterval(() => {}, 1000);\n",
+    )?;
+    let (runtime, _root_cleanup) = runtime_for(&bridge)?;
+    let supervisor = PluginSupervisor::new(runtime, DEFAULT_BRIDGE_LIMITS)?;
+    let refused = gated_activate(&supervisor, declarations(&plugin)?, serde_json::json!({}));
+    let error = refused.err().ok_or("a malformed frame was not refused")?;
+    assert!(
+        error
+            .to_string()
+            .starts_with("plugin bridge protocol refused: bridge frame is malformed:"),
+        "the frame refusal lost its exact diagnostic: {error}"
+    );
+    assert!(
+        walks_to_decoder(&error),
+        "the frame refusal did not walk to the decoder's error: {error:?}"
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 #[derive(Debug, Default)]
 struct GrantHost {
     granted: Mutex<Vec<bool>>,

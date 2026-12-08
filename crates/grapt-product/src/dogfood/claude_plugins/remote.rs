@@ -42,12 +42,13 @@ pub(super) fn preflight(
                 if local_source(directory, source.as_str())?.is_some() {
                     None
                 } else {
-                    let source = GitSource::marketplace(source.as_str())?;
+                    let source = GitSource::marketplace(source.as_str())
+                        .map_err(|error| error.to_string())?;
                     Some((source.clone(), Kind::Marketplace(source)))
                 }
             }
             ClaudePluginRequestDto::Install { plugin } => {
-                let id = PluginId::new(plugin.as_str())?;
+                let id = PluginId::new(plugin.as_str()).map_err(|error| error.to_string())?;
                 if registry.installed.contains_key(&id) {
                     None
                 } else {
@@ -59,7 +60,10 @@ pub(super) fn preflight(
                     if digest != market.digest || &catalog.name != id.marketplace() {
                         return Err("marketplace changed; retry after an explicit update".into());
                     }
-                    let source = match catalog.source(id.name())? {
+                    let source = match catalog
+                        .source(id.name())
+                        .map_err(|error| error.to_string())?
+                    {
                         PluginSource::Git(source) => Some(source),
                         PluginSource::Relative(path) => {
                             market.remote.as_ref().map(|remote| GitSource {

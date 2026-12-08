@@ -87,7 +87,7 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
     if subdir.chars().any(char::is_control) {
         return Err("plugin Git subdirectory contains a control character".into());
     }
-    grapt_plugin::claude::relative(&format!("./{subdir}"))?;
+    grapt_plugin::claude::relative(&format!("./{subdir}")).map_err(|error| error.to_string())?;
     Ok(())
 }
 const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused";

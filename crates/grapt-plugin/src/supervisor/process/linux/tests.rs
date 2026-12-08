@@ -83,7 +83,7 @@ fn already_removed_owned_unit_stops_idempotently() -> Result<(), Box<dyn Error>>
 #[test]
 fn linux_oom_evidence_refuses_unknown_as_zero() -> Result<(), Box<dyn Error>> {
     for evidence in [
-        Err(()),
+        Err(std::io::Error::from_raw_os_error(2)),
         Ok((false, b"".as_slice())),
         Ok((true, b"Result=success\n".as_slice())),
         Ok((true, b"OOMKills=not-a-number\nResult=success\n".as_slice())),
@@ -96,7 +96,10 @@ fn linux_oom_evidence_refuses_unknown_as_zero() -> Result<(), Box<dyn Error>> {
         let error = classify_systemd_oom_evidence(evidence, TEST_MEMORY_MAX)
             .err()
             .ok_or("unreadable OOM evidence was accepted as zero")?;
-        assert!(error.contains(UNAVAILABLE_REASON), "wrong refusal: {error}");
+        assert!(
+            error.to_string().contains(UNAVAILABLE_REASON),
+            "wrong refusal: {error}"
+        );
     }
 
     assert_eq!(
@@ -122,6 +125,63 @@ fn linux_oom_evidence_refuses_unknown_as_zero() -> Result<(), Box<dyn Error>> {
         Some(OOM_REASON),
         "retained OOMKills did not override systemd's successful SIGKILL status"
     );
+    Ok(())
+}
+
+/// True when the error's first `source()` hop downcasts to `T` — the real
+/// underlying error type, never a folded string.
+fn source_downcasts_to<T: std::error::Error + 'static>(error: &dyn std::error::Error) -> bool {
+    error
+        .source()
+        .is_some_and(|source| source.downcast_ref::<T>().is_some())
+}
+
+/// Every containment-evidence failure keeps its real cause on the
+/// `source()` walk while the fail-closed diagnostic stays byte-identical:
+/// a failed query carries the io error, non-UTF-8 properties carry the
+/// decoder's error, and a non-numeric counter carries the parser's error.
+#[test]
+fn linux_oom_evidence_failures_keep_their_real_causes() -> Result<(), Box<dyn Error>> {
+    let unavailable =
+        "plugin containment OOM evidence was unavailable; the owned bridge was terminated fail-closed";
+    // The missing query binary: the spawn's own io error is the cause.
+    let missing = containment_violation_evidence_at(
+        "/nonexistent-fixture/systemctl",
+        "fixture.service",
+        TEST_MEMORY_MAX,
+    )
+    .err()
+    .ok_or("the missing query binary was accepted")?;
+    assert_eq!(missing.to_string(), unavailable);
+    assert!(source_downcasts_to::<std::io::Error>(&missing));
+    assert!(missing.source().is_some_and(|source| source
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)));
+    // Non-UTF-8 properties keep the decoder's error.
+    let not_utf8 = classify_systemd_oom_evidence(Ok((true, &[0xff_u8][..])), TEST_MEMORY_MAX)
+        .err()
+        .ok_or("the non-UTF-8 properties were accepted")?;
+    assert_eq!(not_utf8.to_string(), unavailable);
+    assert!(source_downcasts_to::<std::str::Utf8Error>(&not_utf8));
+    // A non-numeric counter keeps the parser's error.
+    let not_numeric = classify_systemd_oom_evidence(
+        Ok((
+            true,
+            b"OOMKills=many\nResult=success\nLoadState=loaded\n".as_slice(),
+        )),
+        TEST_MEMORY_MAX,
+    )
+    .err()
+    .ok_or("the non-numeric counter was accepted")?;
+    assert_eq!(not_numeric.to_string(), unavailable);
+    assert!(source_downcasts_to::<std::num::ParseIntError>(&not_numeric));
+    // A failed query handed in directly keeps its io error.
+    let failed =
+        classify_systemd_oom_evidence(Err(std::io::Error::from_raw_os_error(2)), TEST_MEMORY_MAX)
+            .err()
+            .ok_or("the failed query was accepted")?;
+    assert_eq!(failed.to_string(), unavailable);
+    assert!(source_downcasts_to::<std::io::Error>(&failed));
     Ok(())
 }
 
@@ -225,7 +285,7 @@ fn linux_oom_evidence_fail_closes_every_unmodelled_load_state() -> Result<(), Bo
             .err()
             .ok_or("an unmodelled LoadState was read as absence by default")?;
         assert!(
-            error.contains(&format!("LoadState is {state}")),
+            error.to_string().contains(&format!("LoadState is {state}")),
             "the refusal did not name the state: {error}"
         );
     }

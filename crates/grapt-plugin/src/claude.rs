@@ -11,6 +11,7 @@ pub use manifest::{CommandSource, HookSource, Manifest};
 pub use marketplace::Marketplace;
 pub use source::{GitSource, PluginSource};
 
+use crate::error::ClaudeError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Component, Path, PathBuf};
@@ -22,7 +23,7 @@ pub const DOCUMENT_BYTES: usize = 1024 * 1024;
 #[serde(try_from = "String", into = "String")]
 pub struct Name(String);
 impl Name {
-    pub fn new(value: &str) -> Result<Self, String> {
+    pub fn new(value: &str) -> Result<Self, ClaudeError> {
         if value.is_empty()
             || value.len() > 128
             || value.contains("..")
@@ -34,7 +35,7 @@ impl Name {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         {
-            return Err("plugin or marketplace name must be a bounded identifier".into());
+            return Err(ClaudeError::Name);
         }
         Ok(Self(value.to_owned()))
     }
@@ -43,7 +44,7 @@ impl Name {
     }
 }
 impl TryFrom<String> for Name {
-    type Error = String;
+    type Error = ClaudeError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Self::new(&value)
     }
@@ -54,45 +55,41 @@ impl From<Name> for String {
     }
 }
 
-pub fn document(bytes: &[u8]) -> Result<Value, String> {
+pub fn document(bytes: &[u8]) -> Result<Value, ClaudeError> {
     if bytes.len() > DOCUMENT_BYTES {
-        return Err("Claude plugin JSON exceeds 1 MiB".into());
+        return Err(ClaudeError::JsonTooLarge);
     }
-    let value: Value =
-        serde_json::from_slice(bytes).map_err(|_| "Claude plugin JSON is malformed")?;
+    let value: Value = serde_json::from_slice(bytes).map_err(ClaudeError::JsonMalformed)?;
     if !value.is_object() {
-        return Err("Claude plugin JSON must be an object".into());
+        return Err(ClaudeError::JsonNotObject);
     }
     Ok(value)
 }
 
-pub fn relative(value: &str) -> Result<PathBuf, String> {
+pub fn relative(value: &str) -> Result<PathBuf, ClaudeError> {
     let value = if matches!(value, "." | "./") {
         return Ok(PathBuf::new());
     } else {
         value
             .strip_prefix("./")
-            .ok_or("plugin component path must start with ./")?
+            .ok_or(ClaudeError::PathMissingPrefix)?
     };
     if value.len() > 1024 || value.contains('\\') || value.contains(':') {
-        return Err("plugin component path is not a bounded relative path".into());
+        return Err(ClaudeError::PathUnbounded);
     }
     let path = Path::new(value);
     if path
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
     {
-        return Err("plugin component path escapes its tree".into());
+        return Err(ClaudeError::PathEscapesTree);
     }
     Ok(path.to_path_buf())
 }
 
-fn fields(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+fn fields(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), ClaudeError> {
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(format!(
-            "Claude plugin field {} is not supported yet",
-            key.escape_debug()
-        ));
+        return Err(ClaudeError::UnsupportedField(key.clone()));
     }
     Ok(())
 }
@@ -120,10 +117,8 @@ pub struct PluginId {
     marketplace: Name,
 }
 impl PluginId {
-    pub fn new(value: &str) -> Result<Self, String> {
-        let (name, marketplace) = value
-            .split_once('@')
-            .ok_or("plugin requires name@marketplace")?;
+    pub fn new(value: &str) -> Result<Self, ClaudeError> {
+        let (name, marketplace) = value.split_once('@').ok_or(ClaudeError::PluginIdShape)?;
         Ok(Self {
             name: Name::new(name)?,
             marketplace: Name::new(marketplace)?,
@@ -147,8 +142,8 @@ impl std::fmt::Display for PluginId {
     }
 }
 impl TryFrom<String> for PluginId {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, String> {
+    type Error = ClaudeError;
+    fn try_from(value: String) -> Result<Self, ClaudeError> {
         Self::new(&value)
     }
 }
@@ -161,8 +156,10 @@ impl From<PluginId> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error;
     #[test]
-    fn marketplace_identity_and_manifest_capabilities_stay_distinct() -> Result<(), String> {
+    fn marketplace_identity_and_manifest_capabilities_stay_distinct() -> Result<(), Box<dyn Error>>
+    {
         let market=Marketplace::parse(br#"{"name":"team","owner":{"name":"team"},"plugins":[{"name":"listed","source":"./tools"},{"description":"incomplete"}]}"#)?;
         assert_eq!(market.refused.len(), 1);
         let entry = market

@@ -33,7 +33,7 @@ use grapt_plugin::{
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-fn node() -> Result<PathBuf, Box<dyn Error>> {
+fn node() -> Result<PathBuf, Box<dyn Error + Send + Sync>> {
     let candidate = if let Some(path) = std::env::var_os("NODE") {
         PathBuf::from(path)
     } else {
@@ -102,7 +102,7 @@ impl Drop for RootCleanup {
     }
 }
 
-fn runtime() -> Result<(BridgeRuntime, RootCleanup), Box<dyn Error>> {
+fn runtime() -> Result<(BridgeRuntime, RootCleanup), Box<dyn Error + Send + Sync>> {
     static NEXT_RUNTIME: AtomicUsize = AtomicUsize::new(0);
     let runtime_id = NEXT_RUNTIME
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
@@ -133,12 +133,14 @@ fn runtime() -> Result<(BridgeRuntime, RootCleanup), Box<dyn Error>> {
     ))
 }
 
-fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
+fn sha256(path: &Path) -> Result<String, Box<dyn Error + Send + Sync>> {
     let digest = Sha256::digest(std::fs::read(path)?);
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn declarations(path: &Path) -> Result<Vec<grapt_plugin::PluginDeclaration>, Box<dyn Error>> {
+fn declarations(
+    path: &Path,
+) -> Result<Vec<grapt_plugin::PluginDeclaration>, Box<dyn Error + Send + Sync>> {
     let parent = path.parent().ok_or("fixture has no parent")?;
     let file = path
         .file_name()
@@ -171,7 +173,7 @@ impl PluginHost for NoopHost {
 
 #[test]
 fn the_default_budget_envelope_admits_a_full_reload_and_refuses_one_over_the_reload_safe_bound(
-) -> Result<(), Box<dyn Error>> {
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let root = std::env::temp_dir().join(format!("secode-plugin-envelope-{}", std::process::id()));
     if root.exists() {
         std::fs::remove_dir_all(&root)?;
@@ -276,26 +278,21 @@ fn one_supervisor_exchange(
     over: Vec<grapt_plugin::PluginDeclaration>,
     self_ready: Arc<AtomicBool>,
     partner: Arc<AtomicBool>,
-) -> Result<ExchangeReport, String> {
-    let (runtime, _root_cleanup) = runtime().map_err(|error| error.to_string())?;
+) -> Result<ExchangeReport, Box<dyn Error + Send + Sync>> {
+    let (runtime, _root_cleanup) = runtime()?;
     let supervisor = PluginSupervisor::with_budget(
         runtime,
         DEFAULT_BRIDGE_LIMITS,
         DEFAULT_SUPERVISOR_BUDGET,
         Arc::new(NoopHost),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let first_started = Instant::now();
-    let first = supervisor
-        .activate(batch.clone(), serde_json::json!({}))
-        .map_err(|error| error.to_string())?;
+    let first = supervisor.activate(batch.clone(), serde_json::json!({}))?;
     let first_elapsed = first_started.elapsed();
     assert_eq!(supervisor.live_processes(), 8);
     let overlapped = rendezvous(&self_ready, &partner, 1_200);
     let reload_started = Instant::now();
-    let second = supervisor
-        .activate(batch, serde_json::json!({}))
-        .map_err(|error| error.to_string())?;
+    let second = supervisor.activate(batch, serde_json::json!({}))?;
     let reload_elapsed = reload_started.elapsed();
     assert_ne!(second.id(), first.id());
     assert_eq!(
@@ -309,12 +306,10 @@ fn one_supervisor_exchange(
         "one plugin over the reload-safe bound at the default budget was not refused at admission: {over:?}"
     );
     assert!(
-        supervisor
-            .current_is_serviceable(second.id())
-            .map_err(|error| error.to_string())?,
+        supervisor.current_is_serviceable(second.id())?,
         "the admission refusal disturbed the published generation"
     );
-    supervisor.shutdown().map_err(|error| error.to_string())?;
+    supervisor.shutdown()?;
     Ok(ExchangeReport {
         first: first_elapsed,
         reload: reload_elapsed,
@@ -344,8 +339,8 @@ fn one_supervisor_exchange(
 /// not merely printed (review RETURN on dfcda61c, finding
 /// PLR-R12-DFCDA61C-TWO-SUPERVISOR-OVERLAP-UNASSERTED).
 #[test]
-fn two_supervisors_share_the_user_manager_at_their_own_full_budgets() -> Result<(), Box<dyn Error>>
-{
+fn two_supervisors_share_the_user_manager_at_their_own_full_budgets(
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let root =
         std::env::temp_dir().join(format!("secode-plugin-envelope-two-{}", std::process::id()));
     if root.exists() {

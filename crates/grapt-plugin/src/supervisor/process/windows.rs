@@ -63,7 +63,7 @@ pub(in crate::supervisor) fn spawn_bridge(
             let attribution = status.as_ref().map(|code| *code == 0).unwrap_or(false);
             attribute_job_memory(&thread_group, memory_limit, attribution, &thread_violation);
             thread_exited.store(true, Ordering::Release);
-            let _ = finished_sender.send(status.map(|_| ()).map_err(|error| error.to_string()));
+            let _ = finished_sender.send(status.map(|_| ()));
         })
         .map_err(|error| PluginError::Spawn(error.to_string()))?;
     let control = ProcessControl {
