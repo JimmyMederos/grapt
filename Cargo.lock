@@ -1670,7 +1670,6 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "grapt-config",
- "grapt-connections-catalog",
  "grapt-login",
  "grapt-types",
  "libc",
@@ -1682,10 +1681,6 @@ dependencies = [
  "tokio",
  "zeroize",
 ]
-
-[[package]]
-name = "grapt-connections-catalog"
-version = "0.1.0"
 
 [[package]]
 name = "grapt-image"
@@ -2064,7 +2059,7 @@ dependencies = [
  "grapt-api",
  "grapt-cli",
  "grapt-client",
- "grapt-connections-catalog",
+ "grapt-connections",
  "grapt-image",
  "grapt-plugin-prompt",
  "grapt-schema",

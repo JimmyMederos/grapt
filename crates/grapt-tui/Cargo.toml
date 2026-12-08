@@ -17,7 +17,7 @@ path = "tests/terminal_exit.rs"
 
 [dependencies]
 grapt-cli = { path = "../grapt-cli" }
-grapt-connections-catalog = { path = "../grapt-connections-catalog" }
+grapt-connections = { path = "../grapt-connections" }
 grapt-plugin-prompt = { path = "../grapt-plugin-prompt" }
 grapt-schema = { path = "../grapt-schema" }
 url = { workspace = true }

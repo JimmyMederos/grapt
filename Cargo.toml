@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "crates/grapt-login",
     "crates/grapt-connections",
-    "crates/grapt-connections-catalog",
     "crates/grapt-image",
     "crates/grapt-types",
     "crates/grapt-schema",

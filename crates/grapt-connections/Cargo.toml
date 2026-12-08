@@ -10,7 +10,6 @@ loopback-testkit = ["grapt-login/loopback-testkit"]
 
 [dependencies]
 flate2 = { workspace = true }
-grapt-connections-catalog = { path = "../grapt-connections-catalog" }
 grapt-config = { path = "../grapt-config" }
 grapt-login = { path = "../grapt-login" }
 grapt-types = { path = "../grapt-types" }

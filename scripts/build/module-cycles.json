@@ -20,7 +20,6 @@
   "grapt-client[all-features]",
   "grapt-config",
   "grapt-connections",
-  "grapt-connections-catalog",
   "grapt-connections[all-features]",
   "grapt-image",
   "grapt-login",
