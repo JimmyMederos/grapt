@@ -64,11 +64,11 @@ pub(super) enum ImportError {
     PublishedConfig(#[from] ConfigPublicationError),
     #[error("account changed during profile import")]
     ManagedSourceChanged(#[source] io::Error),
-    #[error("{INPUTS_CHANGED}")]
+    #[error("{}", INPUTS_CHANGED)]
     InputsChanged,
-    #[error("{INPUTS_CHANGED}")]
+    #[error("{}", INPUTS_CHANGED)]
     CatalogChanged(#[source] io::Error),
-    #[error("{INPUTS_CHANGED}")]
+    #[error("{}", INPUTS_CHANGED)]
     CapturedInputChanged(#[source] Box<Self>),
     #[error(
         "account connections changed during profile import; retry with a stable account directory"

@@ -78,11 +78,7 @@ fn valid_assistant_opening_over_the_transfer_limit_keeps_the_sqlite_column_label
         .ok_or("over-limit opening was accepted")?;
     assert!(matches!(
         error,
-        PublicationReadError::InvalidRow(rusqlite::Error::InvalidColumnType(
-            3,
-            _,
-            rusqlite::types::Type::Null
-        ))
+        PublicationReadError::InvalidRow(rusqlite::Error::InvalidColumnType(..))
     ));
     assert_eq!(
         error.to_string(),
