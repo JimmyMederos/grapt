@@ -1,0 +1,22 @@
+error[E0308]: mismatched types
+  --> tests/policy_probes/forge_invalidated_prefix_comparison.rs:11:56
+   |
+11 |     let _original = std::mem::replace(&mut comparison, Err(PrefixInvalidation::PolicyVersionChanged));
+   |                     -----------------                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `VerifiedPrefixComparison`, found `Result<_, PrefixInvalidation>`
+   |                     |
+   |                     arguments to this function are incorrect
+   |
+   = note: expected struct `VerifiedPrefixComparison`
+                found enum `Result<_, PrefixInvalidation>`
+help: the return type of this call is `Result<_, PrefixInvalidation>` due to the type of the argument passed
+  --> tests/policy_probes/forge_invalidated_prefix_comparison.rs:11:21
+   |
+11 |     let _original = std::mem::replace(&mut comparison, Err(PrefixInvalidation::PolicyVersionChanged));
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^---------------------------------------------^
+   |                                                        |
+   |                                                        this argument influences the return type of `replace`
+note: function defined here
+  --> $RUST/core/src/mem/mod.rs
+   |
+   | pub const fn replace<T>(dest: &mut T, src: T) -> T {
+   |              ^^^^^^^

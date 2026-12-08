@@ -440,10 +440,6 @@
       "impl ConfigValue::fn defines": 1,
       "impl ValuePath::fn segments": 1
     },
-    "crates/grapt-config/src/layer.rs": {
-      "fn mint_layers": 1,
-      "fn source_of": 1
-    },
     "crates/grapt-config/src/ledger.rs": {
       "impl IncompleteLedger::fn strongest_rank": 1,
       "impl IncompleteLedger::fn strongest_slot": 1
@@ -535,13 +531,6 @@
     "crates/grapt-plugin/src/supervisor/validation.rs": {
       "impl CommandEnvironment for Command": 1,
       "trait CommandEnvironment": 1
-    },
-    "crates/grapt-policy/src/graph.rs": {
-      "impl EffectiveGraphReceipt::fn digest_hex": 1,
-      "impl SnapshotBuilder::fn config_layer": 1
-    },
-    "crates/grapt-policy/src/prefix_identity.rs": {
-      "impl VerifiedPrefixComparison::fn invalidation": 1
     },
     "crates/grapt-product/src/bin/cache_usage_benchmark.rs": {
       "fn main": 1

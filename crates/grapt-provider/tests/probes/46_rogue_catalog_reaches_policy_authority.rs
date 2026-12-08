@@ -14,7 +14,7 @@
 // Sealing `same_family` and `resolve` alone did NOT close this. That is the
 // finding: the predicate was sealed while the door it guarded stayed open, so a
 // rogue ref still became a real `PhysicalAttemptAuthoritySnapshot`.
-use grapt_policy::SnapshotBuilder;
+use grapt_config::policy::SnapshotBuilder;
 use grapt_types::{
     BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
     ModelRef, ModelVariantId, ProviderId,

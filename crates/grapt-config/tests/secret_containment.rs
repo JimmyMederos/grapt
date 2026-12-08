@@ -60,7 +60,7 @@ fn no_public_rendering_of_a_decode_failure_reveals_authored_bytes() {
 }
 
 /// The redaction TEXT is pinned, so a change that starts printing a length or a
-/// prefix is a visible diff rather than a quiet weakening. `grapt_policy::Secret`
+/// prefix is a visible diff rather than a quiet weakening. `grapt_config::policy::Secret`
 /// sets the precedent: "no length, no prefix — nothing that narrows the material".
 #[test]
 fn a_redacted_fragment_renders_as_a_marker_carrying_no_length_and_no_prefix() {

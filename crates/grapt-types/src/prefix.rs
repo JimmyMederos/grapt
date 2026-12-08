@@ -1,6 +1,6 @@
 //! Authoritative, bounded identity for one exact prepared request prefix.
 //!
-//! The values here are inert durable data. Only `grapt-policy` can mint or
+//! The values here are inert durable data. Only `grapt_config::policy` can mint or
 //! compare the keyed identities; callers cannot assert that a prefix is stable.
 
 use crate::{AdapterVersion, ContextEpoch, ContributionId, PolicyVersion, ProtocolVersion};

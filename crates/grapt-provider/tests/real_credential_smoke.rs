@@ -59,7 +59,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use grapt_policy::PhysicalAttemptAuthoritySnapshot;
+use grapt_config::policy::PhysicalAttemptAuthoritySnapshot;
 use grapt_provider::fragment::AttemptFragment;
 use grapt_provider::{
     AnthropicMessagesRequest, AttemptOpener, CodexDeadlines, CodexLimits, CredentialPlacement,

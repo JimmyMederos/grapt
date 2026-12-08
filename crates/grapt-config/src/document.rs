@@ -292,7 +292,7 @@ fn capitalise(label: &str) -> String {
 /// Authored bytes that a public diagnostic must never reveal.
 ///
 /// The decoder CARRIES the offending fragment but cannot let it cross a `Debug`
-/// or a `Display`. No LENGTH either, following `grapt_policy::Secret`'s
+/// or a `Display`. No LENGTH either, following `crate::policy::Secret`'s
 /// precedent ("no length, no prefix — nothing that narrows the material"): a
 /// secret-dependent length is a weak oracle, and the byte offset already
 /// localizes the failure exactly.

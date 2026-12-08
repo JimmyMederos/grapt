@@ -1658,7 +1658,8 @@ dependencies = [
 name = "grapt-config"
 version = "0.1.0"
 dependencies = [
- "grapt-policy",
+ "grapt-types",
+ "sha2 0.10.9",
  "thiserror 2.0.20",
  "trybuild",
 ]
@@ -1817,16 +1818,6 @@ name = "grapt-plugin-prompt"
 version = "0.1.0"
 
 [[package]]
-name = "grapt-policy"
-version = "0.1.0"
-dependencies = [
- "grapt-types",
- "sha2 0.10.9",
- "thiserror 2.0.20",
- "trybuild",
-]
-
-[[package]]
 name = "grapt-product"
 version = "0.1.0"
 dependencies = [
@@ -1847,7 +1838,6 @@ dependencies = [
  "grapt-permission",
  "grapt-platform",
  "grapt-plugin",
- "grapt-policy",
  "grapt-provider",
  "grapt-release",
  "grapt-runtime",
@@ -1897,7 +1887,7 @@ dependencies = [
 name = "grapt-provider"
 version = "0.1.0"
 dependencies = [
- "grapt-policy",
+ "grapt-config",
  "grapt-tools",
  "grapt-types",
  "reqwest",

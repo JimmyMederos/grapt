@@ -1,7 +1,7 @@
 //! Receipt-shaped acceptance witnesses for the effective-authority foundation.
 //!
 //! Released from `tests/pending/` by L2 MODEL-REGISTRY-ISSUANCE, through the
-//! real issuance path — see `support/mod.rs` for why that is not a widening.
+//! real issuance path — see `policy_support.rs` for why that is not a widening.
 //!
 //! Split from the contributor-shaped witnesses because the two together, with
 //! their shared support surface, would have put one file within a few lines of
@@ -9,9 +9,9 @@
 //! it, and compressing the reasoning to fit is the thing the bar exists to
 //! prevent.
 
-use crate::support;
+use crate::policy_support as support;
 
-use grapt_policy::{
+use grapt_config::policy::{
     CredentialFingerprint, EnvExposure, PermissionDecision, PermissionScope, ToolVisibility,
 };
 use support::{
@@ -24,17 +24,17 @@ fn receipt_is_content_addressed_and_well_formed() -> TestResult {
 
     // Well formed: lowercase SHA-256 hex, and the identity is exactly that digest
     // under the `efg_` prefix.
-    assert_eq!(receipt.digest_hex().len(), 64, "sha-256 hex");
+    let digest = receipt
+        .id()
+        .as_str()
+        .strip_prefix("efg_")
+        .ok_or("graph identity prefix")?;
+    assert_eq!(digest.len(), 64, "sha-256 hex");
     assert!(
-        receipt
-            .digest_hex()
+        digest
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f')),
         "the digest must render as lowercase hex only"
-    );
-    assert_eq!(
-        receipt.id().as_str(),
-        format!("efg_{}", receipt.digest_hex())
     );
 
     // Content addressed, half one: the same authority inputs resolve to the same
@@ -57,7 +57,6 @@ fn receipt_is_content_addressed_and_well_formed() -> TestResult {
 #[test]
 fn contributor_insertion_order_does_not_change_the_receipt() -> TestResult {
     let mut reordered = baseline();
-    reordered.config.reverse();
     reordered.credentials.reverse();
     reordered.services.reverse();
     reordered.permissions.reverse();
@@ -80,15 +79,6 @@ fn contributor_insertion_order_does_not_change_the_receipt() -> TestResult {
         same_but_forward.receipt_id()?,
         "equal contributors in any order must hash equally"
     );
-    Ok(())
-}
-
-#[test]
-fn config_provenance_input_order_is_irrelevant_to_the_resolved_graph() -> TestResult {
-    let forward = baseline();
-    let mut backward = baseline();
-    backward.config.reverse();
-    assert_eq!(forward.receipt_id()?, backward.receipt_id()?);
     Ok(())
 }
 
@@ -151,18 +141,18 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
     // corrected body, now released.
     let sentinel = b"SENTINEL_TOKEN_do_not_leak_9d3f";
 
-    let realm = match grapt_policy::AuthorityRealm::new("grapt-pending") {
+    let realm = match grapt_config::policy::AuthorityRealm::new("grapt-pending") {
         Some(v) => v,
         None => panic!("realm"),
     };
-    let key_version = match grapt_policy::KeyVersion::new("v1") {
+    let key_version = match grapt_config::policy::KeyVersion::new("v1") {
         Some(v) => v,
         None => panic!("key version"),
     };
-    let authority = grapt_policy::ContributionAuthority::new(
+    let authority = grapt_config::policy::ContributionAuthority::new(
         realm,
         key_version,
-        grapt_policy::Secret::new(b"owner-held-key".to_vec()),
+        grapt_config::policy::Secret::new(b"owner-held-key".to_vec()),
     );
 
     let mut parts = baseline();
@@ -183,11 +173,11 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
     // it is the one that must be in the graph for this witness to mean anything.
     parts.environment = vec![EnvExposure::new(
         &authority,
-        match grapt_policy::EnvVarName::new("GRAPT_TOKEN") {
+        match grapt_config::policy::EnvVarName::new("GRAPT_TOKEN") {
             Some(v) => v,
             None => panic!("env var name"),
         },
-        &grapt_policy::Secret::new(sentinel.to_vec()),
+        &grapt_config::policy::Secret::new(sentinel.to_vec()),
     )];
     let snapshot = parts.snapshot()?;
     let receipt = snapshot.receipt()?;
@@ -201,13 +191,10 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
         let raw: [u8; 32] = sha2::Sha256::digest(sentinel).into();
         raw.iter().map(|byte| format!("{byte:02x}")).collect()
     };
-    assert_ne!(
-        receipt.digest_hex(),
-        guessable,
-        "the graph digest must not be derivable from the value"
+    assert!(
+        !receipt.id().as_str().contains(&guessable),
+        "the graph identity must not expose the guessed digest"
     );
-    assert!(!receipt.digest_hex().contains(&guessable));
-    assert!(!receipt.id().as_str().contains(&guessable));
 
     // A second graph over the SAME authority and the SAME value must produce the
     // same receipt: content-addressing survives the keyed identity. Without this
@@ -216,11 +203,11 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
     same.credentials = parts.credentials.clone();
     same.environment = vec![EnvExposure::new(
         &authority,
-        match grapt_policy::EnvVarName::new("GRAPT_TOKEN") {
+        match grapt_config::policy::EnvVarName::new("GRAPT_TOKEN") {
             Some(v) => v,
             None => panic!("env var name"),
         },
-        &grapt_policy::Secret::new(sentinel.to_vec()),
+        &grapt_config::policy::Secret::new(sentinel.to_vec()),
     )];
     assert_eq!(same.snapshot()?.receipt()?, receipt);
 
@@ -229,11 +216,11 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
     rotated.credentials = parts.credentials.clone();
     rotated.environment = vec![EnvExposure::new(
         &authority,
-        match grapt_policy::EnvVarName::new("GRAPT_TOKEN") {
+        match grapt_config::policy::EnvVarName::new("GRAPT_TOKEN") {
             Some(v) => v,
             None => panic!("env var name"),
         },
-        &grapt_policy::Secret::new(b"a-different-value".to_vec()),
+        &grapt_config::policy::Secret::new(b"a-different-value".to_vec()),
     )];
     assert_ne!(rotated.snapshot()?.receipt()?, receipt);
 
@@ -241,7 +228,7 @@ fn secret_material_never_reaches_the_receipt_or_any_debug() -> TestResult {
     // no `Debug`, which is a stronger guarantee than a redacted one and is
     // witnessed by probe 49c rather than here.
     for rendered in [
-        format!("{:?}", grapt_policy::Secret::new(sentinel.to_vec())),
+        format!("{:?}", grapt_config::policy::Secret::new(sentinel.to_vec())),
         format!("{authority:?}"),
         format!("{receipt:?}"),
     ] {

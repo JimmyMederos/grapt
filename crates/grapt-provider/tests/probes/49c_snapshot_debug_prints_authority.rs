@@ -15,5 +15,5 @@
 fn requires_debug<T: core::fmt::Debug>() {}
 
 fn main() {
-    requires_debug::<grapt_policy::PhysicalAttemptAuthoritySnapshot>();
+    requires_debug::<grapt_config::policy::PhysicalAttemptAuthoritySnapshot>();
 }

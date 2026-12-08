@@ -73,12 +73,12 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// unkeyed whole-graph digest is the same oracle with extra steps once the other
 /// coordinates are known or controlled. So secret-derived material no longer
 /// enters the graph preimage in unkeyed form at all: it enters as a
-/// [`ContributionId`](crate::ContributionId) minted under an owner-held key.
+/// [`ContributionId`](crate::policy::ContributionId) minted under an owner-held key.
 /// Only then is the whole-graph digest safe to publish, which is why
 /// `EffectiveGraphReceipt::digest_hex` remains public and this type does not
 /// leave the crate.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Digest([u8; 32]);
+pub(super) struct Digest([u8; 32]);
 
 impl Digest {
     /// Lowercase hex. Crate-private: the ONE rendering that crosses the crate
@@ -88,7 +88,7 @@ impl Digest {
     /// could lower its digest into the canonical stream; no contributor does
     /// that now, and a raw-byte accessor left behind for symmetry is how the
     /// next field quietly acquires one.
-    pub(crate) fn to_hex(&self) -> String {
+    pub(super) fn to_hex(&self) -> String {
         to_hex(&self.0)
     }
 }
@@ -103,7 +103,7 @@ impl std::fmt::Debug for Digest {
 /// [`Node::Map`]; the encoder is a total function of that node. Crate-private:
 /// callers cannot fabricate a non-canonical node.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Node {
+pub(super) enum Node {
     Str(String),
     U64(u64),
     Bytes(Vec<u8>),
@@ -119,7 +119,7 @@ pub(crate) enum Node {
 
 /// The full canonical byte stream for a root node: domain label, format
 /// version, then the node.
-pub(crate) fn canonical_bytes(root: &Node) -> Vec<u8> {
+pub(super) fn canonical_bytes(root: &Node) -> Vec<u8> {
     let mut out = Vec::new();
     write_len_prefixed(&mut out, TAG_BYTES, DOMAIN);
     write_u64(&mut out, FORMAT_VERSION);
@@ -128,7 +128,7 @@ pub(crate) fn canonical_bytes(root: &Node) -> Vec<u8> {
 }
 
 /// Content address of a root node: SHA-256 of its canonical bytes.
-pub(crate) fn content_digest(root: &Node) -> Digest {
+pub(super) fn content_digest(root: &Node) -> Digest {
     Digest(sha256(&canonical_bytes(root)))
 }
 
@@ -149,8 +149,8 @@ pub(crate) fn content_digest(root: &Node) -> Digest {
 /// identical bytes, so the graph stays content-addressed; a deliberate key or
 /// key-version rotation produces different bytes, so rotation stays observable.
 ///
-/// Crate-private, and the only route to a [`ContributionId`](crate::ContributionId).
-pub(crate) fn contribution_mint(
+/// Crate-private, and the only route to a [`ContributionId`](crate::policy::ContributionId).
+pub(super) fn contribution_mint(
     key: &[u8],
     realm: &str,
     key_version: &str,
@@ -289,48 +289,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn length_delimiting_defeats_the_concatenation_collision() {
-        // Two DISTINCT sequences that share a naive concatenation ("a"+"bc" vs
-        // "ab"+"c") must not collide.
-        let left = Node::Seq(vec![Node::Str("a".into()), Node::Str("bc".into())]);
-        let right = Node::Seq(vec![Node::Str("ab".into()), Node::Str("c".into())]);
+    fn framing_distinguishes_boundaries_and_node_types() {
+        let strings = |items: &[&str]| items.iter().map(|s| Node::Str((*s).into())).collect();
+        let word = Node::Str("xy".into());
+        let raw = Node::Bytes(b"xy".to_vec());
+        assert_ne!(content_digest(&word), content_digest(&raw));
+
+        let left = Node::Seq(strings(&["a", "bc"]));
+        let right = Node::Seq(strings(&["ab", "c"]));
+        let set = Node::Set(strings(&["a", "bc"]));
         assert_ne!(content_digest(&left), content_digest(&right));
+        assert_ne!(content_digest(&left), content_digest(&set));
     }
 
     #[test]
-    fn a_str_and_bytes_with_equal_payload_do_not_collide() {
-        // Distinct tags keep a string apart from raw bytes of the same content.
-        let s = Node::Str("xy".into());
-        let b = Node::Bytes(b"xy".to_vec());
-        assert_ne!(content_digest(&s), content_digest(&b));
-    }
+    fn encoding_canonicalizes_sets_and_maps_including_duplicate_map_keys() {
+        let first = Node::Str("one".into());
+        let second = Node::Str("two".into());
+        let forward = Node::Set(vec![first.clone(), second.clone()]);
+        let reversed = Node::Set(vec![second, first]);
+        assert_eq!(content_digest(&forward), content_digest(&reversed));
 
-    #[test]
-    fn set_order_is_irrelevant_but_map_keys_are_sorted_stably() {
-        let a = Node::Set(vec![Node::Str("one".into()), Node::Str("two".into())]);
-        let b = Node::Set(vec![Node::Str("two".into()), Node::Str("one".into())]);
-        assert_eq!(content_digest(&a), content_digest(&b));
-
-        let m1 = Node::Map(vec![("b".into(), Node::U64(2)), ("a".into(), Node::U64(1))]);
-        let m2 = Node::Map(vec![("a".into(), Node::U64(1)), ("b".into(), Node::U64(2))]);
-        assert_eq!(content_digest(&m1), content_digest(&m2));
-    }
-
-    #[test]
-    fn a_map_with_a_duplicate_key_is_order_canonical() {
-        // Adversary: a Node with a repeated key must not depend on input order,
-        // so a hostile caller (were the type reachable) could not produce two
-        // distinct byte streams for the same multiset of entries.
-        let a = Node::Map(vec![("k".into(), Node::U64(1)), ("k".into(), Node::U64(2))]);
-        let b = Node::Map(vec![("k".into(), Node::U64(2)), ("k".into(), Node::U64(1))]);
-        assert_eq!(content_digest(&a), content_digest(&b));
-    }
-
-    #[test]
-    fn a_set_is_not_a_seq_even_with_the_same_members() {
-        let seq = Node::Seq(vec![Node::Str("one".into()), Node::Str("two".into())]);
-        let set = Node::Set(vec![Node::Str("one".into()), Node::Str("two".into())]);
-        assert_ne!(content_digest(&seq), content_digest(&set));
+        for second_key in ["a", "b"] {
+            let first = ("a".into(), Node::U64(1));
+            let second = (second_key.into(), Node::U64(2));
+            let forward = Node::Map(vec![first.clone(), second.clone()]);
+            let reversed = Node::Map(vec![second, first]);
+            assert_eq!(content_digest(&forward), content_digest(&reversed));
+        }
     }
 
     #[test]

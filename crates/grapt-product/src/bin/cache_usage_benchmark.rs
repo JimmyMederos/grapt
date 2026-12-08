@@ -1,4 +1,6 @@
-use grapt_policy::{PrefixIdentityAuthority, PreparedPrefixPart, Secret};
+use grapt_config::policy::{
+    PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+};
 use grapt_product::cache_accounting::{
     CacheAttempt, CacheMeasurementBounds, CacheProfile, CacheScorecard, CostTruth, PrefixTruth,
     RoutingKeyTruth,
@@ -67,13 +69,16 @@ fn run() -> Result<BenchmarkReceipt, String> {
         contribution: &contribution,
         bytes: b"cold-prefix",
     }];
+    let coordinates = PrefixCoordinates {
+        namespace: &namespace,
+        context_epoch: ContextEpoch::new(1),
+        adapter: &adapter,
+        protocol: &protocol,
+        policy: &policy,
+    };
     let receipt = authority
         .mint(
-            namespace.clone(),
-            ContextEpoch::new(1),
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
+            coordinates,
             PrefixIdentityBounds::new(1, 32, 32).map_err(|error| error.to_string())?,
             &committed_parts,
         )
@@ -97,15 +102,7 @@ fn run() -> Result<BenchmarkReceipt, String> {
         };
         let prefix = PrefixTruth::Verified(
             authority
-                .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
-                    &protocol,
-                    &policy,
-                    offered_parts,
-                )
+                .compare_committed_prefix(&receipt, coordinates, offered_parts)
                 .map_err(|error| error.to_string())?,
         );
         scorecard

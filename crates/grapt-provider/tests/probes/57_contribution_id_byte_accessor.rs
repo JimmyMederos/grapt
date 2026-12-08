@@ -11,5 +11,5 @@
 // value and obtaining a value needs the mint. A path reference fails in name
 // resolution alone, so this probe witnesses exactly one law.
 fn main() {
-    let _ = grapt_policy::ContributionId::as_bytes;
+    let _ = grapt_config::policy::ContributionId::as_bytes;
 }

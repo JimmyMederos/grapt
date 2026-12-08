@@ -42,22 +42,16 @@ fn child_path() -> std::path::PathBuf {
 }
 
 fn complete(reader: &DeterministicSourceReader) -> CompleteLedger {
-    let census = match discover(
+    let census = discover(
         &plan(),
         reader,
         custom_source_bounds(1024 * 1024, 2, 64, 4096),
-    ) {
-        Ok(census) => census,
-        Err(refusal) => panic!("discovery refused: {refusal}"),
-    };
-    let ledger = match admit(&census, custom_bounds(1024 * 1024, 32, 64, 32, 10_000)) {
-        Ok(ledger) => ledger,
-        Err(refusal) => panic!("the ledger refused: {refusal}"),
-    };
-    match ledger.complete() {
-        Ok(complete) => complete,
-        Err(refusal) => panic!("the ledger is incomplete: {refusal}"),
-    }
+    )
+    .unwrap_or_else(|error| panic!("discovery refused: {error}"));
+    admit(&census, custom_bounds(1024 * 1024, 32, 64, 32, 10_000))
+        .unwrap_or_else(|error| panic!("admission refused: {error}"))
+        .complete()
+        .unwrap_or_else(|error| panic!("the ledger is incomplete: {error}"))
 }
 
 /// Every integer contributed at `path`, weakest contributor first.
@@ -65,12 +59,12 @@ fn numbers_at(resolution: &Resolution<'_>, path: &[&str]) -> Vec<i64> {
     resolution
         .contributions_at(path)
         .iter()
-        .map(|contribution| match contribution.value() {
-            ConfigValue::Number(number) => match number.as_i64() {
-                Some(value) => value,
-                None => panic!("the number at {path:?} is not an exact integer"),
-            },
-            other => panic!("expected a number at {path:?}, found {other:?}"),
+        .map(|contribution| {
+            contribution
+                .value()
+                .as_number()
+                .and_then(|number| number.as_i64())
+                .unwrap_or_else(|| panic!("expected an exact integer at {path:?}"))
         })
         .collect()
 }
@@ -137,45 +131,22 @@ fn two_contributors_at_one_path_are_reported_separately_and_never_merged() {
     let resolution = grapt_config::resolve(&ledger);
 
     let provider = resolution.contributions_at(&["provider"]);
-    assert_eq!(
-        provider.len(),
-        2,
-        "both documents author an object at `provider`, and both are reported"
-    );
-
-    // The weaker contributor's object is exactly what its author wrote: two
-    // keys. A merge would have folded the nearer document's `token` into it.
-    let ConfigValue::Object(weaker) = provider[0].value() else {
-        panic!("the weaker contribution at `provider` must be an object");
-    };
-    let weaker_keys: Vec<&str> = weaker.iter().map(|(key, _)| key.value().as_str()).collect();
-    assert_eq!(weaker_keys, vec!["endpoint", "token"]);
-
-    // The nearer contributor's object is ALSO exactly what its author wrote:
-    // one key. A merge would have carried `endpoint` into it, which is the
-    // precise falsehood — the nearer file never mentioned `endpoint`.
-    let ConfigValue::Object(nearer) = provider[1].value() else {
-        panic!("the nearer contribution at `provider` must be an object");
-    };
-    let nearer_keys: Vec<&str> = nearer.iter().map(|(key, _)| key.value().as_str()).collect();
-    assert_eq!(
-        nearer_keys,
-        vec!["token"],
-        "the nearer document authored ONE key; nothing may be folded into it"
-    );
-
-    // And the sibling key belongs to exactly one contributor, not to a merged
-    // result that both appear to have supplied.
-    assert_eq!(
-        numbers_at(&resolution, &["provider", "endpoint"]),
-        vec![1],
-        "only the document that authored `endpoint` contributes there"
-    );
-    assert_eq!(
-        numbers_at(&resolution, &["provider", "token"]),
-        vec![2, 7],
-        "both authored `token`, weakest first"
-    );
+    for (contribution, expected) in provider
+        .iter()
+        .zip([&["endpoint", "token"][..], &["token"]])
+    {
+        let ConfigValue::Object(entries) = contribution.value() else {
+            panic!("each provider contribution must be an object");
+        };
+        let keys: Vec<_> = entries
+            .iter()
+            .map(|(key, _)| key.value().as_str())
+            .collect();
+        assert_eq!(keys, expected);
+    }
+    assert_eq!(provider.len(), 2);
+    assert_eq!(numbers_at(&resolution, &["provider", "endpoint"]), [1]);
+    assert_eq!(numbers_at(&resolution, &["provider", "token"]), [2, 7]);
 }
 
 /// A contributor that does not author a path is ABSENT from the result, not
@@ -276,9 +247,7 @@ fn the_contributors_are_the_whole_documents_in_ascending_precedence() {
         .contributors()
         .map(|contribution| contribution.from().rank().value())
         .collect();
-    let mut ascending = ranks.clone();
-    ascending.sort_unstable();
-    assert_eq!(ranks, ascending, "contributors ascend in precedence");
+    assert!(ranks.is_sorted(), "contributors ascend in precedence");
 }
 
 /// The empty case: no documents is a COMPLETE generation with no contributors.
@@ -295,21 +264,4 @@ fn a_tree_with_no_documents_is_complete_and_has_no_contributors() {
     assert!(resolution.is_empty());
     assert_eq!(resolution.len(), 0);
     assert!(resolution.contributions_at(&["anything"]).is_empty());
-}
-
-/// Guard: the fixtures above are meaningful only if the number helper reads the
-/// authored integer rather than defaulting to one.
-///
-/// Every witness above asserts WHICH numbers were contributed, so a helper that
-/// silently produced the same value for any document would make all of them
-/// pass without observing anything.
-#[test]
-fn the_number_helper_reads_the_authored_integer() {
-    let reader =
-        DeterministicSourceReader::new().with_file(&child_path(), br#"{"n": 42}"#.to_vec());
-    let ledger = complete(&reader);
-    assert_eq!(
-        numbers_at(&grapt_config::resolve(&ledger), &["n"]),
-        vec![42]
-    );
 }

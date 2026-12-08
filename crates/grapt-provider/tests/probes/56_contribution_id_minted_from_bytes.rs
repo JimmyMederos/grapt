@@ -6,8 +6,8 @@
 // candidate value, wrap it, and compare — the exact offline oracle the keyed
 // mint exists to remove, reassembled one layer up.
 //
-// Cross-crate on purpose. Inside `grapt-policy` the tuple constructor is
+// Cross-crate on purpose. Inside `grapt_config::policy` the tuple constructor is
 // reachable and must be; the law is about what a CONSUMER can do.
 fn main() {
-    let _ = grapt_policy::ContributionId([0u8; 32]);
+    let _ = grapt_config::policy::ContributionId([0u8; 32]);
 }

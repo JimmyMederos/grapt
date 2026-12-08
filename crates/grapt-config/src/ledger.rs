@@ -33,12 +33,9 @@
 //! # The completeness boundary
 //!
 //! A ledger that carries ANY invalid contributor is INCOMPLETE, and an
-//! incomplete ledger can neither resolve nor mint a layer. That is enforced
-//! structurally, not by a check every caller has to remember: [`resolve`] and
-//! [`mint_layers`] name [`CompleteLedger`], which has a private field and
-//! exactly one constructor — [`ConfigLedger::complete`]. There is no way to
-//! reach the authority graph from a [`ConfigLedger`] without passing that
-//! check, and no way to build a [`CompleteLedger`] outside this module.
+//! incomplete ledger cannot be resolved. That is enforced
+//! structurally: [`resolve`] names [`CompleteLedger`], which has a private field and
+//! exactly one constructor — [`ConfigLedger::complete`].
 //!
 //! The reason it is all-or-nothing is the failure it prevents. Resolving a
 //! ledger whose STRONGEST contributor failed to decode would silently promote
@@ -48,14 +45,11 @@
 //! expose the file it was supposed to override.
 //!
 //! [`resolve`]: crate::resolve::resolve
-//! [`mint_layers`]: crate::layer::mint_layers
 //!
 //! # What is still absent
 //!
-//! Ordered contribution and provenance sit on top of this ledger and live in
-//! [`mod@crate::resolve`]; the `grapt_policy::ConfigLayer` bridge lives in
-//! [`crate::layer`]. Neither MERGES: folding contributors into one domain value
-//! is out of this crate's contract and belongs to the later policy/domain fold.
+//! Ordered contribution and provenance live in [`mod@crate::resolve`].
+//! The domain consuming those contributions defines how to fold them.
 
 use core::fmt;
 
@@ -98,11 +92,8 @@ impl fmt::Display for InvalidContributor {
 
 /// What became of one captured document.
 ///
-/// The admitted arm carries the decoded document AND the canonical bytes it
-/// decoded from. The bytes are kept because the `ConfigLayer` bridge mints a
-/// keyed identity over exactly the layer's canonical bytes, and re-encoding a
-/// decoded document to recover them would mint an identity over a
-/// re-serialization rather than over what the author wrote.
+/// The admitted arm carries the decoded document and the exact bytes used to
+/// decode it.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ContributorState {
     /// Decoded, and shaped like a contributor.
@@ -425,8 +416,7 @@ impl IncompleteLedger {
 
 /// A ledger in which EVERY captured document became a contributor.
 ///
-/// The only type that can reach [`crate::resolve::resolve`] or
-/// [`crate::layer::mint_layers`]. The field is private and
+/// The only type accepted by [`crate::resolve::resolve`]. The field is private and
 /// [`ConfigLedger::complete`] is the only constructor, so completeness is a
 /// property of the type rather than a precondition documented in prose and
 /// checked by whoever remembers to. Deleting the check inside `complete` does

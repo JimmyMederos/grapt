@@ -238,7 +238,7 @@ pub struct RoutingRequest {
 /// `ModelRef::same_family` and on `ResolvedModelTarget::resolve`. Those items
 /// stay sealed. What this type adds is the ONE legitimate route by which a
 /// resolved target enters the workspace, which is what the seal was waiting for
-/// rather than something it forbade: `grapt-policy`'s twelve pending witnesses
+/// rather than something it forbade: `grapt_config::policy`'s twelve pending witnesses
 /// are pending precisely because *"no component in this workspace can issue one
 /// yet."*
 ///

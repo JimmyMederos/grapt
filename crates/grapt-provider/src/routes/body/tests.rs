@@ -29,7 +29,7 @@ use crate::request::{
     MaxOutputTokens, MessageRole, OpenAiCompatibleRequest, OpenAiResponsesRequest, PromptCacheKey,
     ProviderRequest, ThinkingConfig, ToolChoice, ToolDefinition,
 };
-use grapt_policy::ToolName;
+use grapt_config::policy::ToolName;
 use grapt_types::{
     BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
     ModelRef, ProviderId, SessionId, ToolCallId,

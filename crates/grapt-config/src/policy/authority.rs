@@ -2,9 +2,8 @@
 //!
 //! # The defect this closes
 //!
-//! Two contributor fields — `EnvExposure.value_digest` and `ConfigLayer.digest`
-//! — carried an unsalted public SHA-256 over an environment value or a config
-//! blob, and the receipt published it. Master §8.4: "There is no public raw
+//! The environment contributor used to publish an unkeyed SHA-256 digest.
+//! Master §8.4: "There is no public raw
 //! SHA-256 secret fingerprint or other stable offline equality oracle. Authority
 //! graphs name a credential record/version or a keyed opaque identity, never the
 //! raw-secret digest."
@@ -45,13 +44,11 @@
 //! It is not a credential model. Where a value is credential-backed, the graph
 //! names [`grapt_types::CredentialRecordId`] and
 //! [`grapt_types::CredentialVersion`] through
-//! [`CredentialFingerprint`](crate::CredentialFingerprint) and no keyed identity
-//! is involved. The keyed identity is for content whose exact VALUE must remain
-//! rotation-observable and which has no record/version of its own: environment
-//! values and config-layer content.
+//! [`CredentialFingerprint`](crate::policy::CredentialFingerprint) and no keyed identity
+//! is involved. Keyed identities make changes to environment values observable.
 
-use crate::encoding::contribution_mint;
-use crate::secret::Secret;
+use crate::policy_encoding::contribution_mint;
+use crate::policy_secret::Secret;
 
 /// The identity space a set of contributions belongs to.
 ///
@@ -100,26 +97,6 @@ impl KeyVersion {
     }
 }
 
-/// Which kind of contributor a keyed identity was minted for.
-///
-/// Crate-private and closed. It separates identity spaces so an environment
-/// variable named `5` and a config layer at rank `5` cannot mint one identity
-/// from the same content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ContributionClass {
-    EnvValue,
-    ConfigContent,
-}
-
-impl ContributionClass {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            ContributionClass::EnvValue => "env-value",
-            ContributionClass::ConfigContent => "config-content",
-        }
-    }
-}
-
 /// An opaque keyed identity for one secret-bearing contribution.
 ///
 /// # The absent surface, and why each piece is absent
@@ -147,7 +124,7 @@ pub struct ContributionId([u8; 32]);
 
 impl ContributionId {
     /// The raw bytes, for the canonical encoder only.
-    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+    pub(super) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -189,35 +166,19 @@ impl ContributionAuthority {
         }
     }
 
-    /// The declared realm. A label, safe to render; it is not the key.
-    pub fn realm(&self) -> &AuthorityRealm {
-        &self.realm
-    }
-
-    /// The declared key version. Also a label: it says WHICH key is in force,
-    /// never anything about its material.
-    pub fn key_version(&self) -> &KeyVersion {
-        &self.key_version
-    }
-
-    /// Mint the identity for one contribution.
+    /// Mint the identity for one environment exposure.
     ///
     /// Crate-private, which is the "no caller-mint route" half of the ruling.
     /// A public mint would hand any caller an online oracle: mint a candidate,
     /// compare with a contributor they hold. Every public route into this
     /// function goes through a contributor constructor that keeps its result
     /// private.
-    pub(crate) fn mint(
-        &self,
-        class: ContributionClass,
-        coordinate: &str,
-        material: &Secret,
-    ) -> ContributionId {
+    pub(super) fn mint(&self, coordinate: &str, material: &Secret) -> ContributionId {
         ContributionId(contribution_mint(
             self.key.expose(),
             self.realm.as_str(),
             self.key_version.as_str(),
-            class.label(),
+            "env-value",
             coordinate,
             material.expose(),
         ))
@@ -242,32 +203,21 @@ mod tests {
     use super::*;
 
     fn authority(realm: &str, version: &str, key: &[u8]) -> ContributionAuthority {
-        let realm = match AuthorityRealm::new(realm) {
-            Some(v) => v,
-            None => panic!("realm"),
-        };
-        let version = match KeyVersion::new(version) {
-            Some(v) => v,
-            None => panic!("version"),
-        };
-        ContributionAuthority::new(realm, version, Secret::new(key.to_vec()))
+        ContributionAuthority::new(
+            AuthorityRealm::new(realm).unwrap_or_else(|| panic!("invalid test realm")),
+            KeyVersion::new(version).unwrap_or_else(|| panic!("invalid test version")),
+            Secret::new(key.to_vec()),
+        )
+    }
+
+    fn token_id(authority: &ContributionAuthority, value: &[u8]) -> ContributionId {
+        authority.mint("TOKEN", &Secret::new(value.to_vec()))
     }
 
     #[test]
     fn one_authority_mints_one_identity_for_one_value() {
         let a = authority("grapt", "v1", b"k");
-        assert_eq!(
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_eq!(token_id(&a, b"x"), token_id(&a, b"x"));
     }
 
     #[test]
@@ -275,18 +225,7 @@ mod tests {
         // This is the signal blanking the field would have destroyed: the graph
         // must still observe that an environment value changed.
         let a = authority("grapt", "v1", b"k");
-        assert_ne!(
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"old".to_vec())
-            ),
-            a.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"new".to_vec())
-            )
-        );
+        assert_ne!(token_id(&a, b"old"), token_id(&a, b"new"));
     }
 
     #[test]
@@ -295,36 +234,14 @@ mod tests {
         // only the labels could pass with the key ignored entirely.
         let one = authority("grapt", "v1", b"key-one");
         let two = authority("grapt", "v1", b"key-two");
-        assert_ne!(
-            one.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            two.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_ne!(token_id(&one, b"x"), token_id(&two, b"x"));
     }
 
     #[test]
     fn a_declared_version_bump_rotates_the_identity_space() {
         let one = authority("grapt", "v1", b"k");
         let two = authority("grapt", "v2", b"k");
-        assert_ne!(
-            one.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            ),
-            two.mint(
-                ContributionClass::EnvValue,
-                "TOKEN",
-                &Secret::new(b"x".to_vec())
-            )
-        );
+        assert_ne!(token_id(&one, b"x"), token_id(&two, b"x"));
     }
 
     #[test]
@@ -335,11 +252,7 @@ mod tests {
         assert!(rendered.contains("v1"));
         assert!(!rendered.contains("SENTINEL"));
 
-        let id = a.mint(
-            ContributionClass::EnvValue,
-            "TOKEN",
-            &Secret::new(b"SENTINEL_VALUE".to_vec()),
-        );
+        let id = a.mint("TOKEN", &Secret::new(b"SENTINEL_VALUE".to_vec()));
         let rendered = format!("{id:?}");
         assert_eq!(rendered, "ContributionId(<opaque>)");
         // Not merely "the sentinel is absent": the hex of the identity is absent

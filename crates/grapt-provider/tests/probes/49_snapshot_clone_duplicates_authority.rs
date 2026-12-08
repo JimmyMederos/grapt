@@ -15,5 +15,5 @@
 fn requires_clone<T: Clone>() {}
 
 fn main() {
-    requires_clone::<grapt_policy::PhysicalAttemptAuthoritySnapshot>();
+    requires_clone::<grapt_config::policy::PhysicalAttemptAuthoritySnapshot>();
 }

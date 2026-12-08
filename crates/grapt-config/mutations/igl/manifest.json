@@ -1,5 +1,5 @@
 {
-  "purpose": "IA0-2 U1b1, U1b2a and U1b2b evidence for `grapt-config`. IGL is exclusively U1b's prefix, reserved for it by U1a's own manifest; IGC remains U1a's alone. IGL01-IGL12 are U1b1's ACCEPTED source-custody allocation and are byte-for-byte untouched here. IGL13-IGL24 are U1b2a's contiguous allocation: the carried bounded-capture and ledger-admission laws, ordered contribution and the no-config-merge law, per-contribution provenance, the complete/incomplete authority boundary over BOTH invalid contributors and obstructed source outcomes, and the two captured-byte/census-rank ConfigLayer minting laws. The obstruction rows mutate ledger code and witness `ConfigLedger::complete` DIRECTLY: witnessing them through a consumer would also pass if the consumer refused for its own reasons. IGL25-IGL28 are U1b2b's contiguous allocation and the last of U1b's: holding a complete configuration ACROSS loads, under one invariant -- a generation advances exactly once per complete load, and a refused reload changes nothing. The four rows split that invariant along the four independent directions it can fail in, which is why it is four rows and not one: a refusal that ADVANCES the counter (IGL25), a complete load that installs the WRONG configuration (IGL26), a complete load that advances by an amount no load produced (IGL27), and a refusal that REPORTS a generation nothing loaded (IGL28). No row targets the reload path's remaining law -- that a refusal leaves the held configuration in force -- because that one is held STRUCTURALLY rather than by a check: every refusal is built by `ConfigSession::refused`, which takes `&self`, so a mutant that clobbers the held state on the way out does not compile, and this harness refuses to score a compile kill as a witness. It is witnessed all the same, by `a_refused_reload_leaves_the_previous_configuration_in_force`, which asserts the held bytes AFTER the refusal rather than asserting only the `Err`. Each row names one load-bearing behaviour, the exact edit that removes it, and the single witness that must turn red once it is gone.",
+  "purpose": "IA0-2 U1b1, U1b2a and U1b2b evidence for `grapt-config`. IGL is exclusively U1b's prefix, reserved for it by U1a's own manifest; IGC remains U1a's alone. IGL01-IGL12 are U1b1's ACCEPTED source-custody allocation and are byte-for-byte untouched here. IGL13-IGL22 cover U1b2a: the carried bounded-capture and ledger-admission laws, ordered contribution and the no-config-merge law, per-contribution provenance, the complete/incomplete authority boundary over BOTH invalid contributors and obstructed source outcomes. The obstruction rows mutate ledger code and witness `ConfigLedger::complete` DIRECTLY: witnessing them through a consumer would also pass if the consumer refused for its own reasons. IGL25-IGL28 are U1b2b's contiguous allocation and the last of U1b's: holding a complete configuration ACROSS loads, under one invariant -- a generation advances exactly once per complete load, and a refused reload changes nothing. The four rows split that invariant along the four independent directions it can fail in, which is why it is four rows and not one: a refusal that ADVANCES the counter (IGL25), a complete load that installs the WRONG configuration (IGL26), a complete load that advances by an amount no load produced (IGL27), and a refusal that REPORTS a generation nothing loaded (IGL28). No row targets the reload path's remaining law -- that a refusal leaves the held configuration in force -- because that one is held STRUCTURALLY rather than by a check: every refusal is built by `ConfigSession::refused`, which takes `&self`, so a mutant that clobbers the held state on the way out does not compile, and this harness refuses to score a compile kill as a witness. It is witnessed all the same, by `a_refused_reload_leaves_the_previous_configuration_in_force`, which asserts the held bytes AFTER the refusal rather than asserting only the `Err`. Each row names one load-bearing behaviour, the exact edit that removes it, and the single witness that must turn red once it is gone.",
   "run": "python crates/grapt-config/mutations/igl/run.py",
   "prefix": "IGL",
   "isolation": "Every mutation is applied inside its own disposable git worktree checked out at the exact candidate commit, and each worktree builds into its OWN deterministic CARGO_TARGET_DIR inside that worktree. No mutant is ever written into the calling worktree, and no mutant build ever inherits an ambient or shared target directory: two mutants sharing one target can be scored against each other's artifacts, and a mutant that read the caller's target could be scored against unmutated ones.",
@@ -40,7 +40,7 @@
     },
     {
       "id": "IGL04",
-      "law": "Distinct slots take distinct ranks and the ranks ascend with the census; a collision is the PrecedenceConflict grapt_policy must never be handed",
+      "law": "Distinct slots take distinct ranks and the ranks ascend with the census; a collision is the PrecedenceConflict grapt_config::policy must never be handed",
       "package": "grapt-config",
       "file": "crates/grapt-config/src/source.rs",
       "test": "discovery_order::every_slot_takes_a_distinct_rank_and_ranks_ascend_with_the_census",
@@ -203,7 +203,7 @@
       "law": "An invalid contributor refuses the whole generation and never exposes the weaker document it was there to override.",
       "package": "grapt-config",
       "file": "crates/grapt-config/src/ledger.rs",
-      "test": "layer_bridge::an_incomplete_ledger_mints_nothing_at_all",
+      "test": "ledger_completeness::an_invalid_nearer_document_prevents_completion",
       "test_target": "integration",
       "old": "        match strongest {\n            None => Ok(CompleteLedger { ledger: self }),",
       "new": "        match None::<&LedgerEntry> {\n            None => Ok(CompleteLedger { ledger: self }),"
@@ -227,26 +227,6 @@
       "test_target": "integration",
       "old": "        SourceOutcome::Vanished\n        | SourceOutcome::NotAFile\n        | SourceOutcome::Unreadable { .. }\n        | SourceOutcome::TooLargeAtProbe { .. }\n        | SourceOutcome::GrewPastBound { .. } => Some(outcome.kind()),",
       "new": "        SourceOutcome::Vanished => None,\n        SourceOutcome::NotAFile\n        | SourceOutcome::Unreadable { .. }\n        | SourceOutcome::TooLargeAtProbe { .. }\n        | SourceOutcome::GrewPastBound { .. } => Some(outcome.kind()),"
-    },
-    {
-      "id": "IGL23",
-      "law": "Exactly one layer is minted per admitted contributor: none dropped and none duplicated, so the authority graph receives the whole complete ledger",
-      "package": "grapt-config",
-      "file": "crates/grapt-config/src/layer.rs",
-      "test": "layer_bridge::each_admitted_contributor_becomes_one_layer_in_ascending_precedence",
-      "test_target": "integration",
-      "old": "    for entry in ledger.contributors() {\n",
-      "new": "    for entry in ledger.contributors().take(1) {\n"
-    },
-    {
-      "id": "IGL24",
-      "law": "The minted identity is separated by the RANK, not by the source class: two ancestor slots mint the same class and must still mint different contributions.",
-      "package": "grapt-config",
-      "file": "crates/grapt-config/src/layer.rs",
-      "test": "layer_bridge::the_minted_identity_is_bound_to_the_census_rank",
-      "test_target": "integration",
-      "old": "            entry.rank().value() as u64,",
-      "new": "            layers.len() as u64,"
     },
     {
       "id": "IGL25",

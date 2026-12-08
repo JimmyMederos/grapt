@@ -10,5 +10,5 @@
 // methods while re-exporting the type would leave the next author one `pub fn`
 // away from reopening this, whereas an unexported type has no such surface.
 fn main() {
-    let _ = grapt_policy::Digest::of_bytes(b"a candidate secret");
+    let _ = grapt_config::policy::Digest::of_bytes(b"a candidate secret");
 }

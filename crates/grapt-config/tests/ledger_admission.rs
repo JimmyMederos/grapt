@@ -21,12 +21,8 @@ use support::source_support::{abs, custom_source_bounds, file_name, identity};
 
 const CONFIG: &str = "config.jsonc";
 
-fn start_parts() -> [&'static str; 2] {
-    ["project", "child"]
-}
-
 fn plan() -> DiscoveryPlan {
-    DiscoveryPlan::new(identity(&start_parts()), None, file_name(CONFIG))
+    DiscoveryPlan::new(identity(&["project", "child"]), None, file_name(CONFIG))
 }
 
 fn child_path() -> std::path::PathBuf {
@@ -49,24 +45,19 @@ fn ledger(reader: &DeterministicSourceReader) -> ConfigLedger {
 /// the ledger's cap, and a discovery that refused first would prove nothing
 /// about it.
 fn ledger_with(reader: &DeterministicSourceReader, documents: usize) -> ConfigLedger {
-    match try_ledger(reader, documents) {
-        Ok(ledger) => ledger,
-        Err(refusal) => panic!("the ledger refused: {refusal}"),
-    }
+    try_ledger(reader, documents).unwrap_or_else(|error| panic!("admission refused: {error}"))
 }
 
 fn try_ledger(
     reader: &DeterministicSourceReader,
     documents: usize,
 ) -> Result<ConfigLedger, LedgerRefusal> {
-    let census = match discover(
+    let census = discover(
         &plan(),
         reader,
         custom_source_bounds(1024 * 1024, 2, 64, 4096),
-    ) {
-        Ok(census) => census,
-        Err(refusal) => panic!("discovery refused: {refusal}"),
-    };
+    )
+    .unwrap_or_else(|error| panic!("discovery refused: {error}"));
     admit(
         &census,
         custom_bounds(1024 * 1024, 32, documents, 32, 10_000),

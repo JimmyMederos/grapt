@@ -12,5 +12,5 @@
 // ever fails because the receipt itself vanished, it has stopped witnessing this
 // law.
 fn main() {
-    let _ = grapt_policy::EffectiveGraphReceipt::canonical_bytes;
+    let _ = grapt_config::policy::EffectiveGraphReceipt::canonical_bytes;
 }

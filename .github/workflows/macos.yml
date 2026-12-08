@@ -158,7 +158,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          cargo test --locked -p grapt-types -p grapt-store -p grapt-policy --lib --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/macos-results/tests.log"
+          cargo test --locked -p grapt-types -p grapt-store -p grapt-config --lib --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/macos-results/tests.log"
       - name: Retain compile diagnostics and test results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

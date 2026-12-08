@@ -12,5 +12,5 @@
 fn requires_equality<T: PartialEq>() {}
 
 fn main() {
-    requires_equality::<grapt_policy::PhysicalAttemptAuthoritySnapshot>();
+    requires_equality::<grapt_config::policy::PhysicalAttemptAuthoritySnapshot>();
 }

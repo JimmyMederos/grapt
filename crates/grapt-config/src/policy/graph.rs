@@ -8,20 +8,20 @@
 //! (`Prepared { step, request, graph_receipt }`), before any streaming — it is
 //! an operational receipt, "not automatically a public Session event".
 //!
-//! A [`SnapshotBuilder`] resolves typed contributors, rejecting duplicate and
-//! conflicting keys and (for config) precedence conflicts. [`build`] freezes
-//! them into a [`PhysicalAttemptAuthoritySnapshot`] with no mutators, no live
-//! handles, and no secret material. [`PhysicalAttemptAuthoritySnapshot::receipt`]
+//! A [`SnapshotBuilder`] resolves typed contributors and rejects duplicate or
+//! conflicting keys. [`build`] freezes them into a
+//! [`PhysicalAttemptAuthoritySnapshot`] without mutators, live handles, or secret
+//! material. [`PhysicalAttemptAuthoritySnapshot::receipt`]
 //! lowers the snapshot to one canonical node, content-addresses it, and mints
 //! the existing [`EffectiveGraphId`] identity.
 //!
 //! [`build`]: SnapshotBuilder::build
 
-use crate::contributor::{
-    model_node, ConfigLayer, CredentialFingerprint, EnvExposure, PermissionDecision,
-    ServiceActivation, ToolName, ToolVisibility,
+use crate::policy_contributor::{
+    model_node, CredentialFingerprint, EnvExposure, PermissionDecision, ServiceActivation,
+    ToolName, ToolVisibility,
 };
-use crate::encoding::{content_digest, Node};
+use crate::policy_encoding::{content_digest, Node};
 use grapt_types::{EffectiveGraphId, ResolvedModelTarget};
 
 /// Typed failure to resolve an effective graph. Every rejection names the class
@@ -57,8 +57,6 @@ pub enum PolicyError {
     DuplicateContributor { class: &'static str, key: String },
     #[error("conflicting {class} contributor for key {key:?}: two different values")]
     ConflictingContributor { class: &'static str, key: String },
-    #[error("config precedence conflict at rank {rank}: two different layers claim it")]
-    PrecedenceConflict { rank: u64 },
     #[error("content address produced an empty identity")]
     EmptyIdentity,
 }
@@ -69,7 +67,6 @@ pub enum PolicyError {
 #[derive(Default)]
 pub struct SnapshotBuilder {
     model: Option<ResolvedModelTarget>,
-    config: Vec<ConfigLayer>,
     credentials: Vec<CredentialFingerprint>,
     services: Vec<ServiceActivation>,
     permissions: Vec<PermissionDecision>,
@@ -87,7 +84,6 @@ impl core::fmt::Debug for SnapshotBuilder {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SnapshotBuilder")
             .field("model_set", &self.model.is_some())
-            .field("config", &self.config.len())
             .field("credentials", &self.credentials.len())
             .field("services", &self.services.len())
             .field("permissions", &self.permissions.len())
@@ -164,24 +160,6 @@ impl SnapshotBuilder {
         }
     }
 
-    /// Add a config-provenance layer. Precedence is the layer's explicit `rank`;
-    /// a repeated rank with identical content is a duplicate, with different
-    /// content a precedence conflict.
-    pub fn config_layer(&mut self, layer: ConfigLayer) -> Result<&mut Self, PolicyError> {
-        if let Some(existing) = self.config.iter().find(|l| l.rank() == layer.rank()) {
-            return if *existing == layer {
-                Err(PolicyError::DuplicateContributor {
-                    class: "config",
-                    key: layer.rank().to_string(),
-                })
-            } else {
-                Err(PolicyError::PrecedenceConflict { rank: layer.rank() })
-            };
-        }
-        self.config.push(layer);
-        Ok(self)
-    }
-
     pub fn credential(
         &mut self,
         credential: CredentialFingerprint,
@@ -223,7 +201,6 @@ impl SnapshotBuilder {
         let model = self.model.ok_or(PolicyError::MissingModel)?;
         Ok(PhysicalAttemptAuthoritySnapshot {
             model,
-            config: self.config,
             credentials: self.credentials,
             services: self.services,
             permissions: self.permissions,
@@ -278,13 +255,12 @@ fn dedup_push<T: PartialEq>(
 /// - **`Debug`** printed the same target, including its derived capability,
 ///   whose canonical form is the literal `…|base=…|family=…|…`. It is absent
 ///   rather than redacted so a later field cannot reopen it silently.
-#[allow(
+#[expect(
     missing_debug_implementations,
     reason = "a formatter over an authority graph is a read channel; see the type note"
 )]
 pub struct PhysicalAttemptAuthoritySnapshot {
     model: ResolvedModelTarget,
-    config: Vec<ConfigLayer>,
     credentials: Vec<CredentialFingerprint>,
     services: Vec<ServiceActivation>,
     permissions: Vec<PermissionDecision>,
@@ -309,7 +285,7 @@ impl PhysicalAttemptAuthoritySnapshot {
     /// answers a single tool-name decision and exposes NO permission decision,
     /// credential, or grant material.
     ///
-    /// [`ToolVisibility`]: crate::ToolVisibility
+    /// [`ToolVisibility`]: crate::policy::ToolVisibility
     pub fn tool_is_visible(&self, tool: &ToolName) -> bool {
         self.tools
             .iter()
@@ -322,7 +298,8 @@ impl PhysicalAttemptAuthoritySnapshot {
     fn root(&self) -> Node {
         Node::Map(vec![
             ("model".into(), model_node(self.model.model_ref())),
-            ("config".into(), set_of(&self.config, ConfigLayer::to_node)),
+            // Preserve the receipt format for attempts issued without config layers.
+            ("config".into(), Node::Set(Vec::new())),
             (
                 "credentials".into(),
                 set_of(&self.credentials, CredentialFingerprint::to_node),
@@ -343,17 +320,14 @@ impl PhysicalAttemptAuthoritySnapshot {
         ])
     }
 
-    /// The content-addressed receipt: the identity and its digest.
+    /// The content-addressed graph receipt.
     /// Deterministic and pure.
     pub fn receipt(&self) -> Result<EffectiveGraphReceipt, PolicyError> {
         let root = self.root();
         let digest = content_digest(&root);
         let id = EffectiveGraphId::new(format!("efg_{}", digest.to_hex()))
             .ok_or(PolicyError::EmptyIdentity)?;
-        Ok(EffectiveGraphReceipt {
-            id,
-            digest_hex: digest.to_hex(),
-        })
+        Ok(EffectiveGraphReceipt { id })
     }
 }
 
@@ -369,7 +343,7 @@ fn set_of<T>(items: &[T], to_node: impl Fn(&T) -> Node) -> Node {
 /// It used to publish the whole preimage. Two things were wrong with that. The
 /// smaller one is that the preimage now contains keyed contribution identities,
 /// and publishing them would be exactly the "byte accessor" the ruling denies
-/// [`ContributionId`](crate::ContributionId) — a caller could read out through
+/// [`ContributionId`](crate::policy::ContributionId) — a caller could read out through
 /// the receipt what the type itself refuses. The larger one is that the accessor
 /// existed to let a holder re-derive the digest, which is the same act an
 /// attacker performs when guessing; a receipt that hands out its own preimage
@@ -380,22 +354,16 @@ fn set_of<T>(items: &[T], to_node: impl Fn(&T) -> Node) -> Node {
 /// already been public once.
 ///
 /// What remains is safe under the ruling's exact condition: the whole
-/// `EffectiveGraphId`/digest may be exposed once no unkeyed secret-derived bytes
-/// enter its preimage. After [`crate::authority`], none do.
+/// `EffectiveGraphId` may be exposed once no unkeyed secret-derived bytes
+/// enter its preimage. After [`crate::policy::authority`], none do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveGraphReceipt {
     id: EffectiveGraphId,
-    digest_hex: String,
 }
 
 impl EffectiveGraphReceipt {
     /// The content-addressed identity.
     pub fn id(&self) -> &EffectiveGraphId {
         &self.id
-    }
-
-    /// Lowercase hex of the content digest.
-    pub fn digest_hex(&self) -> &str {
-        &self.digest_hex
     }
 }

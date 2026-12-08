@@ -19,7 +19,7 @@ use crate::deterministic::ScriptBuilder;
 use crate::fragment::{FinishReason, TokenUsage};
 use crate::normalize::StreamValidator;
 use crate::request::ChatGptCodexRequest;
-use grapt_policy::PhysicalAttemptAuthoritySnapshot;
+use grapt_config::policy::PhysicalAttemptAuthoritySnapshot;
 use grapt_types::usage::UsageField;
 use grapt_types::{
     AccountId, BaseModelId, CredentialVersion, ModelCatalog, ModelCatalogRecord,

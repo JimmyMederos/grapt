@@ -1,7 +1,7 @@
 use super::*;
 pub(super) use crate::normalize::StreamValidator;
 pub(super) use crate::request::{InputMessage, MessageRole, ToolChoice, ToolDefinition};
-pub(super) use grapt_policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
+pub(super) use grapt_config::policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
 pub(super) use grapt_types::{
     BaseModelId, ModelCatalog, ModelCatalogRecord, ModelCatalogVersion, ModelFamilyId, ModelId,
     ModelRef, ModelRegistry, PolicyVersion, ProviderId, ResolvedModelTarget, RoutingRequest,

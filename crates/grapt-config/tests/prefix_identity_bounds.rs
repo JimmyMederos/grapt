@@ -1,4 +1,7 @@
-use grapt_policy::{PrefixIdentityAuthority, PreparedPrefixPart, Secret};
+use grapt_config::policy::{
+    PrefixCoordinates, PrefixIdentityAuthority, PreparedPrefixPart, Secret,
+    VerifiedPrefixComparison,
+};
 use grapt_types::{
     AdapterVersion, ContextEpoch, ContextPrefixReceipt, ContextPrefixReceiptParts, ContributionId,
     PolicyVersion, PrefixIdentityBounds, PrefixInvalidation, PrefixKeyRealm, PrefixKeyVersion,
@@ -39,31 +42,26 @@ impl PublicHarness {
         }]
     }
 
-    fn mint(&self, bounds: PrefixIdentityBounds) -> TestResult<ContextPrefixReceipt> {
-        Ok(self.authority.mint(
-            self.namespace.clone(),
-            ContextEpoch::FIRST,
-            self.adapter.clone(),
-            self.protocol.clone(),
-            self.policy.clone(),
-            bounds,
-            &self.parts(),
-        )?)
+    fn coordinates(&self) -> PrefixCoordinates<'_> {
+        PrefixCoordinates {
+            namespace: &self.namespace,
+            context_epoch: ContextEpoch::FIRST,
+            adapter: &self.adapter,
+            protocol: &self.protocol,
+            policy: &self.policy,
+        }
     }
 
-    fn compare(
-        &self,
-        receipt: &ContextPrefixReceipt,
-    ) -> TestResult<grapt_policy::VerifiedPrefixComparison> {
-        Ok(self.authority.compare_committed_prefix(
-            receipt,
-            &self.namespace,
-            ContextEpoch::FIRST,
-            &self.adapter,
-            &self.protocol,
-            &self.policy,
-            &self.parts(),
-        )?)
+    fn mint(&self, bounds: PrefixIdentityBounds) -> TestResult<ContextPrefixReceipt> {
+        Ok(self
+            .authority
+            .mint(self.coordinates(), bounds, &self.parts())?)
+    }
+
+    fn compare(&self, receipt: &ContextPrefixReceipt) -> TestResult<VerifiedPrefixComparison> {
+        Ok(self
+            .authority
+            .compare_committed_prefix(receipt, self.coordinates(), &self.parts())?)
     }
 }
 
@@ -144,7 +142,7 @@ fn authenticated_bounds_public_reconstruction_refuses_strict_to_loose_replacemen
     for loose in loose_bounds()? {
         let reconstructed = reconstruct_with_bounds(&strict, loose)?;
         assert!(
-            !harness.compare(&reconstructed)?.is_reusable(),
+            harness.compare(&reconstructed)?.invalidation().is_some(),
             "authority-selected prefix bounds were loosened by public receipt reconstruction"
         );
     }

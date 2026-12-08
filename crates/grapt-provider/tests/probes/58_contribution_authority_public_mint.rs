@@ -9,5 +9,5 @@
 // The public routes into the mint are the contributor constructors, and each of
 // them keeps its result private, which is what probe 61 witnesses.
 fn main() {
-    let _ = grapt_policy::ContributionAuthority::mint;
+    let _ = grapt_config::policy::ContributionAuthority::mint;
 }

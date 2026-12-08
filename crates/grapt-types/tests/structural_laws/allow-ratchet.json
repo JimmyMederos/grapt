@@ -73,12 +73,6 @@
     "crates/grapt-plugin/src/supervisor/process.rs": {
       "dead_code": 3
     },
-    "crates/grapt-policy/src/graph.rs": {
-      "missing_debug_implementations": 1
-    },
-    "crates/grapt-policy/src/prefix_identity.rs": {
-      "clippy::too_many_arguments": 2
-    },
     "crates/grapt-product/src/dogfood/assembly.rs": {
       "clippy::too_many_arguments": 2,
       "missing_debug_implementations": 1

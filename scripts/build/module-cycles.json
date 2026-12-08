@@ -32,7 +32,6 @@
   "grapt-plugin",
   "grapt-plugin-prompt",
   "grapt-plugin[all-features]",
-  "grapt-policy",
   "grapt-product",
   "grapt-product:cache-usage-benchmark",
   "grapt-product:cache-usage-benchmark[all-features]",

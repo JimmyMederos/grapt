@@ -94,7 +94,7 @@ impl ModelTargetCapabilityId {
 ///
 /// - **`Clone`** duplicates the proof. A reusable admission ticket is exactly
 ///   the defect: admission into an authority graph
-///   (`grapt_policy::SnapshotBuilder::model`) consumes the target by value,
+///   (`grapt_config::policy::SnapshotBuilder::model`) consumes the target by value,
 ///   and without `Clone` a caller cannot keep a second copy to admit somewhere
 ///   else.
 /// - **`Debug`** printed the whole tuple including the derived

@@ -150,9 +150,9 @@ mod web_search;
 pub use anthropic_web_search::{AnthropicWebSearchSpec, AnthropicWebSearchUsesError};
 /// Re-exported for the runtime consumer of [`opener::AttemptOpener::open`],
 /// whose signature names it. `grapt-runtime` deliberately has no direct
-/// `grapt-policy` dependency edge; the opener's input type travels with the
+/// `grapt-config` dependency edge; the opener's input type travels with the
 /// opener.
-pub use grapt_policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
+pub use grapt_config::policy::{PhysicalAttemptAuthoritySnapshot, ToolName, ToolVisibility};
 #[cfg(any(test, feature = "loopback-testkit"))]
 pub use route::LoopbackBase;
 pub use route::{

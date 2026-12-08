@@ -1,6 +1,6 @@
 //! Keyed authority for exact prepared-prefix identity and invalidation.
 
-use crate::Secret;
+use crate::policy_secret::Secret;
 use grapt_types::{
     AdapterVersion, CommittedPrefixId, ContextEpoch, ContextPrefixReceipt,
     ContextPrefixReceiptParts, ContributionId, PolicyVersion, PrefixComponentDiagnostic,
@@ -11,8 +11,19 @@ use grapt_types::{
 use sha2::Sha256;
 use thiserror::Error;
 
+// These labels are part of the durable prefix identity format.
 const WHOLE_DOMAIN: &[u8] = b"grapt-policy/prepared-prefix/whole/v2";
 const COMPONENT_DOMAIN: &[u8] = b"grapt-policy/prepared-prefix/component/v2";
+
+/// Coordinates that bind a prepared prefix to one provider and authority context.
+#[derive(Debug, Clone, Copy)]
+pub struct PrefixCoordinates<'a> {
+    pub namespace: &'a ProviderCacheNamespace,
+    pub context_epoch: ContextEpoch,
+    pub adapter: &'a AdapterVersion,
+    pub protocol: &'a ProtocolVersion,
+    pub policy: &'a PolicyVersion,
+}
 
 /// One exact prepared contribution. Identity, byte boundaries, and ordering
 /// are all included in the keyed receipt.
@@ -42,38 +53,13 @@ pub enum PrefixIdentityError {
     InvalidReceipt(#[from] PrefixReceiptError),
 }
 
-/// The result of comparing one validated committed receipt with one exact
-/// prepared prefix under the owner-held key.
-///
-/// Its fields and outcome vocabulary are private on purpose. A caller can
-/// inspect the result, but only [`PrefixIdentityAuthority`] can produce the
-/// value accepted by cache accounting as reusable-prefix evidence.
+/// The authority's comparison of a committed receipt with a prepared prefix.
 #[derive(Debug, PartialEq, Eq)]
-pub struct VerifiedPrefixComparison {
-    committed: CommittedPrefixId,
-    outcome: VerifiedPrefixOutcome,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum VerifiedPrefixOutcome {
-    Reusable,
-    Invalidated(PrefixInvalidation),
-}
+pub struct VerifiedPrefixComparison(Result<CommittedPrefixId, PrefixInvalidation>);
 
 impl VerifiedPrefixComparison {
-    pub fn is_reusable(&self) -> bool {
-        matches!(self.outcome, VerifiedPrefixOutcome::Reusable)
-    }
-
     pub fn invalidation(&self) -> Option<&PrefixInvalidation> {
-        match &self.outcome {
-            VerifiedPrefixOutcome::Reusable => None,
-            VerifiedPrefixOutcome::Invalidated(reason) => Some(reason),
-        }
-    }
-
-    pub fn committed(&self) -> &CommittedPrefixId {
-        &self.committed
+        self.0.as_ref().err()
     }
 }
 
@@ -93,25 +79,13 @@ impl PrefixIdentityAuthority {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn mint(
         &self,
-        namespace: ProviderCacheNamespace,
-        context_epoch: ContextEpoch,
-        adapter: AdapterVersion,
-        protocol: ProtocolVersion,
-        policy: PolicyVersion,
+        coordinates: PrefixCoordinates<'_>,
         bounds: PrefixIdentityBounds,
         parts: &[PreparedPrefixPart<'_>],
     ) -> Result<ContextPrefixReceipt, PrefixIdentityError> {
         self.validate(bounds, parts)?;
-        let coordinates = Coordinates {
-            namespace: &namespace,
-            context_epoch,
-            adapter: &adapter,
-            protocol: &protocol,
-            policy: &policy,
-        };
         let mut components = Vec::with_capacity(parts.len());
         for (index, part) in parts.iter().enumerate() {
             let ordinal = self.ordinal(index, bounds, parts.len())?;
@@ -140,109 +114,80 @@ impl PrefixIdentityAuthority {
             id,
             realm: self.realm.clone(),
             key_version: self.key_version.clone(),
-            namespace,
-            context_epoch,
-            adapter,
-            protocol,
-            policy,
+            namespace: coordinates.namespace.clone(),
+            context_epoch: coordinates.context_epoch,
+            adapter: coordinates.adapter.clone(),
+            protocol: coordinates.protocol.clone(),
+            policy: coordinates.policy.clone(),
             bounds,
             components,
         })
         .map_err(PrefixIdentityError::from)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Compare the exact prepared prefix with the committed receipt.
+    ///
+    /// A completed comparison carries any invalidation reason. An error
+    /// reports a failure to validate the offered prefix or construct its receipt.
     pub fn compare_committed_prefix(
         &self,
         receipt: &ContextPrefixReceipt,
-        namespace: &ProviderCacheNamespace,
-        context_epoch: ContextEpoch,
-        adapter: &AdapterVersion,
-        protocol: &ProtocolVersion,
-        policy: &PolicyVersion,
+        coordinates: PrefixCoordinates<'_>,
         parts: &[PreparedPrefixPart<'_>],
     ) -> Result<VerifiedPrefixComparison, PrefixIdentityError> {
+        let invalidated = |reason| Ok(VerifiedPrefixComparison(Err(reason)));
         if self.realm != *receipt.realm() {
-            return Ok(invalidated(receipt, PrefixInvalidation::KeyRealmChanged));
+            return invalidated(PrefixInvalidation::KeyRealmChanged);
         }
         if self.key_version != *receipt.key_version() {
-            return Ok(invalidated(receipt, PrefixInvalidation::KeyVersionChanged));
+            return invalidated(PrefixInvalidation::KeyVersionChanged);
         }
-        if namespace != receipt.namespace() {
-            return Ok(invalidated(receipt, PrefixInvalidation::NamespaceChanged));
+        if coordinates.namespace != receipt.namespace() {
+            return invalidated(PrefixInvalidation::NamespaceChanged);
         }
-        if context_epoch != receipt.context_epoch() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ContextEpochChanged {
-                    committed: receipt.context_epoch(),
-                    offered: context_epoch,
-                },
-            ));
+        if coordinates.context_epoch != receipt.context_epoch() {
+            return invalidated(PrefixInvalidation::ContextEpochChanged {
+                committed: receipt.context_epoch(),
+                offered: coordinates.context_epoch,
+            });
         }
-        if adapter != receipt.adapter() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::AdapterVersionChanged,
-            ));
+        if coordinates.adapter != receipt.adapter() {
+            return invalidated(PrefixInvalidation::AdapterVersionChanged);
         }
-        if protocol != receipt.protocol() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ProtocolVersionChanged,
-            ));
+        if coordinates.protocol != receipt.protocol() {
+            return invalidated(PrefixInvalidation::ProtocolVersionChanged);
         }
-        if policy != receipt.policy() {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::PolicyVersionChanged,
-            ));
+        if coordinates.policy != receipt.policy() {
+            return invalidated(PrefixInvalidation::PolicyVersionChanged);
         }
 
         let committed = receipt.components().len();
         if parts.len() < committed {
-            return Ok(invalidated(
-                receipt,
-                PrefixInvalidation::ComponentCountChanged {
-                    committed: u16::try_from(committed).map_err(|_| {
-                        PrefixIdentityError::TooManyComponents {
-                            limit: receipt.bounds().max_components(),
-                            offered: committed,
-                        }
-                    })?,
-                    offered: u16::try_from(parts.len()).map_err(|_| {
-                        PrefixIdentityError::TooManyComponents {
-                            limit: receipt.bounds().max_components(),
-                            offered: parts.len(),
-                        }
-                    })?,
-                },
-            ));
+            return invalidated(PrefixInvalidation::ComponentCountChanged {
+                committed: u16::try_from(committed).map_err(|_| {
+                    PrefixIdentityError::TooManyComponents {
+                        limit: receipt.bounds().max_components(),
+                        offered: committed,
+                    }
+                })?,
+                offered: u16::try_from(parts.len()).map_err(|_| {
+                    PrefixIdentityError::TooManyComponents {
+                        limit: receipt.bounds().max_components(),
+                        offered: parts.len(),
+                    }
+                })?,
+            });
         }
-        let offered = self.mint(
-            namespace.clone(),
-            context_epoch,
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            receipt.bounds(),
-            &parts[..committed],
-        )?;
+        let offered = self.mint(coordinates, receipt.bounds(), &parts[..committed])?;
         // A reusable decision authenticates the whole durable receipt, not
         // merely its copied whole-prefix id. A caller can reconstruct replay
         // data, so accepting an id match alone would let altered contribution
         // receipts ride a genuine id into the reusable branch.
         if &offered == receipt {
-            return Ok(VerifiedPrefixComparison {
-                committed: *receipt.id(),
-                outcome: VerifiedPrefixOutcome::Reusable,
-            });
+            return Ok(VerifiedPrefixComparison(Ok(*receipt.id())));
         }
 
-        Ok(invalidated(
-            receipt,
-            Self::compare_receipt_components(receipt, &offered),
-        ))
+        invalidated(Self::compare_receipt_components(receipt, &offered))
     }
 
     fn compare_receipt_components(
@@ -332,7 +277,7 @@ impl PrefixIdentityAuthority {
 
     fn component_mac(
         &self,
-        coordinates: &Coordinates<'_>,
+        coordinates: &PrefixCoordinates<'_>,
         bounds: PrefixIdentityBounds,
         ordinal: PrefixComponentOrdinal,
         part: &PreparedPrefixPart<'_>,
@@ -346,7 +291,7 @@ impl PrefixIdentityAuthority {
 
     fn whole_mac(
         &self,
-        coordinates: &Coordinates<'_>,
+        coordinates: &PrefixCoordinates<'_>,
         bounds: PrefixIdentityBounds,
         parts: &[PreparedPrefixPart<'_>],
     ) -> [u8; 32] {
@@ -363,7 +308,7 @@ impl PrefixIdentityAuthority {
     fn authenticated_prefix_bytes(
         &self,
         domain: &[u8],
-        coordinates: &Coordinates<'_>,
+        coordinates: &PrefixCoordinates<'_>,
         bounds: PrefixIdentityBounds,
     ) -> Vec<u8> {
         let mut bytes = self.coordinate_bytes(domain, coordinates);
@@ -373,7 +318,7 @@ impl PrefixIdentityAuthority {
         bytes
     }
 
-    fn coordinate_bytes(&self, domain: &[u8], c: &Coordinates<'_>) -> Vec<u8> {
+    fn coordinate_bytes(&self, domain: &[u8], c: &PrefixCoordinates<'_>) -> Vec<u8> {
         let mut bytes = Vec::new();
         field(&mut bytes, domain);
         field(&mut bytes, self.realm.as_str().as_bytes());
@@ -393,24 +338,6 @@ impl std::fmt::Debug for PrefixIdentityAuthority {
             .field("realm", &self.realm)
             .field("key_version", &self.key_version)
             .finish_non_exhaustive()
-    }
-}
-
-struct Coordinates<'a> {
-    namespace: &'a ProviderCacheNamespace,
-    context_epoch: ContextEpoch,
-    adapter: &'a AdapterVersion,
-    protocol: &'a ProtocolVersion,
-    policy: &'a PolicyVersion,
-}
-
-fn invalidated(
-    receipt: &ContextPrefixReceipt,
-    reason: PrefixInvalidation,
-) -> VerifiedPrefixComparison {
-    VerifiedPrefixComparison {
-        committed: *receipt.id(),
-        outcome: VerifiedPrefixOutcome::Invalidated(reason),
     }
 }
 
@@ -455,64 +382,64 @@ mod tests {
         ))
     }
 
-    fn coordinates() -> TestResult<(
-        ProviderCacheNamespace,
-        AdapterVersion,
-        ProtocolVersion,
-        PolicyVersion,
-        PrefixIdentityBounds,
-    )> {
-        Ok((
-            ProviderCacheNamespace::new("responses")?,
-            AdapterVersion::new("adapter-1").ok_or("adapter")?,
-            ProtocolVersion::new("protocol-1").ok_or("protocol")?,
-            PolicyVersion::new("policy-1").ok_or("policy")?,
-            PrefixIdentityBounds::new(4, 16, 32)?,
-        ))
+    struct TestCoordinates {
+        namespace: ProviderCacheNamespace,
+        adapter: AdapterVersion,
+        protocol: ProtocolVersion,
+        policy: PolicyVersion,
+    }
+
+    impl TestCoordinates {
+        fn new() -> TestResult<Self> {
+            Ok(Self {
+                namespace: ProviderCacheNamespace::new("responses")?,
+                adapter: AdapterVersion::new("adapter-1").ok_or("adapter")?,
+                protocol: ProtocolVersion::new("protocol-1").ok_or("protocol")?,
+                policy: PolicyVersion::new("policy-1").ok_or("policy")?,
+            })
+        }
+
+        fn prefix(&self) -> PrefixCoordinates<'_> {
+            PrefixCoordinates {
+                namespace: &self.namespace,
+                context_epoch: ContextEpoch::FIRST,
+                adapter: &self.adapter,
+                protocol: &self.protocol,
+                policy: &self.policy,
+            }
+        }
     }
 
     fn contribution(value: &str) -> TestResult<ContributionId> {
         ContributionId::new(value).ok_or_else(|| "contribution".into())
     }
 
+    fn prepared_part<'a>(
+        contribution: &'a ContributionId,
+        bytes: &'a [u8],
+    ) -> PreparedPrefixPart<'a> {
+        PreparedPrefixPart {
+            contribution,
+            bytes,
+        }
+    }
+
     #[test]
     fn exact_append_only_prefix_is_reusable_but_provider_metadata_is_not_an_input() -> TestResult {
         let owner = authority(b"key", "v1")?;
-        let (namespace, adapter, protocol, policy, bounds) = coordinates()?;
+        let inputs = TestCoordinates::new()?;
+        let coordinates = inputs.prefix();
+        let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let system = contribution("system")?;
         let user = contribution("user")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &system,
-            bytes: b"system",
-        }];
-        let receipt = owner.mint(
-            namespace.clone(),
-            ContextEpoch::new(1),
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &parts,
-        )?;
-        let appended = [
-            parts[0],
-            PreparedPrefixPart {
-                contribution: &user,
-                bytes: b"user",
-            },
-        ];
+        let parts = [prepared_part(&system, b"system")];
+        let receipt = owner.mint(coordinates, bounds, &parts)?;
+        let appended = [parts[0], prepared_part(&user, b"user")];
         assert!(
             owner
-                .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
-                    &protocol,
-                    &policy,
-                    &appended
-                )?
-                .is_reusable(),
+                .compare_committed_prefix(&receipt, coordinates, &appended)?
+                .invalidation()
+                .is_none(),
             "the exact authority comparison did not verify the committed prefix"
         );
         Ok(())
@@ -521,118 +448,73 @@ mod tests {
     #[test]
     fn order_content_and_each_version_invalidate_with_the_exact_reason() -> TestResult {
         let owner = authority(b"key", "v1")?;
-        let (namespace, adapter, protocol, policy, bounds) = coordinates()?;
+        let inputs = TestCoordinates::new()?;
+        let coordinates = inputs.prefix();
+        let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let a = contribution("a")?;
         let b = contribution("b")?;
-        let original = [
-            PreparedPrefixPart {
-                contribution: &a,
-                bytes: b"a",
-            },
-            PreparedPrefixPart {
-                contribution: &b,
-                bytes: b"b",
-            },
-        ];
-        let receipt = owner.mint(
-            namespace.clone(),
-            ContextEpoch::new(1),
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &original,
-        )?;
+        let original = [prepared_part(&a, b"a"), prepared_part(&b, b"b")];
+        let receipt = owner.mint(coordinates, bounds, &original)?;
         let reversed = [original[1], original[0]];
         assert!(
             matches!(
                 owner
-                    .compare_committed_prefix(
-                        &receipt,
-                        &namespace,
-                        ContextEpoch::new(1),
-                        &adapter,
-                        &protocol,
-                        &policy,
-                        &reversed,
-                    )?
+                    .compare_committed_prefix(&receipt, coordinates, &reversed)?
                     .invalidation(),
                 Some(PrefixInvalidation::OrderChanged { .. })
             ),
             "a contribution reorder was mislabeled as content change"
         );
-        let changed = [
-            PreparedPrefixPart {
-                contribution: &a,
-                bytes: b"changed",
-            },
-            original[1],
-        ];
+        let changed = [prepared_part(&a, b"changed"), original[1]];
         assert!(matches!(
             owner
-                .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
-                    &protocol,
-                    &policy,
-                    &changed,
-                )?
+                .compare_committed_prefix(&receipt, coordinates, &changed)?
                 .invalidation(),
             Some(PrefixInvalidation::ContributionChanged(_))
         ));
-        assert_version_invalidations(&owner, &receipt, &original)
+        assert_version_invalidations(&owner, &receipt, coordinates, &original)
     }
 
     fn assert_version_invalidations(
         owner: &PrefixIdentityAuthority,
         receipt: &ContextPrefixReceipt,
+        baseline: PrefixCoordinates<'_>,
         original: &[PreparedPrefixPart<'_>],
     ) -> TestResult {
-        assert_eq!(
-            owner
-                .compare_committed_prefix(
-                    receipt,
-                    receipt.namespace(),
-                    receipt.context_epoch(),
-                    &AdapterVersion::new("adapter-2").ok_or("adapter")?,
-                    receipt.protocol(),
-                    receipt.policy(),
-                    original,
-                )?
-                .invalidation(),
-            Some(&PrefixInvalidation::AdapterVersionChanged),
-            "an adapter-version change reached content comparison instead of exact invalidation"
-        );
-        assert_eq!(
-            owner
-                .compare_committed_prefix(
-                    receipt,
-                    receipt.namespace(),
-                    receipt.context_epoch(),
-                    receipt.adapter(),
-                    &ProtocolVersion::new("protocol-2").ok_or("protocol")?,
-                    receipt.policy(),
-                    original,
-                )?
-                .invalidation(),
-            Some(&PrefixInvalidation::ProtocolVersionChanged)
-        );
-        assert_eq!(
-            owner
-                .compare_committed_prefix(
-                    receipt,
-                    receipt.namespace(),
-                    receipt.context_epoch(),
-                    receipt.adapter(),
-                    receipt.protocol(),
-                    &PolicyVersion::new("policy-2").ok_or("policy")?,
-                    original,
-                )?
-                .invalidation(),
-            Some(&PrefixInvalidation::PolicyVersionChanged)
-        );
+        let adapter = AdapterVersion::new("adapter-2").ok_or("adapter")?;
+        let protocol = ProtocolVersion::new("protocol-2").ok_or("protocol")?;
+        let policy = PolicyVersion::new("policy-2").ok_or("policy")?;
+        let cases = [
+            (
+                PrefixCoordinates {
+                    adapter: &adapter,
+                    ..baseline
+                },
+                PrefixInvalidation::AdapterVersionChanged,
+            ),
+            (
+                PrefixCoordinates {
+                    protocol: &protocol,
+                    ..baseline
+                },
+                PrefixInvalidation::ProtocolVersionChanged,
+            ),
+            (
+                PrefixCoordinates {
+                    policy: &policy,
+                    ..baseline
+                },
+                PrefixInvalidation::PolicyVersionChanged,
+            ),
+        ];
+        for (coordinates, expected) in cases {
+            let comparison = owner.compare_committed_prefix(receipt, coordinates, original)?;
+            assert_eq!(
+                comparison.invalidation(),
+                Some(&expected),
+                "a version change reached content comparison instead of exact invalidation"
+            );
+        }
         Ok(())
     }
 
@@ -640,33 +522,17 @@ mod tests {
     fn key_rotation_is_a_resurrection_counterexample() -> TestResult {
         let original = authority(b"key-one", "v1")?;
         let replacement = authority(b"key-two", "v1")?;
-        let (namespace, adapter, protocol, policy, bounds) = coordinates()?;
+        let inputs = TestCoordinates::new()?;
+        let coordinates = inputs.prefix();
+        let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let contribution = contribution("same")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"same",
-        }];
-        let receipt = original.mint(
-            namespace.clone(),
-            ContextEpoch::new(1),
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &parts,
-        )?;
+        let parts = [prepared_part(&contribution, b"same")];
+        let receipt = original.mint(coordinates, bounds, &parts)?;
         assert!(
-            !replacement
-                .compare_committed_prefix(
-                    &receipt,
-                    &namespace,
-                    ContextEpoch::new(1),
-                    &adapter,
-                    &protocol,
-                    &policy,
-                    &parts
-                )?
-                .is_reusable(),
+            replacement
+                .compare_committed_prefix(&receipt, coordinates, &parts)?
+                .invalidation()
+                .is_some(),
             "replacement key material resurrected an earlier receipt"
         );
         Ok(())
@@ -675,34 +541,14 @@ mod tests {
     #[test]
     fn altered_receipt_components_cannot_ride_a_genuine_id_into_reuse() -> TestResult {
         let owner = authority(b"key", "v1")?;
-        let (namespace, adapter, protocol, policy, bounds) = coordinates()?;
+        let inputs = TestCoordinates::new()?;
+        let coordinates = inputs.prefix();
+        let bounds = PrefixIdentityBounds::new(4, 16, 32)?;
         let contribution = contribution("system")?;
-        let original = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"original",
-        }];
-        let altered = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"altered",
-        }];
-        let genuine = owner.mint(
-            namespace.clone(),
-            ContextEpoch::FIRST,
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &original,
-        )?;
-        let altered_receipt = owner.mint(
-            namespace.clone(),
-            ContextEpoch::FIRST,
-            adapter.clone(),
-            protocol.clone(),
-            policy.clone(),
-            bounds,
-            &altered,
-        )?;
+        let original = [prepared_part(&contribution, b"original")];
+        let altered = [prepared_part(&contribution, b"altered")];
+        let genuine = owner.mint(coordinates, bounds, &original)?;
+        let altered_receipt = owner.mint(coordinates, bounds, &altered)?;
         let corrupt = ContextPrefixReceipt::from_validated_parts(ContextPrefixReceiptParts {
             id: *genuine.id(),
             realm: genuine.realm().clone(),
@@ -715,24 +561,13 @@ mod tests {
             bounds: genuine.bounds(),
             components: altered_receipt.components().to_vec(),
         })?;
-        let comparison = owner.compare_committed_prefix(
-            &corrupt,
-            &namespace,
-            ContextEpoch::FIRST,
-            &adapter,
-            &protocol,
-            &policy,
-            &original,
-        )?;
-        assert!(
-            !comparison.is_reusable(),
-            "altered receipt components rode a genuine whole-prefix id into reuse"
-        );
+        let comparison = owner.compare_committed_prefix(&corrupt, coordinates, &original)?;
         assert_eq!(
             comparison.invalidation(),
             Some(&PrefixInvalidation::ContributionChanged(
                 PrefixComponentDiagnostic::new(PrefixComponentOrdinal::new(0), 7, 8)
-            ))
+            )),
+            "altered receipt components rode a genuine whole-prefix id into reuse"
         );
         Ok(())
     }
@@ -740,22 +575,12 @@ mod tests {
     #[test]
     fn resource_bounds_fail_before_a_receipt_exists() -> TestResult {
         let owner = authority(b"key", "v1")?;
-        let (namespace, adapter, protocol, policy, _) = coordinates()?;
+        let inputs = TestCoordinates::new()?;
+        let coordinates = inputs.prefix();
         let contribution = contribution("large")?;
-        let parts = [PreparedPrefixPart {
-            contribution: &contribution,
-            bytes: b"12345",
-        }];
+        let parts = [prepared_part(&contribution, b"12345")];
         assert!(matches!(
-            owner.mint(
-                namespace,
-                ContextEpoch::FIRST,
-                adapter,
-                protocol,
-                policy,
-                PrefixIdentityBounds::new(1, 4, 4)?,
-                &parts
-            ),
+            owner.mint(coordinates, PrefixIdentityBounds::new(1, 4, 4)?, &parts),
             Err(PrefixIdentityError::ComponentTooLarge { .. })
         ));
         Ok(())
