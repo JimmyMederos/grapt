@@ -222,7 +222,7 @@ async fn run(selection: &Selection, apply: bool) -> (Vec<String>, bool) {
             {
                 Ok(report) => rows.extend(report),
                 Err(reason) => {
-                    rows.push(reason);
+                    rows.push(reason.to_string());
                     success = false;
                 }
             }
