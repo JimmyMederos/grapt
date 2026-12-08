@@ -224,7 +224,7 @@ impl ServerApplication {
             if fence.processes_requested() && !processes_stopped {
                 self.executor.cancel_processes(&session);
                 if let Err(reason) = self.executor.stop_terminals(&session).await {
-                    failures.push(wake_custody::StopFailure::Processes(reason));
+                    failures.push(wake_custody::StopFailure::Processes(Box::new(reason)));
                 }
                 processes_stopped = true;
             }

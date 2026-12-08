@@ -101,7 +101,7 @@ pub(in crate::dogfood) enum StopFailure {
     #[error("Session execution is still listed as running")]
     ExecutionStillRunning,
     #[error("{0}")]
-    Processes(#[source] super::execution_types::ProcessStopError),
+    Processes(#[source] Box<super::execution_types::ProcessStopError>),
 }
 
 #[derive(Debug, thiserror::Error)]
