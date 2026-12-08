@@ -28,9 +28,6 @@ impl Projector for InstructionProjector {
     ) -> Result<(), ProjectorError> {
         project_event(tx, event).map_err(|error| match error {
             InstructionError::Sqlite(error) => error.into(),
-            InstructionError::Store(ref source) if source.is_storage_failure() => {
-                ProjectorError::storage_with_context(error)
-            }
             error @ (InstructionError::EntryBound { .. }
             | InstructionError::Corruption { .. }
             | InstructionError::CacheJson { .. }

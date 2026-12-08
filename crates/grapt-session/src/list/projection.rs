@@ -93,11 +93,15 @@ impl Projector for SessionListProjector {
 
 impl ListProjectionError {
     fn into_projector_error(self) -> ProjectorError {
-        match &self {
-            Self::Sqlite { source, .. } | Self::ReadParent(source)
-                if grapt_store::sqlite_storage_failure(source) =>
-            {
-                ProjectorError::storage_with_context(self)
+        use crate::store::sqlite_error_context;
+        use grapt_store::sqlite_storage_failure;
+
+        match self {
+            Self::Sqlite { kind, source } if sqlite_storage_failure(&source) => {
+                ProjectorError::Storage(sqlite_error_context(source, &format!("project {kind}")))
+            }
+            Self::ReadParent(source) if sqlite_storage_failure(&source) => {
+                ProjectorError::Storage(sqlite_error_context(source, "read session.forked parent"))
             }
             Self::Sqlite { .. }
             | Self::ReadParent(_)

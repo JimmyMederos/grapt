@@ -119,6 +119,52 @@ fn malformed_target_mail_has_the_original_parser_cause() -> TestResult {
 }
 
 #[test]
+fn oversized_target_mail_does_not_mask_a_bounded_parser_error() -> TestResult {
+    use std::error::Error;
+
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("mail.sqlite");
+    let mut store = mail_store_on(EventStore::open(&database, "0.0.1")?)?;
+    family(&mut store)?;
+    for call in ["call_older", "call_bounded", "call_newer", "call_refused"] {
+        manifest(&mut store, call, "ses_sender")?;
+    }
+    let older = send(&mut store, "call_older", "ses_mail_parent", "older")?;
+    let bounded = send(&mut store, "call_bounded", "ses_mail_parent", "bounded")?;
+    let newer = send(&mut store, "call_newer", "ses_mail_parent", "newer")?;
+    assert!(older.seq < bounded.seq && bounded.seq < newer.seq);
+    let raw = rusqlite::Connection::open(database)?;
+    let damage = "UPDATE event SET data=?1 WHERE aggregate_family='session'
+        AND aggregate_id='ses_mail_parent' AND type='session.input.admitted.1' AND seq=?2";
+    let oversized = format!("{{{}", "é".repeat(200_000));
+    for seq in [older.seq, newer.seq] {
+        let seq = i64::try_from(seq)?;
+        assert_eq!(raw.execute(damage, rusqlite::params![oversized, seq])?, 1);
+    }
+    let bounded_seq = i64::try_from(bounded.seq)?;
+    assert_eq!(
+        raw.execute(damage, rusqlite::params!["{\n!", bounded_seq])?,
+        1
+    );
+    let count_events = || -> rusqlite::Result<i64> {
+        raw.query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0))
+    };
+    let before = count_events()?;
+
+    let error = send(&mut store, "call_refused", "ses_mail_parent", "refused")
+        .err()
+        .ok_or("corrupt mailbox accepted a new message")?;
+    assert_eq!(error.to_string(), "sqlite: malformed JSON");
+    assert_eq!(count_events()?, before, "refused send committed an event");
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<serde_json::Error>())
+        .ok_or("the bounded row's parser error was lost")?;
+    assert_eq!((source.line(), source.column()), (2, 1));
+    Ok(())
+}
+
+#[test]
 fn queued_mail_is_non_user_retry_safe_and_replayable_without_starting_work() -> TestResult {
     let mut store = mail_family()?;
     manifest(&mut store, "call_hello", "ses_sender")?;

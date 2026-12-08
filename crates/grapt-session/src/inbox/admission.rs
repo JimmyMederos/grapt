@@ -273,15 +273,25 @@ impl Projector for InboxProjector {
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
+        use crate::store::sqlite_error_context;
         use grapt_store::{sqlite_storage_failure, ProjectorError};
 
-        project_event(tx, event).map_err(|error| match &error {
-            InboxProjectionError::Sqlite(source)
-            | InboxProjectionError::PendingRow { source, .. }
-            | InboxProjectionError::Compaction(InboxError::Sqlite(source))
-                if sqlite_storage_failure(source) =>
+        project_event(tx, event).map_err(|error| match error {
+            InboxProjectionError::Sqlite(source) if sqlite_storage_failure(&source) => {
+                ProjectorError::Storage(source)
+            }
+            InboxProjectionError::PendingRow {
+                input,
+                session,
+                source,
+            } if sqlite_storage_failure(&source) => ProjectorError::Storage(sqlite_error_context(
+                source,
+                &format!("{input}: no pending row in session {session}"),
+            )),
+            InboxProjectionError::Compaction(InboxError::Sqlite(source))
+                if sqlite_storage_failure(&source) =>
             {
-                ProjectorError::storage_with_context(error)
+                ProjectorError::Storage(sqlite_error_context(source, "sqlite"))
             }
             InboxProjectionError::Sqlite(_)
             | InboxProjectionError::PendingRow { .. }

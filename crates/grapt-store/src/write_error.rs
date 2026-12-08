@@ -329,9 +329,6 @@ impl WriteError {
     /// schema, out of space, locked) rather than one row or item it holds.
     /// A caller that may skip a bad item must still fail on these.
     pub fn is_storage_failure(&self) -> bool {
-        if let Self::ProjectorFact { source, .. } = self {
-            return source.is::<ProjectorStorageCause>();
-        }
         match self {
             Self::Sqlite(error) => sqlite_storage_failure(error),
             Self::Election(ElectionError::Sqlite(_)) | Self::ProjectorStorage { .. } => true,
@@ -426,17 +423,6 @@ impl From<String> for ProjectorError {
 impl From<&str> for ProjectorError {
     fn from(reason: &str) -> Self {
         Self::Refused(reason.to_owned())
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct ProjectorStorageCause(#[source] Box<dyn std::error::Error + Send + Sync>);
-
-impl ProjectorError {
-    /// Preserve a projector's context for an error classified as a database failure.
-    pub fn storage_with_context(source: impl std::error::Error + Send + Sync + 'static) -> Self {
-        Self::Fact(Box::new(ProjectorStorageCause(Box::new(source))))
     }
 }
 

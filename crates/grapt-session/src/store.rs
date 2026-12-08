@@ -29,6 +29,31 @@ use grapt_types::{LocationRef, LocationRefError, SessionId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
+// Keep a projector's operation in the SQLite diagnostic without changing the
+// engine error code or the SQL and offset reported by a failed prepare.
+pub(crate) fn sqlite_error_context(source: rusqlite::Error, context: &str) -> rusqlite::Error {
+    use rusqlite::Error::{SqlInputError, SqliteFailure};
+
+    match source {
+        SqliteFailure(code, message) => {
+            let message = message.unwrap_or_else(|| code.to_string());
+            SqliteFailure(code, Some(format!("{context}: {message}")))
+        }
+        SqlInputError {
+            error,
+            msg,
+            sql,
+            offset,
+        } => SqlInputError {
+            error,
+            msg: format!("{context}: {msg}"),
+            sql,
+            offset,
+        },
+        source => source,
+    }
+}
+
 /// The durable kind that seeds a Session, versioned as the log stores it.
 const CREATED: &str = "session.created.1";
 

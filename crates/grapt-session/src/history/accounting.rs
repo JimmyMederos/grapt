@@ -21,7 +21,7 @@ pub enum AccountingError {
     Unsupported(&'static str),
 
     #[error("{0}")]
-    StoreLedger(String),
+    StoreLedger(#[source] grapt_store::provider_attempt_accounting::AttemptAccountingError),
     #[error("accounting snapshot query failed: {0}")]
     Prepare(#[source] rusqlite::Error),
     #[error("accounting snapshot read failed: {0}")]
@@ -52,11 +52,11 @@ pub enum AccountingError {
     #[error("compaction call payload is not JSON")]
     CompactionJson(#[source] serde_json::Error),
     #[error("{0}")]
-    CompactionPayload(String),
+    CompactionPayload(#[source] grapt_store::event::compaction_call::CompactionCallError),
     #[error("request cache payload is not JSON")]
     RequestCacheJson(#[source] serde_json::Error),
     #[error("{0}")]
-    RequestCachePayload(String),
+    RequestCachePayload(#[source] grapt_store::event::request_cache::RequestCacheDecodeError),
 }
 
 #[derive(Debug, thiserror::Error)]

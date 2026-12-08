@@ -2,6 +2,7 @@ use super::*;
 use grapt_store::event::session_message::{
     self, AssistantMessageOpenedFact, ContentBlockKind, ContentBlockOpenedFact, UsageObservedFact,
 };
+use grapt_store::read_snapshot::ReadSnapshotError;
 use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};
 use grapt_types::{PhysicalAttemptId, StepNumber};
 use rusqlite::Connection;
@@ -35,7 +36,7 @@ impl Fixture {
     fn read(&self, session: &str) -> Result<AccountingSnapshot, Box<dyn std::error::Error>> {
         let log = grapt_store::EventLog::open_read_only(&self.path)?;
         let session = session.parse()?;
-        Ok(log.with_read_snapshot(|snapshot| {
+        Ok(log.with_read_snapshot::<_, ReadSnapshotError>(|snapshot| {
             Ok(SessionHistoryStore::accounting_snapshot(snapshot, &session))
         })??)
     }
@@ -364,7 +365,7 @@ fn lua_snapshot_concurrent_append_and_restart_keep_one_read_boundary() -> TestRe
     let session = "ses_snapshot".parse()?;
     {
         let log = grapt_store::EventLog::open_read_only(&conn.path)?;
-        let interrupted = log.with_read_snapshot(|snapshot| {
+        let interrupted: Result<(), String> = log.with_read_snapshot(|snapshot| {
             let before = SessionHistoryStore::accounting_snapshot(snapshot, &session)
                 .map_err(|error| error.to_string())?;
             usage(&conn, "ses_snapshot", 140, "pat_snapshot", 17).map_err(|e| e.to_string())?;

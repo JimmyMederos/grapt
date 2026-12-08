@@ -266,17 +266,18 @@ fn target_mail_json_error(
     target: &SessionId,
     sqlite: rusqlite::Error,
 ) -> Result<SubagentError, rusqlite::Error> {
-    let data: Option<Option<Vec<u8>>> = tx
+    let data: Option<Vec<u8>> = tx
         .query_row(
-            "SELECT CASE WHEN length(CAST(data AS BLOB))<=?2 THEN CAST(data AS BLOB) END
+            "SELECT CAST(data AS BLOB)
              FROM event WHERE aggregate_family='session' AND aggregate_id=?1
-               AND type='session.input.admitted.1' AND json_error_position(data)>0
+               AND type='session.input.admitted.1'
+               AND CASE WHEN length(CAST(data AS BLOB))<=?2 THEN json_error_position(data)>0 END
              ORDER BY seq LIMIT 1",
             rusqlite::params![target.as_str(), MAX_STORED_MAIL_BYTES],
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(Some(data)) = data {
+    if let Some(data) = data {
         if let Err(source) = serde_json::from_slice::<serde_json::Value>(&data) {
             return Ok(SubagentError::TargetMailJson(source));
         }

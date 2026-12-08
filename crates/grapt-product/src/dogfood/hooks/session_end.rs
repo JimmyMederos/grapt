@@ -75,3 +75,84 @@ impl SessionEnds {
         .map_err(SessionEndError::Timeout)?
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::dogfood::{
+        catalog_config::{bounds, CatalogDocument},
+        hooks::{Environment, HookSettings, NoticeContext},
+        lifecycle::StopReason,
+        prompt_driver::PromptMailbox,
+    };
+    use grapt_session::{inbox::InboxGatewayOwner, notice::LifecycleHookScope};
+    use grapt_store::{AggregateId, EventStore, OsRandomIds, SystemClock, WriteError};
+    use std::error::Error;
+
+    #[tokio::test]
+    async fn session_end_preserves_the_notice_write_error() -> Result<(), Box<dyn Error>> {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("events.sqlite");
+        let owner = tokio::task::spawn_blocking(move || {
+            InboxGatewayOwner::start(EventStore::open(&database, "0.0.1")?, Default::default())
+                .map_err(|error| Box::new(error) as Box<dyn Error + Send + Sync>)
+        })
+        .await?
+        .map_err(|error| error.to_string())?;
+        let session: SessionId = "ses_unfenced_hook".parse()?;
+        let aggregate = AggregateId::Session(session.clone());
+        let Err(expected) = owner
+            .handle()
+            .exclusive(move |inbox| inbox.store_mut().fencing_token(&aggregate))
+            .await?
+        else {
+            return Err("the test store unexpectedly holds a writer fence".into());
+        };
+        let value = grapt_config::decode(
+            br#"{"hook_commands":{"close":{"command":["/bin/sh","-c",":"]}},"hooks":{"SessionEnd":["close"]}}"#,
+            bounds()?,
+        )?;
+        let settings = HookSettings::from_sources(&[CatalogDocument {
+            directory: root.path().into(),
+            source: "user.jsonc".into(),
+            origin: grapt_plugin::PluginOrigin::UserGlobal,
+            value: value.into_value(),
+        }])?;
+        let runtime = HookRuntime {
+            settings,
+            environment: Some(Environment::for_agent([], &[], &[])?),
+            workspace: root.path().into(),
+            notices: None,
+            process_owner: None,
+        }
+        .with_notices(NoticeContext {
+            gateway: owner.handle(),
+            ids: Arc::new(OsRandomIds::seed()?),
+            clock: Arc::new(SystemClock),
+            scope: LifecycleHookScope::Session,
+        });
+        let ends = Arc::new(SessionEnds::default());
+        ends.remember(&session, &Arc::new(runtime))?;
+        let (_mailbox, mut driver) = PromptMailbox::new();
+        driver.attach_session_ends(ends);
+        let shutdown = driver
+            .run_until_shutdown(async { StopReason::ServiceStopped })
+            .await;
+        let _store = owner.close().await?;
+
+        let failure = shutdown.err().ok_or("shutdown unexpectedly succeeded")?;
+        assert_eq!(failure.to_string(), expected.to_string());
+        let mut cause = failure.source();
+        while let Some(source) = cause {
+            if let Some(write) = source.downcast_ref::<WriteError>() {
+                assert_eq!(
+                    std::mem::discriminant(write),
+                    std::mem::discriminant(&expected)
+                );
+                return Ok(());
+            }
+            cause = source.source();
+        }
+        Err("SessionEnd lost the underlying write error".into())
+    }
+}
