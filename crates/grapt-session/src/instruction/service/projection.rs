@@ -4,7 +4,7 @@ use super::history::{
 };
 use super::InstructionError;
 use crate::instruction::{InstructionDeltaError, InstructionFold};
-use grapt_store::{DecodedEvent, ProjectionId, Projector};
+use grapt_store::{DecodedEvent, ProjectionId, Projector, ProjectorError};
 use grapt_types::{
     EventSeq, ForkBoundary, InstructionHash, InstructionKey, MessageId, ProjectId, SessionId,
     WorkspaceId,
@@ -25,10 +25,28 @@ impl Projector for InstructionProjector {
         &mut self,
         tx: &Transaction<'_>,
         event: &DecodedEvent,
-    ) -> Result<(), grapt_store::ProjectorError> {
+    ) -> Result<(), ProjectorError> {
         project_event(tx, event).map_err(|error| match error {
             InstructionError::Sqlite(error) => error.into(),
-            error => error.to_string().into(),
+            error @ (InstructionError::EntryBound { .. }
+            | InstructionError::Corruption { .. }
+            | InstructionError::CacheJson { .. }
+            | InstructionError::CacheHash { .. }
+            | InstructionError::RequestBlobHash(_)
+            | InstructionError::BlobUtf8 { .. }
+            | InstructionError::CorruptIdentity { .. }
+            | InstructionError::CompactionPayload(_)
+            | InstructionError::RevertPayload(_)
+            | InstructionError::InitialIncomplete { .. }
+            | InstructionError::DuplicateObservation { .. }
+            | InstructionError::DuplicateRequired { .. }
+            | InstructionError::UnsupportedVersion { .. }
+            | InstructionError::TimeRegression { .. }
+            | InstructionError::Delta(_)
+            | InstructionError::ForkBoundary(_)
+            | InstructionError::ForkLineage(_)
+            | InstructionError::Store(_)
+            | InstructionError::Decode(_)) => ProjectorError::Fact(Box::new(error)),
         })
     }
 }
@@ -240,12 +258,8 @@ pub(super) fn decode_compaction_ended(event: &DecodedEvent) -> Result<(), Instru
 /// name the aggregate it rides, or a corrupt foreign event could advance or
 /// clear this session's instruction epoch.
 pub(super) fn decode_compaction_ended_v2(event: &DecodedEvent) -> Result<(), InstructionError> {
-    let descriptor =
-        grapt_store::event::session_compaction::decode(&event.data).map_err(|source| {
-            InstructionError::Corruption {
-                reason: format!("session.compaction.ended.2 payload is invalid: {source}"),
-            }
-        })?;
+    let descriptor = grapt_store::event::session_compaction::decode(&event.data)
+        .map_err(InstructionError::CompactionPayload)?;
     if descriptor.source_session() == &event.aggregate_id {
         return Ok(());
     }
@@ -303,11 +317,8 @@ pub(super) fn decode_moved(event: &DecodedEvent) -> Result<(), InstructionError>
 }
 
 pub(super) fn decode_revert_committed(event: &DecodedEvent) -> Result<(), InstructionError> {
-    let fact = grapt_store::event::session_revert::decode(&event.data).map_err(|error| {
-        InstructionError::Corruption {
-            reason: error.to_string(),
-        }
-    })?;
+    let fact = grapt_store::event::session_revert::decode(&event.data)
+        .map_err(InstructionError::RevertPayload)?;
     if fact.session() != &event.aggregate_id {
         return Err(InstructionError::Corruption {
             reason: "session.revert.committed sessionID differs from its aggregate".into(),
@@ -372,12 +383,12 @@ fn required_string<'a>(
 
 fn parse_id<T>(value: &str, field: &str) -> Result<T, InstructionError>
 where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
+    T: std::str::FromStr<Err = grapt_types::IdError>,
 {
     value
         .parse()
-        .map_err(|source| InstructionError::Corruption {
-            reason: format!("{field} has an invalid identity: {source}"),
+        .map_err(|source| InstructionError::CorruptIdentity {
+            field: field.to_owned(),
+            source,
         })
 }

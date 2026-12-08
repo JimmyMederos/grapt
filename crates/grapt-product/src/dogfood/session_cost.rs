@@ -54,7 +54,10 @@ pub(crate) fn accounting(
             .store_mut()
             .pooled_read_snapshot()
             .map_err(|error| error.to_string())
-            .and_then(|source| SessionHistoryStore::accounting_snapshot(&source, session));
+            .and_then(|source| {
+                SessionHistoryStore::accounting_snapshot(&source, session)
+                    .map_err(|error| error.to_string())
+            });
         // A read that produced no value closes its reader instead of idling a
         // connection that may no longer reach the database; only a completed
         // read recycles. Same rule as the other read paths.
@@ -70,7 +73,10 @@ pub(crate) fn accounting(
         .store_mut()
         .pooled_read_snapshot()
         .map_err(|error| error.to_string())
-        .and_then(|source| SessionHistoryStore::accounting_snapshot(&source, session));
+        .and_then(|source| {
+            SessionHistoryStore::accounting_snapshot(&source, session)
+                .map_err(|error| error.to_string())
+        });
     result
 }
 

@@ -1,5 +1,6 @@
 //! Advisory, fixed provider diagnosis after a committed Step failure.
 use super::query::{append_in, kind_rows, kind_rows_at, MAX_NOTICE_DATA_BYTES};
+use crate::notice::NoticeError;
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
@@ -140,7 +141,7 @@ fn decode(
     session: &SessionId,
     position: CommittedPosition,
     data: Data,
-) -> Result<StepFailureNotice, String> {
+) -> Result<StepFailureNotice, NoticeError> {
     let word = |s: &str| {
         !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
@@ -149,30 +150,30 @@ fn decode(
         || !word(&data.field)
         || !word(&data.code)
     {
-        return Err("Step failure notice identity or code is invalid".into());
+        return Err(NoticeError::InvalidStepFailure);
     }
     Ok(StepFailureNotice {
         position,
-        execution: ExecutionId::new(data.execution).ok_or("invalid notice execution")?,
-        step: StepNumber::new(data.step).ok_or("invalid notice Step")?,
+        execution: ExecutionId::new(data.execution).ok_or(NoticeError::InvalidStepExecution)?,
+        step: StepNumber::new(data.step).ok_or(NoticeError::InvalidStep)?,
         diagnostic: if data.code == "retry-exhausted" {
             if data.resets_at.is_some() {
-                return Err("retry diagnostic contains a provider reset".into());
+                return Err(NoticeError::RetryHasReset);
             }
-            let classes = data.classes.ok_or("retry diagnostic has no classes")?;
-            let attempts = data.attempts.ok_or("retry diagnostic has no count")?;
+            let classes = data.classes.ok_or(NoticeError::RetryMissingClasses)?;
+            let attempts = data.attempts.ok_or(NoticeError::RetryMissingCount)?;
             if classes.len() > 5
                 || attempts < classes.len() as u32
                 || attempts > RetryExhaustion::MAX_TOTAL_ATTEMPTS
             {
-                return Err("retry diagnostic count or bound is invalid".into());
+                return Err(NoticeError::RetryCountBound);
             }
             if classes.is_empty()
                 || classes.iter().any(|class| !word(class))
                 || data.last_class.as_deref() != classes.last().map(String::as_str)
                 || data.field != "provider"
             {
-                return Err("retry diagnostic class or last class is invalid".into());
+                return Err(NoticeError::RetryClass);
             }
             // Unknown nonempty vocabulary is a future explanation, never text
             // to display and never a guess at the provider's class.
@@ -188,7 +189,7 @@ fn decode(
                 || data.last_class.is_some()
                 || data.resets_at.is_some()
             {
-                return Err("admission diagnostic carries provider coordinates".into());
+                return Err(NoticeError::AdmissionHasProviderCoordinates);
             }
             match AdmissionRefusalWord::from_word(&data.code) {
                 None => None,
@@ -197,12 +198,12 @@ fn decode(
                         None => None,
                         Some(word) => Some(
                             StaleCoordinateWord::from_word(word)
-                                .ok_or("admission diagnostic coordinate is invalid")?,
+                                .ok_or(NoticeError::AdmissionCoordinate)?,
                         ),
                     };
                     Some(
                         StepFailureDiagnostic::admission_refused(refusal, coordinate)
-                            .ok_or("admission diagnostic coordinate is misplaced")?,
+                            .ok_or(NoticeError::MisplacedAdmissionCoordinate)?,
                     )
                 }
             }
@@ -212,22 +213,22 @@ fn decode(
                 || data.classes.is_some()
                 || data.last_class.is_some()
             {
-                return Err("provider limit diagnostic coordinates are invalid".into());
+                return Err(NoticeError::ProviderLimitCoordinates);
             }
             let reset = data
                 .resets_at
                 .map(|seconds| {
                     ProviderLimitReset::from_unix_seconds(seconds)
-                        .ok_or("provider reset is outside the supported range")
+                        .ok_or(NoticeError::ProviderResetRange)
                 })
                 .transpose()?;
             Some(StepFailureDiagnostic::ProviderLimit { reset })
         } else {
             if data.attempts.is_some() || data.classes.is_some() || data.last_class.is_some() {
-                return Err("usage diagnostic contains retry coordinates".into());
+                return Err(NoticeError::UsageHasRetryCoordinates);
             }
             if data.resets_at.is_some() {
-                return Err("usage diagnostic contains a provider reset".into());
+                return Err(NoticeError::UsageHasReset);
             }
             UsageDiagnostic::from_words(&data.field, &data.code).map(StepFailureDiagnostic::Usage)
         },
@@ -242,30 +243,26 @@ pub fn record_step_failure(
     execution: &ExecutionId,
     step: StepNumber,
     diagnostic: StepFailureDiagnostic,
-) -> Result<Option<StepFailureNotice>, String> {
+) -> Result<Option<StepFailureNotice>, NoticeError> {
     if let StepFailureDiagnostic::AdmissionRefused {
         refusal,
         coordinate,
     } = diagnostic
     {
         if StepFailureDiagnostic::admission_refused(refusal, coordinate).is_none() {
-            return Err("admission diagnostic coordinate is misplaced".into());
+            return Err(NoticeError::MisplacedAdmissionCoordinate);
         }
     }
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     verify_committed_step_failure(&tx, session, step, &diagnostic)?;
     if let Some(prior) = find_prior_step_failure_notice(&tx, session, execution, step)? {
         if prior.diagnostic != Some(diagnostic) {
-            return Err("Step failure notice diagnosis changed".into());
+            return Err(NoticeError::Conflict(
+                "Step failure notice diagnosis changed",
+            ));
         }
         return Ok(None);
     }
@@ -274,10 +271,9 @@ pub fn record_step_failure(
         execution,
         step,
         &diagnostic,
-    ))
-    .map_err(|error| error.to_string())?;
+    ))?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(StepFailureNotice {
         position,
         execution: execution.clone(),
@@ -291,7 +287,7 @@ fn verify_committed_step_failure(
     session: &SessionId,
     step: StepNumber,
     diagnostic: &StepFailureDiagnostic,
-) -> Result<(), String> {
+) -> Result<(), NoticeError> {
     use rusqlite::OptionalExtension;
     let terminal: Option<(String, String)> = conn
         .query_row(
@@ -302,19 +298,18 @@ fn verify_committed_step_failure(
             (session.as_str(), i64::from(step.value())),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let (kind, raw) = terminal.ok_or("Step failure notice has no committed failure")?;
-    let payload = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        .optional()?;
+    let (kind, raw) = terminal.ok_or(NoticeError::MissingEvidence(
+        "Step failure notice has no committed failure",
+    ))?;
+    let payload = serde_json::from_str(&raw)?;
     let reason = if kind == "session.step.failed.3" {
-        grapt_store::event::session_step_observed::decode_failed(&payload)
-            .map_err(|error| error.to_string())?
+        grapt_store::event::session_step_observed::decode_failed(&payload)?
             .fact()
             .reason()
             .clone()
     } else {
-        grapt_store::event::session_step_failed::decode(&payload)
-            .map_err(|error| error.to_string())?
+        grapt_store::event::session_step_failed::decode(&payload)?
             .reason()
             .clone()
     };
@@ -342,7 +337,9 @@ fn verify_committed_step_failure(
         ),
     };
     if !agrees {
-        return Err("diagnosis does not match the committed failure".into());
+        return Err(NoticeError::Conflict(
+            "diagnosis does not match the committed failure",
+        ));
     }
     Ok(())
 }
@@ -352,7 +349,7 @@ fn find_prior_step_failure_notice(
     session: &SessionId,
     execution: &ExecutionId,
     step: StepNumber,
-) -> Result<Option<StepFailureNotice>, String> {
+) -> Result<Option<StepFailureNotice>, NoticeError> {
     use rusqlite::OptionalExtension;
     let prior: Option<(String, i64, i64, String)> = conn
         .query_row(
@@ -370,26 +367,19 @@ fn find_prior_step_failure_notice(
             ),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .optional()
-        .map_err(|error| error.to_string())?;
+        .optional()?;
     let Some((id, seq, created_ms, raw)) = prior else {
         return Ok(None);
     };
     if created_ms < 0 {
-        return Err("notice time is negative".into());
+        return Err(NoticeError::Invalid("notice time is negative"));
     }
     let position = CommittedPosition {
-        event: id
-            .parse()
-            .map_err(|error: grapt_types::IdError| error.to_string())?,
-        seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+        event: id.parse()?,
+        seq: u64::try_from(seq)?,
         created_ms,
     };
-    let notice = decode(
-        session,
-        position,
-        serde_json::from_str(&raw).map_err(|error| error.to_string())?,
-    )?;
+    let notice = decode(session, position, serde_json::from_str(&raw)?)?;
     Ok(Some(notice))
 }
 
@@ -463,7 +453,7 @@ fn encode_step_failure_data(
 pub fn step_failure_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<StepFailureNotice>, String> {
+) -> Result<Vec<StepFailureNotice>, NoticeError> {
     kind_rows::<Data>(connection, session, STEP_FAILURE)?
         .into_iter()
         .map(|(position, data)| decode(session, position, data))
@@ -475,7 +465,7 @@ pub(super) fn at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     sequence: u64,
-) -> Result<Vec<StepFailureNotice>, String> {
+) -> Result<Vec<StepFailureNotice>, NoticeError> {
     kind_rows_at::<Data>(connection, session, STEP_FAILURE, Some(sequence))?
         .into_iter()
         .map(|(position, data)| decode(session, position, data))

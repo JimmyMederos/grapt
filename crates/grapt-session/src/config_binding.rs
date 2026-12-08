@@ -1,4 +1,38 @@
 //! Audited per-Session configuration selection, without storing credentials.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigBindingError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Write(#[from] grapt_store::WriteError),
+    #[error("{0}")]
+    Session(#[from] crate::SessionStoreError),
+    #[error("{0}")]
+    Identity(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    MailIdentity(#[from] grapt_types::remote_mail::IdentityError),
+    #[error("Session config binding cannot be read")]
+    Read(#[source] rusqlite::Error),
+    #[error("Session config binding is corrupt")]
+    Decode(#[source] serde_json::Error),
+    #[error("Session config binding cannot be encoded")]
+    Encode(#[source] serde_json::Error),
+    #[error("Session config binding exceeds its identity or path bound")]
+    BindingBound,
+    #[error("Session config binding version is unsupported")]
+    UnsupportedVersion,
+    #[error("Session config binding exceeds its byte bound")]
+    ReadBound,
+    #[error("Session config binding identity differs")]
+    IdentityMismatch,
+    #[error("Session config sequence is negative")]
+    NegativeSequence,
+    #[error("Session config version refused")]
+    VersionRefused,
+    #[error("Session config event identity repeated")]
+    DuplicateEvent,
+}
+
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore};
 use grapt_types::remote_mail::{SourcePrincipalId, SourceProjectId};
 use grapt_types::{DeterministicAuthorities, EventId, EventVersion, SessionId};
@@ -19,12 +53,12 @@ struct RawBinding {
     agent: String,
 }
 impl TryFrom<RawBinding> for ConfigBinding {
-    type Error = String;
+    type Error = ConfigBindingError;
     fn try_from(raw: RawBinding) -> Result<Self, Self::Error> {
         let binding = Self {
             path: raw.path,
-            project: SourceProjectId::try_new(raw.project).map_err(|error| error.to_string())?,
-            agent: SourcePrincipalId::try_new(raw.agent).map_err(|error| error.to_string())?,
+            project: SourceProjectId::try_new(raw.project)?,
+            agent: SourcePrincipalId::try_new(raw.agent)?,
         };
         binding.validate()?;
         Ok(binding)
@@ -45,7 +79,7 @@ pub struct Selection {
     pub sequence: u64,
 }
 impl ConfigBinding {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), ConfigBindingError> {
         if self.path.is_empty()
             || self.path.len() > 4096
             || self.path.chars().any(char::is_control)
@@ -58,7 +92,7 @@ impl ConfigBinding {
                     value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
                 })
         {
-            return Err("Session config binding exceeds its identity or path bound".into());
+            return Err(ConfigBindingError::BindingBound);
         }
         Ok(())
     }
@@ -70,7 +104,10 @@ struct Data {
     binding: ConfigBinding,
 }
 
-pub fn read(connection: &Connection, session: &SessionId) -> Result<Option<Selection>, String> {
+pub fn read(
+    connection: &Connection,
+    session: &SessionId,
+) -> Result<Option<Selection>, ConfigBindingError> {
     let row: Option<(String, Option<String>, i64)> = connection
         .query_row(
             "SELECT type, CASE WHEN length(CAST(data AS BLOB)) <= 32768 THEN data END, seq
@@ -80,23 +117,22 @@ pub fn read(connection: &Connection, session: &SessionId) -> Result<Option<Selec
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
-        .map_err(|_| "Session config binding cannot be read")?;
+        .map_err(ConfigBindingError::Read)?;
     let Some((kind, raw, sequence)) = row else {
         return Ok(None);
     };
     if kind != "session.config.bound.1" {
-        return Err("Session config binding version is unsupported".into());
+        return Err(ConfigBindingError::UnsupportedVersion);
     }
-    let data: Data =
-        serde_json::from_str(&raw.ok_or("Session config binding exceeds its byte bound")?)
-            .map_err(|_| "Session config binding is corrupt")?;
+    let data: Data = serde_json::from_str(&raw.ok_or(ConfigBindingError::ReadBound)?)
+        .map_err(ConfigBindingError::Decode)?;
     if data.session != session.as_str() {
-        return Err("Session config binding identity differs".into());
+        return Err(ConfigBindingError::IdentityMismatch);
     }
     data.binding.validate()?;
     Ok(Some(Selection {
         binding: data.binding,
-        sequence: u64::try_from(sequence).map_err(|_| "Session config sequence is negative")?,
+        sequence: u64::try_from(sequence).map_err(|_| ConfigBindingError::NegativeSequence)?,
     }))
 }
 
@@ -106,26 +142,18 @@ pub fn bind(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     binding: ConfigBinding,
-) -> Result<(), String> {
+) -> Result<(), ConfigBindingError> {
     binding.validate()?;
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    crate::SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
-    let event: EventId = format!("evt_{}", authorities.mint().as_str())
-        .parse()
-        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    crate::SessionStore::new(&tx).record(session)?;
+    let event: EventId = format!("evt_{}", authorities.mint().as_str()).parse()?;
     let data = serde_json::to_value(Data {
         session: session.as_str().into(),
         binding,
     })
-    .map_err(|_| "Session config binding cannot be encoded")?;
+    .map_err(ConfigBindingError::Encode)?;
     let appended = EventStore::append_within(
         &tx,
         AppendInput {
@@ -133,16 +161,15 @@ pub fn bind(
             aggregate,
             writer,
             kind_name: "session.config.bound",
-            version: EventVersion::new(1).ok_or("Session config version refused")?,
+            version: EventVersion::new(1).ok_or(ConfigBindingError::VersionRefused)?,
             created_ms: authorities.now().as_millis(),
             data: &data,
         },
         &mut [],
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     if !matches!(appended, Appended::Committed { .. }) {
-        return Err("Session config event identity repeated".into());
+        return Err(ConfigBindingError::DuplicateEvent);
     }
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(())
 }

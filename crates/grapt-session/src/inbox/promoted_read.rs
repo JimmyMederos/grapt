@@ -1,6 +1,45 @@
 //! Bounded reads of promoted session inputs and their durable positions.
 //!
 //! Copyright 2025 OpenAI, Apache-2.0.
+#[derive(Debug, thiserror::Error)]
+pub enum PromotedReadError {
+    #[error("recent projected message identity is invalid: {0}")]
+    Identity(#[source] grapt_types::IdError),
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Visibility(#[from] grapt_store::history_visibility::VisibilityError),
+    #[error("recent promoted row probe overflows usize")]
+    RowProbeOverflow,
+    #[error("recent promoted row bound exceeds SQLite range")]
+    RowRange,
+    #[error("recent promoted identity byte bound exceeds SQLite range")]
+    IdentityRange,
+    #[error("recent window start exceeds SQLite range")]
+    StartRange,
+    #[error("recent window head exceeds SQLite range")]
+    HeadRange,
+    #[error("recent promoted message kind is not user or synthetic")]
+    WrongKind,
+    #[error("retained user boundary exceeds SQLite range")]
+    RetainedBoundaryRange,
+    #[error("retained user row bound exceeds SQLite range")]
+    RetainedRowRange,
+    #[error("retained original input has a negative sequence")]
+    NegativeRetainedSequence,
+    #[error("recent promoted inputs exceed their {max_rows} bound")]
+    RowBound { max_rows: usize },
+    #[error("recent promoted message {0} has no text")]
+    MissingText(String),
+    #[error("recent promoted message sequence {0} is negative")]
+    NegativeSequence(i64),
+    #[error("recent promoted fetch identity exceeds its {max_identity_bytes}-byte read bound")]
+    FetchBound { max_identity_bytes: usize },
+    #[error("recent promoted message identity exceeds its {max_identity_bytes}-byte read bound")]
+    MessageBound { max_identity_bytes: usize },
+    #[error("recent promoted message kind exceeds its {max_identity_bytes}-byte read bound")]
+    KindBound { max_identity_bytes: usize },
+}
 
 use std::collections::HashMap;
 
@@ -37,9 +76,9 @@ pub struct PromotedRow {
 ///
 /// Every row is validated and charged against the caller's remaining byte
 /// budget before any text is fetched. The caller owns serialization charges
-/// and capacity classification; storage and corruption failures convert from
-/// their original detail strings without changing the caller's charge errors.
-pub fn window_rows<E: From<String>>(
+/// and capacity classification; read failures convert from the typed reader error,
+/// while the charge callback retains its own error.
+pub fn window_rows<E: From<PromotedReadError>>(
     store: &EventStore,
     session: &SessionId,
     from: EventSeq,
@@ -54,19 +93,16 @@ pub fn window_rows<E: From<String>>(
     } = limits;
     let probe_rows = max_rows
         .checked_add(1)
-        .ok_or_else(|| "recent promoted row probe overflows usize".to_owned())?;
-    let probe_rows = i64::try_from(probe_rows)
-        .map_err(|_| "recent promoted row bound exceeds SQLite range".to_owned())?;
-    let identity_limit = i64::try_from(max_identity_bytes)
-        .map_err(|_| "recent promoted identity byte bound exceeds SQLite range".to_owned())?;
+        .ok_or(PromotedReadError::RowProbeOverflow)?;
+    let probe_rows = i64::try_from(probe_rows).map_err(|_| PromotedReadError::RowRange)?;
+    let identity_limit =
+        i64::try_from(max_identity_bytes).map_err(|_| PromotedReadError::IdentityRange)?;
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)
-            .map_err(|error| error.to_string())?
+            .map_err(PromotedReadError::from)?
             .sql("seq");
-    let from = i64::try_from(from.value())
-        .map_err(|_| "recent window start exceeds SQLite range".to_owned())?;
-    let until = i64::try_from(until.value())
-        .map_err(|_| "recent window head exceeds SQLite range".to_owned())?;
+    let from = i64::try_from(from.value()).map_err(|_| PromotedReadError::StartRange)?;
+    let until = i64::try_from(until.value()).map_err(|_| PromotedReadError::HeadRange)?;
     let mut statement = store
         .connection()
         .prepare(&format!(
@@ -79,7 +115,7 @@ pub fn window_rows<E: From<String>>(
              ORDER BY seq ASC LIMIT {}",
             probe_rows
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(PromotedReadError::from)?;
     let rows = statement
         .query_map((session.as_str(), from, until), |row| {
             let id_len = row.get::<_, i64>(0)?;
@@ -96,12 +132,12 @@ pub fn window_rows<E: From<String>>(
             };
             Ok((id, kind, row.get::<_, i64>(4)?, row.get::<_, i64>(5)?))
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(PromotedReadError::from)?;
     let rows = rows
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
+        .map_err(PromotedReadError::from)?;
     if rows.len() > max_rows {
-        return Err(format!("recent promoted inputs exceed their {max_rows} bound").into());
+        return Err(PromotedReadError::RowBound { max_rows }.into());
     }
     let mut accepted: Vec<(MessageId, PromotedInputKind, EventSeq)> =
         Vec::with_capacity(rows.len());
@@ -121,7 +157,7 @@ pub fn window_rows<E: From<String>>(
              ORDER BY seq ASC LIMIT {}",
             probe_rows
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(PromotedReadError::from)?;
     let rows = statement
         .query_map((session.as_str(), from, until), |row| {
             let fetch_id_len = row.get::<_, i64>(0)?;
@@ -132,15 +168,11 @@ pub fn window_rows<E: From<String>>(
             };
             Ok((id, row.get::<_, Option<String>>(2)?))
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(PromotedReadError::from)?;
     let mut texts: HashMap<String, Option<String>> = HashMap::with_capacity(accepted.len());
     for row in rows {
-        let (id, text) = row.map_err(|error| error.to_string())?;
-        let id = id.ok_or_else(|| {
-            format!(
-                "recent promoted fetch identity exceeds its {max_identity_bytes}-byte read bound"
-            )
-        })?;
+        let (id, text) = row.map_err(PromotedReadError::from)?;
+        let id = id.ok_or_else(|| PromotedReadError::FetchBound { max_identity_bytes })?;
         texts.insert(id, text);
     }
     materialize_window(accepted, texts).map_err(E::from)
@@ -149,13 +181,13 @@ pub fn window_rows<E: From<String>>(
 fn materialize_window(
     accepted: Vec<(MessageId, PromotedInputKind, EventSeq)>,
     mut texts: HashMap<String, Option<String>>,
-) -> Result<Vec<PromotedRow>, String> {
+) -> Result<Vec<PromotedRow>, PromotedReadError> {
     let mut out = Vec::with_capacity(accepted.len());
     for (id, kind, seq) in accepted {
         let text = texts
             .remove(id.as_str())
             .flatten()
-            .ok_or_else(|| format!("recent promoted message {id} has no text"))?;
+            .ok_or_else(|| PromotedReadError::MissingText(id.to_string()))?;
         out.push(PromotedRow { seq, kind, text });
     }
     Ok(out)
@@ -167,27 +199,22 @@ fn validate_window_row(
     text_len: i64,
     seq: i64,
     max_identity_bytes: usize,
-) -> Result<(MessageId, EventSeq, PromotedRowLengths), String> {
-    let id = id.ok_or_else(|| {
-        format!("recent promoted message identity exceeds its {max_identity_bytes}-byte read bound")
-    })?;
-    let kind = kind.ok_or_else(|| {
-        format!("recent promoted message kind exceeds its {max_identity_bytes}-byte read bound")
-    })?;
+) -> Result<(MessageId, EventSeq, PromotedRowLengths), PromotedReadError> {
+    let id = id.ok_or_else(|| PromotedReadError::MessageBound { max_identity_bytes })?;
+    let kind = kind.ok_or_else(|| PromotedReadError::KindBound { max_identity_bytes })?;
     let message = id
         .parse::<MessageId>()
-        .map_err(|error| format!("recent projected message identity is invalid: {error}"))?;
-    let seq = u64::try_from(seq)
-        .map_err(|_| format!("recent promoted message sequence {seq} is negative"))?;
+        .map_err(PromotedReadError::Identity)?;
+    let seq = u64::try_from(seq).map_err(|_| PromotedReadError::NegativeSequence(seq))?;
     let input_kind = match kind.as_str() {
         "user" => PromotedInputKind::User,
         "synthetic" => PromotedInputKind::Synthetic,
         _ => {
-            return Err("recent promoted message kind is not user or synthetic".to_owned());
+            return Err(PromotedReadError::WrongKind);
         }
     };
     if text_len < 0 {
-        return Err(format!("recent promoted message {id} has no text"));
+        return Err(PromotedReadError::MissingText(id.to_string()));
     }
     let lengths = PromotedRowLengths {
         identity_bytes: id.len(),
@@ -207,33 +234,26 @@ pub fn newest_user_sequences(
     current: &MessageId,
     until: EventSeq,
     max_rows: usize,
-) -> Result<Vec<EventSeq>, String> {
+) -> Result<Vec<EventSeq>, PromotedReadError> {
     let until =
-        i64::try_from(until.value()).map_err(|_| "retained user boundary exceeds SQLite range")?;
+        i64::try_from(until.value()).map_err(|_| PromotedReadError::RetainedBoundaryRange)?;
     let visible =
-        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)
-            .map_err(|error| error.to_string())?
+        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)?
             .sql("seq");
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "SELECT seq FROM session_message WHERE session_id=?1 AND {visible}
+    let mut statement = store.connection().prepare(&format!(
+        "SELECT seq FROM session_message WHERE session_id=?1 AND {visible}
          AND type='user' AND id<>?2 AND seq<?3
          ORDER BY (seq<0) DESC, seq DESC LIMIT ?4"
-        ))
-        .map_err(|error| error.to_string())?;
-    let limit =
-        i64::try_from(max_rows).map_err(|_| "retained user row bound exceeds SQLite range")?;
-    let rows = statement
-        .query_map((session.as_str(), current.as_str(), until, limit), |row| {
-            row.get::<_, i64>(0)
-        })
-        .map_err(|error| error.to_string())?;
+    ))?;
+    let limit = i64::try_from(max_rows).map_err(|_| PromotedReadError::RetainedRowRange)?;
+    let rows = statement.query_map((session.as_str(), current.as_str(), until, limit), |row| {
+        row.get::<_, i64>(0)
+    })?;
     rows.map(|row| {
-        let seq = row.map_err(|error| error.to_string())?;
+        let seq = row?;
         u64::try_from(seq)
             .map(EventSeq::new)
-            .map_err(|_| "retained original input has a negative sequence".to_owned())
+            .map_err(|_| PromotedReadError::NegativeRetainedSequence)
     })
     .collect()
 }
@@ -250,13 +270,18 @@ fn rejects_unrepresentable_read_limits() -> Result<(), Box<dyn std::error::Error
             max_identity_bytes,
         };
         let mut budget = 0;
-        let result =
-            window_rows::<String>(&store, &session, seq, seq, limits, &mut budget, |_, _| {
-                Ok(())
-            });
+        let result = window_rows::<PromotedReadError>(
+            &store,
+            &session,
+            seq,
+            seq,
+            limits,
+            &mut budget,
+            |_, _| Ok(()),
+        );
         let invalid = max_rows == usize::MAX || i64::try_from(max_identity_bytes).is_err();
         assert_eq!(
-            matches!(result, Err(e) if e.starts_with("recent promoted ")),
+            matches!(result, Err(e) if e.to_string().starts_with("recent promoted ")),
             invalid
         );
     }

@@ -277,44 +277,46 @@ fn concurrent_operation_deliveries_share_one_atomic_last_slot() -> TestResult {
     for worker in 0..2 {
         let path = db.clone();
         let owner = owner.clone();
-        handles.push(std::thread::spawn(move || -> Result<bool, String> {
-            let mut store =
-                EventStore::open_as(&path, "0.0.1", &owner).map_err(|error| error.to_string())?;
-            let session: SessionId = "ses_delivery_capacity"
-                .parse()
-                .map_err(|error: grapt_types::IdError| error.to_string())?;
-            store
-                .elect_writer(&AggregateId::Session(session.clone()))
-                .map_err(|error| error.to_string())?;
-            Inbox::ensure_tables(store.connection()).map_err(|error| error.to_string())?;
-            let held = store.held_writers();
-            let tx = store
-                .governed_transaction()
-                .map_err(|error| error.to_string())?;
-            let event_id: EventId = format!("evt_delivery_{worker}")
-                .parse()
-                .map_err(|error: grapt_types::IdError| error.to_string())?;
-            let subagent = SubagentOperationId::new(format!("sub_delivery_{worker}"))
-                .ok_or_else(|| "subagent id".to_owned())?;
-            let claim = DeliveryClaimId::new(format!("dcl_delivery_{worker}"))
-                .ok_or_else(|| "claim id".to_owned())?;
-            let result = Inbox::admit_subagent_operation_delivery_within(
-                &tx,
-                &held,
-                &event_id,
-                (&subagent, &claim),
-                (1, 1),
-                1786060800000,
-            );
-            match result {
-                Ok(_) => {
-                    tx.commit().map_err(|error| error.to_string())?.discard();
-                    Ok(true)
+        handles.push(std::thread::spawn(
+            move || -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+                let mut store = EventStore::open_as(&path, "0.0.1", &owner)
+                    .map_err(|error| error.to_string())?;
+                let session: SessionId = "ses_delivery_capacity"
+                    .parse()
+                    .map_err(|error: grapt_types::IdError| error.to_string())?;
+                store
+                    .elect_writer(&AggregateId::Session(session.clone()))
+                    .map_err(|error| error.to_string())?;
+                Inbox::ensure_tables(store.connection()).map_err(|error| error.to_string())?;
+                let held = store.held_writers();
+                let tx = store
+                    .governed_transaction()
+                    .map_err(|error| error.to_string())?;
+                let event_id: EventId = format!("evt_delivery_{worker}")
+                    .parse()
+                    .map_err(|error: grapt_types::IdError| error.to_string())?;
+                let subagent = SubagentOperationId::new(format!("sub_delivery_{worker}"))
+                    .ok_or_else(|| "subagent id".to_owned())?;
+                let claim = DeliveryClaimId::new(format!("dcl_delivery_{worker}"))
+                    .ok_or_else(|| "claim id".to_owned())?;
+                let result = Inbox::admit_subagent_operation_delivery_within(
+                    &tx,
+                    &held,
+                    &event_id,
+                    (&subagent, &claim),
+                    (1, 1),
+                    1786060800000,
+                );
+                match result {
+                    Ok(_) => {
+                        tx.commit().map_err(|error| error.to_string())?.discard();
+                        Ok(true)
+                    }
+                    Err(InboxError::DeliveryCapacity { .. }) => Ok(false),
+                    Err(error) => Err(error.into()),
                 }
-                Err(InboxError::DeliveryCapacity { .. }) => Ok(false),
-                Err(error) => Err(error.to_string()),
-            }
-        }));
+            },
+        ));
     }
     let mut admitted = 0;
     let mut refused = 0;

@@ -1,4 +1,5 @@
 //! Shared notice bounds, append validation, and bounded row reads.
+use crate::notice::NoticeError;
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
@@ -52,16 +53,14 @@ pub(crate) fn append_in(
     writer: FencedWriter,
     authorities: &DeterministicAuthorities<'_>,
     data: &serde_json::Value,
-) -> Result<CommittedPosition, String> {
+) -> Result<CommittedPosition, NoticeError> {
     if data.to_string().len() > MAX_NOTICE_DATA_BYTES {
-        return Err("notice data exceeds its byte bound".into());
+        return Err(NoticeError::Bound("notice data exceeds its byte bound"));
     }
-    let event: EventId = format!("evt_{}", authorities.mint().as_str())
-        .parse()
-        .map_err(|error: grapt_types::IdError| error.to_string())?;
+    let event: EventId = format!("evt_{}", authorities.mint().as_str()).parse()?;
     let created_ms = authorities.now().as_millis();
     if created_ms < 0 {
-        return Err("notice time is negative".into());
+        return Err(NoticeError::Invalid("notice time is negative"));
     }
     let appended = EventStore::append_within(
         tx,
@@ -70,15 +69,15 @@ pub(crate) fn append_in(
             aggregate,
             writer,
             kind_name: KIND,
-            version: EventVersion::new(1).ok_or("notice version refused")?,
+            version: EventVersion::new(1)
+                .ok_or(NoticeError::Unsupported("notice version refused"))?,
             created_ms,
             data,
         },
         &mut [],
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let Appended::Committed { seq } = appended else {
-        return Err("notice event identity repeated".into());
+        return Err(NoticeError::Conflict("notice event identity repeated"));
     };
     Ok(CommittedPosition {
         event,
@@ -92,19 +91,13 @@ pub(super) fn record_data_notice(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     data: &serde_json::Value,
-) -> Result<CommittedPosition, String> {
+) -> Result<CommittedPosition, NoticeError> {
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let position = append_in(&tx, aggregate, writer, authorities, data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(position)
 }
 
@@ -119,7 +112,7 @@ pub(super) fn kind_rows<T: DeserializeOwned>(
     connection: &rusqlite::Connection,
     session: &SessionId,
     kind: &str,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
+) -> Result<Vec<(CommittedPosition, T)>, NoticeError> {
     matching_rows(connection, session, kind, None, MAX_NOTICES)
 }
 
@@ -131,7 +124,7 @@ pub(crate) fn matching_rows<T: DeserializeOwned>(
     kind: &str,
     key: Option<&str>,
     limit: usize,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
+) -> Result<Vec<(CommittedPosition, T)>, NoticeError> {
     matching_rows_at(connection, session, kind, key, limit, None)
 }
 
@@ -140,7 +133,7 @@ pub(crate) fn kind_rows_at<T: DeserializeOwned>(
     session: &SessionId,
     kind: &str,
     at: Option<u64>,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
+) -> Result<Vec<(CommittedPosition, T)>, NoticeError> {
     matching_rows_at(
         connection,
         session,
@@ -158,49 +151,42 @@ pub(super) fn matching_rows_at<T: DeserializeOwned>(
     key: Option<&str>,
     limit: usize,
     at: Option<u64>,
-) -> Result<Vec<(CommittedPosition, T)>, String> {
-    let at = at
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<(CommittedPosition, T)>, NoticeError> {
+    let at = at.map(i64::try_from).transpose()?;
     let visible = conversation_rows(connection, session)?;
-    let mut query = connection
-        .prepare(&format!(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
+    let mut query = connection.prepare(&format!(
+        "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
              CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END
              FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type = 'session.notice.recorded.1' AND json_extract(data, '$.kind') = ?4
              AND (?5 IS NULL OR json_extract(data, '$.key') = ?5) AND (?6 IS NULL OR seq = ?6)
              AND {visible} ORDER BY seq DESC LIMIT ?2"
-        ))
-        .map_err(|error| error.to_string())?;
-    let limit = i64::try_from(limit).map_err(|error| error.to_string())?;
-    let mut rows = query
-        .query((
-            session.as_str(),
-            limit,
-            MAX_NOTICE_DATA_BYTES as i64,
-            kind,
-            key,
-            at,
-        ))
-        .map_err(|error| error.to_string())?;
+    ))?;
+    let limit = i64::try_from(limit)?;
+    let mut rows = query.query((
+        session.as_str(),
+        limit,
+        MAX_NOTICE_DATA_BYTES as i64,
+        kind,
+        key,
+        at,
+    ))?;
     let mut found = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-        let id: String = row.get(0).map_err(|error| error.to_string())?;
-        let seq: i64 = row.get(1).map_err(|error| error.to_string())?;
-        let created_ms: i64 = row.get(2).map_err(|error| error.to_string())?;
-        let raw: String = row.get(3).map_err(|error| error.to_string())?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let seq: i64 = row.get(1)?;
+        let created_ms: i64 = row.get(2)?;
+        let raw: String = row.get(3)?;
         if created_ms < 0 {
-            return Err(format!("{kind} notice time is negative"));
+            return Err(NoticeError::NegativeTime {
+                kind: kind.to_owned(),
+            });
         }
-        let data: T = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let data: T = serde_json::from_str(&raw)?;
         found.push((
             CommittedPosition {
-                event: id
-                    .parse()
-                    .map_err(|error: grapt_types::IdError| error.to_string())?,
-                seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+                event: id.parse()?,
+                seq: u64::try_from(seq)?,
                 created_ms,
             },
             data,
@@ -213,8 +199,8 @@ pub(super) fn matching_rows_at<T: DeserializeOwned>(
 pub(super) fn conversation_rows(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<String, String> {
+) -> Result<String, NoticeError> {
     grapt_store::history_visibility::HistoryVisibility::read(connection, session)
         .map(|visible| visible.sql("seq"))
-        .map_err(|error| error.to_string())
+        .map_err(NoticeError::from)
 }

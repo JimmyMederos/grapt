@@ -275,11 +275,13 @@ fn fork_child_session(
 async fn commit_child_thinking(fixture: &Fixture, ids: &Arc<CountingIds>) -> Result<(), String> {
     let execution = grapt_types::ExecutionId::new("exe_child_signed").ok_or("execution")?;
     let (minting, session) = (Arc::clone(ids), fixture.session.clone());
-    fixture.on_writer(move |inbox| {
-        let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
-        grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
-            .map(drop)
-    })??;
+    fixture
+        .on_writer(move |inbox| {
+            let authorities = grapt_types::DeterministicAuthorities::new(&FixedClock, &*minting);
+            grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)
+                .map(drop)
+        })?
+        .map_err(|error| error.to_string())?;
     let ids = CountingIds(AtomicU64::new(2_000_000));
     let mut owner = elect_selected(fixture, "pc-agent", ids, 2).await?;
     start_attempt(&mut owner, "pat_child_signed").await?;

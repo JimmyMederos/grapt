@@ -50,7 +50,8 @@ impl SandboxWorktreeNotices {
                 .map(|notice| notice.is_some())
             })
             .await
-            .map_err(|error| format!("sandbox notice store is unavailable: {error}"))??;
+            .map_err(|error| format!("sandbox notice store is unavailable: {error}"))?
+            .map_err(|error| error.to_string())?;
         if changed {
             self.hub.reconcile_because(
                 grapt_api::ReconcileReason::UnpublishedAdvisoryNotice,

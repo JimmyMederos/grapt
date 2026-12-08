@@ -876,6 +876,7 @@ fn hint_scope_survives_reopen_and_keeps_prior_row_validation(
             ProviderErrorOutcome::EnableHint,
         )
         .err()
+        .map(|error| error.to_string())
         .as_deref(),
         Some("notice time is negative")
     );

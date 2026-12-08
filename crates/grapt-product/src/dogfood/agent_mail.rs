@@ -49,4 +49,5 @@ fn prepare_on(
         _ => None,
     };
     OperationMailBatch::prepare_with_priority(store, parent, step, cause.as_ref())
+        .map_err(|error| error.to_string())
 }

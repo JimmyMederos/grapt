@@ -64,7 +64,7 @@ impl Journal {
                 let outcome = match checked.recv() {
                     Ok(Ok(current)) if current == *snapshot => offer(),
                     Ok(Ok(_)) => Ok(()),
-                    Ok(Err(error)) => Err(error),
+                    Ok(Err(error)) => Err(error.to_string()),
                     Err(_) => Err("the status writer job did not run".to_owned()),
                 };
                 drop(release);
@@ -138,6 +138,7 @@ impl SessionStatusEmitter {
                     change,
                 )
                 .map(Some)
+                .map_err(|error| error.to_string())
             });
             let result = match recorded {
                 Ok(None) => return Ok(()),
@@ -167,8 +168,10 @@ impl SessionStatusEmitter {
         let snapshot = {
             let _ordered = journal.ordered();
             let owner = session.clone();
-            let snapshot = journal
-                .on_writer(move |inbox| service_state::read(inbox.store().connection(), &owner))?;
+            let snapshot = journal.on_writer(move |inbox| {
+                service_state::read(inbox.store().connection(), &owner)
+                    .map_err(|error| error.to_string())
+            })?;
             present(&snapshot)?;
             snapshot
         };

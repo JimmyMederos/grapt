@@ -151,6 +151,7 @@ fn corrupt_or_future_compaction_evidence_cannot_silently_disappear() -> TestResu
             .read("ses_summary")
             .err()
             .ok_or("corruption accepted")?
+            .to_string()
             .contains("compaction"));
         conn.finish()?;
     }
@@ -253,7 +254,7 @@ fn compaction_enumeration_and_observations_obey_existing_accounting_bounds() -> 
         conn.execute_batch("COMMIT;")?;
         let reason = conn.read("ses_summary").err().ok_or("bound did not fire")?;
         assert!(
-            reason.contains(if mode == "attempts" {
+            reason.to_string().contains(if mode == "attempts" {
                 "8192 attempts"
             } else {
                 "64 usage observations"

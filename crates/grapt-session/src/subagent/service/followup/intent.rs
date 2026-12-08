@@ -87,8 +87,11 @@ pub(super) fn read(
         "SELECT CASE WHEN length(CAST(data AS BLOB))<=397312 THEN data END FROM event
          WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
         rusqlite::params![child.as_str(),i64::try_from(seq).map_err(|_|refused("followup sequence overflow"))?],|row|row.get(0))?;
-    let data = serde_json::from_str(&required(raw)?)
-        .map_err(|error| refused(format!("followup mail: {error}")))?;
+    let data =
+        serde_json::from_str(&required(raw)?).map_err(|source| SubagentError::FollowupJson {
+            context: "followup mail: ",
+            source,
+        })?;
     let mail = AgentMessage::decode(&data).map_err(refused)?;
     let source = crate::subagent::service::message::source(conn, &sender, &call, "followup_task")?;
     if mail.session != child
@@ -179,12 +182,16 @@ pub(super) fn run(
         "SELECT CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END FROM event
          WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.input.admitted.1'",
         rusqlite::params![child.as_str(),i64::try_from(admitted_seq).map_err(|_|refused("run sequence overflow"))?],|row|row.get(0))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&raw.ok_or_else(|| refused("run input exceeds its bound"))?)
-            .map_err(|error| refused(error.to_string()))?;
+    let value: serde_json::Value = serde_json::from_str(
+        &raw.ok_or_else(|| refused("run input exceeds its bound"))?,
+    )
+    .map_err(|source| SubagentError::FollowupJson {
+        context: "",
+        source,
+    })?;
     if !matches!(
         crate::inbox::InboxEvent::decode("session.input.admitted", 1, &value)
-            .map_err(|error| refused(error.to_string()))?,
+            .map_err(SubagentError::FollowupInboxEvent)?,
         Some(
             crate::inbox::InboxEvent::Admitted { .. }
                 | crate::inbox::InboxEvent::SyntheticAdmitted { .. }

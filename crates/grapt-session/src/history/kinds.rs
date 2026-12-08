@@ -51,6 +51,18 @@ pub(super) fn owned_kind(versioned: &str) -> bool {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StoredRowError {
+    #[error("the stored type carries no version suffix")]
+    MissingVersion,
+    #[error("the stored type has no numeric version")]
+    InvalidVersion(#[source] std::num::ParseIntError),
+    #[error("the stored sequence is {0}")]
+    NegativeSequence(i64),
+    #[error("the stored data is not JSON")]
+    Json(#[source] serde_json::Error),
+}
+
 /// The owner's single decision about one stored row: read it, skip it, or
 /// refuse it as `(kind, reason)`.
 ///
@@ -62,7 +74,7 @@ pub(super) fn classify_row<'a>(
     versioned: &'a str,
     seq: i64,
     data: &str,
-) -> Result<Option<ClassifiedRow<'a>>, (String, String)> {
+) -> Result<Option<ClassifiedRow<'a>>, (String, StoredRowError)> {
     // Parse the KIND first, and decide ownership before deciding
     // readability. An earlier revision did the opposite: every failure
     // to split, parse or decode simply `continue`d, so a corrupted
@@ -72,10 +84,7 @@ pub(super) fn classify_row<'a>(
     // kind may be skipped.
     let Some((name, version)) = versioned.rsplit_once('.') else {
         if owns_kind(versioned) {
-            return Err((
-                versioned.to_owned(),
-                "the stored type carries no version suffix".to_owned(),
-            ));
+            return Err((versioned.to_owned(), StoredRowError::MissingVersion));
         }
         return Ok(None);
     };
@@ -86,11 +95,8 @@ pub(super) fn classify_row<'a>(
         // splits into a name this fold does not own and a "version"
         // that is not a number. Testing only the split reading would
         // let that row skip.
-        Err(_) if owns_kind(name) || owns_kind(versioned) => {
-            return Err((
-                versioned.to_owned(),
-                "the stored type has no numeric version".to_owned(),
-            ))
+        Err(source) if owns_kind(name) || owns_kind(versioned) => {
+            return Err((versioned.to_owned(), StoredRowError::InvalidVersion(source)))
         }
         Err(_) => return Ok(None),
     };
@@ -99,14 +105,14 @@ pub(super) fn classify_row<'a>(
     // the first fact the Session ever wrote.
     let Ok(seq_value) = u64::try_from(seq) else {
         if owns_kind(name) {
-            return Err((name.to_owned(), format!("the stored sequence is {seq}")));
+            return Err((name.to_owned(), StoredRowError::NegativeSequence(seq)));
         }
         return Ok(None);
     };
     let value = match serde_json::from_str::<Value>(data) {
         Ok(value) => value,
-        Err(_) if owns_kind(name) => {
-            return Err((name.to_owned(), "the stored data is not JSON".to_owned()))
+        Err(source) if owns_kind(name) => {
+            return Err((name.to_owned(), StoredRowError::Json(source)))
         }
         Err(_) => return Ok(None),
     };

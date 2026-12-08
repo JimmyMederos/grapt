@@ -581,7 +581,8 @@ async fn settled_execution(
         .writer_observations
         .observe(&application.control_gateway(), limit, move |inbox, _| {
             let observations =
-                grapt_session::execution::read(inbox.store().connection(), &child, &execution)?;
+                grapt_session::execution::read(inbox.store().connection(), &child, &execution)
+                    .map_err(|error| error.to_string())?;
             Ok(observations.last().is_some_and(|row| row.outcome.is_some()))
         })
         .await

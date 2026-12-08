@@ -29,10 +29,13 @@ impl IdAuthority for CountingIds {
     }
 }
 
-fn seed() -> Result<SessionSeed, String> {
+fn seed() -> Result<SessionSeed, Box<dyn std::error::Error>> {
     let project = ProjectId::new("project".to_owned()).ok_or("project identity is empty")?;
-    SessionSeed::new(project, "/work/session", "Interrupted turn")
-        .map_err(|error| error.to_string())
+    Ok(SessionSeed::new(
+        project,
+        "/work/session",
+        "Interrupted turn",
+    )?)
 }
 
 fn interrupted(
@@ -40,16 +43,20 @@ fn interrupted(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     crate::execution::begin(store, authorities, session, execution).map(|_| ())?;
-    crate::execution::Change::Interrupted(crate::execution::InterruptionReason::Shutdown)
-        .record(store, authorities, session, execution)
-        .map(|_| ())
+    crate::execution::Change::Interrupted(crate::execution::InterruptionReason::Shutdown).record(
+        store,
+        authorities,
+        session,
+        execution,
+    )?;
+    Ok(())
 }
 
 #[test]
 fn a_service_stop_is_pending_resume_and_a_uniquely_recorded_turn_is_not_duplicated(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
     let clock = FrozenClock(42);
     let ids = CountingIds::default();
@@ -99,7 +106,8 @@ fn a_service_stop_is_pending_resume_and_a_uniquely_recorded_turn_is_not_duplicat
 }
 
 #[test]
-fn an_unsupported_turn_is_announced_but_never_offered_for_continuation() -> Result<(), String> {
+fn an_unsupported_turn_is_announced_but_never_offered_for_continuation(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
     let clock = FrozenClock(7);
     let ids = CountingIds::default();
@@ -131,7 +139,8 @@ fn an_unsupported_turn_is_announced_but_never_offered_for_continuation() -> Resu
 }
 
 #[test]
-fn a_record_without_a_committed_interruption_is_refused() -> Result<(), String> {
+fn a_record_without_a_committed_interruption_is_refused() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
     let clock = FrozenClock(11);
     let ids = CountingIds::default();
@@ -152,14 +161,14 @@ fn a_record_without_a_committed_interruption_is_refused() -> Result<(), String> 
         Resume::Resumable,
     );
     assert!(
-        refused.is_err_and(|error| error.contains("no committed interruption")),
+        refused.is_err_and(|error| error.to_string().contains("no committed interruption")),
         "a record was accepted without the interruption it describes"
     );
     Ok(())
 }
 
 #[test]
-fn a_completed_successor_makes_the_stop_stale() -> Result<(), String> {
+fn a_completed_successor_makes_the_stop_stale() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
     let clock = FrozenClock(31);
     let ids = CountingIds::default();

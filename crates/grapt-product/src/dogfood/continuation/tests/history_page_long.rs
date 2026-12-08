@@ -94,20 +94,23 @@ fn record_failed_execution_with_notice(
     );
     app.on_writer(move |held| -> Result<(), String> {
         let authorities = grapt_types::DeterministicAuthorities::new(&*clock, &*minting);
-        grapt_session::execution::begin(held.store_mut(), &authorities, &session, &execution)?;
+        grapt_session::execution::begin(held.store_mut(), &authorities, &session, &execution)
+            .map_err(|error| error.to_string())?;
         grapt_session::execution::settle_failed(
             held.store_mut(),
             &authorities,
             &session,
             &execution,
             grapt_session::execution::Failure::Generic,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         grapt_session::notice::record_context_repeated(
             held.store_mut(),
             &authorities,
             &session,
             &execution,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         Ok(())
     })??;
     Ok(())
@@ -361,7 +364,10 @@ async fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_dia
                     &execution,
                 )
             };
-            Ok((record()?.position.event, record()?.position.event))
+            Ok((
+                record().map_err(|error| error.to_string())?.position.event,
+                record().map_err(|error| error.to_string())?.position.event,
+            ))
         })??;
         let newest: MessageId = "msg_after_bad_notice"
             .parse()
@@ -389,9 +395,11 @@ async fn malformed_or_oversized_old_notices_spare_new_pages_and_keep_unknown_dia
         let (latest, _) = page(&app, &fixture.session, json!({"limit":"1"}))?;
         assert_eq!(ids(&latest), vec![newest.as_str()]);
         let session = fixture.session.clone();
-        let skipped = app.on_writer(move |held| {
-            grapt_session::notice::skipped_kinds(held.store().connection(), &session)
-        })??;
+        let skipped = app
+            .on_writer(move |held| {
+                grapt_session::notice::skipped_kinds(held.store().connection(), &session)
+            })?
+            .map_err(|error| error.to_string())?;
         assert_eq!(
             skipped,
             vec![grapt_session::notice::SkippedKind {

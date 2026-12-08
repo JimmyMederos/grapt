@@ -16,7 +16,7 @@ pub(in crate::dogfood) fn child_output_for_execution(
             grapt_session::execution::read(inbox.store().connection(), &owner, &closed)
         })
         .map_err(|error| ChildOutcome::Failed(error.to_string()))?
-        .map_err(ChildOutcome::Failed)?;
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
     let [started, terminal] = observations.as_slice() else {
         return Err(ChildOutcome::Failed(
             "the child has no closed execution observation".into(),
@@ -83,7 +83,7 @@ pub(in crate::dogfood) fn child_output_for_execution(
     }
     let rendered = application
         .assistant_json(child, &candidate)
-        .map_err(ChildOutcome::Failed)?;
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
     let value = serde_json::from_str(&rendered)
         .map_err(|error| ChildOutcome::Failed(format!("child answer: {error}")))?;
     Ok(assistant_text(&value))
@@ -104,7 +104,7 @@ pub(super) fn capacity_failure_after_admission(
             grapt_session::execution::failures(inbox.store().connection(), &owner)
         })
         .map_err(|error| ChildOutcome::Failed(error.to_string()))?
-        .map_err(ChildOutcome::Failed)?;
+        .map_err(|error| ChildOutcome::Failed(error.to_string()))?;
     Ok(failures
         .into_iter()
         .rev()

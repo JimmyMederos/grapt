@@ -286,14 +286,31 @@ fn br_earliest_deletion_keeps_versions_and_corruption_refusal() -> TestResult {
         let view = SessionStore::new(&conn);
         let result = view.record(&session);
         if corrupt {
-            assert!(
-                matches!(result, Err(SessionStoreError::Corrupt { .. })),
-                "malformed earliest deletion was accepted: {result:?}"
-            );
-            assert!(matches!(
-                view.exists(&session),
-                Err(SessionStoreError::Corrupt { .. })
-            ));
+            let error = result
+                .err()
+                .ok_or("malformed earliest deletion was accepted")?;
+            let exists = view
+                .exists(&session)
+                .err()
+                .ok_or("corrupt deletion hid existence")?;
+            if payload == "not-json" {
+                for error in [error, exists] {
+                    let SessionStoreError::CorruptDeletionJson { ref source, .. } = error else {
+                        return Err("invalid deletion JSON lost its cause".into());
+                    };
+                    assert!(std::error::Error::source(&error)
+                        .is_some_and(|source| source.is::<serde_json::Error>()));
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "session {session} seed is corrupt: session.deleted.1 JSON: {source}"
+                        )
+                    );
+                }
+            } else {
+                assert!(matches!(error, SessionStoreError::Corrupt { .. }));
+                assert!(matches!(exists, SessionStoreError::Corrupt { .. }));
+            }
         } else {
             assert!(
                 matches!(result, Err(SessionStoreError::Unknown { .. })),

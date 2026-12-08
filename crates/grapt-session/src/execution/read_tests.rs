@@ -74,8 +74,8 @@ fn compared(conn: &Connection, execution: &str) -> Result<(i32, i32), Box<dyn st
     let session: SessionId = "ses_br_execution".parse()?;
     let id = ExecutionId::new(execution).ok_or("fixture execution invalid")?;
     assert_eq!(
-        read(conn, &session, &id),
-        read_ordered(conn, &session, &id, original, false),
+        read(conn, &session, &id).map_err(|error| error.to_string()),
+        read_ordered(conn, &session, &id, original, false).map_err(|error| error.to_string()),
         "public decoder/refusal changed"
     );
     let old = query(conn, original, execution);
@@ -360,7 +360,7 @@ fn br_execution_third_observation_precedes_later_corruption() -> TestResult {
     let session: SessionId = "ses_br_execution".parse()?;
     let execution = ExecutionId::new("exe_target").ok_or("fixture execution invalid")?;
     assert_eq!(
-        read(&conn, &session, &execution),
+        read(&conn, &session, &execution).map_err(|error| error.to_string()),
         Err("execution has more than one terminal observation".to_owned())
     );
     Ok(())
@@ -389,7 +389,7 @@ fn br_execution_json_recovery_preserves_the_first_decoder_refusal() -> TestResul
     let session: SessionId = "ses_br_execution".parse()?;
     let execution = ExecutionId::new("exe_target").ok_or("fixture execution invalid")?;
     assert_eq!(
-        read(&conn, &session, &execution),
+        read(&conn, &session, &execution).map_err(|error| error.to_string()),
         Err("execution observation identity, order, or payload is invalid".to_owned())
     );
     Ok(())

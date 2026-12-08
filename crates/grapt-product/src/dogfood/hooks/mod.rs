@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_session::inbox::InboxGateway;
-use grapt_session::notice::LifecycleHookScope;
+use grapt_session::notice::{LifecycleHookScope, NoticeError};
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
 
@@ -67,7 +67,7 @@ pub(crate) enum HookDispatchError {
     #[error("{0}")]
     Gateway(#[source] grapt_store::gateway::GatewayError),
     #[error("{0}")]
-    Record(#[source] Box<dyn std::error::Error + Send + Sync>),
+    Record(#[source] NoticeError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -366,7 +366,7 @@ impl HookRuntime {
                             &session,
                             event,
                             &text,
-                        )?;
+                        )
                     }
                     LifecycleHookScope::Execution(execution) => {
                         grapt_session::notice::record_lifecycle_hook(
@@ -376,7 +376,7 @@ impl HookRuntime {
                             execution,
                             event,
                             &text,
-                        )?;
+                        )
                     }
                     LifecycleHookScope::Input(input) => {
                         grapt_session::notice::record_input_lifecycle_hook(
@@ -386,10 +386,10 @@ impl HookRuntime {
                             input,
                             event,
                             &text,
-                        )?;
+                        )
                     }
                 }
-                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+                .map(|_| ())
             })
             .await
             .map_err(HookDispatchError::Gateway)?

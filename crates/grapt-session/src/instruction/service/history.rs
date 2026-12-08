@@ -258,7 +258,24 @@ fn row_damage(error: &InstructionError) -> bool {
     match error {
         InstructionError::Sqlite(error) => !grapt_store::sqlite_storage_failure(error),
         InstructionError::EntryBound { .. } => false,
-        _ => true,
+        InstructionError::Corruption { .. }
+        | InstructionError::CacheJson { .. }
+        | InstructionError::CacheHash { .. }
+        | InstructionError::RequestBlobHash(_)
+        | InstructionError::BlobUtf8 { .. }
+        | InstructionError::CorruptIdentity { .. }
+        | InstructionError::CompactionPayload(_)
+        | InstructionError::RevertPayload(_)
+        | InstructionError::InitialIncomplete { .. }
+        | InstructionError::DuplicateObservation { .. }
+        | InstructionError::DuplicateRequired { .. }
+        | InstructionError::UnsupportedVersion { .. }
+        | InstructionError::TimeRegression { .. }
+        | InstructionError::Delta(_)
+        | InstructionError::ForkBoundary(_)
+        | InstructionError::ForkLineage(_)
+        | InstructionError::Store(_)
+        | InstructionError::Decode(_) => true,
     }
 }
 
@@ -598,10 +615,8 @@ fn decode_hash_map(
     raw: &str,
     field: &'static str,
 ) -> Result<BTreeMap<InstructionKey, InstructionHash>, InstructionError> {
-    let value: Value =
-        serde_json::from_str(raw).map_err(|source| InstructionError::Corruption {
-            reason: format!("{field} is invalid JSON: {source}"),
-        })?;
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|source| InstructionError::CacheJson { field, source })?;
     let Value::Object(map) = value else {
         return Err(InstructionError::Corruption {
             reason: format!("{field} is not an object"),
@@ -617,11 +632,11 @@ fn decode_hash_map(
                     reason: format!("{field} contains a non-string hash for {key}"),
                 });
             };
-            let hash = hash
-                .parse()
-                .map_err(|source| InstructionError::Corruption {
-                    reason: format!("{field} contains an invalid hash for {key}: {source}"),
-                })?;
+            let hash = hash.parse().map_err(|source| InstructionError::CacheHash {
+                field,
+                key: key.clone(),
+                source,
+            })?;
             Ok((key, hash))
         })
         .collect()

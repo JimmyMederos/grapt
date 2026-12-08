@@ -246,9 +246,11 @@ async fn a_failed_hook_warns_and_continues_unless_the_user_required_it() -> Resu
         }
         plan.check()?;
         let owner = session.clone();
-        let notices = inbox.on_writer(move |held| {
-            grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
-        })??;
+        let notices = inbox
+            .on_writer(move |held| {
+                grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+            })?
+            .map_err(|error| error.to_string())?;
         assert!(
             notices.iter().any(|notice| notice
                 .text
@@ -360,9 +362,11 @@ async fn an_optional_hook_timeout_does_not_fail_a_finished_required_hook() -> Re
     let notes = runtime.fire(Event::Stop, &session, None).await?;
     assert_eq!(notes, ["kept"], "the finished hook's result was discarded");
     let owner = session.clone();
-    let notices = inbox.on_writer(move |held| {
-        grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
-    })??;
+    let notices = inbox
+        .on_writer(move |held| {
+            grapt_session::notice::lifecycle_hook_notices(held.store().connection(), &owner)
+        })?
+        .map_err(|error| error.to_string())?;
     assert!(
         notices
             .iter()

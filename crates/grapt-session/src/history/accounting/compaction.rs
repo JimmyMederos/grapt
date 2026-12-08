@@ -1,4 +1,5 @@
 //! The summary provider call is a separate Physical Attempt, even on the same Step.
+use super::AccountingError;
 use crate::history::accounting_model::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot, MAX_ACCOUNTING_ATTEMPTS,
 };
@@ -46,22 +47,25 @@ impl Calls {
         kind: &str,
         raw: &str,
         position: CommittedPosition,
-    ) -> Result<PhysicalAttemptId, String> {
-        let (name, version) = kind
-            .rsplit_once('.')
-            .ok_or("compaction call version absent")?;
+    ) -> Result<PhysicalAttemptId, AccountingError> {
+        let (name, version) = kind.rsplit_once('.').ok_or(AccountingError::Unsupported(
+            "compaction call version absent",
+        ))?;
         if version != "1" || !KINDS.contains(&name) {
-            return Err("unsupported compaction call version".into());
+            return Err(AccountingError::Unsupported(
+                "unsupported compaction call version",
+            ));
         }
-        let value: Value =
-            serde_json::from_str(raw).map_err(|_| "compaction call payload is not JSON")?;
+        let value: Value = serde_json::from_str(raw).map_err(AccountingError::CompactionJson)?;
         let (attempt, coordinates, outcome) = match name {
             "session.compaction.call.started" => {
-                let coordinates = compaction_call::decode_started(&value)?;
+                let coordinates = compaction_call::decode_started(&value)
+                    .map_err(AccountingError::CompactionPayload)?;
                 (coordinates.attempt.clone(), Some(coordinates), None)
             }
             "session.compaction.call.ended" => {
-                let (coordinates, outcome) = compaction_call::decode_ended(&value)?;
+                let (coordinates, outcome) = compaction_call::decode_ended(&value)
+                    .map_err(AccountingError::CompactionPayload)?;
                 (
                     coordinates.attempt.clone(),
                     Some(coordinates),
@@ -69,10 +73,12 @@ impl Calls {
                 )
             }
             _ => {
-                let fact = session_message::decode_observed(&value).map_err(|e| e.to_string())?;
+                let fact = session_message::decode_observed(&value)?;
                 let call = self.entry(fact.attempt().clone())?;
                 if call.usage.len() == 64 {
-                    return Err("a compaction call exceeds 64 usage observations".into());
+                    return Err(AccountingError::Bound(
+                        "a compaction call exceeds 64 usage observations",
+                    ));
                 }
                 call.usage.push(fact.usage().clone());
                 return Ok(fact.attempt().clone());
@@ -81,17 +87,21 @@ impl Calls {
         let call = self.entry(attempt.clone())?;
         if let Some(existing) = &call.coordinates {
             if Some(existing) != coordinates.as_ref() {
-                return Err("compaction call coordinates conflict".into());
+                return Err(AccountingError::Conflict(
+                    "compaction call coordinates conflict",
+                ));
             }
         }
         if let Some(outcome) = outcome {
             if call.ended.is_some() {
-                return Err("compaction call ended twice".into());
+                return Err(AccountingError::Conflict("compaction call ended twice"));
             }
             call.ended = Some(outcome);
         } else {
             if call.opening.is_some() || call.ended.is_some() {
-                return Err("compaction call opening is repeated or follows its end".into());
+                return Err(AccountingError::Conflict(
+                    "compaction call opening is repeated or follows its end",
+                ));
             }
             call.opening = Some(position);
         }
@@ -99,21 +109,22 @@ impl Calls {
         Ok(attempt)
     }
 
-    fn entry(&mut self, attempt: PhysicalAttemptId) -> Result<&mut Call, String> {
+    fn entry(&mut self, attempt: PhysicalAttemptId) -> Result<&mut Call, AccountingError> {
         if !self.0.contains_key(&attempt) && self.0.len() == MAX_ACCOUNTING_ATTEMPTS {
-            return Err(format!(
-                "accounting exceeds {MAX_ACCOUNTING_ATTEMPTS} attempts"
-            ));
+            return Err(AccountingError::AttemptBound(MAX_ACCOUNTING_ATTEMPTS));
         }
         Ok(self.0.entry(attempt).or_default())
     }
 
-    pub(super) fn append_to(self, snapshot: &mut AccountingSnapshot) -> Result<(), String> {
+    pub(super) fn append_to(
+        self,
+        snapshot: &mut AccountingSnapshot,
+    ) -> Result<(), AccountingError> {
         for (attempt, call) in self.0 {
             if snapshot.attempts.iter().any(|a| a.attempt == attempt) {
-                return Err(
-                    "Physical Attempt appears in both assistant and compaction accounting".into(),
-                );
+                return Err(AccountingError::Conflict(
+                    "Physical Attempt appears in both assistant and compaction accounting",
+                ));
             }
             snapshot.attempts.push(AccountingAttempt {
                 attempt,
@@ -124,8 +135,7 @@ impl Calls {
                 step: call.coordinates.map(|c| c.step),
                 // The coding Step's model does not prove the summary's target.
                 selection: None,
-                usage: grapt_types::usage::reconcile_usage(&call.usage)
-                    .map_err(|e| e.to_string())?,
+                usage: grapt_types::usage::reconcile_usage(&call.usage)?,
                 opening: call.opening,
                 first_block: None,
                 step_terminal: None,

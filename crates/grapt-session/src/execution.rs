@@ -1,5 +1,60 @@
 //! Durable observations of process-local execution, never ownership or replay
 //! instructions. Only the runtime coordinator can answer whether work is active.
+#[derive(Debug, thiserror::Error)]
+pub enum ExecutionError {
+    #[error("{0}")]
+    Visibility(#[from] grapt_store::history_visibility::VisibilityError),
+
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("{0}")]
+    MalformedStoredJson(#[source] rusqlite::Error),
+    #[error("{0}")]
+    InvalidStoredField(#[source] rusqlite::Error),
+    #[error("{0}")]
+    Write(#[from] grapt_store::WriteError),
+    #[error("{0}")]
+    Session(#[from] crate::SessionStoreError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Identity(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    Range(#[from] std::num::TryFromIntError),
+    #[error("execution observation would duplicate, skip, or resurrect its lifecycle")]
+    InvalidTransition,
+    #[error("execution observation time is negative")]
+    NegativeTime,
+    #[error("execution observation event identity repeated")]
+    DuplicateEvent,
+    #[error("execution has more than one terminal observation")]
+    MultipleTerminals,
+    #[error("execution observation kind is invalid")]
+    InvalidKind,
+    #[error("execution observation identity, order, or payload is invalid")]
+    InvalidObservation,
+    #[error("execution failure or interruption is malformed")]
+    InvalidTerminal,
+    #[error("execution failure history exceeds its bound")]
+    FailureHistoryBound,
+    #[error("execution failure belongs to another Session")]
+    WrongSession,
+    #[error("invalid failed execution id")]
+    InvalidFailedExecution,
+    #[error("execution failure has no validated terminal")]
+    MissingTerminal,
+}
+
+impl From<rusqlite::Error> for ExecutionError {
+    fn from(source: rusqlite::Error) -> Self {
+        if crate::stored_json::is_malformed(&source) {
+            Self::MalformedStoredJson(source)
+        } else {
+            Self::Sqlite(source)
+        }
+    }
+}
+
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, FencedWriter, GovernedTransaction,
@@ -227,7 +282,7 @@ pub fn begin(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Observation, String> {
+) -> Result<Observation, ExecutionError> {
     Change::Start.record(store, authorities, session, execution)
 }
 
@@ -239,7 +294,7 @@ pub fn settle(
     session: &SessionId,
     execution: &ExecutionId,
     outcome: Outcome,
-) -> Result<Observation, String> {
+) -> Result<Observation, ExecutionError> {
     let change = match outcome {
         Outcome::Succeeded => Change::Succeeded,
         Outcome::Failed => Change::Failed(Failure::Generic),
@@ -256,7 +311,7 @@ pub fn settle_failed(
     session: &SessionId,
     execution: &ExecutionId,
     failure: Failure,
-) -> Result<Observation, String> {
+) -> Result<Observation, ExecutionError> {
     Change::Failed(failure).record(store, authorities, session, execution)
 }
 
@@ -267,16 +322,12 @@ impl Change {
         authorities: &DeterministicAuthorities<'_>,
         session: &SessionId,
         execution: &ExecutionId,
-    ) -> Result<Observation, String> {
+    ) -> Result<Observation, ExecutionError> {
         // Consume the already elected writer; observations cannot elect ownership.
-        let writer = store
-            .fencing_token(&AggregateId::Session(session.clone()))
-            .map_err(|error| error.to_string())?;
-        let tx = store
-            .governed_transaction()
-            .map_err(|error| error.to_string())?;
+        let writer = store.fencing_token(&AggregateId::Session(session.clone()))?;
+        let tx = store.governed_transaction()?;
         let observed = self.append_within(&tx, writer, authorities, session, execution)?;
-        tx.commit().map_err(|error| error.to_string())?.discard();
+        tx.commit()?.discard();
         Ok(observed)
     }
 
@@ -289,28 +340,21 @@ impl Change {
         authorities: &DeterministicAuthorities<'_>,
         session: &SessionId,
         execution: &ExecutionId,
-    ) -> Result<Observation, String> {
+    ) -> Result<Observation, ExecutionError> {
         let (outcome, failure, interruption) = match self {
             Change::Start => (None, None, None),
             Change::Succeeded => (Some(Outcome::Succeeded), None, None),
             Change::Failed(failure) => (Some(Outcome::Failed), Some(failure.public()), None),
             Change::Interrupted(reason) => (Some(Outcome::Interrupted), None, Some(reason)),
         };
-        SessionStore::new(tx)
-            .record(session)
-            .map_err(|error| error.to_string())?;
+        SessionStore::new(tx).record(session)?;
         let prior = read(tx, session, execution)?;
         match (outcome, prior.as_slice()) {
             (None, []) | (Some(_), [Observation { outcome: None, .. }]) => {}
             (Some(expected), [_, terminal]) if terminal.outcome == Some(expected) => {
                 return Ok(terminal.clone())
             }
-            _ => {
-                return Err(
-                    "execution observation would duplicate, skip, or resurrect its lifecycle"
-                        .into(),
-                )
-            }
+            _ => return Err(ExecutionError::InvalidTransition),
         }
         let kind = kind(outcome);
         let data = serde_json::to_value(Data {
@@ -321,14 +365,11 @@ impl Change {
                 message: failure.message.clone(),
             }),
             reason: interruption,
-        })
-        .map_err(|error| error.to_string())?;
-        let event: EventId = format!("evt_{}", authorities.mint().as_str())
-            .parse()
-            .map_err(|error: grapt_types::IdError| error.to_string())?;
+        })?;
+        let event: EventId = format!("evt_{}", authorities.mint().as_str()).parse()?;
         let created_ms = authorities.now().as_millis();
         if created_ms < 0 {
-            return Err("execution observation time is negative".into());
+            return Err(ExecutionError::NegativeTime);
         }
         let appended = EventStore::append_within(
             tx,
@@ -342,10 +383,9 @@ impl Change {
                 data: &data,
             },
             &mut [],
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         let Appended::Committed { seq } = appended else {
-            return Err("execution observation event identity repeated".into());
+            return Err(ExecutionError::DuplicateEvent);
         };
         Ok(Observation {
             position: CommittedPosition {
@@ -385,7 +425,7 @@ pub fn read(
     connection: &rusqlite::Connection,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Vec<Observation>, String> {
+) -> Result<Vec<Observation>, ExecutionError> {
     read_ordered(connection, session, execution, READ_SQL, true)
 }
 
@@ -395,17 +435,13 @@ fn read_ordered(
     execution: &ExecutionId,
     sql: &str,
     recover_json_order: bool,
-) -> Result<Vec<Observation>, String> {
-    let mut query = connection.prepare(sql).map_err(|error| error.to_string())?;
-    let mut rows = query
-        .query((session.as_str(), execution.as_str()))
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<Observation>, ExecutionError> {
+    let mut query = connection.prepare(sql)?;
+    let mut rows = query.query((session.as_str(), execution.as_str()))?;
     let mut observations = Vec::new();
     while let Some(row) = match rows.next() {
         Ok(row) => row,
-        Err(rusqlite::Error::SqliteFailure(_, Some(detail)))
-            if recover_json_order && detail == "malformed JSON" =>
-        {
+        Err(source) if recover_json_order && crate::stored_json::is_malformed(&source) => {
             // Sorting owned kinds can inspect JSON after the third observation.
             // Replay the original sequence-index walk only on that SQLite JSON
             // failure, preserving which corruption the streaming decoder reports.
@@ -413,24 +449,24 @@ fn read_ordered(
             let sequence_order = READ_SQL.replacen("ORDER BY +seq", "ORDER BY seq", 1);
             return read_ordered(connection, session, execution, &sequence_order, false);
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ExecutionError::from(error)),
     } {
         if observations.len() == 2 {
-            return Err("execution has more than one terminal observation".into());
+            return Err(ExecutionError::MultipleTerminals);
         }
-        let id: String = row.get(0).map_err(|error| error.to_string())?;
-        let seq: i64 = row.get(1).map_err(|error| error.to_string())?;
-        let seq = u64::try_from(seq).map_err(|error| error.to_string())?;
-        let created_ms: i64 = row.get(2).map_err(|error| error.to_string())?;
-        let event_kind: String = row.get(3).map_err(|error| error.to_string())?;
-        let raw: String = row.get(4).map_err(|error| error.to_string())?;
-        let data: Data = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let id = bounded_text(row, 0)?;
+        let seq: i64 = row.get(1)?;
+        let seq = u64::try_from(seq)?;
+        let created_ms: i64 = row.get(2)?;
+        let event_kind: String = row.get(3)?;
+        let raw = bounded_text(row, 4)?;
+        let data: Data = serde_json::from_str(&raw)?;
         let outcome = match event_kind.as_str() {
             "session.execution.started.1" => None,
             "session.execution.succeeded.1" => Some(Outcome::Succeeded),
             "session.execution.failed.1" => Some(Outcome::Failed),
             "session.execution.interrupted.1" => Some(Outcome::Interrupted),
-            _ => return Err("execution observation kind is invalid".into()),
+            _ => return Err(ExecutionError::InvalidKind),
         };
         if data.session != session.as_str()
             || data.execution != execution.as_str()
@@ -439,20 +475,18 @@ fn read_ordered(
             || (data.error.is_some() != (outcome == Some(Outcome::Failed)))
             || (data.reason.is_some() != (outcome == Some(Outcome::Interrupted)))
         {
-            return Err("execution observation identity, order, or payload is invalid".into());
+            return Err(ExecutionError::InvalidObservation);
         }
         if data
             .error
             .as_ref()
             .is_some_and(|error| !valid_failure(error))
         {
-            return Err("execution failure or interruption is malformed".into());
+            return Err(ExecutionError::InvalidTerminal);
         }
         observations.push(Observation {
             position: CommittedPosition {
-                event: id
-                    .parse()
-                    .map_err(|error: grapt_types::IdError| error.to_string())?,
+                event: id.parse()?,
                 seq,
                 created_ms,
             },
@@ -469,13 +503,22 @@ fn read_ordered(
     Ok(observations)
 }
 
+fn bounded_text(row: &rusqlite::Row<'_>, index: usize) -> Result<String, ExecutionError> {
+    row.get(index).map_err(|source| match source {
+        rusqlite::Error::InvalidColumnType(_, _, rusqlite::types::Type::Null) => {
+            ExecutionError::InvalidStoredField(source)
+        }
+        source => source.into(),
+    })
+}
+
 /// Bounded durable failures for transcript readers, including executions that
 /// failed before an assistant message existed. Every row reuses the lifecycle
 /// validator; malformed or resurrected observations cannot disappear as empty.
 pub fn failures(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<Observation>, String> {
+) -> Result<Vec<Observation>, ExecutionError> {
     failures_at(connection, session, None)
 }
 
@@ -484,7 +527,7 @@ pub fn failure_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: grapt_types::EventSeq,
-) -> Result<Option<Observation>, String> {
+) -> Result<Option<Observation>, ExecutionError> {
     Ok(failures_at(connection, session, Some(at.value()))?.pop())
 }
 
@@ -492,43 +535,36 @@ fn failures_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: Option<u64>,
-) -> Result<Vec<Observation>, String> {
+) -> Result<Vec<Observation>, ExecutionError> {
     let limit: usize = if at.is_some() { 1 } else { 128 };
-    let at = at
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let visible = grapt_store::history_visibility::HistoryVisibility::read(connection, session)
-        .map_err(|error| error.to_string())?
-        .sql("seq");
-    let mut query = connection
-        .prepare(&format!(
-            "SELECT CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END
+    let at = at.map(i64::try_from).transpose()?;
+    let visible =
+        grapt_store::history_visibility::HistoryVisibility::read(connection, session)?.sql("seq");
+    let mut query = connection.prepare(&format!(
+        "SELECT CASE WHEN length(CAST(data AS BLOB)) <= 4096 THEN data END
          FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
          AND type = 'session.execution.failed.1' AND {visible}
          AND (?2 IS NULL OR seq = ?2) ORDER BY seq LIMIT ?3"
-        ))
-        .map_err(|error| error.to_string())?;
-    let probe = i64::try_from(limit + 1).map_err(|error| error.to_string())?;
-    let mut rows = query
-        .query(rusqlite::params![session.as_str(), at, probe])
-        .map_err(|error| error.to_string())?;
+    ))?;
+    let probe = i64::try_from(limit + 1)?;
+    let mut rows = query.query(rusqlite::params![session.as_str(), at, probe])?;
     let mut failures = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+    while let Some(row) = rows.next()? {
         if failures.len() == limit {
-            return Err("execution failure history exceeds its bound".into());
+            return Err(ExecutionError::FailureHistoryBound);
         }
-        let raw: String = row.get(0).map_err(|error| error.to_string())?;
-        let data: Data = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let raw = bounded_text(row, 0)?;
+        let data: Data = serde_json::from_str(&raw)?;
         if data.session != session.as_str() {
-            return Err("execution failure belongs to another Session".into());
+            return Err(ExecutionError::WrongSession);
         }
-        let execution = ExecutionId::new(data.execution).ok_or("invalid failed execution id")?;
+        let execution =
+            ExecutionId::new(data.execution).ok_or(ExecutionError::InvalidFailedExecution)?;
         let history = read(connection, session, &execution)?;
         let terminal = history
             .get(1)
             .filter(|held| held.outcome == Some(Outcome::Failed))
-            .ok_or("execution failure has no validated terminal")?;
+            .ok_or(ExecutionError::MissingTerminal)?;
         failures.push(terminal.clone());
     }
     Ok(failures)

@@ -69,7 +69,7 @@ fn assert_corrupt_history_and_bound(
     let refusal = execution::failures(store.connection(), session)
         .err()
         .ok_or("failure history silently exceeded its bound")?;
-    assert!(refusal.contains("exceeds its bound"));
+    assert!(refusal.to_string().contains("exceeds its bound"));
     Ok(())
 }
 

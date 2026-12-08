@@ -1,4 +1,32 @@
 //! Canonical user image references; pixels remain in verified immutable artifacts.
+#[derive(Debug, thiserror::Error)]
+pub enum ImageReferenceError {
+    #[error("user image metadata is not an object")]
+    MetadataShape,
+    #[error("user image metadata has unknown fields")]
+    UnexpectedMetadataField,
+    #[error("user image metadata is missing")]
+    MissingMetadata,
+    #[error("user image metadata version is invalid")]
+    UnsupportedVersion,
+    #[error("user image references are missing")]
+    MissingReferences,
+    #[error("user image count exceeds its bound")]
+    CountBound,
+    #[error("image reference is not an object")]
+    ReferenceShape,
+    #[error("image reference has unknown fields")]
+    UnexpectedReferenceField,
+    #[error("image reference identity is invalid")]
+    ReferenceIdentity,
+    #[error("image artifact identity is invalid")]
+    ArtifactIdentity,
+    #[error("image artifact digest is invalid")]
+    ArtifactDigest,
+    #[error("image reference length exceeds its bound")]
+    LengthBound,
+}
+
 use super::*;
 use grapt_types::{ArtifactDigest, ArtifactId, ArtifactRef};
 pub(super) fn metadata(images: &[ArtifactRef]) -> Result<Option<Value>, InboxError> {
@@ -21,13 +49,13 @@ pub(super) fn metadata(images: &[ArtifactRef]) -> Result<Option<Value>, InboxErr
     ))
 }
 /// Decode only this canonical user metadata shape, failing on corrupt references.
-pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, String> {
+pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, ImageReferenceError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
     let root = value
         .as_object()
-        .ok_or("user image metadata is not an object")?;
+        .ok_or(ImageReferenceError::MetadataShape)?;
     if !root.contains_key("userImages") {
         return Ok(Vec::new());
     }
@@ -35,42 +63,42 @@ pub fn references(value: Option<&Value>) -> Result<Vec<ArtifactRef>, String> {
         .keys()
         .any(|key| !matches!(key.as_str(), "userImages" | "origin" | "maxSteps"))
     {
-        return Err("user image metadata has unknown fields".into());
+        return Err(ImageReferenceError::UnexpectedMetadataField);
     }
     let images = root
         .get("userImages")
         .and_then(Value::as_object)
-        .ok_or("user image metadata is missing")?;
+        .ok_or(ImageReferenceError::MissingMetadata)?;
     if images.len() != 2 || images.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err("user image metadata version is invalid".into());
+        return Err(ImageReferenceError::UnsupportedVersion);
     }
     let rows = images
         .get("artifacts")
         .and_then(Value::as_array)
-        .ok_or("user image references are missing")?;
+        .ok_or(ImageReferenceError::MissingReferences)?;
     if rows.is_empty() || rows.len() > 4 {
-        return Err("user image count exceeds its bound".into());
+        return Err(ImageReferenceError::CountBound);
     }
     rows.iter()
         .map(|row| {
-            let row = row.as_object().ok_or("image reference is not an object")?;
+            let row = row.as_object().ok_or(ImageReferenceError::ReferenceShape)?;
             if row.len() != 3 {
-                return Err("image reference has unknown fields".into());
+                return Err(ImageReferenceError::UnexpectedReferenceField);
             }
             let string = |name| {
                 row.get(name)
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty() && s.len() <= 256)
-                    .ok_or("image reference identity is invalid")
+                    .ok_or(ImageReferenceError::ReferenceIdentity)
             };
-            let id = ArtifactId::new(string("id")?).ok_or("image artifact identity is invalid")?;
-            let digest =
-                ArtifactDigest::new(string("digest")?).ok_or("image artifact digest is invalid")?;
+            let id = ArtifactId::new(string("id")?).ok_or(ImageReferenceError::ArtifactIdentity)?;
+            let digest = ArtifactDigest::new(string("digest")?)
+                .ok_or(ImageReferenceError::ArtifactDigest)?;
             let length = row
                 .get("length")
                 .and_then(Value::as_u64)
                 .filter(|n| *n > 0 && *n <= 1024 * 1024)
-                .ok_or("image reference length exceeds its bound")?;
+                .ok_or(ImageReferenceError::LengthBound)?;
             Ok(ArtifactRef::new(id, length, digest))
         })
         .collect()

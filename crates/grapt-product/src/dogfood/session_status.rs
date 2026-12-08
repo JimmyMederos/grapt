@@ -139,7 +139,7 @@ impl SessionStatusEmitter {
             store,
             &grapt_types::DeterministicAuthorities::new(clock, ids),
             crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
-            first,
+            &mut |store, session| first(store, session).map_err(Into::into),
         ) {
             Ok(recovery) => recovery,
             Err(error) => {

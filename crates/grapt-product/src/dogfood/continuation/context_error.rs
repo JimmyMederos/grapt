@@ -186,7 +186,7 @@ impl From<grapt_session::inbox::operation_mail::PresentedRowsError> for ContextE
             PresentedRowsError::SourceBytes { charge, remaining } => {
                 Self::capacity(Bound::CapturedMail, Unit::Bytes, charge, remaining)
             }
-            PresentedRowsError::Failed(detail) => Self::Failed(detail),
+            PresentedRowsError::Failed(error) => Self::Failed(error.to_string()),
         }
     }
 }

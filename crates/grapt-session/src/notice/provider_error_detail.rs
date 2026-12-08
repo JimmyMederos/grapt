@@ -1,5 +1,6 @@
 //! Fixed product text beside a failed physical attempt; never vendor text.
 use super::query::{append_in, kind_rows, kind_rows_at, MAX_NOTICE_DATA_BYTES};
+use crate::notice::NoticeError;
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::PhysicalAttemptId;
@@ -53,7 +54,7 @@ fn decode(
     session: &SessionId,
     position: CommittedPosition,
     data: Data,
-) -> Result<ProviderErrorDetailNotice, String> {
+) -> Result<ProviderErrorDetailNotice, NoticeError> {
     let outcome = [
         ProviderErrorOutcome::EnableHint,
         ProviderErrorOutcome::Saved,
@@ -61,17 +62,23 @@ fn decode(
     ]
     .into_iter()
     .find(|outcome| outcome.text() == data.reason)
-    .ok_or("provider-error-detail notice contains non-product text")?;
+    .ok_or(NoticeError::Invalid(
+        "provider-error-detail notice contains non-product text",
+    ))?;
     if data.session != session.as_str()
         || data.kind != PROVIDER_ERROR_DETAIL
         || data.attempt.len() > 256
     {
-        return Err("provider-error-detail notice identity is invalid".into());
+        return Err(NoticeError::Invalid(
+            "provider-error-detail notice identity is invalid",
+        ));
     }
     Ok(ProviderErrorDetailNotice {
         position,
-        execution: ExecutionId::new(data.execution).ok_or("invalid notice execution")?,
-        attempt: PhysicalAttemptId::new(data.attempt).ok_or("invalid notice attempt")?,
+        execution: ExecutionId::new(data.execution)
+            .ok_or(NoticeError::Invalid("invalid notice execution"))?,
+        attempt: PhysicalAttemptId::new(data.attempt)
+            .ok_or(NoticeError::Invalid("invalid notice attempt"))?,
         outcome,
     })
 }
@@ -81,7 +88,7 @@ fn prior_notice(
     session: &SessionId,
     field: &str,
     value: &str,
-) -> Result<Option<ProviderErrorDetailNotice>, String> {
+) -> Result<Option<ProviderErrorDetailNotice>, NoticeError> {
     use rusqlite::OptionalExtension;
     let row: Option<(String, i64, i64, String)> = tx
         .query_row(
@@ -99,24 +106,17 @@ fn prior_notice(
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .optional()
-        .map_err(|error| error.to_string())?;
+        .optional()?;
     row.map(|(id, seq, created_ms, raw)| {
         if created_ms < 0 {
-            return Err("notice time is negative".into());
+            return Err(NoticeError::Invalid("notice time is negative"));
         }
         let position = CommittedPosition {
-            event: id
-                .parse()
-                .map_err(|error: grapt_types::IdError| error.to_string())?,
-            seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+            event: id.parse()?,
+            seq: u64::try_from(seq)?,
             created_ms,
         };
-        decode(
-            session,
-            position,
-            serde_json::from_str(&raw).map_err(|e| e.to_string())?,
-        )
+        decode(session, position, serde_json::from_str(&raw)?)
     })
     .transpose()
 }
@@ -130,24 +130,20 @@ pub fn record_provider_error_detail(
     execution: &ExecutionId,
     attempt: &PhysicalAttemptId,
     outcome: ProviderErrorOutcome,
-) -> Result<Option<ProviderErrorDetailNotice>, String> {
+) -> Result<Option<ProviderErrorDetailNotice>, NoticeError> {
     if attempt.as_str().len() > 256 {
-        return Err("notice attempt exceeds its byte bound".into());
+        return Err(NoticeError::Bound("notice attempt exceeds its byte bound"));
     }
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     // Ownership first, for every kind: one attempt never changes execution.
     if let Some(prior) = prior_notice(&tx, session, "$.attemptID", attempt.as_str())? {
         if &prior.execution != execution {
-            return Err("notice attempt belongs to another execution".into());
+            return Err(NoticeError::Conflict(
+                "notice attempt belongs to another execution",
+            ));
         }
         return Ok(None);
     }
@@ -164,10 +160,9 @@ pub fn record_provider_error_detail(
         attempt: attempt.as_str().into(),
         kind: PROVIDER_ERROR_DETAIL.into(),
         reason: outcome.text().into(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(ProviderErrorDetailNotice {
         position,
         execution: execution.clone(),
@@ -178,7 +173,7 @@ pub fn record_provider_error_detail(
 pub fn provider_error_detail_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<ProviderErrorDetailNotice>, String> {
+) -> Result<Vec<ProviderErrorDetailNotice>, NoticeError> {
     kind_rows::<Data>(connection, session, PROVIDER_ERROR_DETAIL)?
         .into_iter()
         .map(|(position, data)| decode(session, position, data))
@@ -190,7 +185,7 @@ pub(super) fn at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     sequence: u64,
-) -> Result<Vec<ProviderErrorDetailNotice>, String> {
+) -> Result<Vec<ProviderErrorDetailNotice>, NoticeError> {
     kind_rows_at::<Data>(connection, session, PROVIDER_ERROR_DETAIL, Some(sequence))?
         .into_iter()
         .map(|(position, data)| decode(session, position, data))

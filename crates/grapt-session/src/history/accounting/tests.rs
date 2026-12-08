@@ -2,6 +2,7 @@ use super::*;
 use grapt_store::event::session_message::{
     self, AssistantMessageOpenedFact, ContentBlockKind, ContentBlockOpenedFact, UsageObservedFact,
 };
+use grapt_store::read_snapshot::ReadSnapshotError;
 use grapt_types::{AttemptUsage, TokenCount, UsageField, UsageObservationPhase};
 use grapt_types::{PhysicalAttemptId, StepNumber};
 use rusqlite::Connection;
@@ -32,14 +33,12 @@ impl Fixture {
         let connection = Connection::open(&path)?;
         Ok(Self { connection, path })
     }
-    fn read(&self, session: &str) -> Result<AccountingSnapshot, String> {
-        let log = grapt_store::EventLog::open_read_only(&self.path).map_err(|e| e.to_string())?;
-        log.with_read_snapshot(|snapshot| {
-            SessionHistoryStore::accounting_snapshot(
-                snapshot,
-                &session.parse().map_err(|_| "session")?,
-            )
-        })
+    fn read(&self, session: &str) -> Result<AccountingSnapshot, Box<dyn std::error::Error>> {
+        let log = grapt_store::EventLog::open_read_only(&self.path)?;
+        let session = session.parse()?;
+        Ok(log.with_read_snapshot::<_, ReadSnapshotError>(|snapshot| {
+            Ok(SessionHistoryStore::accounting_snapshot(snapshot, &session))
+        })??)
     }
     fn finish(self) -> TestResult {
         drop(self.connection);
@@ -243,7 +242,7 @@ fn lua_snapshot_skips_what_the_owner_skips_and_refuses_owned_corruption() -> Tes
         .err()
         .ok_or("unversioned owned row skipped")?;
     assert!(
-        refusal.contains("seq 0 (session.step.ended)"),
+        refusal.to_string().contains("seq 0 (session.step.ended)"),
         "refusal lost its row: {refusal}"
     );
     raw(
@@ -258,7 +257,9 @@ fn lua_snapshot_skips_what_the_owner_skips_and_refuses_owned_corruption() -> Tes
         .err()
         .ok_or("corrupt owned row skipped")?;
     assert!(
-        refusal.contains("seq 3 (session.content.appended)"),
+        refusal
+            .to_string()
+            .contains("seq 3 (session.content.appended)"),
         "refusal lost its row: {refusal}"
     );
     conn.finish()
@@ -306,7 +307,9 @@ fn lua_snapshot_bounds_and_malformed_rows_are_visible() -> TestResult {
         .err()
         .ok_or("first page skipped a negative sequence")?;
     assert!(
-        refusal.contains(&format!("the stored sequence is {}", i64::MIN)),
+        refusal
+            .to_string()
+            .contains(&format!("the stored sequence is {}", i64::MIN)),
         "{refusal}"
     );
     conn.finish()
@@ -363,9 +366,11 @@ fn lua_snapshot_concurrent_append_and_restart_keep_one_read_boundary() -> TestRe
     {
         let log = grapt_store::EventLog::open_read_only(&conn.path)?;
         let interrupted: Result<(), String> = log.with_read_snapshot(|snapshot| {
-            let before = SessionHistoryStore::accounting_snapshot(snapshot, &session)?;
+            let before = SessionHistoryStore::accounting_snapshot(snapshot, &session)
+                .map_err(|error| error.to_string())?;
             usage(&conn, "ses_snapshot", 140, "pat_snapshot", 17).map_err(|e| e.to_string())?;
-            let during = SessionHistoryStore::accounting_snapshot(snapshot, &session)?;
+            let during = SessionHistoryStore::accounting_snapshot(snapshot, &session)
+                .map_err(|error| error.to_string())?;
             assert_eq!(
                 before.last_seq, during.last_seq,
                 "concurrent append crossed snapshot"
@@ -373,7 +378,7 @@ fn lua_snapshot_concurrent_append_and_restart_keep_one_read_boundary() -> TestRe
             assert!(during.attempts[0].usage.input_fresh().is_none());
             Err("interrupted reader".into())
         });
-        assert_eq!(interrupted, Err("interrupted reader".into()));
+        assert_eq!(interrupted, Err::<(), _>("interrupted reader".into()));
     }
     let restarted = conn.read("ses_snapshot")?;
     assert_eq!(restarted.last_seq, Some(140));
@@ -407,7 +412,7 @@ fn lua_snapshot_attempt_observation_and_total_byte_budgets_refuse() -> TestResul
         conn.execute_batch("COMMIT;")?;
         let refusal = conn.read(session).err().ok_or("bound survived")?;
         assert!(
-            refusal.contains(if distinct {
+            refusal.to_string().contains(if distinct {
                 "8192 attempts"
             } else {
                 "64 usage observations"
@@ -430,7 +435,10 @@ fn lua_snapshot_attempt_observation_and_total_byte_budgets_refuse() -> TestResul
     }
     conn.execute_batch("COMMIT;")?;
     let refusal = conn.read("ses_bytes").err().ok_or("byte budget survived")?;
-    assert!(refusal.contains("64 MiB"), "wrong refusal: {refusal}");
+    assert!(
+        refusal.to_string().contains("64 MiB"),
+        "wrong refusal: {refusal}"
+    );
     conn.finish()
 }
 

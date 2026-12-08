@@ -153,7 +153,7 @@ impl HookSettings {
     ) -> Result<(), String> {
         let events = value.as_object().ok_or("hooks must be an event object")?;
         for (name, bindings) in events {
-            let event = Event::parse(name.value().as_str())?;
+            let event = Event::parse(name.value().as_str()).map_err(|error| error.to_string())?;
             let bindings = bindings
                 .value()
                 .as_array()

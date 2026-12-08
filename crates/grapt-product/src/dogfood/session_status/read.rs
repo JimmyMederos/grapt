@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 // Absence, unreadable storage and a changed live owner remain separate facts.
 enum ReadError {
-    Unreadable(String),
+    Unreadable(grapt_session::service_state::ServiceStateError),
     Unconfirmed(ConfirmationError),
     Encoding(String),
 }

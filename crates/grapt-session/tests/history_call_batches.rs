@@ -68,10 +68,17 @@ fn exact_or_shared(
     })
 }
 
-fn comparable(
-    page: std::result::Result<SessionToolCallPage, HistoryReadError>,
-) -> std::result::Result<SessionToolCallPage, String> {
-    page.map_err(|error| error.to_string())
+fn comparable(page: std::result::Result<SessionToolCallPage, HistoryReadError>) -> PageComparison {
+    match page {
+        Ok(page) => PageComparison::Read(page),
+        Err(error) => PageComparison::Refused(error.to_string()),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum PageComparison {
+    Read(SessionToolCallPage),
+    Refused(String),
 }
 
 #[test]

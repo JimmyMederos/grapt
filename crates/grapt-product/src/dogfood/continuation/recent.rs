@@ -307,6 +307,12 @@ pub(super) enum WindowError {
     Failed(String),
 }
 
+impl From<grapt_session::inbox::promoted_read::PromotedReadError> for WindowError {
+    fn from(error: grapt_session::inbox::promoted_read::PromotedReadError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
 impl From<String> for WindowError {
     fn from(detail: String) -> Self {
         Self::Failed(detail)
@@ -424,8 +430,11 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
     .map_err(|error| {
         use grapt_session::inbox::operation_mail::PresentedRowsError;
         match error {
-            PresentedRowsError::Failed(detail) => WindowError::Failed(detail),
-            capacity => WindowError::Capacity(capacity.to_string()),
+            PresentedRowsError::Failed(error) => WindowError::Failed(error.to_string()),
+            capacity @ (PresentedRowsError::Rows { .. }
+            | PresentedRowsError::SourceBytes { .. }) => {
+                WindowError::Capacity(capacity.to_string())
+            }
         }
     })? {
         entries.push(ConversationEntry {

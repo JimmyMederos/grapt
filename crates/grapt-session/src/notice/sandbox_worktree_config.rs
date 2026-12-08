@@ -1,5 +1,6 @@
 //! Session-scoped sandbox compatibility warnings, never provider context or grants.
 use super::query::{append_in, kind_rows_at};
+use crate::notice::NoticeError;
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeterministicAuthorities, SessionId};
@@ -22,14 +23,16 @@ struct Data {
     text: String,
 }
 
-fn validate(data: &Data, session: &SessionId) -> Result<(), String> {
+fn validate(data: &Data, session: &SessionId) -> Result<(), NoticeError> {
     if data.session != session.as_str()
         || data.kind != SANDBOX_WORKTREE_CONFIG
         || data.text.is_empty()
         || data.text.len() > MAX_TEXT
         || data.text.chars().any(char::is_control)
     {
-        return Err("sandbox worktree config notice is invalid".into());
+        return Err(NoticeError::Invalid(
+            "sandbox worktree config notice is invalid",
+        ));
     }
     Ok(())
 }
@@ -40,7 +43,7 @@ pub fn record_sandbox_worktree_config(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     text: Option<&str>,
-) -> Result<Option<SandboxWorktreeConfigNotice>, String> {
+) -> Result<Option<SandboxWorktreeConfigNotice>, NoticeError> {
     let last = at(store.connection(), session, None)?.pop();
     let text = match (text, &last) {
         (None, None) => return Ok(None),
@@ -57,19 +60,17 @@ pub fn record_sandbox_worktree_config(
     };
     validate(&data, session)?;
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store.fencing_token(&aggregate).map_err(|e| e.to_string())?;
-    let tx = store.governed_transaction().map_err(|e| e.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|e| e.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let position = append_in(
         &tx,
         aggregate,
         writer,
         authorities,
-        &serde_json::to_value(&data).map_err(|e| e.to_string())?,
+        &serde_json::to_value(&data)?,
     )?;
-    tx.commit().map_err(|e| e.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(SandboxWorktreeConfigNotice {
         position,
         text: text.into(),
@@ -80,7 +81,7 @@ pub(super) fn at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     seq: Option<u64>,
-) -> Result<Vec<SandboxWorktreeConfigNotice>, String> {
+) -> Result<Vec<SandboxWorktreeConfigNotice>, NoticeError> {
     kind_rows_at::<Data>(connection, session, SANDBOX_WORKTREE_CONFIG, seq)?
         .into_iter()
         .map(|(position, data)| {

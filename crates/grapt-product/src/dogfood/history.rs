@@ -606,7 +606,8 @@ impl<'a, 's> History<'a, 's> {
         let skipped = grapt_session::notice::skipped_kinds(
             self.application.inbox().store().connection(),
             session,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         super::history_notices::append(
             session,
             grapt_session::notice::NoticeRead {

@@ -53,7 +53,9 @@ impl ContinuationRead<'_, '_> {
             inbox.store(),
             &self.continuation.session,
             retained.source_head,
-        )? {
+        )
+        .map_err(|error| error.to_string())?
+        {
             return Ok(true);
         }
         match inbox.promoted_messages_from(
@@ -97,7 +99,9 @@ impl ContinuationRead<'_, '_> {
             inbox.store(),
             &self.continuation.session,
             head,
-        )? {
+        )
+        .map_err(|error| error.to_string())?
+        {
             return Ok(None);
         }
         match inbox.promoted_messages_from(

@@ -18,6 +18,87 @@
 //! notices, and reports it as skipped: counted by kind, never silently lost.
 //! Only a string kind can be unknown: a row with no kind, a kind of any
 //! other JSON type, or a malformed row still refuses.
+#[derive(Debug, thiserror::Error)]
+pub enum NoticeError {
+    #[error("{0}")]
+    ObservedFailure(#[from] grapt_store::event::session_step_observed::PayloadError),
+    #[error("{0}")]
+    LegacyFailure(#[from] grapt_store::event::session_step_failed::PayloadError),
+
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("{0}")]
+    MalformedStoredJson(#[source] rusqlite::Error),
+    #[error("{0}")]
+    Write(#[from] grapt_store::WriteError),
+    #[error("{0}")]
+    Session(#[from] crate::SessionStoreError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Identity(#[from] grapt_types::IdError),
+    #[error("{0}")]
+    Range(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    Execution(#[from] crate::execution::ExecutionError),
+    #[error("{0}")]
+    Visibility(#[from] grapt_store::history_visibility::VisibilityError),
+    #[error("{0}")]
+    Bound(&'static str),
+    #[error("{0}")]
+    Conflict(&'static str),
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("{0}")]
+    MissingEvidence(&'static str),
+    #[error("{0}")]
+    Unsupported(&'static str),
+    #[error("Step failure notice identity or code is invalid")]
+    InvalidStepFailure,
+    #[error("invalid notice execution")]
+    InvalidStepExecution,
+    #[error("invalid notice Step")]
+    InvalidStep,
+    #[error("retry diagnostic contains a provider reset")]
+    RetryHasReset,
+    #[error("retry diagnostic has no classes")]
+    RetryMissingClasses,
+    #[error("retry diagnostic has no count")]
+    RetryMissingCount,
+    #[error("retry diagnostic count or bound is invalid")]
+    RetryCountBound,
+    #[error("retry diagnostic class or last class is invalid")]
+    RetryClass,
+    #[error("admission diagnostic carries provider coordinates")]
+    AdmissionHasProviderCoordinates,
+    #[error("admission diagnostic coordinate is invalid")]
+    AdmissionCoordinate,
+    #[error("admission diagnostic coordinate is misplaced")]
+    MisplacedAdmissionCoordinate,
+    #[error("provider limit diagnostic coordinates are invalid")]
+    ProviderLimitCoordinates,
+    #[error("provider reset is outside the supported range")]
+    ProviderResetRange,
+    #[error("usage diagnostic contains retry coordinates")]
+    UsageHasRetryCoordinates,
+    #[error("usage diagnostic contains a provider reset")]
+    UsageHasReset,
+    #[error("{kind} notice identity is invalid")]
+    InvalidIdentity { kind: String },
+    #[error("{kind} notice time is negative")]
+    NegativeTime { kind: String },
+}
+
+impl From<rusqlite::Error> for NoticeError {
+    fn from(source: rusqlite::Error) -> Self {
+        if crate::stored_json::is_malformed(&source) {
+            Self::MalformedStoredJson(source)
+        } else {
+            Self::Sqlite(source)
+        }
+    }
+}
+
 use crate::{CommittedPosition, SessionStore};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeterministicAuthorities, ExecutionId, MessageId, SessionId};
@@ -112,7 +193,7 @@ pub fn record_mcp_unavailable(
     session: &SessionId,
     execution: &ExecutionId,
     unavailable: Vec<Unavailable>,
-) -> Result<Option<Notice>, String> {
+) -> Result<Option<Notice>, NoticeError> {
     // The fields are public, so every entry is bounded here, at the one
     // write, however it was built.
     let mut unavailable: Vec<Unavailable> = unavailable
@@ -126,19 +207,15 @@ pub fn record_mcp_unavailable(
         .iter()
         .any(|entry| entry.source.is_empty() || entry.reason.is_empty())
     {
-        return Err("a notice names every source and its reason".into());
+        return Err(NoticeError::Invalid(
+            "a notice names every source and its reason",
+        ));
     }
     let aggregate = AggregateId::Session(session.clone());
     // Consume the already elected writer; a notice cannot elect ownership.
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let last = latest(&tx, session)?;
     let unchanged = match &last {
         Some(last) => last.unavailable == unavailable,
@@ -153,10 +230,9 @@ pub fn record_mcp_unavailable(
         execution: execution.as_str().to_owned(),
         kind: MCP_UNAVAILABLE.to_owned(),
         unavailable: unavailable.clone(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(Notice {
         position,
         execution: execution.clone(),
@@ -198,31 +274,26 @@ pub fn record_not_run_yet(
     execution: &ExecutionId,
     message: &MessageId,
     reason: &str,
-) -> Result<NotRunYet, String> {
+) -> Result<NotRunYet, NoticeError> {
     let reason = bounded(reason);
     if reason.is_empty() {
-        return Err("a not-run-yet notice names its reason".into());
+        return Err(NoticeError::Invalid(
+            "a not-run-yet notice names its reason",
+        ));
     }
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     let data = serde_json::to_value(NotRunYetData {
         session: session.as_str().to_owned(),
         execution: execution.as_str().to_owned(),
         message: message.as_str().to_owned(),
         kind: NOT_RUN_YET.to_owned(),
         reason: reason.clone(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(NotRunYet {
         position,
         execution: execution.clone(),
@@ -236,7 +307,7 @@ pub fn record_not_run_yet(
 pub fn not_run_yet_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<NotRunYet>, String> {
+) -> Result<Vec<NotRunYet>, NoticeError> {
     not_run_yet_notices_at(connection, session, None)
 }
 
@@ -244,20 +315,23 @@ fn not_run_yet_notices_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: Option<u64>,
-) -> Result<Vec<NotRunYet>, String> {
+) -> Result<Vec<NotRunYet>, NoticeError> {
     kind_rows_at::<NotRunYetData>(connection, session, NOT_RUN_YET, at)?
         .into_iter()
         .map(|(position, data)| {
             if data.session != session.as_str() || !valid_text(&data.reason) {
-                return Err("not-run-yet notice identity or payload is invalid".into());
+                return Err(NoticeError::Invalid(
+                    "not-run-yet notice identity or payload is invalid",
+                ));
             }
             Ok(NotRunYet {
                 position,
-                execution: ExecutionId::new(data.execution).ok_or("invalid notice execution id")?,
+                execution: ExecutionId::new(data.execution)
+                    .ok_or(NoticeError::Invalid("invalid notice execution id"))?,
                 message: data
                     .message
                     .parse()
-                    .map_err(|_| "invalid not-run-yet message id")?,
+                    .map_err(|_| NoticeError::Invalid("invalid not-run-yet message id"))?,
                 reason: data.reason,
             })
         })
@@ -289,7 +363,7 @@ pub fn record_context_repeated(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<ContextRepeated, String> {
+) -> Result<ContextRepeated, NoticeError> {
     let position =
         record_execution_notice(store, authorities, session, execution, CONTEXT_REPEATED)?;
     Ok(ContextRepeated {
@@ -303,7 +377,7 @@ pub fn record_context_repeated(
 pub fn context_repeated_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<ContextRepeated>, String> {
+) -> Result<Vec<ContextRepeated>, NoticeError> {
     context_repeated_notices_at(connection, session, None)
 }
 
@@ -311,7 +385,7 @@ fn context_repeated_notices_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: Option<u64>,
-) -> Result<Vec<ContextRepeated>, String> {
+) -> Result<Vec<ContextRepeated>, NoticeError> {
     Ok(
         execution_notices(connection, session, CONTEXT_REPEATED, at)?
             .into_iter()
@@ -340,7 +414,7 @@ pub fn record_compaction_failed(
     authorities: &DeterministicAuthorities<'_>,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<CompactionFailed, String> {
+) -> Result<CompactionFailed, NoticeError> {
     let position =
         record_execution_notice(store, authorities, session, execution, COMPACTION_FAILED)?;
     Ok(CompactionFailed {
@@ -354,7 +428,7 @@ pub fn record_compaction_failed(
 pub fn compaction_failed_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<CompactionFailed>, String> {
+) -> Result<Vec<CompactionFailed>, NoticeError> {
     compaction_failed_notices_at(connection, session, None)
 }
 
@@ -362,7 +436,7 @@ fn compaction_failed_notices_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: Option<u64>,
-) -> Result<Vec<CompactionFailed>, String> {
+) -> Result<Vec<CompactionFailed>, NoticeError> {
     Ok(
         execution_notices(connection, session, COMPACTION_FAILED, at)?
             .into_iter()
@@ -381,13 +455,12 @@ fn record_execution_notice(
     session: &SessionId,
     execution: &ExecutionId,
     kind: &str,
-) -> Result<CommittedPosition, String> {
+) -> Result<CommittedPosition, NoticeError> {
     let data = serde_json::to_value(ExecutionNoticeData {
         session: session.as_str().to_owned(),
         execution: execution.as_str().to_owned(),
         kind: kind.to_owned(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     record_data_notice(store, authorities, session, &data)
 }
 
@@ -398,15 +471,17 @@ fn execution_notices(
     session: &SessionId,
     kind: &str,
     at: Option<u64>,
-) -> Result<Vec<(CommittedPosition, ExecutionId)>, String> {
+) -> Result<Vec<(CommittedPosition, ExecutionId)>, NoticeError> {
     kind_rows_at::<ExecutionNoticeData>(connection, session, kind, at)?
         .into_iter()
         .map(|(position, data)| {
             if data.session != session.as_str() {
-                return Err(format!("{kind} notice identity is invalid"));
+                return Err(NoticeError::InvalidIdentity {
+                    kind: kind.to_owned(),
+                });
             }
-            let execution =
-                ExecutionId::new(data.execution).ok_or("invalid notice execution id")?;
+            let execution = ExecutionId::new(data.execution)
+                .ok_or(NoticeError::Invalid("invalid notice execution id"))?;
             Ok((position, execution))
         })
         .collect()
@@ -445,21 +520,17 @@ pub fn record_config_ignored(
     execution: &ExecutionId,
     key: &str,
     reason: &str,
-) -> Result<Option<ConfigIgnored>, String> {
+) -> Result<Option<ConfigIgnored>, NoticeError> {
     let (key, reason) = (bounded(key), bounded(reason));
     if key.is_empty() || reason.is_empty() {
-        return Err("a config-ignored notice names its key and reason".into());
+        return Err(NoticeError::Invalid(
+            "a config-ignored notice names its key and reason",
+        ));
     }
     let aggregate = AggregateId::Session(session.clone());
-    let writer = store
-        .fencing_token(&aggregate)
-        .map_err(|error| error.to_string())?;
-    let tx = store
-        .governed_transaction()
-        .map_err(|error| error.to_string())?;
-    SessionStore::new(&tx)
-        .record(session)
-        .map_err(|error| error.to_string())?;
+    let writer = store.fencing_token(&aggregate)?;
+    let tx = store.governed_transaction()?;
+    SessionStore::new(&tx).record(session)?;
     // The prior notice for this key is read whole and validated as every
     // reader validates it: a corrupt row refuses rather than passing as
     // "already told" and silencing the notice.
@@ -477,10 +548,9 @@ pub fn record_config_ignored(
         kind: CONFIG_IGNORED.to_owned(),
         key: key.clone(),
         reason: reason.clone(),
-    })
-    .map_err(|error| error.to_string())?;
+    })?;
     let position = append_in(&tx, aggregate, writer, authorities, &data)?;
-    tx.commit().map_err(|error| error.to_string())?.discard();
+    tx.commit()?.discard();
     Ok(Some(ConfigIgnored {
         position,
         execution: execution.clone(),
@@ -494,7 +564,7 @@ pub fn record_config_ignored(
 pub fn config_ignored_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<ConfigIgnored>, String> {
+) -> Result<Vec<ConfigIgnored>, NoticeError> {
     config_ignored_notices_at(connection, session, None)
 }
 
@@ -502,7 +572,7 @@ fn config_ignored_notices_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     at: Option<u64>,
-) -> Result<Vec<ConfigIgnored>, String> {
+) -> Result<Vec<ConfigIgnored>, NoticeError> {
     kind_rows_at::<ConfigIgnoredData>(connection, session, CONFIG_IGNORED, at)?
         .into_iter()
         .map(|(position, data)| config_ignored(session, position, data))
@@ -514,13 +584,16 @@ fn config_ignored(
     session: &SessionId,
     position: CommittedPosition,
     data: ConfigIgnoredData,
-) -> Result<ConfigIgnored, String> {
+) -> Result<ConfigIgnored, NoticeError> {
     if data.session != session.as_str() || !valid_text(&data.key) || !valid_text(&data.reason) {
-        return Err("config-ignored notice identity or payload is invalid".into());
+        return Err(NoticeError::Invalid(
+            "config-ignored notice identity or payload is invalid",
+        ));
     }
     Ok(ConfigIgnored {
         position,
-        execution: ExecutionId::new(data.execution).ok_or("invalid notice execution id")?,
+        execution: ExecutionId::new(data.execution)
+            .ok_or(NoticeError::Invalid("invalid notice execution id"))?,
         key: data.key,
         reason: data.reason,
     })
@@ -529,7 +602,7 @@ fn config_ignored(
 fn latest(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<Notice>, String> {
+) -> Result<Option<Notice>, NoticeError> {
     Ok(read(connection, session, 1)?.pop())
 }
 
@@ -538,7 +611,7 @@ fn latest(
 pub fn notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<Notice>, String> {
+) -> Result<Vec<Notice>, NoticeError> {
     read(connection, session, MAX_NOTICES)
 }
 
@@ -577,7 +650,7 @@ pub struct NoticeRead {
 pub fn read_notices(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<NoticeRead, String> {
+) -> Result<NoticeRead, NoticeError> {
     Ok(NoticeRead {
         mcp: read(connection, session, MAX_NOTICES)?,
         not_run_yet: not_run_yet_notices(connection, session)?,
@@ -598,7 +671,7 @@ pub fn read_notices(
 fn skipped(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<SkippedKind>, String> {
+) -> Result<Vec<SkippedKind>, NoticeError> {
     let visible = conversation_rows(connection, session)?;
     let mut query = connection
         .prepare(&format!(
@@ -612,46 +685,44 @@ fn skipped(
              WHERE shape = 'text' AND kind NOT IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              GROUP BY kind ORDER BY kind LIMIT ?2"
         ))
-        .map_err(|error| error.to_string())?;
-    let limit = i64::try_from(MAX_SKIPPED_KINDS).map_err(|error| error.to_string())?;
-    let bytes = i64::try_from(MAX_SKIPPED_KIND_BYTES).map_err(|error| error.to_string())?;
-    let rows = query
-        .query_map(
-            (
-                session.as_str(),
-                limit,
-                bytes,
-                MCP_UNAVAILABLE,
-                NOT_RUN_YET,
-                CONTEXT_REPEATED,
-                CONFIG_IGNORED,
-                COMPACTION_FAILED,
-                PROVIDER_ERROR_DETAIL,
-                STEP_FAILURE,
-                LIFECYCLE_HOOK,
-                SANDBOX_WORKTREE_CONFIG,
-                CONTEXT_TRIMMED,
-                INTERRUPTED_TURN,
-                TOKEN_CALIBRATION,
-            ),
-            |row| {
-                Ok(SkippedKind {
-                    // SQL measures characters; the bound is bytes, cut whole.
-                    kind: cut_to_bytes(&row.get::<_, String>(0)?, MAX_SKIPPED_KIND_BYTES),
-                    count: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-                })
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        ?;
+    let limit = i64::try_from(MAX_SKIPPED_KINDS)?;
+    let bytes = i64::try_from(MAX_SKIPPED_KIND_BYTES)?;
+    let rows = query.query_map(
+        (
+            session.as_str(),
+            limit,
+            bytes,
+            MCP_UNAVAILABLE,
+            NOT_RUN_YET,
+            CONTEXT_REPEATED,
+            CONFIG_IGNORED,
+            COMPACTION_FAILED,
+            PROVIDER_ERROR_DETAIL,
+            STEP_FAILURE,
+            LIFECYCLE_HOOK,
+            SANDBOX_WORKTREE_CONFIG,
+            CONTEXT_TRIMMED,
+            INTERRUPTED_TURN,
+            TOKEN_CALIBRATION,
+        ),
+        |row| {
+            Ok(SkippedKind {
+                // SQL measures characters; the bound is bytes, cut whole.
+                kind: cut_to_bytes(&row.get::<_, String>(0)?, MAX_SKIPPED_KIND_BYTES),
+                count: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            })
+        },
+    )?;
     rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())
+        .map_err(NoticeError::from)
 }
 
 fn read(
     connection: &rusqlite::Connection,
     session: &SessionId,
     limit: usize,
-) -> Result<Vec<Notice>, String> {
+) -> Result<Vec<Notice>, NoticeError> {
     read_at(connection, session, limit, None)
 }
 
@@ -660,40 +731,33 @@ fn read_at(
     session: &SessionId,
     limit: usize,
     at: Option<u64>,
-) -> Result<Vec<Notice>, String> {
-    let at = at
-        .map(i64::try_from)
-        .transpose()
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<Notice>, NoticeError> {
+    let at = at.map(i64::try_from).transpose()?;
     let visible = conversation_rows(connection, session)?;
-    let mut query = connection
-        .prepare(&format!(
-            "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
+    let mut query = connection.prepare(&format!(
+        "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END, seq, created,
              CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END
              FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type = 'session.notice.recorded.1'
              AND NOT (coalesce(json_type(data, '$.kind'), '') = 'text'
                       AND json_extract(data, '$.kind') <> ?4)
              AND {visible} AND (?5 IS NULL OR seq = ?5) ORDER BY seq DESC LIMIT ?2"
-        ))
-        .map_err(|error| error.to_string())?;
-    let limit = i64::try_from(limit).map_err(|error| error.to_string())?;
-    let mut rows = query
-        .query((
-            session.as_str(),
-            limit,
-            MAX_NOTICE_DATA_BYTES as i64,
-            MCP_UNAVAILABLE,
-            at,
-        ))
-        .map_err(|error| error.to_string())?;
+    ))?;
+    let limit = i64::try_from(limit)?;
+    let mut rows = query.query((
+        session.as_str(),
+        limit,
+        MAX_NOTICE_DATA_BYTES as i64,
+        MCP_UNAVAILABLE,
+        at,
+    ))?;
     let mut notices = Vec::new();
-    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-        let id: String = row.get(0).map_err(|error| error.to_string())?;
-        let seq: i64 = row.get(1).map_err(|error| error.to_string())?;
-        let created_ms: i64 = row.get(2).map_err(|error| error.to_string())?;
-        let raw: String = row.get(3).map_err(|error| error.to_string())?;
-        let data: Data = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let seq: i64 = row.get(1)?;
+        let created_ms: i64 = row.get(2)?;
+        let raw: String = row.get(3)?;
+        let data: Data = serde_json::from_str(&raw)?;
         if data.session != session.as_str()
             || data.kind != MCP_UNAVAILABLE
             || created_ms < 0
@@ -704,17 +768,18 @@ fn read_at(
                 .iter()
                 .all(|entry| valid_text(&entry.source) && valid_text(&entry.reason))
         {
-            return Err("notice identity or payload is invalid".into());
+            return Err(NoticeError::Invalid(
+                "notice identity or payload is invalid",
+            ));
         }
         notices.push(Notice {
             position: CommittedPosition {
-                event: id
-                    .parse()
-                    .map_err(|error: grapt_types::IdError| error.to_string())?,
-                seq: u64::try_from(seq).map_err(|error| error.to_string())?,
+                event: id.parse()?,
+                seq: u64::try_from(seq)?,
                 created_ms,
             },
-            execution: ExecutionId::new(data.execution).ok_or("invalid notice execution id")?,
+            execution: ExecutionId::new(data.execution)
+                .ok_or(NoticeError::Invalid("invalid notice execution id"))?,
             unavailable: data.unavailable,
         });
     }
@@ -753,7 +818,7 @@ pub fn public_notice_predicate(data: &str) -> String {
 pub fn skipped_kinds(
     connection: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Vec<SkippedKind>, String> {
+) -> Result<Vec<SkippedKind>, NoticeError> {
     skipped(connection, session)
 }
 
@@ -762,12 +827,12 @@ pub fn read_notice_at(
     connection: &rusqlite::Connection,
     session: &SessionId,
     sequence: grapt_types::EventSeq,
-) -> Result<NoticeRead, String> {
+) -> Result<NoticeRead, NoticeError> {
     let sequence = sequence.value();
-    let seq = i64::try_from(sequence).map_err(|error| error.to_string())?;
+    let seq = i64::try_from(sequence)?;
     let kind: Option<String> = connection.query_row(
         &format!("SELECT CASE WHEN length(CAST(data AS BLOB)) <= {MAX_NOTICE_DATA_BYTES} THEN CASE WHEN length(CAST(json_extract(data, '$.kind') AS BLOB)) <= 256 THEN json_extract(data, '$.kind') END END FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND seq=?2 AND type='session.notice.recorded.1' LIMIT 1"),
-        (session.as_str(), seq), |row| row.get(0)).map_err(|error| error.to_string())?;
+        (session.as_str(), seq), |row| row.get(0))?;
     let mut notices = NoticeRead::default();
     match kind.as_deref() {
         Some(NOT_RUN_YET) => {

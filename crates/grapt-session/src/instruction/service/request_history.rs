@@ -131,11 +131,9 @@ fn validate_request_cache_bounds(
                 return Err(bound());
             }
             let hash: String = row.get(0)?;
-            let hash =
-                hash.parse::<InstructionHash>()
-                    .map_err(|error| InstructionError::Corruption {
-                        reason: error.to_string(),
-                    })?;
+            let hash = hash
+                .parse::<InstructionHash>()
+                .map_err(InstructionError::RequestBlobHash)?;
             bytes = bytes
                 .checked_add(history::request_blob_size(conn, hash)?)
                 .ok_or_else(bound)?;

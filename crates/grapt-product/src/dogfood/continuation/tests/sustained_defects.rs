@@ -243,14 +243,16 @@ fn execution_rows_on(
     // shape in one governed fixture batch. Revalidating the whole execution
     // prefix for all 25,000 pairs made setup quadratic; compaction is under test.
     let first = ExecutionId::new(format!("exe_swr_{base:x}_0")).ok_or("execution")?;
-    grapt_session::execution::begin(inbox.store_mut(), &authorities, session, &first)?;
+    grapt_session::execution::begin(inbox.store_mut(), &authorities, session, &first)
+        .map_err(|error| error.to_string())?;
     grapt_session::execution::settle(
         inbox.store_mut(),
         &authorities,
         session,
         &first,
         grapt_session::execution::Outcome::Succeeded,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let aggregate = AggregateId::Session(session.clone());
     let writer = inbox
         .store()
@@ -289,7 +291,8 @@ fn execution_rows_on(
     }
     tx.commit().map_err(|e| e.to_string())?.discard();
     let last = ExecutionId::new(format!("exe_swr_{base:x}_{}", pairs - 1)).ok_or("execution")?;
-    let read = grapt_session::execution::read(inbox.store().connection(), session, &last)?;
+    let read = grapt_session::execution::read(inbox.store().connection(), session, &last)
+        .map_err(|error| error.to_string())?;
     assert_eq!(read.len(), 2);
     assert_eq!(
         read[1].outcome,
