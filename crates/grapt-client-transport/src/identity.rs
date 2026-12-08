@@ -109,16 +109,10 @@ impl Spelled for WireId<grapt_types::OperationId> {
 pub enum WireError {
     #[error("codec refused the payload: {reason}")]
     Codec { reason: String },
+    #[error("codec refused the payload: {0:?}")]
+    DtoCodec(#[from] DtoCodecError),
     #[error("value `{value}` is not a valid {what}")]
     Invalid { what: &'static str, value: String },
-}
-
-impl From<DtoCodecError> for WireError {
-    fn from(error: DtoCodecError) -> Self {
-        WireError::Codec {
-            reason: format!("{error:?}"),
-        }
-    }
 }
 
 /// Parse a session id at the wire edge, once.

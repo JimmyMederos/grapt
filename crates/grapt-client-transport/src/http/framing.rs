@@ -5,7 +5,7 @@
 //! these, so chunk framing never reaches a decoder above this layer.
 
 use super::chunked::Chunked;
-use super::HeadRead;
+use super::{HeadRead, ResponseFramingError};
 
 #[derive(Debug)]
 pub(super) enum Framing {
@@ -41,7 +41,11 @@ impl Framing {
     /// Decode bytes the socket delivered, appending body bytes to `body`.
     /// Bytes past the end of the body are ignored: every request closes
     /// its connection after one response.
-    pub(super) fn decode(&mut self, bytes: &[u8], body: &mut Vec<u8>) -> Result<(), String> {
+    pub(super) fn decode(
+        &mut self,
+        bytes: &[u8],
+        body: &mut Vec<u8>,
+    ) -> Result<(), ResponseFramingError> {
         match self {
             Self::Length(left) => {
                 let take = (*left).min(bytes.len());
@@ -49,7 +53,7 @@ impl Framing {
                 *left -= take;
                 Ok(())
             }
-            Self::Chunked(chunked) => chunked.push(bytes, body),
+            Self::Chunked(chunked) => Ok(chunked.push(bytes, body)?),
             Self::Close(false) => {
                 body.extend_from_slice(bytes);
                 Ok(())
@@ -60,14 +64,15 @@ impl Framing {
 
     /// The server closed the connection: the end of a close-delimited
     /// body, and a truncated one anywhere else.
-    pub(super) fn close(&mut self) -> Result<(), String> {
+    pub(super) fn close(&mut self) -> Result<(), ResponseFramingError> {
         match self {
             Self::Close(closed) => {
                 *closed = true;
                 Ok(())
             }
-            framing if framing.ended() => Ok(()),
-            _ => Err("the reply ended before its declared body".to_owned()),
+            Self::Length(0) => Ok(()),
+            Self::Chunked(chunked) if chunked.done() => Ok(()),
+            Self::Length(_) | Self::Chunked(_) => Err(ResponseFramingError::TruncatedBody),
         }
     }
 }

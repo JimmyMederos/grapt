@@ -116,7 +116,7 @@ fn wire_session(session: &SessionId) -> Result<SessionWireId, ApiClientError> {
 fn refused(error: WireError) -> ApiClientError {
     match error {
         WireError::Invalid { what, value } => ApiClientError::InvalidIdentity { what, value },
-        WireError::Codec { .. } => ApiClientError::Encode,
+        WireError::Codec { .. } | WireError::DtoCodec(_) => ApiClientError::Encode,
     }
 }
 

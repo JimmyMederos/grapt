@@ -158,16 +158,16 @@ impl ReplyReader {
     /// body, and a failure anywhere else.
     pub fn close(&mut self) -> Result<(), TransportError> {
         match &mut self.framing {
-            Some(framing) => framing.close().map_err(|reason| after_send(&reason)),
-            None => Err(after_send("the reply ended before its head")),
+            Some(framing) => Ok(framing.close()?),
+            None => Err(TransportError::AfterSend {
+                reason: "the reply ended before its head".to_owned(),
+            }),
         }
     }
 
     fn decode(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
         if let Some(framing) = &mut self.framing {
-            framing
-                .decode(bytes, &mut self.body)
-                .map_err(|reason| after_send(&reason))?;
+            framing.decode(bytes, &mut self.body)?;
         }
         if let Some(bound) = self.bound {
             check_body_bound(self.body.len(), bound)?;
@@ -181,12 +181,6 @@ fn check_body_bound(length: usize, bound: usize) -> Result<(), TransportError> {
         return Err(TransportError::ResponseTooLarge { bound });
     }
     Ok(())
-}
-
-fn after_send(reason: &str) -> TransportError {
-    TransportError::AfterSend {
-        reason: reason.to_owned(),
-    }
 }
 
 #[cfg(test)]
@@ -222,7 +216,9 @@ mod tests {
         assert!(!reader.ended());
         assert!(matches!(
             reader.close(),
-            Err(TransportError::AfterSend { .. })
+            Err(TransportError::AfterSendFraming(
+                ResponseFramingError::TruncatedBody
+            ))
         ));
         let (mut reader, body) = read(&[b"HTTP/1.1 200 OK\r\n\r\nuntil close"])?;
         assert_eq!(body, b"until close");

@@ -1,8 +1,11 @@
 //! Recovery acquisition must preserve bounded, truthful HTTP failures.
 use super::*;
-use std::net::TcpListener;
+use std::{error::Error, net::TcpListener};
 
-fn acquire(response: &'static [u8], bound: usize) -> Result<WireResponse, TransportError> {
+fn over_tcp(
+    response: &'static [u8],
+    consume: impl FnOnce(SocketAddr) -> Result<WireResponse, TransportError>,
+) -> Result<WireResponse, TransportError> {
     let listener =
         TcpListener::bind("127.0.0.1:0").map_err(|e| TransportError::from_io("fixture", e))?;
     let address = listener
@@ -52,29 +55,29 @@ fn acquire(response: &'static [u8], bound: usize) -> Result<WireResponse, Transp
         }
         Err("fixture did not receive a connection".into())
     });
-    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))
-        .map_err(|e| TransportError::from_io("fixture connect", e))?;
-    let mut request = PendingHttp::new(stream, b"GET / HTTP/1.1\r\n\r\n".to_vec(), bound, false)?;
-    let mut outcome = None;
-    for _ in 0..200 {
-        match request.poll() {
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-            Ok(Some(response)) => {
-                outcome = Some(Ok(response));
-                break;
-            }
-            Err(error) => {
-                outcome = Some(Err(error));
-                break;
-            }
-        }
-    }
+    let result = consume(address);
     match peer.join() {
         Ok(Ok(())) => (),
         Ok(Err(error)) => panic!("response fixture failed: {error}"),
         Err(_) => panic!("response fixture panicked"),
     }
-    outcome.unwrap_or_else(|| panic!("response never settled within its fixture bound"))
+    result
+}
+
+fn acquire(response: &'static [u8], bound: usize) -> Result<WireResponse, TransportError> {
+    over_tcp(response, |address| {
+        let stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))
+            .map_err(|e| TransportError::from_io("fixture connect", e))?;
+        let mut request =
+            PendingHttp::new(stream, b"GET / HTTP/1.1\r\n\r\n".to_vec(), bound, false)?;
+        for _ in 0..200 {
+            if let Some(response) = request.poll()? {
+                return Ok(response);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("response never settled within its fixture bound")
+    })
 }
 
 #[test]
@@ -98,10 +101,111 @@ fn declared_and_undeclared_oversize_are_refused() {
 }
 
 #[test]
-fn truncated_body_is_retryable_but_malformed_status_is_fatal() {
-    assert!(acquire(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nx", 8)
-        .is_err_and(|error| error.is_transient()));
-    assert!(acquire(b"not-an-http-status\r\n\r\n", 8).is_err_and(|error| !error.is_transient()));
+fn truncated_body_is_retryable() {
+    let Err(truncated) = acquire(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nx", 8) else {
+        panic!("an incomplete body must fail");
+    };
+    assert!(truncated.is_transient());
+    assert!(matches!(
+        truncated,
+        TransportError::UnavailableFraming(ResponseFramingError::TruncatedBody)
+    ));
+    assert_eq!(
+        truncated.to_string(),
+        "transport temporarily unavailable: the reply ended before its declared body"
+    );
+    assert_eq!(
+        truncated.source().and_then(|source| source.downcast_ref()),
+        Some(&ResponseFramingError::TruncatedBody)
+    );
+}
+
+#[test]
+fn malformed_status_preserves_its_source_and_diagnostic_through_tcp() {
+    let reply = b"not-an-http-status\r\n\r\n";
+    let blocking = over_tcp(reply, |address| {
+        let credential =
+            BasicCredential::new("fixture", "fixture").map_err(HttpError::into_transport)?;
+        HttpConnection::attach(address, credential, Bounds::PRODUCTION).exchange(
+            Method::Get,
+            "/",
+            &[],
+            None,
+            8,
+            READ_TIMEOUT,
+        )
+    });
+    for (result, sent, prefix) in [
+        (acquire(reply, 8), false, "transport failed"),
+        (blocking, true, "no reply after the request was sent"),
+    ] {
+        let Err(error) = result else {
+            panic!("a malformed status must fail");
+        };
+        assert!(!error.is_transient());
+        assert_eq!(error.is_after_send(), sent);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                r#"{prefix}: the response head was malformed: no numeric status in "not-an-http-status""#
+            )
+        );
+        assert!(matches!(
+            error.source().and_then(|source| source.downcast_ref()),
+            Some(HttpError::HeadMalformed { reason }) if reason == r#"no numeric status in "not-an-http-status""#
+        ));
+    }
+}
+
+#[test]
+fn malformed_dto_preserves_its_source_and_diagnostic_through_tcp() -> Result<(), TransportError> {
+    use grapt_api::u3a::DtoCodecError;
+
+    let reply = acquire(
+        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}",
+        8,
+    )?;
+    assert_eq!(reply.status, 400);
+    let Err(error) = crate::wire::decode_invalid_request_message(&reply.body) else {
+        panic!("a refusal with no tag or message must fail to decode");
+    };
+    assert_eq!(
+        error.to_string(),
+        r#"codec refused the payload: Decode(DecodeError { kind: Data, path: "$._tag" })"#
+    );
+    assert!(matches!(
+        error.source().and_then(|source| source.downcast_ref()),
+        Some(DtoCodecError::Decode(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn chunk_size_overflow_keeps_its_parse_error_through_tcp() {
+    let Err(error) = acquire(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFFFFFFFFF\r\n",
+        8,
+    ) else {
+        panic!("a chunk size outside the platform range must fail");
+    };
+    assert!(matches!(
+        error,
+        TransportError::UnavailableFraming(ResponseFramingError::Chunk(
+            ChunkError::SizeOutOfRange(_)
+        ))
+    ));
+    assert_eq!(
+        error.to_string(),
+        "transport temporarily unavailable: malformed chunked body: a chunk size exceeded this platform's range"
+    );
+    let parse = error
+        .source()
+        .and_then(|error| error.downcast_ref::<ResponseFramingError>())
+        .and_then(Error::source)
+        .and_then(|error| error.downcast_ref::<ChunkError>())
+        .and_then(Error::source)
+        .and_then(|error| error.downcast_ref::<std::num::ParseIntError>());
+    assert!(parse.is_some_and(|error| *error.kind() == std::num::IntErrorKind::PosOverflow));
 }
 
 #[test]

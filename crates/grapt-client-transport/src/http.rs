@@ -16,15 +16,8 @@ use crate::connection::Connection;
 use crate::contract::Method;
 use crate::outgoing::{self, READ_TIMEOUT};
 use crate::transport::{
-    FramePoll, SseReader, Transport, TransportError, WireRequest, WireResponse,
+    FramePoll, SseReader, Transport, TransportError, WireRequest, WireResponse, MAX_HEAD_BYTES,
 };
-
-/// The largest response HEAD this client will read, in bytes.
-///
-/// Mirrors the API host's own `max_request_head_bytes` of 16 KiB. A client that
-/// accepted an unbounded head would be exhaustible by a peer that never sent
-/// the terminating blank line, which is the cheapest denial there is.
-const MAX_HEAD_BYTES: usize = 16 * 1024;
 
 /// Read-loop iteration budget.
 ///
@@ -58,6 +51,7 @@ pub enum TransportStage {
 pub struct TransportFailure {
     request: String,
     stage: TransportStage,
+    #[source]
     error: TransportError,
 }
 
@@ -87,6 +81,7 @@ impl TransportFailure {
 
 mod exchange;
 mod framing;
+pub use crate::transport::{ChunkError, HttpError, ResponseFramingError};
 #[cfg(test)]
 mod head_tests;
 pub use crate::watched::WatchedSessions;
@@ -125,30 +120,6 @@ const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_millis(50);
 /// the first event after a quiet spell.
 const IDLE_WAIT_FIRST: Duration = Duration::from_millis(2);
 const IDLE_WAIT_MAX: Duration = Duration::from_millis(25);
-
-/// Why the real transport failed.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum HttpError {
-    #[error("endpoint `{value}` is not an `http://host:port` address this client can reach")]
-    Endpoint { value: String },
-    #[error("a Basic username may not contain `:`, and neither field may contain control bytes")]
-    Credential,
-    #[error("the response head exceeded {MAX_HEAD_BYTES} bytes with no terminator")]
-    HeadTooLarge,
-    #[error("the response head was malformed: {reason}")]
-    HeadMalformed { reason: String },
-    #[error("an active startup allowance of zero would refuse every startup form")]
-    InvalidStartupAllowance,
-}
-
-impl HttpError {
-    /// The transport failure this is, as an I/O failure naming it.
-    pub(crate) fn into_transport(self) -> TransportError {
-        TransportError::Io {
-            reason: self.to_string(),
-        }
-    }
-}
 
 /// One HTTP Basic credential, pre-encoded and REDACTED in every rendering.
 ///
@@ -824,7 +795,19 @@ impl HttpConnection {
         // failure to hear back is not a failure to send.
         Self::receive(&mut stream, bound).map_err(|error| match error {
             TransportError::Io { reason } => TransportError::AfterSend { reason },
-            other => other,
+            TransportError::Http(source) => TransportError::AfterSendHttp(source),
+            other @ (TransportError::Unavailable { .. }
+            | TransportError::UnavailableFraming(_)
+            | TransportError::Status { .. }
+            | TransportError::Contract(_)
+            | TransportError::NotConnected
+            | TransportError::AfterSend { .. }
+            | TransportError::AfterSendHttp(_)
+            | TransportError::AfterSendFraming(_)
+            | TransportError::ResponseTooLarge { .. }
+            | TransportError::FrameTooLarge { .. }
+            | TransportError::NotUtf8 { .. }
+            | TransportError::ServerTooOld { .. }) => other,
         })
     }
 

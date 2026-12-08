@@ -117,8 +117,20 @@ impl PendingHttp {
 /// Recovery reads can be reissued after a truncated or undecodable body.
 fn retry_body(error: TransportError) -> TransportError {
     match error {
+        TransportError::AfterSendFraming(source) => TransportError::UnavailableFraming(source),
         TransportError::AfterSend { reason } => TransportError::Unavailable { reason },
-        other => other,
+        other @ (TransportError::Unavailable { .. }
+        | TransportError::UnavailableFraming(_)
+        | TransportError::Status { .. }
+        | TransportError::Contract(_)
+        | TransportError::NotConnected
+        | TransportError::Io { .. }
+        | TransportError::Http(_)
+        | TransportError::AfterSendHttp(_)
+        | TransportError::ResponseTooLarge { .. }
+        | TransportError::FrameTooLarge { .. }
+        | TransportError::NotUtf8 { .. }
+        | TransportError::ServerTooOld { .. }) => other,
     }
 }
 

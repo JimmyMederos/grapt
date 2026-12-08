@@ -188,7 +188,7 @@ pub(in crate::backend) fn begin<C: Connection>(
             Ok(first),
         ),
         Err(refusal) => {
-            done.notice = refusal;
+            done.notice = refusal.to_string();
             done.view = Some(View::Notice(done.notice.clone()));
             Turn::Settle(done)
         }

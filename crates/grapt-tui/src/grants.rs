@@ -23,7 +23,7 @@ impl Snapshot {
         let rows = client
             .sandbox_grants()
             .map(|rows| rows.unwrap_or_default().to_vec())
-            .map_err(str::to_owned);
+            .map_err(|error| error.to_string());
         Some(Self {
             session,
             rows,

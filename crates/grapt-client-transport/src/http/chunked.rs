@@ -4,6 +4,8 @@
 //! alone. A size line or trailer longer than its bound is refused rather than
 //! buffered, so a peer cannot grow the decoder without sending body bytes.
 
+use super::ChunkError;
+
 /// The longest chunk-size line, extensions included, this decoder reads.
 const MAX_LINE_BYTES: usize = 1_024;
 
@@ -41,7 +43,7 @@ impl Chunked {
 
     /// Decode `input`, appending body bytes to `body`. Bytes after the end
     /// of the body are ignored: the connection closes after one response.
-    pub(super) fn push(&mut self, input: &[u8], body: &mut Vec<u8>) -> Result<(), String> {
+    pub(super) fn push(&mut self, input: &[u8], body: &mut Vec<u8>) -> Result<(), ChunkError> {
         let mut rest = input;
         while !rest.is_empty() {
             match self.state {
@@ -72,15 +74,15 @@ impl Chunked {
         Ok(())
     }
 
-    fn extend_line(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn extend_line(&mut self, bytes: &[u8]) -> Result<(), ChunkError> {
         if self.line.len().saturating_add(bytes.len()) > MAX_LINE_BYTES {
-            return Err(malformed("a chunk framing line exceeded its bound"));
+            return Err(ChunkError::LineTooLong);
         }
         self.line.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn after_line(&self, line: &[u8]) -> Result<State, String> {
+    fn after_line(&self, line: &[u8]) -> Result<State, ChunkError> {
         match self.state {
             State::Size => {
                 // Hex digits only, then optional whitespace before any
@@ -91,12 +93,12 @@ impl Chunked {
                     .rposition(|byte| !matches!(byte, b' ' | b'\t'))
                     .map_or(&digits[..0], |last| &digits[..=last]);
                 if digits.is_empty() || !digits.iter().all(u8::is_ascii_hexdigit) {
-                    return Err(malformed("a chunk size was not hexadecimal"));
+                    return Err(ChunkError::InvalidSize);
                 }
-                let size = core::str::from_utf8(digits)
-                    .ok()
-                    .and_then(|digits| usize::from_str_radix(digits, 16).ok())
-                    .ok_or_else(|| malformed("a chunk size exceeded this platform's range"))?;
+                // The ASCII check above also guarantees this borrow is lossless.
+                let digits = String::from_utf8_lossy(digits);
+                let size =
+                    usize::from_str_radix(&digits, 16).map_err(ChunkError::SizeOutOfRange)?;
                 Ok(if size == 0 {
                     State::Trailer
                 } else {
@@ -104,23 +106,19 @@ impl Chunked {
                 })
             }
             State::DataEnd if line.is_empty() => Ok(State::Size),
-            State::DataEnd => Err(malformed("a chunk ran past its declared size")),
+            State::DataEnd => Err(ChunkError::SizeMismatch),
             State::Trailer if line.is_empty() => Ok(State::Done),
             State::Trailer => Ok(State::Trailer),
-            State::Data(_) | State::Done => Err(malformed("chunk framing out of order")),
+            State::Data(_) | State::Done => Err(ChunkError::OutOfOrder),
         }
     }
-}
-
-fn malformed(reason: &str) -> String {
-    format!("malformed chunked body: {reason}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn decode(parts: &[&[u8]]) -> Result<(Vec<u8>, bool), String> {
+    fn decode(parts: &[&[u8]]) -> Result<(Vec<u8>, bool), ChunkError> {
         let mut decoder = Chunked::new();
         let mut body = Vec::new();
         for part in parts {
@@ -130,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_split_anywhere_decodes_to_the_same_bytes() -> Result<(), String> {
+    fn a_body_split_anywhere_decodes_to_the_same_bytes() -> Result<(), ChunkError> {
         let wire: &[u8] =
             b"5;ext=1\r\nhello\r\n1\r\n \r\na\r\nworld, sse\r\n0\r\nX-Trailer: 1\r\n\r\n";
         let whole = decode(&[wire])?;
@@ -142,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_stream_yields_each_chunk_before_the_end() -> Result<(), String> {
+    fn an_open_stream_yields_each_chunk_before_the_end() -> Result<(), ChunkError> {
         assert_eq!(decode(&[b"3\r\nabc\r\n"])?, (b"abc".to_vec(), false));
         Ok(())
     }
@@ -155,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chunk_size_is_bare_hex_digits() -> Result<(), String> {
+    fn a_chunk_size_is_bare_hex_digits() -> Result<(), ChunkError> {
         for line in [
             &b"+5\r\n"[..],
             b" 5\r\n",

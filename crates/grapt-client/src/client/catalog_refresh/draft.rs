@@ -6,7 +6,7 @@ impl<C: Connection> Client<C> {
         let (Some(root), Some(project)) = (&self.catalog_refresh.root, &self.project) else {
             return;
         };
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> Result<(), CatalogCacheError> {
             if let Some(mut snapshot) = disk::load(root, project, self.bounds.max_response_bytes)? {
                 snapshot.choice = Choice::current(self);
                 disk::save(root, project, &snapshot, self.bounds.max_response_bytes)?;
@@ -14,7 +14,7 @@ impl<C: Connection> Client<C> {
             Ok(())
         })();
         if let Err(error) = result {
-            self.catalog_refresh.note = Some(error);
+            self.catalog_refresh.note = Some(error.to_string());
         }
     }
 }

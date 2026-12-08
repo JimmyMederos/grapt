@@ -264,3 +264,33 @@ fn corrupt_or_oversized_cache_is_visible_and_never_prevents_typing() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn disk_cache_failures_keep_their_codec_and_io_sources() -> Result {
+    use std::error::Error;
+    let (client, _, profile) = fixture(true)?;
+    let project = client.project().ok_or("project")?;
+    let bound = client.bounds.max_response_bytes;
+    let snapshot = disk::load(&profile.0, project, bound)?.ok_or("saved catalog")?;
+    let Err(write) = disk::save(&profile.0.join("missing"), project, &snapshot, bound) else {
+        panic!("creating the cache in a missing directory succeeded");
+    };
+    assert!(matches!(write, CatalogCacheError::Create(_)));
+    assert_eq!(write.to_string(), "catalog cache create: NotFound");
+    assert!(write
+        .source()
+        .and_then(|error| error.downcast_ref::<std::io::Error>())
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound));
+
+    std::fs::write(profile.0.join("tui-catalog.json"), b"{")?;
+    let Err(read) = disk::load(&profile.0, project, bound) else {
+        panic!("the corrupt catalog was readable");
+    };
+    assert!(matches!(read, CatalogCacheError::InvalidDocument(_)));
+    assert_eq!(read.to_string(), "catalog cache is invalid");
+    assert!(read
+        .source()
+        .and_then(|error| error.downcast_ref::<serde_json::Error>())
+        .is_some_and(serde_json::Error::is_eof));
+    Ok(())
+}

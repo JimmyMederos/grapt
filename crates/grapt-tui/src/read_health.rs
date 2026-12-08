@@ -134,5 +134,5 @@ impl Health {
 // An unanswered GET can be retried. The same error from a write keeps its
 // original uncertain-effect handling; do not broaden TransportError globally.
 fn read_failure(error: &TransportError) -> bool {
-    error.is_transient() || matches!(error, TransportError::AfterSend { .. })
+    error.is_transient() || error.is_after_send()
 }

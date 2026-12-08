@@ -109,13 +109,28 @@ fn a_grant_list_answered_after_a_round_trip_is_not_recorded() -> TestResult {
         body: Vec::new(),
     };
     client.accept(fresh, Ok(unavailable))?;
-    assert!(client.sandbox_grants().is_err());
+    let Err(before) = client.sandbox_grants() else {
+        panic!("an unavailable grant list was reported as readable");
+    };
+    assert!(matches!(
+        before.as_ref(),
+        GrantError::Client(ClientError::Status { status: 503, .. })
+    ));
+    assert!(
+        std::error::Error::source(before.as_ref()).is_some_and(|source| source.is::<ClientError>())
+    );
     let empty = WireResponse {
         status: 200,
         body: br#"{"data":[]}"#.to_vec(),
     };
     assert!(client.accept(stale, Ok(empty)).is_err());
-    assert!(client.sandbox_grants().is_err(), "the fresh read stands");
+    let Err(after) = client.sandbox_grants() else {
+        panic!("the fresh read was overwritten");
+    };
+    assert!(
+        std::sync::Arc::ptr_eq(&before, &after),
+        "the fresh read stands"
+    );
     Ok(())
 }
 

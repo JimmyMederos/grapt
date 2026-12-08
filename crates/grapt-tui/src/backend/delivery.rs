@@ -284,7 +284,7 @@ impl Draft {
             Ok(next) => Turn::Step(self, Ok(next)),
             Err(notice) => Turn::Settle(Drafted {
                 draft: self,
-                result: Err(notice),
+                result: Err(notice.to_string()),
             }),
         }
     }

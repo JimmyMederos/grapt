@@ -109,3 +109,64 @@ async fn a_silent_stream_ends_though_each_read_is_abandoned_early(
         other => Err(format!("the silent stream did not time out: {other:?}").into()),
     }
 }
+
+#[tokio::test]
+async fn truncated_chunked_sse_keeps_the_cli_transport_source_chain(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_client_transport::{
+        http::{ResponseFramingError, TransportFailure},
+        transport::TransportError,
+    };
+    use std::error::Error;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let root = format!("http://{}/", listener.local_addr()?);
+    let endpoint = ClientEndpoint::attributed_loopback(&root)?;
+    let client = ApiClient::loopback_within(
+        endpoint,
+        None,
+        CliLimits::production(),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )?;
+    let peer = async {
+        let (mut socket, _) = listener.accept().await?;
+        let mut request = Vec::new();
+        for _ in 0..16 {
+            let mut bytes = [0; 1024];
+            let count = socket.read(&mut bytes).await?;
+            if count == 0 {
+                break;
+            }
+            request.extend_from_slice(&bytes[..count]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                assert!(request.starts_with(b"GET /api/event HTTP/1.1\r\n"));
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n: ping\n\n\r\n").await?;
+                return Ok::<_, Box<dyn Error>>(());
+            }
+        }
+        Err("incomplete SSE subscription request".into())
+    };
+    let ((), outcome) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(peer, async {
+            Ok::<_, Box<dyn Error>>(client.events().await?.next().await)
+        })
+    })
+    .await??;
+    let Err(error) = outcome else {
+        panic!("an unterminated chunked stream must fail");
+    };
+    assert_eq!(
+        error.to_string(),
+        format!("request transport failed before a complete response: GET {root}api/event: no reply after the request was sent: the reply ended before its declared body")
+    );
+    let framing = error
+        .source()
+        .and_then(|source| source.downcast_ref::<TransportFailure>())
+        .and_then(Error::source)
+        .and_then(|source| source.downcast_ref::<TransportError>())
+        .and_then(Error::source)
+        .and_then(|source| source.downcast_ref::<ResponseFramingError>());
+    assert_eq!(framing, Some(&ResponseFramingError::TruncatedBody));
+    Ok(())
+}
