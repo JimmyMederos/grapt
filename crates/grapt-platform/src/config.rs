@@ -161,8 +161,10 @@ pub enum ConfigPublicationError {
     Bounds(String),
     #[error("platform configuration path is invalid: {0}")]
     Path(String),
+    /// The loaded refusal keeps its typed cause: an inventory or storage
+    /// failure stays reachable through [`std::error::Error::source`].
     #[error("platform configuration could not be loaded: {0}")]
-    Load(String),
+    Load(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(
         "catalog source {catalog_source:?} is not composed with provider id {provider_id:?} \
          and protocol family {protocol_family}; {}",
@@ -676,7 +678,7 @@ impl PublishedConfig {
             bounds,
             source_bounds,
         )
-        .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+        .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
@@ -741,7 +743,7 @@ impl PublishedConfig {
     ) -> Result<Self, ConfigPublicationError> {
         let (plan, bounds, source_bounds) = config_inputs(service_root)?;
         let session = ConfigSession::load(plan, reader, bounds, source_bounds)
-            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+            .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
         let generation = session.generation();
         let resolution = grapt_config::resolve(session.configuration());
         let mut spec = derive_spec_with_connections(&resolution, service_root, records)?;

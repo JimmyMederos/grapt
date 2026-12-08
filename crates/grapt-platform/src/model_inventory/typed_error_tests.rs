@@ -10,6 +10,46 @@ fn refusal<T>(result: Result<T, InventoryError>) -> InventoryError {
     }
 }
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A scratch directory claimed by `create_dir` alone: the claim fails when
+/// the path already exists, so nothing an earlier run or process left behind
+/// can be mistaken for this test's, and dropping the guard removes only the
+/// bytes this test created.
+struct ScratchRoot(std::path::PathBuf);
+
+impl ScratchRoot {
+    fn new(label: &str) -> std::io::Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        for _ in 0..64 {
+            let path = std::env::temp_dir().join(format!(
+                "grapt-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "scratch root could not be claimed",
+        ))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn first_run_compositions_are_named_by_their_exact_diagnostic() {
     let error = refusal(ModelInventory::first_run(
@@ -307,8 +347,8 @@ fn account_guards_run_before_any_snapshot_opens() {
 #[test]
 fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn std::error::Error>>
 {
-    let root = std::env::temp_dir().join(format!("grapt-typed-errors-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
+    let scratch = ScratchRoot::new("typed-errors")?;
+    let root = scratch.path();
     let account = InventoryAccount {
         provider: ProviderId::new("openai").ok_or("provider")?,
         catalog_provider: ProviderId::new("openai").ok_or("catalog provider")?,
@@ -319,7 +359,7 @@ fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn 
     };
 
     let error = refusal(ModelInventory::load(
-        &root,
+        root,
         std::slice::from_ref(&account),
         None,
     ));
@@ -331,23 +371,21 @@ fn snapshot_reads_keep_their_filesystem_and_json_causes() -> Result<(), Box<dyn 
         .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some()));
 
     std::fs::write(root.join("model-catalog.json"), b"{not json")?;
-    let error = refusal(ModelInventory::load(&root, &[account], None));
+    let error = refusal(ModelInventory::load(root, &[account], None));
     assert!(matches!(error, InventoryError::Malformed { .. }));
     assert!(error
         .to_string()
         .starts_with("model-catalog.json is malformed: "));
     assert!(std::error::Error::source(&error)
         .is_some_and(|cause| cause.downcast_ref::<serde_json::Error>().is_some()));
-
-    std::fs::remove_dir_all(&root)?;
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
 fn a_directory_snapshot_refuses_by_name() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("grapt-typed-directory-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
+    let scratch = ScratchRoot::new("typed-directory")?;
+    let root = scratch.path();
     std::fs::create_dir(root.join("model-catalog.json"))?;
     let account = InventoryAccount {
         provider: ProviderId::new("openai").ok_or("provider")?,
@@ -357,25 +395,24 @@ fn a_directory_snapshot_refuses_by_name() -> Result<(), Box<dyn std::error::Erro
         metadata: Metadata::Catalog,
         shape: DiscoveryShape::Codex,
     };
-    let error = refusal(ModelInventory::load(&root, &[account], None));
+    let error = refusal(ModelInventory::load(root, &[account], None));
     assert!(matches!(error, InventoryError::NotAFile { .. }));
     assert_eq!(
         error.to_string(),
         "model-catalog.json is not a regular file"
     );
-    std::fs::remove_dir_all(&root)?;
     Ok(())
 }
 
 #[test]
 fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("grapt-typed-catalog-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
+    let scratch = ScratchRoot::new("typed-catalog")?;
+    let root = scratch.path();
 
-    assert!(matches!(catalog_model(&root, "openai", "any"), Ok(None)));
+    assert!(matches!(catalog_model(root, "openai", "any"), Ok(None)));
 
     std::fs::create_dir(root.join("model-catalog.json"))?;
-    let error = refusal(catalog_model(&root, "openai", "any"));
+    let error = refusal(catalog_model(root, "openai", "any"));
     assert!(matches!(error, InventoryError::PublicCatalogNotFile));
     assert_eq!(
         error.to_string(),
@@ -387,7 +424,7 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
         root.join("model-catalog.json"),
         br#"{"openai":{"id":"openai","models":{"m1":{"id":"other"}}}}"#,
     )?;
-    let error = refusal(catalog_model(&root, "openai", "m1"));
+    let error = refusal(catalog_model(root, "openai", "m1"));
     assert!(matches!(
         error,
         InventoryError::CatalogModelIdentityDisagrees { .. }
@@ -396,8 +433,6 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
         error.to_string(),
         "model catalog identity for openai/m1 disagrees with its listing key"
     );
-
-    std::fs::remove_dir_all(&root)?;
     Ok(())
 }
 
@@ -407,9 +442,8 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
 #[cfg(not(windows))]
 #[test]
 fn an_unreadable_catalog_root_keeps_its_io_cause() -> Result<(), Box<dyn std::error::Error>> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-typed-catalog-file-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
+    let scratch = ScratchRoot::new("typed-catalog-file")?;
+    let root = scratch.path();
     let file = root.join("not-a-directory");
     std::fs::write(&file, b"x")?;
     let error = refusal(catalog_model(&file, "openai", "any"));
@@ -422,6 +456,50 @@ fn an_unreadable_catalog_root_keeps_its_io_cause() -> Result<(), Box<dyn std::er
         .starts_with("model-catalog.json is unreadable: "));
     assert!(std::error::Error::source(&error)
         .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some()));
-    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn io_wrapped_refusals_keep_their_filesystem_cause() {
+    use std::error::Error;
+
+    // Transparent forwarding would skip these wrappers past their own cause;
+    // the explicit source keeps the io::Error itself reachable, and the
+    // message stays byte-identical to the inner error's.
+    let error = InventoryError::ReadFailed(std::io::Error::other("witness read failure"));
+    assert_eq!(error.to_string(), "witness read failure");
+    assert!(
+        Error::source(&error).is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+    );
+
+    let error = InventoryError::MetadataUnreadable(std::io::Error::other("witness metadata"));
+    assert_eq!(error.to_string(), "witness metadata");
+    assert!(
+        Error::source(&error).is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some())
+    );
+}
+
+#[test]
+fn a_refresh_cache_parse_failure_keeps_its_catalog_cause() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::error::Error;
+
+    let scratch = ScratchRoot::new("refresh-cache")?;
+    grapt_login::profile_security::replace_private_snapshot(
+        scratch.path(),
+        grapt_connections::catalog::refresh::CACHE_FILE,
+        b"{}",
+    )?;
+    let cause = match grapt_connections::catalog::refresh::Cached::read(scratch.path()) {
+        Err(error) => error,
+        Ok(_) => panic!("a cache that is not a catalog cache was accepted"),
+    };
+    let diagnostic = cause.to_string();
+    let error = InventoryError::from(cause);
+    assert!(matches!(error, InventoryError::Catalog(_)));
+    assert_eq!(error.to_string(), diagnostic);
+    assert!(Error::source(&error).is_some_and(|cause| cause
+        .downcast_ref::<grapt_connections::catalog::CatalogError>()
+        .is_some()));
     Ok(())
 }

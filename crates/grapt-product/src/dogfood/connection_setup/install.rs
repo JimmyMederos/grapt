@@ -182,6 +182,20 @@ fn replace_or_add(records: &mut Connections, proposed: Connection) {
     }
 }
 
+/// Why the default model for a connection could not be chosen or kept. Every
+/// diagnostic is exact, and a catalog or inventory refusal stays reachable
+/// through [`std::error::Error::source`] instead of being folded into the
+/// message at this boundary.
+#[derive(Debug, thiserror::Error)]
+enum SelectionRefusal {
+    #[error("{0}")]
+    Diagnostic(&'static str),
+    #[error("{0}")]
+    Catalog(#[source] grapt_connections::catalog::CatalogError),
+    #[error("{0}")]
+    Inventory(#[source] grapt_platform::InventoryError),
+}
+
 impl ConnectionSetup {
     /// Make `model` the default for a first connection. A reconnect keeps the
     /// chosen model only while it still runs here, and its variant only while
@@ -193,11 +207,12 @@ impl ConnectionSetup {
         provider: KeyProvider,
         listing: &[u8],
         model: String,
-    ) -> Result<(), String> {
+    ) -> Result<(), SelectionRefusal> {
         if records.connections.len() == 1 && records.default_model.is_none() {
             records.default_model = Some(DefaultModel {
                 provider: connection.clone(),
-                model: ModelId::new(&model).ok_or("invalid default model")?,
+                model: ModelId::new(&model)
+                    .ok_or(SelectionRefusal::Diagnostic("invalid default model"))?,
                 variant: None,
             });
         } else if let Some(selected) = records
@@ -207,9 +222,10 @@ impl ConnectionSetup {
         {
             if !provider
                 .runs(listing, selected.model.as_str())
-                .map_err(|error| error.to_string())?
+                .map_err(SelectionRefusal::Catalog)?
             {
-                selected.model = ModelId::new(model).ok_or("invalid replacement model")?;
+                selected.model = ModelId::new(model)
+                    .ok_or(SelectionRefusal::Diagnostic("invalid replacement model"))?;
                 selected.variant = None;
             } else if let Some(variant) = &selected.variant {
                 let catalog = grapt_platform::catalog_model(
@@ -217,7 +233,7 @@ impl ConnectionSetup {
                     provider.id(),
                     selected.model.as_str(),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(SelectionRefusal::Inventory)?;
                 if !offers_variant(
                     provider,
                     listing,
@@ -315,7 +331,8 @@ impl ConnectionSetup {
             ),
         };
         replace_or_add(&mut records, proposed);
-        self.select_default_model(&mut records, &connection, provider, &listing, model)?;
+        self.select_default_model(&mut records, &connection, provider, &listing, model)
+            .map_err(|error| error.to_string())?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
             &self.root,
             current.as_ref(),
@@ -451,9 +468,9 @@ fn offers_variant(
     model: &str,
     variant: &grapt_types::ModelVariantId,
     catalog: Option<&serde_json::Value>,
-) -> Result<bool, String> {
-    let parsed: serde_json::Value =
-        serde_json::from_slice(listing).map_err(|_| "invalid verified model list")?;
+) -> Result<bool, SelectionRefusal> {
+    let parsed: serde_json::Value = serde_json::from_slice(listing)
+        .map_err(|_| SelectionRefusal::Diagnostic("invalid verified model list"))?;
     let Some(row) = parsed["data"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(model)))
@@ -462,7 +479,7 @@ fn offers_variant(
     };
     Ok(
         grapt_platform::offered_variants(provider.id(), model, row, catalog)
-            .map_err(|error| error.to_string())?
+            .map_err(SelectionRefusal::Inventory)?
             .contains(variant),
     )
 }
@@ -479,27 +496,18 @@ mod variant_tests {
         let listing = br#"{"data":[{"id":"local","max_model_len":65536,
             "supported_reasoning_levels":[{"effort":"low"}]}]}"#;
         let variant = |name: &str| grapt_types::ModelVariantId::new(name).ok_or("variant");
-        assert!(offers_variant(
-            provider,
-            listing,
-            "local",
-            &variant("low")?,
-            None
-        )?);
-        assert!(!offers_variant(
-            provider,
-            listing,
-            "local",
-            &variant("high")?,
-            None
-        )?);
-        assert!(!offers_variant(
-            provider,
-            listing,
-            "absent",
-            &variant("low")?,
-            None
-        )?);
+        assert!(
+            offers_variant(provider, listing, "local", &variant("low")?, None)
+                .map_err(|error| error.to_string())?
+        );
+        assert!(
+            !offers_variant(provider, listing, "local", &variant("high")?, None)
+                .map_err(|error| error.to_string())?
+        );
+        assert!(
+            !offers_variant(provider, listing, "absent", &variant("low")?, None)
+                .map_err(|error| error.to_string())?
+        );
         Ok(())
     }
 }

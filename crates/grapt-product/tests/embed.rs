@@ -103,6 +103,19 @@ fn dropping_the_host_releases_the_profile() -> TestResult {
 }
 
 #[test]
+fn approval_refusals_keep_their_typed_cause() {
+    use std::error::Error;
+    let Err(error) = embed::approve(Path::new("."), "{\"canonical\":") else {
+        panic!("a malformed approval installed a root");
+    };
+    assert!(matches!(error, EmbedError::Refused(_)));
+    assert_eq!(error.to_string(), "profile approval is malformed");
+    assert!(Error::source(&error).is_some_and(|cause| cause
+        .downcast_ref::<grapt_platform::profile_configuration::ProfileApprovalError>()
+        .is_some()));
+}
+
+#[test]
 fn a_refusal_after_election_releases_the_profile() -> TestResult {
     scenario("a_refusal_after_election_releases_the_profile", |base| {
         let root = base.join("profile");

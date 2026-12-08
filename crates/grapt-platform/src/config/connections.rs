@@ -16,7 +16,7 @@ pub(super) fn read(root: &Path) -> Result<Option<Connections>, ConfigPublication
 
 fn refused(error: std::io::Error) -> ConfigPublicationError {
     // No document bytes, endpoint or credential can enter this diagnostic.
-    ConfigPublicationError::Load(format!("connection storage refused: {:?}", error.kind()))
+    ConfigPublicationError::Load(format!("connection storage refused: {:?}", error.kind()).into())
 }
 
 fn protocol_family(family: Family) -> ProtocolFamily {
@@ -46,7 +46,7 @@ fn connection_chatgpt_files(
         })?,
         &connection.credential_file,
     )
-    .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+    .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
     let bound = match &connection.credential_format {
         grapt_connections::store::CredentialFormat::MessagesBearer { .. }
         | grapt_connections::store::CredentialFormat::GoogleAdc { .. }
@@ -64,11 +64,11 @@ fn connection_chatgpt_files(
         grapt_connections::store::CredentialFormat::LegacyFile => files,
         grapt_connections::store::CredentialFormat::Vault { binding } => files
             .with_vault(connection.id.clone(), binding.clone())
-            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?,
+            .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?,
         grapt_connections::store::CredentialFormat::VaultedOAuth { binding } => files
             .with_vault(connection.id.clone(), binding.clone())
             .and_then(|files| files.with_generation(connection.credential_version.clone()))
-            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?,
+            .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?,
     };
     Ok(Some(bound))
 }
@@ -87,7 +87,7 @@ fn connection_account(
             })?;
         binding
             .check_api(endpoint)
-            .map_err(|error| ConfigPublicationError::Load(error.to_string()))?;
+            .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
     }
     let chatgpt_files = connection_chatgpt_files(&connection)?;
     let credential_source =
@@ -131,7 +131,7 @@ pub(super) fn catalog(
 ) -> Result<CatalogSpec, ConfigPublicationError> {
     let selected = connections
         .effective_selection(resolution)
-        .map_err(|error| ConfigPublicationError::Load(error.to_string()))?
+        .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?
         .ok_or(ConfigPublicationError::Missing {
             path: "$.default_model",
         })?;

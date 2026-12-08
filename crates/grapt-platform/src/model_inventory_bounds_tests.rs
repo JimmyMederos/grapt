@@ -90,16 +90,20 @@ fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), Box<dy
         &mut available,
     )?;
     assert_eq!(available.len(), MAX_ISSUABLE_RECORDS);
-    assert!(matches!(
-        ModelInventory::admit_account(
-            &model.provider,
-            &metadata,
-            &account,
-            Metadata::Catalog,
-            &mut available
-        ),
-        Err(InventoryError::IssuableModelBound)
-    ));
+    let refusal = ModelInventory::admit_account(
+        &model.provider,
+        &metadata,
+        &account,
+        Metadata::Catalog,
+        &mut available,
+    )
+    .err()
+    .ok_or("the excess model was admitted")?;
+    assert!(matches!(refusal, InventoryError::IssuableModelBound));
+    assert_eq!(
+        refusal.to_string(),
+        "configured accounts exceed the issuable model bound"
+    );
     assert_eq!(available.len(), MAX_ISSUABLE_RECORDS);
     Ok(())
 }

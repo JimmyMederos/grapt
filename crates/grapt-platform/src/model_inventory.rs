@@ -214,12 +214,12 @@ pub enum InventoryError {
         #[source]
         source: io::Error,
     },
-    #[error(transparent)]
-    MetadataUnreadable(io::Error),
+    #[error("{0}")]
+    MetadataUnreadable(#[source] io::Error),
     #[error("{name} is not a regular file")]
     NotAFile { name: String },
-    #[error(transparent)]
-    ReadFailed(io::Error),
+    #[error("{0}")]
+    ReadFailed(#[source] io::Error),
     #[error("{name} exceeds its 16 MiB bound")]
     TooLarge { name: String },
     #[error("{name} is malformed: {source}")]
@@ -237,8 +237,12 @@ pub enum InventoryError {
     RefreshedBound { described: usize, bound: usize },
     /// A bundled supplement, the refresh cache, or bundled provider metadata
     /// failed; the typed catalog failure is kept whole as the cause.
-    #[error(transparent)]
-    Catalog(#[from] grapt_connections::catalog::CatalogError),
+    #[error("{0}")]
+    Catalog(
+        #[from]
+        #[source]
+        grapt_connections::catalog::CatalogError,
+    ),
 }
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
