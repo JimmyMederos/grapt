@@ -1,8 +1,8 @@
 //! Bounded MCP operator actions share the DTO ingress, independent of live events.
 use super::*;
 use grapt_api::u3a::{
-    BoundedString, McpApprovalPreviewDto, McpAuthRequestDto, McpAuthResponseDto, McpAuthState,
-    McpConfigurationRequestDto, WireId,
+    decode_page, BoundedString, InvalidRequestErrorDto, McpApprovalPreviewDto, McpAuthRequestDto,
+    McpAuthResponseDto, McpAuthState, McpConfigurationRequestDto, WireId,
 };
 
 #[derive(Debug)]
@@ -233,6 +233,21 @@ impl<C: Connection> Client<C> {
         }
     }
 
+    fn is_legacy_login_expiry(&self, response: &WireResponse) -> bool {
+        if response.status != 400 || response.body.len() > self.bounds.max_response_bytes {
+            return false;
+        }
+        let Ok(limits) = crate::wire::limits() else {
+            return false;
+        };
+        decode_page::<InvalidRequestErrorDto>(&response.body, limits).is_ok_and(|error| {
+            error.kind().is_absent()
+                && error.field().is_absent()
+                && error.message().get().as_str()
+                    == "MCP authentication failed: unknown sign-in attempt"
+        })
+    }
+
     fn mcp_auth_result(
         &mut self,
         result: Result<Option<WireResponse>, ClientError>,
@@ -257,22 +272,16 @@ impl<C: Connection> Client<C> {
         );
         let result = result.and_then(|response| {
             let response = response.ok_or_else(|| Self::mcp_body_error("missing response"))?;
-            self.accept_response(flight.request.operation(), response)
-        });
-        // The server sends a generic InvalidRequestError without a kind for a
-        // lost attempt. Require its complete message on a status reply.
-        let bytes = match result {
-            Err(ClientError::Refused {
-                status: 400,
-                ref message,
-                ..
-            }) if checking && message == "MCP authentication failed: unknown sign-in attempt" => {
+            if checking && self.is_legacy_login_expiry(&response) {
                 self.mcp_login = None;
                 return Err(ClientError::Mcp(format!(
                     "Sign-in attempt expired or the service restarted. Run /mcp login {} to start again.",
                     flight.server
                 )));
             }
+            self.accept_response(flight.request.operation(), response)
+        });
+        let bytes = match result {
             Err(error) => {
                 if let Request::Refresh { message } = flight.request {
                     self.mcp_refusal = Some(error.to_string());

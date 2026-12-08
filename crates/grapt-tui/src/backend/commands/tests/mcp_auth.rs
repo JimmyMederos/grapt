@@ -119,14 +119,36 @@ fn an_expired_login_can_restart_while_other_refusals_keep_its_identity() -> Test
     let unrelated = "MCP policy refused: unknown sign-in attempt";
     let expired = "MCP authentication failed: unknown sign-in attempt";
     let server = std::thread::spawn(move || -> Result<(), String> {
-        for (status, message) in [(503, ""), (400, unrelated), (400, expired)] {
-            let body = grapt_client::wire::encode_invalid_request(message)
-                .map_err(|error| error.to_string())?;
+        let invalid =
+            |message| serde_json::json!({"_tag": "InvalidRequestError", "message": message});
+        let policy = serde_json::json!({
+            "_tag": "InvalidRequestError", "message": expired, "kind": "policy"
+        });
+        let null_field = serde_json::json!({
+            "_tag": "InvalidRequestError", "message": expired, "field": null
+        });
+        let restart = serde_json::json!({
+            "state": "awaiting_browser", "login_id": "mcl_restarted",
+            "authorization_url": "https://example.invalid/authorize"
+        });
+        for (status, response, expected_request) in [
+            (503, serde_json::Value::Null, "status"),
+            (400, invalid(unrelated), "status"),
+            (400, policy, "status"),
+            (400, null_field, "status"),
+            (400, invalid(expired), "status"),
+            (200, restart, "login"),
+        ] {
+            let body = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
             let request = serve_auth_response(&listener, status, &body, || Ok(()))?;
             let request: serde_json::Value =
                 serde_json::from_slice(&request).map_err(|error| error.to_string())?;
-            assert_eq!(request["action"], "status");
-            assert_eq!(request["login_id"], "mcl_browser");
+            assert_eq!(request["action"], expected_request);
+            if expected_request == "status" {
+                assert_eq!(request["login_id"], "mcl_browser");
+            } else {
+                assert!(request.get("login_id").is_none());
+            }
         }
         Ok(())
     });
@@ -136,7 +158,7 @@ fn an_expired_login_can_restart_while_other_refusals_keep_its_identity() -> Test
         Bounds::PRODUCTION,
     ));
     let mut submissions = crate::backend::first_prompt::Submissions::default();
-    for expected in ["503", unrelated, "start again"] {
+    for expected in ["503", unrelated, expired, expired, "start again"] {
         submissions.submit(
             &mut client,
             "/mcp login docs/server".into(),
@@ -147,12 +169,15 @@ fn an_expired_login_can_restart_while_other_refusals_keep_its_identity() -> Test
         assert!(!refusal.consume);
         assert!(refusal.notice.contains(expected), "{}", refusal.notice);
     }
+    submissions.submit(
+        &mut client,
+        "/mcp login docs/server".into(),
+        false,
+        CommandId::TEST,
+    );
+    let restarted = settle_operator(&mut client, &mut submissions)?;
+    assert!(restarted.consume && matches!(restarted.view, Some(View::Text(_))));
     server.join().map_err(|_| "operator fixture panicked")??;
-    client.peer_mut().auth_socket = None;
-    assert!(run(&mut client, "/mcp login docs/server")?.consume);
-    let requests = &client.peer_mut().auth;
-    assert_eq!(requests.len(), 2);
-    assert!(requests.iter().all(|request| request["action"] == "login"));
     Ok(())
 }
 
