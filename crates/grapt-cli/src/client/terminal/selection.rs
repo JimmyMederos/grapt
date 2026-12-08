@@ -58,7 +58,11 @@ pub(super) async fn choose<'a>(
     let directory = DtoString::try_new(directory.to_owned())
         .map_err(|_| "repository directory exceeds its wire bound")?;
     let created = client
-        .create_session_at_selected(directory, &command.selection)
+        .create_session_at_selected(
+            directory,
+            &command.selection,
+            grapt_types::SessionLaunch::Interactive,
+        )
         .await
         .map_err(|error| CommandFailure::from(error).context("cannot start selected session"))?;
     let session = created.data().get().id().get().as_inner().clone();

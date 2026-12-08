@@ -123,12 +123,30 @@ impl Peer {
         method: &'static str,
         params: Value,
     ) -> Result<Value, RpcFault> {
+        self.request_until(method, params, std::future::pending())
+            .await
+            .unwrap_or_else(|| Err(RpcFault::internal("ACP client request was abandoned")))
+    }
+
+    /// A client request abandoned when `until` resolves first: its correlation
+    /// is dropped, so a late reply is reported stale rather than delivered.
+    /// `None` means `until` won.
+    pub(super) async fn request_until(
+        &self,
+        method: &'static str,
+        params: Value,
+        until: impl std::future::Future<Output = ()>,
+    ) -> Option<Result<Value, RpcFault>> {
         let ordinal = self
             .next_id
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             })
-            .map_err(|_| RpcFault::internal("ACP client request id space exhausted"))?;
+            .map_err(|_| RpcFault::internal("ACP client request id space exhausted"));
+        let ordinal = match ordinal {
+            Ok(ordinal) => ordinal,
+            Err(fault) => return Some(Err(fault)),
+        };
         let id = RpcId::String(format!("grapt-{}", ordinal.saturating_add(1)));
         let (reply, received) = oneshot::channel();
         if self
@@ -138,19 +156,31 @@ impl Peer {
             .insert(id.clone(), reply)
             .is_some()
         {
-            return Err(RpcFault::internal("ACP client request id collision"));
+            return Some(Err(RpcFault::internal("ACP client request id collision")));
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if self.message(message).await.is_err() {
+        if let Err(error) = self.message(message).await {
             self.pending.lock().await.remove(&id);
-            return Err(RpcFault::internal("ACP output closed"));
+            return Some(Err(RpcFault::internal(format!(
+                "ACP client request was not sent: {error}"
+            ))));
         }
-        match tokio::time::timeout(CLIENT_REPLY_ALLOWANCE, received).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(RpcFault::internal("ACP client response channel closed")),
-            Err(_) => {
+        let outcome = tokio::select! {
+            replied = tokio::time::timeout(CLIENT_REPLY_ALLOWANCE, received) => Some(replied),
+            () = until => None,
+        };
+        match outcome {
+            Some(Ok(Ok(result))) => Some(result),
+            Some(Ok(Err(_))) => Some(Err(RpcFault::internal(
+                "ACP client response channel closed",
+            ))),
+            Some(Err(_)) => {
                 self.pending.lock().await.remove(&id);
-                Err(RpcFault::internal("ACP client response timed out"))
+                Some(Err(RpcFault::internal("ACP client response timed out")))
+            }
+            None => {
+                self.pending.lock().await.remove(&id);
+                None
             }
         }
     }

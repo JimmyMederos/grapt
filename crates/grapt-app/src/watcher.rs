@@ -5,6 +5,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::thread::JoinHandle;
 
 pub(crate) struct Watcher<T> {
+    name: String,
     done: Option<SyncSender<()>>,
     thread: Option<JoinHandle<T>>,
 }
@@ -22,6 +23,7 @@ impl<T: Send + 'static> Watcher<T> {
             .name(name.to_owned())
             .spawn(move || watch(&finished))?;
         Ok(Self {
+            name: name.to_owned(),
             done: Some(done),
             thread: Some(thread),
         })
@@ -40,11 +42,34 @@ impl<T: Send + 'static> Watcher<T> {
 impl<T> Drop for Watcher<T> {
     fn drop(&mut self) {
         drop(self.done.take());
-        if let Some(thread) = self.thread.take() {
-            // Its result is lost with the owner's; waiting is what matters.
-            let _joined = thread.join();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // An ordinary result is lost with the owner's; a panic is not. It
+        // continues in the owner, whose thread reports it, unless the owner
+        // is already unwinding: a second panic would abort, so the server log
+        // records it instead.
+        if let Err(payload) = thread.join() {
+            if std::thread::panicking() {
+                grapt_product::log_error(format!(
+                    "{} panicked while its owner was unwinding: {}",
+                    self.name,
+                    panic_text(payload.as_ref())
+                ));
+            } else {
+                std::panic::resume_unwind(payload);
+            }
         }
     }
+}
+
+/// A panic payload's message, when it carries one.
+pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a non-text panic payload")
 }
 
 #[cfg(test)]

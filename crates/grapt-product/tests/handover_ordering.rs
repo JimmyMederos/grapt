@@ -18,17 +18,15 @@
 //! have SURVIVED while every assertion still passed. The retirement waits
 //! precisely so this witness has something to detect.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use grapt_release::{fingerprint_file, rehearse};
-use grapt_types::MigrationId;
+use grapt_types::{MigrationEligibility, MigrationId};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-static SCRATCH: AtomicU64 = AtomicU64::new(0);
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 #[derive(Debug)]
@@ -40,31 +38,21 @@ impl grapt_types::ClockAuthority for FixedClock {
     }
 }
 
-/// A disposable installation. Removed on drop; never a shared location.
-#[derive(Debug)]
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> TestResult<Self> {
-        let ordinal = SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-shv-{label}-{}-{ordinal}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root)?;
-        Ok(Self(root))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
+fn python(script: &str, source: &Path) -> Command {
+    let mut command = Command::new(PYTHON);
+    command.args(["-c", script]).arg(source);
+    command
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn audit(source: &Path, scratch: &Path, id: &str) -> TestResult<MigrationEligibility> {
+    let rehearsal = rehearse(
+        source,
+        &scratch.join("run"),
+        MigrationId::new(id).ok_or("run id")?,
+        "secode-rust@0aede982",
+        &FixedClock,
+    )?;
+    Ok(rehearsal.lowered_eligibility()?)
 }
 
 /// An oracle-era database, as the product would have created it.
@@ -93,14 +81,10 @@ INSERT INTO project VALUES ('prj_shv','handover');
 \"\"\")
 c.commit(); c.close()
 ";
-    let status = Command::new(PYTHON)
-        .arg("-c")
-        .arg(script)
-        .arg(path)
-        .status()?;
-    if !status.success() {
-        return Err("legacy fixture creation failed".into());
-    }
+    assert!(
+        python(script, path).status()?.success(),
+        "legacy fixture creation failed"
+    );
     Ok(())
 }
 
@@ -122,32 +106,19 @@ fn spawn_writing_incumbent(source: &Path, hold: Duration) -> TestResult<Child> {
          c.commit(); c.close()\n",
         seconds = hold.as_secs_f64()
     );
-    let child = Command::new(PYTHON)
-        .arg("-c")
-        .arg(script)
-        .arg(source)
-        .spawn()?;
-    Ok(child)
+    Ok(python(&script, source).spawn()?)
 }
 
 #[test]
 fn an_incumbents_shutdown_write_is_seen_only_because_the_source_is_read_after_retirement(
 ) -> TestResult {
-    let scratch = Scratch::new("ordering")?;
+    let scratch = tempfile::tempdir()?;
     let source = scratch.path().join("database.sqlite3");
-    let run_root = scratch.path().join("run");
     legacy_database(&source)?;
 
     // The rehearsal audits the source as it stands BEFORE the incumbent's
     // shutdown write. This is the evidence a handover would carry.
-    let rehearsal = rehearse(
-        &source,
-        &run_root,
-        MigrationId::new("shv-ordering").ok_or("run id")?,
-        "secode-rust@0aede982",
-        &FixedClock,
-    )?;
-    let eligibility = rehearsal.lowered_eligibility()?;
+    let eligibility = audit(&source, scratch.path(), "shv-ordering")?;
 
     // Read the source the way an EARLY (hoisted) observation would: right now,
     // while the incumbent is still alive and has not yet written.
@@ -177,12 +148,45 @@ fn an_incumbents_shutdown_write_is_seen_only_because_the_source_is_read_after_re
          candidate does not contain the write that just landed"
     );
 
-    // The consequence, stated as the thing that would actually go wrong: an
-    // early observation authorises a transition that discards a durable write.
+    Ok(())
+}
+
+/// A WAL-mode incumbent killed after its commit leaves the write only in
+/// `-wal`: the main file is byte-identical to the audited one. The source
+/// observation must still see the move, or the handover discards the write.
+#[test]
+fn a_killed_incumbents_uncheckpointed_wal_write_moves_the_source() -> TestResult {
+    let scratch = tempfile::tempdir()?;
+    let source = scratch.path().join("database.sqlite3");
+    legacy_database(&source)?;
+    let status = python(
+        "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nassert c.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'\nc.close()\n",
+        &source,
+    ).status()?;
+    assert!(status.success(), "the source must convert to WAL mode");
+
+    let eligibility = audit(&source, scratch.path(), "shv-wal")?;
+    let main_before = std::fs::read(&source)?;
+
+    // Commit, then die without closing: SQLite never checkpoints, so the
+    // committed frame survives only in the write-ahead log.
+    let status = python(
+        "import sqlite3, sys, os\nc = sqlite3.connect(sys.argv[1])\nc.execute('PRAGMA wal_autocheckpoint=0')\nc.execute(\"INSERT INTO event VALUES ('evt_shv_wal','ses_shv',2,1700000000002,'session.updated.1','{}')\")\nc.commit()\nos._exit(0)\n",
+        &source,
+    ).status()?;
+    assert!(status.success(), "the incumbent must commit before it dies");
+    assert_eq!(
+        std::fs::read(&source)?,
+        main_before,
+        "the write must live only in -wal, or this witness proves nothing"
+    );
+    let wal = std::fs::metadata(scratch.path().join("database.sqlite3-wal"))?;
+    assert!(wal.len() > 0, "the killed incumbent must leave WAL frames");
+
+    let (_, late) = fingerprint_file(&source)?;
     assert!(
-        eligibility.describes_source(&early) && !eligibility.describes_source(&late),
-        "early admits and late refuses — that difference is the entire reason the \
-         handover reads the source after retirement rather than before"
+        !eligibility.describes_source(&late),
+        "an uncheckpointed WAL commit must move the source observation"
     );
     Ok(())
 }

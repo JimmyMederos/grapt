@@ -1,5 +1,6 @@
 //! One bounded authenticated self-probe for the IA0 product root.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use grapt_types::service::OwnerReceipt;
@@ -58,6 +59,11 @@ pub enum HealthProbeRefusal {
     InvalidBuild,
     #[error("the Basic identity is empty or exceeds its bound")]
     InvalidCredential,
+    #[error(
+        "the health endpoint is not a loopback IP literal; the Basic credential travels in \
+         cleartext and is only sent over loopback (re-run `grapt serve` bound to 127.0.0.1 or ::1)"
+    )]
+    NonLoopbackEndpoint,
     #[error("the connect allowance elapsed")]
     ConnectTimeout,
     #[error("the health endpoint could not be connected: {0:?}")]
@@ -119,7 +125,8 @@ impl AuthenticatedHealthProbe {
             .as_str()
             .strip_prefix("http://")
             .ok_or(HealthProbeRefusal::MalformedHttp)?;
-        let mut stream = timeout(CONNECT_ALLOWANCE, TcpStream::connect(address))
+        let socket = loopback_socket(address)?;
+        let mut stream = timeout(CONNECT_ALLOWANCE, TcpStream::connect(socket))
             .await
             .map_err(|_| HealthProbeRefusal::ConnectTimeout)?
             .map_err(|error| HealthProbeRefusal::Connect(error.kind()))?;
@@ -176,6 +183,19 @@ impl AuthenticatedHealthProbe {
         }
         Ok(ProbeOutcome::Attributed(owner.clone()))
     }
+}
+
+/// The cleartext Basic credential may only leave this process toward a
+/// loopback IP literal. A hostname is refused rather than resolved, so no
+/// resolver answer can redirect the credential off the host.
+fn loopback_socket(address: &str) -> Result<SocketAddr, HealthProbeRefusal> {
+    let socket: SocketAddr = address
+        .parse()
+        .map_err(|_| HealthProbeRefusal::NonLoopbackEndpoint)?;
+    if !socket.ip().to_canonical().is_loopback() {
+        return Err(HealthProbeRefusal::NonLoopbackEndpoint);
+    }
+    Ok(socket)
 }
 
 fn basic_authorization(username: &str, secret: &str) -> String {

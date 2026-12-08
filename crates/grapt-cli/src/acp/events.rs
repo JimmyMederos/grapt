@@ -7,8 +7,8 @@ use serde_json::{json, Map, Value};
 use super::content;
 use super::delivery::Delivery;
 use super::prompt_rows::PromptRows;
-use super::session::session_id;
 use super::session_state::AttachedSession;
+use super::turns::{PromptIntent, Turn};
 use super::{AcpService, RpcFault};
 use crate::client::route;
 use crate::client::AdvisoryStream;
@@ -16,6 +16,7 @@ use crate::ApiClientError;
 use grapt_client_transport::contract::Operation;
 use grapt_client_transport::transport::WireRequest;
 use grapt_client_transport::wire::{PermissionWireId, Spelled};
+use http::StatusCode;
 
 mod retry;
 mod terminals;
@@ -24,6 +25,10 @@ mod terminals;
 /// Session. A rebind that delivers nothing is either a silent turn (one idle
 /// allowance each) or a server that keeps ending streams at once.
 const MAX_QUIET_REBINDS: u8 = 32;
+
+/// How long a cancelled turn still waits for the client's answer to its
+/// open permission request, which ACP requires the client to send.
+const CANCELLED_PERMISSION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What `/compact` answers: the request is durable, and it runs in the next
 /// input's first Step (docs/coding-quality/COMPACT-COMMAND.md, option iii).
@@ -44,8 +49,8 @@ struct ToolState {
     input: Value,
 }
 
-#[derive(Default)]
 struct PromptEvents {
+    turn: Turn,
     started: bool,
     assistant: Option<String>,
     tools: BTreeMap<String, ToolState>,
@@ -56,6 +61,19 @@ struct PromptEvents {
 }
 
 impl PromptEvents {
+    fn new(turn: Turn) -> Self {
+        Self {
+            turn,
+            started: false,
+            assistant: None,
+            tools: BTreeMap::new(),
+            asked: BTreeSet::new(),
+            usage: None,
+            quiet_rebinds: 0,
+            delivery: Delivery::default(),
+        }
+    }
+
     async fn rebind(
         &mut self,
         service: &AcpService,
@@ -72,7 +90,7 @@ impl PromptEvents {
         *events = service.subscribe(state).await?;
         self.delivery.gap();
         service
-            .pending_permissions(state, &self.tools, &mut self.asked)
+            .pending_permissions(state, &self.tools, &mut self.asked, &mut self.turn)
             .await?;
         if !service
             .client()
@@ -208,31 +226,38 @@ impl PromptEvents {
 }
 
 impl AcpService {
-    pub(crate) async fn prompt(&self, params: Value) -> Result<Value, RpcFault> {
-        let session = session_id(&params)?;
-        let state = self.require_session(&session).await?;
+    pub(super) async fn prompt(
+        &self,
+        params: Value,
+        state: AttachedSession,
+        intent: PromptIntent,
+    ) -> Result<Value, RpcFault> {
         let content =
             content::prompt_content(&params, self.client().limits().values().stdin_bytes)?;
+        let Some(turn) = intent.begin().await else {
+            return Ok(json!({"stopReason": "cancelled", "_meta": {}}));
+        };
         // Built-in names retain their meaning regardless of project catalogs.
         if is_compact(&content.text) {
-            return self.compact(&state, &content.text).await;
+            return self.compact(&state, &content.text, &turn).await;
         }
         let mut events = self.subscribe(&state).await?;
         let mut body = json!({"text": content.text, "delivery": "steer"});
         if !content.files.is_empty() {
             body["files"] = Value::Array(content.files);
         }
-        let admitted = self
-            .client()
-            .send_wire::<Value>(
-                &route::json(
-                    route::to(Operation::SessionPrompt, Some(&session)).map_err(remote)?,
-                    &body,
-                )
-                .map_err(remote)?,
-            )
+        let request = route::json(
+            route::to(Operation::SessionPrompt, Some(&state.id)).map_err(remote)?,
+            &body,
+        )
+        .map_err(remote)?;
+        let Some(admitted) = turn
+            .submit(self.client().send_wire::<Value>(&request))
             .await
-            .map_err(remote)?;
+        else {
+            return Ok(json!({"stopReason": "cancelled", "_meta": {}}));
+        };
+        let admitted = admitted.map_err(remote)?;
         let input = admitted
             .get("data")
             .and_then(|value| value.get("id"))
@@ -245,7 +270,7 @@ impl AcpService {
             self.update(&state, notice_update(input, &text)).await?;
             return Ok(json!({"stopReason": "end_turn", "_meta": {}}));
         }
-        self.stream_prompt(&state, input, &mut events).await
+        self.stream_prompt(&state, input, &mut events, turn).await
     }
 
     /// Subscribe as `state`'s approver: its permission requests reach this
@@ -268,8 +293,9 @@ impl AcpService {
         state: &AttachedSession,
         input: &str,
         events: &mut AdvisoryStream,
+        turn: Turn,
     ) -> Result<Value, RpcFault> {
-        let mut prompt = PromptEvents::default();
+        let mut prompt = PromptEvents::new(turn);
         loop {
             let event = match events.next().await {
                 Ok(event) => event,
@@ -297,8 +323,14 @@ impl AcpService {
                 "permission.asked" => {
                     let request = permission_id(event.data())?;
                     if prompt.asked.insert(request.clone()) {
-                        self.permission(state, &request, event.data(), &prompt.tools)
-                            .await?;
+                        self.permission(
+                            state,
+                            &request,
+                            event.data(),
+                            &prompt.tools,
+                            &mut prompt.turn,
+                        )
+                        .await?;
                     }
                     continue;
                 }
@@ -475,6 +507,7 @@ impl AcpService {
         state: &AttachedSession,
         tools: &BTreeMap<String, ToolState>,
         asked: &mut BTreeSet<PermissionWireId>,
+        turn: &mut Turn,
     ) -> Result<(), RpcFault> {
         let response = self
             .client()
@@ -497,7 +530,7 @@ impl AcpService {
                 .ok_or_else(|| RpcFault::internal("permission request is malformed"))?;
             let id = permission_id(&data)?;
             if asked.insert(id.clone()) {
-                self.permission(state, &id, &data, tools).await?;
+                self.permission(state, &id, &data, tools, turn).await?;
             }
         }
         Ok(())
@@ -582,7 +615,12 @@ impl AcpService {
 
     /// Admit a compaction request and end the turn at once: nothing runs now,
     /// so there is no stream to follow.
-    async fn compact(&self, state: &AttachedSession, text: &str) -> Result<Value, RpcFault> {
+    async fn compact(
+        &self,
+        state: &AttachedSession,
+        text: &str,
+        turn: &Turn,
+    ) -> Result<Value, RpcFault> {
         let instructions = text
             .trim()
             .strip_prefix("/compact")
@@ -592,16 +630,18 @@ impl AcpService {
         if !instructions.is_empty() {
             body["instructions"] = json!(instructions);
         }
-        self.client()
-            .send_wire::<Value>(
-                &route::json(
-                    route::to(Operation::SessionCompact, Some(&state.id)).map_err(remote)?,
-                    &body,
-                )
-                .map_err(remote)?,
-            )
+        let request = route::json(
+            route::to(Operation::SessionCompact, Some(&state.id)).map_err(remote)?,
+            &body,
+        )
+        .map_err(remote)?;
+        let Some(admitted) = turn
+            .submit(self.client().send_wire::<Value>(&request))
             .await
-            .map_err(remote)?;
+        else {
+            return Ok(json!({"stopReason": "cancelled", "_meta": {}}));
+        };
+        admitted.map_err(remote)?;
         self.update(
             state,
             json!({
@@ -635,6 +675,7 @@ impl AcpService {
         request: &PermissionWireId,
         data: &BTreeMap<String, Value>,
         tools: &BTreeMap<String, ToolState>,
+        turn: &mut Turn,
     ) -> Result<(), RpcFault> {
         let call = data
             .get("source")
@@ -646,7 +687,7 @@ impl AcpService {
         let name = tool.map(|value| value.name.as_str()).unwrap_or(action);
         let result = self
             .peer()?
-            .request(
+            .request_until(
                 "session/request_permission",
                 json!({
                     "sessionId": state.id.as_str(),
@@ -664,8 +705,17 @@ impl AcpService {
                         {"optionId":"reject","kind":"reject_once","name":"Reject"},
                     ],
                 }),
+                async {
+                    turn.cancelled().await;
+                    tokio::time::sleep(CANCELLED_PERMISSION_GRACE).await;
+                },
             )
             .await;
+        // A cancelled turn's interrupt settles its permissions. A client that
+        // never answers the abandoned request cannot hold the turn open.
+        let Some(result) = result else {
+            return Ok(());
+        };
         let reply = result
             .ok()
             .as_ref()
@@ -681,10 +731,19 @@ impl AcpService {
             &json!({"reply": reply}),
         )
         .map_err(remote)?;
-        self.client()
-            .send_wire_empty(&request)
-            .await
-            .map_err(remote)
+        match self.client().send_wire_empty(&request).await {
+            Ok(()) => Ok(()),
+            // Settled elsewhere first (a cancel's interrupt, another
+            // approver): the reply has nothing left to decide.
+            Err(
+                ApiClientError::Status(StatusCode::CONFLICT)
+                | ApiClientError::StatusDetail {
+                    status: StatusCode::CONFLICT,
+                    ..
+                },
+            ) => Ok(()),
+            Err(error) => Err(remote(error)),
+        }
     }
 
     async fn cancel_form(&self, state: &AttachedSession, data: &BTreeMap<String, Value>) {
@@ -731,7 +790,15 @@ impl AcpService {
                 std::path::Path::new(&state.cwd).join(path)
             };
             let root = std::path::PathBuf::from(&state.cwd);
-            let maximum = self.client().limits().values().stdin_bytes;
+            let peer = self.peer()?;
+            // The whole request must fit one outbound frame; a larger read
+            // could never be sent.
+            let maximum = self
+                .client()
+                .limits()
+                .values()
+                .stdin_bytes
+                .min(peer.frame_limit());
             let read = tokio::task::spawn_blocking(move || {
                 let root = std::fs::canonicalize(root).ok()?;
                 let target = std::fs::canonicalize(target).ok()?;
@@ -754,11 +821,18 @@ impl AcpService {
             let Some(path) = target.to_str() else {
                 continue;
             };
-            self.peer()?
-                .request(
-                    "fs/write_text_file",
-                    json!({"sessionId": state.id.as_str(), "path": path, "content": content}),
-                )
+            let params = json!({"sessionId": state.id.as_str(), "path": path, "content": content});
+            if !write_fits(&params, peer.frame_limit()) {
+                // The edit is on disk; only the editor's buffer refresh is
+                // skipped, and the operator learns why.
+                peer.diagnostic(format!(
+                    "ACP edited-file sync skipped {path}: its write request exceeds the {}-byte \
+                     frame bound; reload the file in the editor to see the change",
+                    peer.frame_limit()
+                ));
+                continue;
+            }
+            peer.request("fs/write_text_file", params)
                 .await
                 .map_err(|fault| {
                     RpcFault::internal(format!(
@@ -769,6 +843,16 @@ impl AcpService {
         }
         Ok(())
     }
+}
+
+/// Whether a `fs/write_text_file` request with the widest correlation id
+/// fits one outbound frame, newline included.
+fn write_fits(params: &Value, maximum: usize) -> bool {
+    serde_json::to_vec(&json!({
+        "jsonrpc": "2.0", "id": format!("grapt-{}", u64::MAX),
+        "method": "fs/write_text_file", "params": params,
+    }))
+    .is_ok_and(|bytes| bytes.len() < maximum)
 }
 
 /// The pending permission `data` names, parsed before it is deduplicated or

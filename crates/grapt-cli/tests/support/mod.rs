@@ -1,6 +1,8 @@
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use tokio::sync::Notify;
 
 use super::TestResult;
 
@@ -14,6 +16,8 @@ pub(super) struct Script {
     expected_json: Option<serde_json::Value>,
     open_sse_chunks: Option<Vec<String>>,
     deferred_sse: Option<(std::sync::Arc<tokio::sync::Notify>, String)>,
+    held_response: Option<(Arc<Notify>, Arc<Notify>)>,
+    response_sent: Option<std::sync::Arc<tokio::sync::Notify>>,
     require_live_sse: bool,
     required_header: Option<String>,
     require_windows_closed: bool,
@@ -42,6 +46,8 @@ impl Script {
             expected_json: None,
             open_sse_chunks: None,
             deferred_sse: None,
+            held_response: None,
+            response_sent: None,
             require_live_sse: false,
             required_header: None,
             require_windows_closed: false,
@@ -73,6 +79,16 @@ impl Script {
         self
     }
 
+    pub(super) fn signal_response(mut self, signal: std::sync::Arc<tokio::sync::Notify>) -> Self {
+        self.response_sent = Some(signal);
+        self
+    }
+
+    pub(super) fn hold_response(mut self, arrived: Arc<Notify>, release: Arc<Notify>) -> Self {
+        self.held_response = Some((arrived, release));
+        self
+    }
+
     pub(super) fn expect_json(mut self, value: serde_json::Value) -> Self {
         self.expected_json = Some(value);
         self
@@ -95,6 +111,26 @@ impl Script {
         self.required_header = Some(line.to_owned());
         self
     }
+
+    fn verify_request(&self, request: &str) -> TestResult {
+        if let Some(header) = &self.required_header {
+            check_required_header(request, &self.method, &self.path, header)?;
+        }
+        if let Some(expected) = &self.expected_json {
+            let (_, body) = request
+                .split_once("\r\n\r\n")
+                .ok_or("request body delimiter absent")?;
+            let actual: serde_json::Value = serde_json::from_str(body)?;
+            if actual != *expected {
+                return Err(format!(
+                    "unexpected JSON body for {} {}: {actual}",
+                    self.method, self.path
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn spawn_server(
@@ -105,6 +141,7 @@ pub(super) async fn spawn_server(
     let server = tokio::spawn(async move {
         let mut remaining = scripts;
         let mut requests = Vec::new();
+        let mut held_responses = tokio::task::JoinSet::new();
         let mut held_streams: Vec<tokio::net::TcpStream> = Vec::new();
         // Session windows are held as the service holds them, unscripted.
         let mut windows: Vec<tokio::net::TcpStream> = Vec::new();
@@ -142,7 +179,7 @@ pub(super) async fn spawn_server(
                 windows.push(stream);
                 continue;
             };
-            let script = remaining.remove(position);
+            let mut script = remaining.remove(position);
             if script.require_live_sse {
                 let approver = held_streams.first().ok_or("approver stream absent")?;
                 let mut byte = [0];
@@ -159,31 +196,20 @@ pub(super) async fn spawn_server(
             if script.require_windows_closed && !windows_closed(&windows).await {
                 return Err(format!("{method} {path} found a Session window still held").into());
             }
-            if let Some(header) = &script.required_header {
-                let (name, value) = header.split_once(": ").ok_or("header lacks a name")?;
-                let head = request.split("\r\n\r\n").next().unwrap_or_default();
-                let present = head.lines().skip(1).any(|line| {
-                    line.split_once(':').is_some_and(|(key, actual)| {
-                        key.eq_ignore_ascii_case(name) && actual.trim() == value
-                    })
-                });
-                if !present {
-                    return Err(format!("{method} {path} lacks {header}").into());
-                }
-            }
-            if let Some(expected) = &script.expected_json {
-                let (_, body) = request
-                    .split_once("\r\n\r\n")
-                    .ok_or("request body delimiter absent")?;
-                let actual: serde_json::Value = serde_json::from_str(body)?;
-                if actual != *expected {
-                    return Err(
-                        format!("unexpected JSON body for {method} {path}: {actual}").into(),
-                    );
-                }
-            }
+            script.verify_request(&request)?;
             requests.push(format!("{method} {path}"));
+            if let Some((arrived, release)) = script.held_response.take() {
+                held_responses.spawn(async move {
+                    arrived.notify_one();
+                    release.notified().await;
+                    write_response(&mut stream, &script).await
+                });
+                continue;
+            }
             write_response(&mut stream, &script).await?;
+            if let Some(signal) = script.response_sent {
+                signal.notify_one();
+            }
             if script.open_sse_chunks.is_some() {
                 if let Some((signal, body)) = script.deferred_sse {
                     if deferred.is_some() {
@@ -196,9 +222,25 @@ pub(super) async fn spawn_server(
         }
         drop(held_streams);
         tokio::spawn(hold_windows(windows));
+        while let Some(response) = held_responses.join_next().await {
+            response??;
+        }
         Ok(requests)
     });
     Ok((format!("http://{address}"), server))
+}
+
+fn check_required_header(request: &str, method: &str, path: &str, header: &str) -> TestResult {
+    let (name, value) = header.split_once(": ").ok_or("header lacks a name")?;
+    let head = request.split("\r\n\r\n").next().unwrap_or_default();
+    let present = head.lines().skip(1).any(|line| {
+        line.split_once(':')
+            .is_some_and(|(key, actual)| key.eq_ignore_ascii_case(name) && actual.trim() == value)
+    });
+    if !present {
+        return Err(format!("{method} {path} lacks {header}").into());
+    }
+    Ok(())
 }
 
 /// Keep serving windows after the scripts run out, as the service holds them

@@ -56,6 +56,8 @@ struct TestHost {
     starts: Mutex<Vec<ServiceStart>>,
     service: LocalHost,
     creates: Arc<AtomicUsize>,
+    /// The launch mode each Session create stated.
+    launches: Arc<Mutex<Vec<String>>>,
     refusal: Option<HostFailure>,
     /// The Sessions created by the time each `finish` ran.
     finishes: Mutex<Vec<usize>>,
@@ -69,6 +71,7 @@ impl CliHost for TestHost {
         let terminal = TestTerminal {
             start: start.clone(),
             terminals: Arc::clone(&self.terminals),
+            service: self.service.clone(),
         };
         Some(Box::pin(async move {
             Ok(Box::new(terminal) as Box<dyn HostedTerminal>)
@@ -107,16 +110,19 @@ impl CliHost for TestHost {
     }
 }
 
-/// A terminal that records its start and interface options, and runs no
-/// interface.
+/// A terminal that records its start and interface options, reaches the
+/// host's service for a selected Session, and runs no interface.
 struct TestTerminal {
     start: TerminalStart,
     terminals: Terminals,
+    service: LocalHost,
 }
 
 impl HostedTerminal for TestTerminal {
     fn client(&self) -> Result<ApiClient, HostFailure> {
-        Err(failure("no Session is selected in this test"))
+        let credential = BasicCredential::new("alpha", "zephyr").map_err(failure)?;
+        ApiClient::in_process(self.service.clone(), credential, CliLimits::production())
+            .map_err(failure)
     }
 
     fn run(
@@ -159,12 +165,22 @@ fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure
     );
     let creates = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&creates);
+    let launches = Arc::new(Mutex::new(Vec::new()));
+    let stated = Arc::clone(&launches);
     let mut builder = ApiRouterBuilder::new(MaxRouterModules::try_new(4)?);
     builder.register(
         RouteMethod::Post,
         RoutePath::try_new("/api/session")?,
-        move || {
+        move |headers: http::HeaderMap| {
             counted.fetch_add(1, Ordering::AcqRel);
+            let launch = headers
+                .get("x-grapt-launch")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("absent")
+                .to_owned();
+            if let Ok(mut stated) = stated.lock() {
+                stated.push(launch);
+            }
             async { (StatusCode::SERVICE_UNAVAILABLE, PROVIDER_SETUP) }
         },
     )?;
@@ -179,6 +195,7 @@ fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure
         starts: Mutex::default(),
         service: LocalHost::start(service)?,
         creates,
+        launches,
         refusal,
         finishes: Mutex::default(),
     }))
@@ -235,6 +252,34 @@ async fn a_host_serves_the_terminal_and_serve_with_no_child() -> TestResult {
     assert!(!options.contains(&"--expect-health".as_ref()));
     let serves = host.serves.lock().map_err(|_| "serves")?.clone();
     assert_eq!(serves, [vec!["--port".to_owned(), "0".to_owned()]]);
+    Ok(())
+}
+
+/// `grapt code --model` creates the Session the interface then drives: it is
+/// interactive, so leaving the interface ends it like any terminal Session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_selected_terminal_session_is_created_interactive() -> TestResult {
+    let host = test_host()?;
+    let root = super::Scratch::new("host-seam-selected")?;
+    let profile = root.path().join("profile");
+    std::fs::create_dir(&profile)?;
+    for file in ["service.conf", "basic.credential"] {
+        std::fs::write(profile.join(file), b"")?;
+    }
+    let profile_text = profile.to_str().ok_or("profile path")?;
+    let repository = root.path().to_str().ok_or("repository path")?;
+    let code = invocation(&[
+        "code",
+        "--profile",
+        profile_text,
+        "--model",
+        "vendor/model",
+        repository,
+    ]);
+    // The fixture service refuses the create; only its stated mode matters.
+    let _refused = entrypoint::run(code, Host::embedded(host.clone())).await;
+    let launches = host.launches.lock().map_err(|_| "launches")?.clone();
+    assert_eq!(launches, ["interactive"]);
     Ok(())
 }
 

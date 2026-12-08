@@ -520,6 +520,13 @@ data: {"type":"session.text.ended","id":"evt_1","created":1.0,"durable":{"aggreg
         7
     );
 
+    let connected = br#"event: message
+data: {"type":"server.connected","id":"evt_connected","data":{}}"#;
+    assert!(AdvisoryEvent::decode_sse(connected, limits)?.requires_durable_relist());
+    let delta = br#"event: message
+data: {"type":"session.text.delta","id":"evt_delta","created":1.0,"data":{"sessionID":"ses_a","assistantMessageID":"msg_a","ordinal":0,"delta":"x"}}"#;
+    assert!(!AdvisoryEvent::decode_sse(delta, limits)?.requires_durable_relist());
+
     let unknown = br#"event: message
 data: {"type":"provider.secret.delta","id":"evt_2","created":1.0,"data":{}}"#;
     assert_eq!(

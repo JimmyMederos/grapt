@@ -8,6 +8,9 @@ mod stream_backpressure;
 #[path = "basic_ingress/local_call.rs"]
 mod local_call;
 
+#[path = "basic_ingress/slow_body.rs"]
+mod slow_body;
+
 use std::sync::Arc;
 use std::time::Duration;
 

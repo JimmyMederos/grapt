@@ -136,7 +136,9 @@ impl hyper::body::Body for HeartbeatBody {
 }
 
 /// A write batch keeps one deadline through partial progress until flush.
-/// Idle streams have no write deadline; their heartbeat supplies the next write.
+/// Every response is bounded, not only event streams: a peer that stops
+/// reading an ordinary response would otherwise hold its connection forever.
+/// An idle connection has no batch in progress and so no write deadline.
 pub(crate) struct StreamWrites {
     connection: Arc<StreamConnection>,
     pending: Option<Pin<Box<dyn Sleep>>>,
@@ -151,10 +153,6 @@ impl StreamWrites {
     }
 
     pub(crate) fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        if !self.connection.active()? {
-            self.pending = None;
-            return Ok(());
-        }
         let deadline = self.pending.get_or_insert_with(|| {
             self.connection
                 .driver
@@ -163,7 +161,7 @@ impl StreamWrites {
         if std::future::Future::poll(deadline.as_mut(), cx).is_ready() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "event stream write allowance elapsed",
+                "response write allowance elapsed",
             ));
         }
         Ok(())
@@ -225,24 +223,28 @@ mod tests {
         }
     }
 
-    /// Releasing capacity clears a deadline that was armed while active.
+    /// An ordinary response, with no stream capacity, is bounded the same
+    /// way, and a completed flush clears the batch's deadline.
     #[tokio::test(start_paused = true)]
-    async fn a_released_stream_clears_its_armed_allowance() {
-        let connection = activated();
-        let mut writes = StreamWrites::new(connection.clone());
+    async fn an_ordinary_response_write_is_bounded_and_cleared_by_its_flush() {
+        let connection = Arc::new(StreamConnection::new(
+            Arc::new(TokioDeadlineDriver::new()),
+            StreamWriteAllowance::try_new(Duration::from_secs(30))
+                .unwrap_or_else(|error| panic!("fixture allowance refused: {error}")),
+        ));
+        let mut writes = StreamWrites::new(connection);
         let mut context = Context::from_waker(Waker::noop());
-
-        assert!(
-            writes.check(&mut context).is_ok(),
-            "the active stream must arm its allowance without failing"
-        );
-        tokio::time::advance(Duration::from_secs(31)).await;
-        connection.release();
-        assert!(
-            writes.check(&mut context).is_ok(),
-            "release must discard the elapsed deadline instead of failing a write"
-        );
-        tokio::time::advance(Duration::from_secs(31)).await;
         assert!(writes.check(&mut context).is_ok());
+        writes.flushed();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert!(
+            writes.check(&mut context).is_ok(),
+            "a flushed batch must not carry its deadline into the next one"
+        );
+        tokio::time::advance(Duration::from_secs(31)).await;
+        match writes.check(&mut context) {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+            other => panic!("a stalled ordinary write must fail: {other:?}"),
+        }
     }
 }

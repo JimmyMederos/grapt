@@ -48,6 +48,9 @@ mod background_session;
 #[path = "dogfood_headless/session_stop.rs"]
 mod session_stop;
 
+#[path = "dogfood_headless/cleanup_retention.rs"]
+mod cleanup_retention;
+
 #[path = "dogfood_headless/close_grace.rs"]
 mod close_grace;
 

@@ -1,28 +1,33 @@
 use super::*;
+use grapt_cli::bounds::MAX_ACP_INFLIGHT;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
 
 #[path = "../../../../test-support/executable.rs"]
 mod executable;
 
-#[tokio::test]
-async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult {
-    // This is a protocol/duplex witness, not a cold executable I/O benchmark.
-    // Preparation precedes the unchanged five-second initialize allowance.
+async fn binary_acp(
+    root: &Scratch,
+    mut scripts: Vec<Script>,
+) -> TestResult<(
+    tokio::process::Child,
+    tokio::task::JoinHandle<TestResult<Vec<String>>>,
+)> {
     static PREPARED: std::sync::OnceLock<Result<u64, String>> = std::sync::OnceLock::new();
     PREPARED
         .get_or_init(|| executable::prepare(Path::new(env!("CARGO_BIN_EXE_grapt-cli"))))
         .as_ref()
         .map_err(|error| format!("ACP {error}"))?;
-    let root = Scratch::new("acp-live-initialize")?;
     let pid = std::process::id();
     let build = "grapt-cli-public-test";
     let health = format!(
         "{{\"schema\":\"secode.api.health.v1\",\"pid\":{pid},\"build\":\"{build}\",\"environment\":\"test\",\"service_instance\":\"instance-live\"}}"
     );
-    let (endpoint, server) =
-        spawn_server(vec![Script::json("GET", "/api/health", 200, &health)]).await?;
+    scripts.push(Script::json("GET", "/api/health", 200, &health));
+    let (endpoint, server) = spawn_server(scripts).await?;
     write_discovery_fixture(root.path(), pid, &endpoint, build)?;
-
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_grapt-cli"))
         .arg("acp")
         .arg("--service")
         .arg(root.path())
@@ -31,16 +36,22 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    Ok((child, server))
+}
+
+#[tokio::test]
+async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult {
+    let root = Scratch::new("acp-live-initialize")?;
+    let (mut child, server) = binary_acp(&root, vec![]).await?;
     let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
     let stdout = child.stdout.take().ok_or("binary stdout pipe absent")?;
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0.0\"}}}\n")
         .await?;
-    let mut line = String::new();
     let mut reader = BufReader::new(stdout);
-    tokio::time::timeout(
+    let response = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        reader.read_line(&mut line),
+        read_rpc_response(&mut reader, 1),
     )
     .await
     .map_err(|error| {
@@ -50,14 +61,47 @@ async fn binary_acp_returns_initialize_while_stdin_remains_open() -> TestResult 
             child.try_wait()
         )
     })??;
-    assert!(line.contains("\"protocolVersion\":1"));
+    assert_eq!(response["result"]["protocolVersion"], 1);
     assert!(
         child.try_wait()?.is_none(),
         "ACP exited while stdin remained open"
     );
     drop(stdin);
-    let status = child.wait().await?;
-    assert!(status.success());
+    assert!(child.wait().await?.success());
+    assert_eq!(server.await??, ["GET /api/health"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_refuses_an_id_that_cannot_fit_a_response_and_keeps_serving() -> TestResult {
+    let root = Scratch::new("acp-oversized-id")?;
+    let (mut child, server) = binary_acp(&root, vec![]).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    let mut request = serde_json::json!({
+        "jsonrpc":"2.0", "id":"", "method":"initialize", "params":{"protocolVersion":1,"clientCapabilities":{}}
+    });
+    let bytes = CliLimits::production().values().stdin_record_bytes;
+    request["id"] = "x".repeat(bytes - request.to_string().len()).into();
+    assert_eq!(request.to_string().len(), 262_144);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        write_rpc(&mut stdin, request).await?;
+        let mut line = String::new();
+        assert_ne!(stdout.read_line(&mut line).await?, 0, "ACP closed on the oversized ID");
+        let refused: serde_json::Value = serde_json::from_str(&line)?;
+        assert_eq!(refused["id"], serde_json::Value::Null);
+        assert_eq!(refused["error"]["code"], -32600);
+        assert_eq!(refused["error"]["message"], "ACP request id exceeds the response frame bound");
+
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"initialize", "params":{"protocolVersion":1,"clientCapabilities":{}}
+        })).await?;
+        let response = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(response["result"]["protocolVersion"], 1, "{response}");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }).await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
     assert_eq!(server.await??, ["GET /api/health"]);
     Ok(())
 }
@@ -564,16 +608,18 @@ async fn acp_new_session_retries_a_transiently_incomplete_catalog() -> TestResul
     Ok(())
 }
 
-#[tokio::test]
-async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_reason(
-) -> TestResult {
-    let root = Scratch::new("acp-prompt-duplex")?;
+type DuplexRun = (serde_json::Value, Vec<serde_json::Value>, bool, Vec<String>);
+
+/// One permission/form/file-sync prompt over loopback HTTP; `first` is the
+/// content of the first edited file the turn synchronizes.
+async fn duplex_run(label: &str, first_contents: &str, answer: bool) -> TestResult<DuplexRun> {
+    let root = Scratch::new(label)?;
     let cwd = root.path().to_string_lossy().replace('\\', "/");
     let first = root.path().join("first.txt");
     let second = root.path().join("second.txt");
-    std::fs::write(&first, "first contents")?;
+    std::fs::write(&first, first_contents)?;
     std::fs::write(&second, "second contents")?;
-    let scripts = duplex_script(&cwd, &first, &second);
+    let scripts = duplex_script(&cwd, &first, &second, answer);
     let (endpoint, server) = spawn_server(scripts).await?;
     let (agent_input, mut client_input) = tokio::io::duplex(65_536);
     let (agent_output, client_output) = tokio::io::duplex(65_536);
@@ -617,11 +663,19 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
     .await?;
 
     let (terminal, frames, duplicate_seen) =
-        observe_duplex_prompt(&mut client_input, &mut output).await?;
-    assert_duplex_prompt(&terminal, &frames, duplicate_seen)?;
+        observe_duplex_prompt(&mut client_input, &mut output, answer).await?;
     drop(client_input);
     task.await??;
     let requests = server.await??;
+    Ok((terminal, frames, duplicate_seen, requests))
+}
+
+#[tokio::test]
+async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_reason(
+) -> TestResult {
+    let (terminal, frames, duplicate_seen, requests) =
+        duplex_run("acp-prompt-duplex", "first contents", true).await?;
+    assert_duplex_prompt(&terminal, &frames, duplicate_seen)?;
     assert!(requests.contains(&"POST /api/session/ses_1/permission/per_1/reply".to_owned()));
     assert_eq!(
         requests
@@ -635,9 +689,574 @@ async fn acp_prompt_projects_duplex_events_permissions_files_usage_and_terminal_
     Ok(())
 }
 
+/// A client that ignores the permission request it was told to abandon
+/// cannot hold a cancelled turn open for the 30-minute reply allowance.
+#[tokio::test]
+async fn acp_cancel_ends_a_turn_whose_client_never_answers_its_permission() -> TestResult {
+    let (terminal, _, _, requests) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        duplex_run("acp-prompt-unanswered", "first contents", false),
+    )
+    .await
+    .map_err(|_| "a cancelled turn waited on an unanswered permission request")??;
+    assert_eq!(terminal["result"]["stopReason"], "max_tokens", "{terminal}");
+    assert!(!requests
+        .iter()
+        .any(|request| request.contains("/permission/per_1/reply")));
+    Ok(())
+}
+
+async fn initialize_prompt_session(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    cwd: &str,
+) -> TestResult {
+    write_rpc(stdin, serde_json::json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":1,"clientCapabilities":{}}
+    })).await?;
+    assert_eq!(
+        read_rpc_response(stdout, 1).await?["result"]["protocolVersion"],
+        1
+    );
+    write_rpc(
+        stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
+        }),
+    )
+    .await?;
+    let session = read_rpc_response(stdout, 2).await?;
+    assert_eq!(session["result"]["sessionId"], "ses_1", "{session}");
+    Ok(())
+}
+
+async fn close_prompt_session(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+) -> TestResult {
+    write_rpc(
+        stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":5, "method":"session/close", "params":{"sessionId":"ses_1"}
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_rpc_response(stdout, 5).await?["result"],
+        serde_json::json!({})
+    );
+    Ok(())
+}
+
+const ACP_CONNECTED: &str =
+    "event: message\r\ndata: {\"type\":\"server.connected\",\"id\":\"evt_connected\",\"data\":{}}\r\n\r\n";
+const CANCEL_FIRST: &str =
+    r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses_1"}}"#;
+
+fn prompt_frame(id: i64, session: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc":"2.0", "id":id, "method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":text}]}
+    })
+}
+
+#[tokio::test]
+async fn binary_acp_cancel_in_same_write_withholds_every_prompt() -> TestResult {
+    let root = Scratch::new("acp-cancel-same-write")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    // Keep the listener open until session/close. Any prompt POST reaching it is unscripted.
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([Script::status("POST", "/api/session/ses_1/interrupt", 204)])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        for id in 10..25 {
+            let prompt = prompt_frame(id, "ses_1", "cancel this");
+            stdin
+                .write_all(format!("{prompt}\n{CANCEL_FIRST}\n\r\n").as_bytes())
+                .await?;
+            let response = read_rpc_response(&mut stdout, id).await?;
+            assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+        }
+        close_prompt_session(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    assert!(!server
+        .await??
+        .iter()
+        .any(|line| line == "POST /api/session/ses_1/prompt"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_cancel_during_sse_handshake_withholds_the_prompt() -> TestResult {
+    let root = Scratch::new("acp-cancel-handshake")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let handshake_open = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let interrupted = Arc::new(Notify::new());
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![])
+                .require_header("x-grapt-approver: ses_1")
+                .signal_response(Arc::clone(&handshake_open))
+                .defer_sse(Arc::clone(&release), ACP_CONNECTED.into()),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204)
+                .signal_response(Arc::clone(&interrupted)),
+            // Keep listening through the prompt response, so any prompt POST
+            // reaches the real listener and fails as an unscripted request.
+            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "cancel this")).await?;
+        handshake_open.notified().await;
+        stdin
+            .write_all(format!("{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        interrupted.notified().await;
+        release.notify_one();
+        let prompt = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(prompt["result"]["stopReason"], "cancelled", "{prompt}");
+        close_prompt_session(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    let requests = server.await??;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| *line == "POST /api/session/ses_1/interrupt")
+            .count(),
+        2
+    );
+    assert!(!requests
+        .iter()
+        .any(|line| line == "POST /api/session/ses_1/prompt"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_same_write_cancel_leaves_other_sessions_unblocked() -> TestResult {
+    let root = Scratch::new("acp-cancel-other-session")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let first_posted = Arc::new(Notify::new());
+    let interrupt_arrived = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain(new_session_scripts(&cwd, "ses_2"))
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header("x-grapt-approver: ses_1"),
+            Script::json(
+                "POST",
+                "/api/session/ses_1/prompt",
+                200,
+                r#"{"data":{"id":"inp_1"}}"#,
+            )
+            .signal_response(Arc::clone(&first_posted)),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204)
+                .hold_response(Arc::clone(&interrupt_arrived), Arc::clone(&release)),
+            Script::sse("GET", "/api/event", ACP_CONNECTED)
+                .require_header("x-grapt-approver: ses_2"),
+            Script::json("POST", "/api/session/ses_2/prompt", 200, QUEUED_PROMPT),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        write_rpc(&mut stdin, serde_json::json!({
+            "jsonrpc":"2.0", "id":6, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
+        })).await?;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 6).await?["result"]["sessionId"],
+            "ses_2"
+        );
+        write_rpc(&mut stdin, prompt_frame(3, "ses_1", "first")).await?;
+        first_posted.notified().await;
+        let second = prompt_frame(4, "ses_2", "second");
+        stdin
+            .write_all(format!("{second}\n{CANCEL_FIRST}\n").as_bytes())
+            .await?;
+        interrupt_arrived.notified().await;
+        let response = read_rpc_response(&mut stdout, 4).await?;
+        assert_eq!(response["result"]["stopReason"], "end_turn", "{response}");
+        release.notify_one();
+        close_prompt_session(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    server.await??;
+    Ok(())
+}
+
+const QUEUED_PROMPT: &str = r#"{"data":{"id":"inp_2"},"queued":{"reason":"busy"}}"#;
+
+#[derive(Default)]
+struct HeldCancels {
+    prompt_arrived: Arc<Notify>,
+    admit_prompt: Arc<Notify>,
+    interrupt_arrived: Arc<Notify>,
+    release_interrupts: Arc<Notify>,
+}
+
+impl HeldCancels {
+    fn scripts(&self, cwd: &str, count: usize) -> Vec<Script> {
+        (1..=count)
+            .flat_map(|index| {
+                let session = format!("ses_{index}");
+                new_session_scripts(cwd, &session).into_iter().chain(
+                    self.prompt_scripts(
+                        &session,
+                        Script::status("POST", format!("/api/session/{session}/interrupt"), 204)
+                            .hold_response(
+                                self.interrupt_arrived.clone(),
+                                self.release_interrupts.clone(),
+                            ),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn prompt_scripts(&self, session: &str, interrupt: Script) -> [Script; 3] {
+        [
+            Script::sse_chunks_open("/api/event", vec![ACP_CONNECTED.into()])
+                .require_header(&format!("x-grapt-approver: {session}")),
+            Script::json(
+                "POST",
+                format!("/api/session/{session}/prompt"),
+                200,
+                QUEUED_PROMPT,
+            )
+            .hold_response(self.prompt_arrived.clone(), self.admit_prompt.clone()),
+            interrupt,
+        ]
+    }
+
+    async fn cancel(
+        &self,
+        stdin: &mut tokio::process::ChildStdin,
+        stdout: &mut BufReader<tokio::process::ChildStdout>,
+        session: &str,
+    ) -> TestResult {
+        write_rpc(stdin, prompt_frame(4, session, "cancel this")).await?;
+        self.prompt_arrived.notified().await;
+        write_rpc(
+            stdin,
+            serde_json::json!({
+                "jsonrpc":"2.0", "method":"session/cancel", "params":{"sessionId":session}
+            }),
+        )
+        .await?;
+        // Ensure the reader dispatched the cancel before releasing prompt admission.
+        write_rpc(
+            stdin,
+            serde_json::json!({"jsonrpc":"2.0", "id":5, "method":"unknown"}),
+        )
+        .await?;
+        assert_eq!(read_rpc_response(stdout, 5).await?["error"]["code"], -32601);
+        self.admit_prompt.notify_one();
+        assert_eq!(
+            read_rpc_response(stdout, 4).await?["result"]["stopReason"],
+            "end_turn"
+        );
+        Ok(())
+    }
+
+    async fn fill(
+        &self,
+        stdin: &mut tokio::process::ChildStdin,
+        stdout: &mut BufReader<tokio::process::ChildStdout>,
+        cwd: &str,
+        count: usize,
+    ) -> TestResult {
+        initialize_prompt_session(stdin, stdout, cwd).await?;
+        for index in 1..=count {
+            let session = format!("ses_{index}");
+            if index != 1 {
+                expect_new_session(stdin, stdout, cwd, &session).await?;
+            }
+            self.cancel(stdin, stdout, &session).await?;
+            if index <= MAX_ACP_INFLIGHT {
+                self.interrupt_arrived.notified().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn expect_new_session(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    cwd: &str,
+    session: &str,
+) -> TestResult {
+    write_rpc(
+        stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":3, "method":"session/new", "params":{"cwd":cwd,"mcpServers":[]}
+        }),
+    )
+    .await?;
+    assert_eq!(
+        read_rpc_response(stdout, 3).await?["result"]["sessionId"],
+        session
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_reads_session_new_and_eof_with_a_full_interrupt_queue() -> TestResult {
+    let root = Scratch::new("acp-interrupt-overflow")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let count = 2 * MAX_ACP_INFLIGHT + 2;
+    let next = format!("ses_{}", count + 1);
+    let mut scripts = held.scripts(&cwd, count);
+    scripts.extend(new_session_scripts(&cwd, &next));
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        held.fill(&mut stdin, &mut stdout, &cwd, count).await?;
+        expect_new_session(&mut stdin, &mut stdout, &cwd, &next).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(tokio::time::timeout(Duration::from_secs(1), child.wait())
+        .await??
+        .success());
+    assert!(tokio::time::timeout(
+        Duration::from_millis(100),
+        held.interrupt_arrived.notified()
+    )
+    .await
+    .is_err());
+    // End the fixture after the client has exited without any interrupt reply.
+    server.abort();
+    assert!(server.await.is_err_and(|error| error.is_cancelled()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_close_waits_for_a_shared_interrupt_slot() -> TestResult {
+    let root = Scratch::new("acp-shared-interrupt-limit")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let closing = format!("ses_{}", MAX_ACP_INFLIGHT + 1);
+    let close_arrived = Arc::new(Notify::new());
+    let mut scripts = held.scripts(&cwd, MAX_ACP_INFLIGHT);
+    scripts.extend(new_session_scripts(&cwd, &closing));
+    scripts.push(
+        Script::status("POST", format!("/api/session/{closing}/interrupt"), 204)
+            .signal_response(close_arrived.clone()),
+    );
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        held.fill(&mut stdin, &mut stdout, &cwd, MAX_ACP_INFLIGHT)
+            .await?;
+        expect_new_session(&mut stdin, &mut stdout, &cwd, &closing).await?;
+        write_rpc(
+            &mut stdin,
+            serde_json::json!({
+                "jsonrpc":"2.0", "id":6, "method":"session/close", "params":{"sessionId":closing}
+            }),
+        )
+        .await?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), close_arrived.notified())
+                .await
+                .is_err(),
+            "close reached HTTP while all interrupt replies were held"
+        );
+        held.release_interrupts.notify_waiters();
+        close_arrived.notified().await;
+        assert_eq!(
+            read_rpc_response(&mut stdout, 6).await?["result"],
+            serde_json::json!({})
+        );
+        server.await??;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_queues_interrupts_at_the_connection_limit() -> TestResult {
+    let root = Scratch::new("acp-interrupt-limit")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let held = HeldCancels::default();
+    let surplus_arrived = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let sessions: Vec<_> = (1..=MAX_ACP_INFLIGHT + 1)
+        .map(|n| format!("ses_{n}"))
+        .collect();
+    let mut scripts = Vec::new();
+    for (index, session) in sessions.iter().enumerate() {
+        let interrupt = Script::status("POST", format!("/api/session/{session}/interrupt"), 204);
+        let interrupt = match index {
+            0 => interrupt.hold_response(held.interrupt_arrived.clone(), release_first.clone()),
+            MAX_ACP_INFLIGHT => interrupt.signal_response(surplus_arrived.clone()),
+            _ => interrupt.hold_response(
+                held.interrupt_arrived.clone(),
+                held.release_interrupts.clone(),
+            ),
+        };
+        scripts.extend(new_session_scripts(&cwd, session));
+        scripts.extend(held.prompt_scripts(session, interrupt));
+    }
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        for (index, session) in sessions.iter().enumerate() {
+            if index != 0 {
+                expect_new_session(&mut stdin, &mut stdout, &cwd, session).await?;
+            }
+            held.cancel(&mut stdin, &mut stdout, session).await?;
+            if index < MAX_ACP_INFLIGHT {
+                held.interrupt_arrived.notified().await;
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), surplus_arrived.notified())
+                .await
+                .is_err(),
+            "the surplus interrupt reached HTTP with every slot occupied"
+        );
+        release_first.notify_one();
+        surplus_arrived.notified().await;
+        held.release_interrupts.notify_waiters();
+        server.await??;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn binary_acp_same_write_cancel_resolves_before_the_later_handshake() -> TestResult {
+    let root = Scratch::new("acp-cancel-before-later-handshake")?;
+    let cwd = root
+        .path()
+        .to_str()
+        .ok_or("fixture path is not Unicode")?
+        .replace('\\', "/");
+    let handshake_open = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let scripts = new_session_scripts(&cwd, "ses_1")
+        .into_iter()
+        .chain([
+            Script::sse_chunks_open("/api/event", vec![])
+                .signal_response(Arc::clone(&handshake_open))
+                .defer_sse(Arc::clone(&release), ACP_CONNECTED.into()),
+            Script::json("POST", "/api/session/ses_1/prompt", 200, QUEUED_PROMPT)
+                .expect_json(serde_json::json!({"text":"second","delivery":"steer"})),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+        ])
+        .collect();
+    let (mut child, server) = binary_acp(&root, scripts).await?;
+    let mut stdin = child.stdin.take().ok_or("binary stdin pipe absent")?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or("binary stdout pipe absent")?);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        initialize_prompt_session(&mut stdin, &mut stdout, &cwd).await?;
+        let first = prompt_frame(3, "ses_1", "first");
+        let second = prompt_frame(4, "ses_1", "second");
+        stdin
+            .write_all(format!("{first}\n{CANCEL_FIRST}\n{second}\n").as_bytes())
+            .await?;
+        handshake_open.notified().await;
+        let cancelled = read_rpc_response(&mut stdout, 3).await?;
+        assert_eq!(
+            cancelled["result"]["stopReason"], "cancelled",
+            "{cancelled}"
+        );
+        release.notify_one();
+        let later = read_rpc_response(&mut stdout, 4).await?;
+        assert_eq!(later["result"]["stopReason"], "end_turn", "{later}");
+        close_prompt_session(&mut stdin, &mut stdout).await
+    })
+    .await??;
+    drop(stdin);
+    assert!(child.wait().await?.success());
+    server.await??;
+    Ok(())
+}
+
+/// A file the 1 MiB read bound admits but no 256 KiB frame can carry must not
+/// close the connection: the turn still reaches its terminal, and the file
+/// that fits is still synchronized.
+#[tokio::test]
+async fn acp_edited_file_beyond_one_frame_skips_sync_and_keeps_the_connection() -> TestResult {
+    let (terminal, frames, _, _) =
+        duplex_run("acp-prompt-oversized", &"x".repeat(400 * 1024), true).await?;
+    assert_eq!(terminal["result"]["stopReason"], "max_tokens", "{terminal}");
+    let writes = frames
+        .iter()
+        .filter(|frame| {
+            frame.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 1, "only the fitting file is synchronized");
+    assert_eq!(writes[0]["params"]["content"], "second contents");
+    Ok(())
+}
+
 async fn observe_duplex_prompt(
     input: &mut tokio::io::DuplexStream,
     output: &mut BufReader<tokio::io::DuplexStream>,
+    answer: bool,
 ) -> TestResult<(serde_json::Value, Vec<serde_json::Value>, bool)> {
     let mut frames = Vec::new();
     let mut duplicate_seen = false;
@@ -679,14 +1298,16 @@ async fn observe_duplex_prompt(
                 }),
             )
             .await?;
-            write_rpc(
-                input,
-                serde_json::json!({
-                    "jsonrpc":"2.0","id":id,
-                    "result":{"outcome":{"outcome":"selected","optionId":"always"}}
-                }),
-            )
-            .await?;
+            if answer {
+                write_rpc(
+                    input,
+                    serde_json::json!({
+                        "jsonrpc":"2.0","id":id,
+                        "result":{"outcome":{"outcome":"selected","optionId":"always"}}
+                    }),
+                )
+                .await?;
+            }
             continue;
         }
         if value.get("method").and_then(serde_json::Value::as_str) == Some("fs/write_text_file") {
@@ -762,7 +1383,7 @@ fn assert_duplex_prompt(
     Ok(())
 }
 
-fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -> Vec<Script> {
+fn new_session_scripts(cwd: &str, session_id: &str) -> [Script; 6] {
     let encoded_cwd = encode_query_component(cwd);
     let query = format!("?location%5Bdirectory%5D={encoded_cwd}");
     let default = r#"{"data":{"providerID":"vendor","id":"model","variant":"high"}}"#;
@@ -770,12 +1391,10 @@ fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -
     let agents = r#"{"data":[{"id":"build","name":"Build","mode":"primary","hidden":false}]}"#;
     let empty = r#"{"data":[]}"#;
     let session = format!(
-        r#"{{"data":{{"id":"ses_1","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
+        r#"{{"data":{{"id":"{session_id}","title":"ACP","location":{{"directory":"{cwd}"}},"agent":"build","model":{{"providerID":"vendor","id":"model","variant":"high"}}}}}}"#
     );
 
-    let sse = duplex_events(first, second);
-
-    vec![
+    [
         Script::json("GET", format!("/api/model/default{query}"), 200, default),
         Script::json("GET", format!("/api/model{query}"), 200, models),
         Script::json("GET", format!("/api/agent{query}"), 200, agents),
@@ -786,40 +1405,58 @@ fn duplex_script(cwd: &str, first: &std::path::Path, second: &std::path::Path) -
             "agent":"build",
             "model":{"providerID":"vendor","id":"model","variant":"high"}
         })),
-        // Promotion reads history for MCP notices before the terminal lookup.
-        Script::json(
-            "GET",
-            "/api/session/ses_1/message?order=desc&limit=50",
-            200,
-            r#"{"data":[]}"#,
-        ),
-        Script::sse("GET", "/api/event", &sse).require_header("x-grapt-approver: ses_1"),
-        Script::json(
-            "POST",
-            "/api/session/ses_1/prompt",
-            200,
-            r#"{"data":{"id":"inp_1"}}"#,
-        )
-        .expect_json(serde_json::json!({
-            "text":"hello","delivery":"steer",
-            "files":[
-                {"uri":"file:///work/input.txt","name":"input.txt"},
-                {"uri":"data:image/png;base64,AA==","name":"pixel.png"}
-            ]
-        })),
-        Script::status("POST", "/api/session/ses_1/permission/per_1/reply", 204)
-            .expect_json(serde_json::json!({"reply":"always"})),
-        Script::status("POST", "/api/session/ses_1/interrupt", 204),
-        Script::status("POST", "/api/session/ses_1/interrupt", 204),
-        Script::status("POST", "/api/session/ses_1/form/frm_1/cancel", 204)
-            .expect_json(serde_json::json!({})),
-        Script::json(
-            "GET",
-            "/api/session/ses_1/message/msg_1",
-            200,
-            r#"{"data":{"finish":"length"}}"#,
-        ),
     ]
+}
+
+fn duplex_script(
+    cwd: &str,
+    first: &std::path::Path,
+    second: &std::path::Path,
+    answer: bool,
+) -> Vec<Script> {
+    let sse = duplex_events(first, second);
+    new_session_scripts(cwd, "ses_1")
+        .into_iter()
+        .chain([
+            // Promotion reads history for MCP notices before the terminal lookup.
+            Script::json(
+                "GET",
+                "/api/session/ses_1/message?order=desc&limit=50",
+                200,
+                r#"{"data":[]}"#,
+            ),
+            Script::sse("GET", "/api/event", &sse).require_header("x-grapt-approver: ses_1"),
+            Script::json(
+                "POST",
+                "/api/session/ses_1/prompt",
+                200,
+                r#"{"data":{"id":"inp_1"}}"#,
+            )
+            .expect_json(serde_json::json!({
+                "text":"hello","delivery":"steer",
+                "files":[
+                    {"uri":"file:///work/input.txt","name":"input.txt"},
+                    {"uri":"data:image/png;base64,AA==","name":"pixel.png"}
+                ]
+            })),
+        ])
+        .chain(answer.then(|| {
+            Script::status("POST", "/api/session/ses_1/permission/per_1/reply", 204)
+                .expect_json(serde_json::json!({"reply":"always"}))
+        }))
+        .chain([
+            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204),
+            Script::status("POST", "/api/session/ses_1/form/frm_1/cancel", 204)
+                .expect_json(serde_json::json!({})),
+            Script::json(
+                "GET",
+                "/api/session/ses_1/message/msg_1",
+                200,
+                r#"{"data":{"finish":"length"}}"#,
+            ),
+        ])
+        .collect()
 }
 
 fn duplex_events(first: &std::path::Path, second: &std::path::Path) -> String {

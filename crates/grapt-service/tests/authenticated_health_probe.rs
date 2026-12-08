@@ -299,3 +299,34 @@ fn empty_and_overlong_credentials_still_refuse() {
         );
     }
 }
+
+#[tokio::test]
+async fn basic_credential_is_never_sent_to_a_non_loopback_literal() {
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(error) => panic!("listener bind failed: {error}"),
+    };
+    let port = match listener.local_addr() {
+        Ok(address) => address.port(),
+        Err(error) => panic!("listener address failed: {error}"),
+    };
+    // A hostname would be resolved by whoever answers DNS; an unspecified or
+    // routable literal leaves the host. Neither may receive the credential.
+    for raw in [
+        format!("http://localhost:{port}"),
+        format!("http://0.0.0.0:{port}"),
+    ] {
+        let endpoint = required(Endpoint::new(raw.clone()), "endpoint");
+        let outcome = matching_probe(endpoint).probe().await;
+        assert_eq!(
+            outcome,
+            Err(HealthProbeRefusal::NonLoopbackEndpoint),
+            "{raw}"
+        );
+    }
+    let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(
+        accepted.is_err(),
+        "a refused probe must not open a connection that could carry the credential"
+    );
+}

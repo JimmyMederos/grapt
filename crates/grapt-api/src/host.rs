@@ -857,7 +857,11 @@ async fn serve(
     ));
     let admission = AdmissionService::new(service, requests, budget, counters)
         .with_peer(connection.peer())
-        .with_streams(streams, stream.clone());
+        .with_streams(streams, stream.clone())
+        .with_body_allowance(
+            driver.clone(),
+            crate::deadline::header_read_timeout(limits.header_read_allowance),
+        );
     let io = StreamIo::new(connection.into_stream(), stream);
     let mut served = Box::pin(
         connection_builder(&limits, HostTimer::new(driver)).serve_connection(io, admission),

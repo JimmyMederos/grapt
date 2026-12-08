@@ -105,7 +105,11 @@ async fn selected_and_default_session_creation_preserve_other_defaults() -> Test
     let client = client(&endpoint)?;
     let model = selection(&["run", "--service", "r", "--model", "p/m", "go"])?;
     client
-        .create_session_at_selected(grapt_api::u3a::DtoString::try_new("/w")?, &model)
+        .create_session_at_selected(
+            grapt_api::u3a::DtoString::try_new("/w")?,
+            &model,
+            grapt_types::SessionLaunch::Headless,
+        )
         .await?;
     client
         .create_session_at(grapt_api::u3a::DtoString::try_new("/w")?)

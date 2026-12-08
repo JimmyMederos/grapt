@@ -432,7 +432,7 @@ fn encode_query_component(value: &str) -> String {
 }
 
 async fn read_rpc_response(
-    output: &mut BufReader<tokio::io::DuplexStream>,
+    output: &mut (impl tokio::io::AsyncBufRead + Unpin),
     id: i64,
 ) -> TestResult<serde_json::Value> {
     read_rpc_response_with_frames(output, id)
@@ -441,7 +441,7 @@ async fn read_rpc_response(
 }
 
 async fn read_rpc_response_with_frames(
-    output: &mut BufReader<tokio::io::DuplexStream>,
+    output: &mut (impl tokio::io::AsyncBufRead + Unpin),
     id: i64,
 ) -> TestResult<(serde_json::Value, Vec<serde_json::Value>)> {
     let mut frames = Vec::new();

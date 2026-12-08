@@ -1,6 +1,6 @@
 //! Connection-local attachments over durable product sessions.
 
-use std::path::Path;
+use std::{future::Future, path::Path, sync::Arc};
 
 use grapt_types::SessionId;
 use serde_json::{json, Map, Value};
@@ -181,12 +181,15 @@ impl AcpService {
 
     pub(crate) async fn close_session(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
-        let interrupt = self.client().interrupt(&session).await;
+        let gate = self.prompt_gates.get(&session).await;
+        let _closing = gate.reserve_interrupt().await;
+        let interrupt = gate
+            .interrupt_after_submit(self.send_interrupt(&session))
+            .await;
         self.detach(&session).await;
         if let Err(error) = interrupt {
-            self.peer()?.diagnostic(format!(
-                "ACP close interrupt completed with a remote refusal: {error}"
-            ));
+            self.peer()?
+                .diagnostic(format!("ACP close interrupt refused: {}", error.message));
         }
         Ok(json!({}))
     }
@@ -255,10 +258,23 @@ impl AcpService {
         }))
     }
 
-    pub(crate) async fn cancel(&self, params: Value) -> Result<(), RpcFault> {
+    pub(super) async fn prepare_cancel(
+        self: Arc<Self>,
+        params: Value,
+    ) -> Result<Option<impl Future<Output = Result<(), RpcFault>>>, RpcFault> {
         let session = session_id(&params)?;
         self.require_session(&session).await?;
-        self.client().interrupt(&session).await.map_err(remote)
+        let gate = self.prompt_gates.get(&session).await;
+        Ok(gate.cancel(async move { self.send_interrupt(&session).await }))
+    }
+
+    async fn send_interrupt(&self, session: &SessionId) -> Result<(), RpcFault> {
+        let _slot = self
+            .interrupt_slots
+            .acquire()
+            .await
+            .map_err(|_| RpcFault::internal("ACP interrupt admission closed"))?;
+        self.client().interrupt(session).await.map_err(remote)
     }
 
     async fn register_mcp(
@@ -387,6 +403,8 @@ impl AcpService {
         let mut sessions = self.sessions.lock().await;
         sessions.remove(session);
         self.windows.release(session);
+        drop(sessions);
+        self.prompt_gates.remove(session).await;
     }
 
     pub(crate) async fn require_session(
