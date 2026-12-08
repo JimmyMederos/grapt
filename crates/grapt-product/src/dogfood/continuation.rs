@@ -615,9 +615,22 @@ pub(in crate::dogfood) trait ReadFailure: From<String> {
 
     fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
         use grapt_store::gateway::GatewayError;
-        match (&error, Self::capacity_busy()) {
-            (GatewayError::Busy | GatewayError::StorageStalled, Some(busy)) => busy,
-            _ => Self::from(error.to_string()),
+        match error {
+            GatewayError::Busy | GatewayError::StorageStalled => {
+                Self::capacity_busy().unwrap_or_else(|| Self::from(error.to_string()))
+            }
+            GatewayError::Closed
+            | GatewayError::WriterReentry
+            | GatewayError::Panicked
+            | GatewayError::ExclusivePanicked
+            | GatewayError::LeftOpen
+            | GatewayError::OutcomeUnknown
+            | GatewayError::Storage(_)
+            | GatewayError::SqliteStorage(_)
+            | GatewayError::WriterStopped(_)
+            | GatewayError::Close(_)
+            | GatewayError::Read(_)
+            | GatewayError::Start(_) => Self::from(error.to_string()),
         }
     }
 }

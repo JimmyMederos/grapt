@@ -440,3 +440,25 @@ fn open_refuses_a_same_named_recovery_index_over_the_wrong_columns() -> TestResu
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn invalid_revocation_schema_keeps_its_diagnostic_without_a_sqlite_cause() -> TestResult {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("CREATE TABLE permission_http_rule_origin (project_id TEXT)")?;
+    let token = grapt_types::IdToken::new("revocation-schema").ok_or("fixture identity")?;
+    let error = EventStore::open_prepared(conn, "in-memory", &FixedToken(token))
+        .err()
+        .ok_or("incompatible permission schema was admitted")?;
+    assert!(matches!(
+        error,
+        WriteError::PermissionRevocationShape {
+            table: "permission_http_rule_origin"
+        }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "sqlite: permission_http_rule_origin has an unsupported shape"
+    );
+    assert!(std::error::Error::source(&error).is_none());
+    Ok(())
+}

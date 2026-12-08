@@ -97,12 +97,7 @@ impl Serving {
         };
         // A store may arrive inside a transaction its earlier owner leaked;
         // no job, and no WAL cut, runs inside it.
-        let served = super::job::leave_transaction(&store)
-            .map_err(|error| {
-                GatewayError::WriterStopped(format!(
-                    "a transaction left open on the store could not be rolled back: {error}"
-                ))
-            })
+        let served = super::job::enter(&store)
             .and_then(|_| drain(&mut queue, &admission, &gate, &mut store));
         // Admission closes before the queue answers its waiters, so no
         // caller who has seen `Closed` can still get a read or job admitted.
@@ -149,7 +144,12 @@ fn drain(
                 Ok(()) => {
                     let healthy = run.run(store);
                     gate.worker.nudge();
-                    healthy.map_err(GatewayError::WriterStopped)?;
+                    healthy.map_err(|error| {
+                        GatewayError::WriterStopped(super::WriterStop::Cleanup {
+                            context: super::RollbackContext::Drain,
+                            error,
+                        })
+                    })?;
                 }
                 Err(Refusal::Refused(error)) => run.refuse(error),
                 Err(Refusal::Stop(error)) => {

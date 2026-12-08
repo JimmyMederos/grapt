@@ -486,6 +486,7 @@ impl EventStore {
                 let name = projection.as_str().to_owned();
                 match error {
                     ProjectorError::Refused(message) => WriteError::Projector { name, message },
+                    ProjectorError::Fact(source) => WriteError::ProjectorFact { name, source },
                     ProjectorError::Storage(source) => {
                         WriteError::ProjectorStorage { name, source }
                     }
@@ -742,7 +743,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
             });
         }
         crate::event::mail_presented::MailPresented::decode(input.data)
-            .map_err(|reason| WriteError::RemoteMailbox { reason })?;
+            .map_err(WriteError::RemoteMailPresentation)?;
     }
     if matches!(input.aggregate, AggregateId::Mail(_)) {
         crate::mailbox::remote::progress::bound_input(input.data)?;
@@ -753,8 +754,8 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported operation mail version".into(),
             });
         }
-        crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
-            .map_err(|reason| WriteError::OperationMail { reason })?;
+        crate::event::operation_mail_presented::OperationMailPresented::decode_typed(input.data)
+            .map_err(WriteError::OperationMailCapture)?;
     }
     Ok(())
 }
@@ -772,6 +773,7 @@ fn project_append(
             let name = projection.as_str().to_owned();
             match error {
                 ProjectorError::Refused(message) => WriteError::Projector { name, message },
+                ProjectorError::Fact(source) => WriteError::ProjectorFact { name, source },
                 ProjectorError::Storage(source) => WriteError::ProjectorStorage { name, source },
             }
         })?;

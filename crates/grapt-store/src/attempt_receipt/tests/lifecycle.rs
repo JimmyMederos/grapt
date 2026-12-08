@@ -464,7 +464,7 @@ fn a_settled_row_without_its_terminal_refuses() -> TestResult {
     ) {
         Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
             assert!(
-                detail.contains("no such durable event"),
+                detail.to_string().contains("no such durable event"),
                 "a settled row whose terminal is absent must refuse, got: {detail}"
             );
             Ok(())
@@ -530,7 +530,10 @@ fn ordinary_settlement_refuses_a_missing_terminal_before_the_marker() -> TestRes
         SettledMarker::new(Timestamp::from_millis(SETTLED_MS)),
     ) {
         Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
-            assert!(detail.contains("no such durable event"), "{detail}");
+            assert!(
+                detail.to_string().contains("no such durable event"),
+                "{detail}"
+            );
         }
         other => panic!("missing terminal must refuse settlement, got {other:?}"),
     }
@@ -560,7 +563,7 @@ fn ordinary_settlement_binds_the_receipts_exact_step() -> TestResult {
         SettledMarker::new(Timestamp::from_millis(SETTLED_MS)),
     ) {
         Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
-            assert!(detail.contains("settles step 9"), "{detail}");
+            assert!(detail.to_string().contains("settles step 9"), "{detail}");
         }
         other => panic!("a foreign Step terminal must refuse, got {other:?}"),
     }

@@ -62,9 +62,18 @@ impl CapturedArtifact {
 pub enum CaptureError {
     /// The source could not be read to the bound.
     Source(std::io::Error),
-    /// The store could not commit the bytes to its selected backend (including
-    /// volatile capacity refusal). Nothing partial is visible.
+    /// The filesystem backend could not commit the bytes.
     Store(std::io::Error),
+    /// The filesystem sink failed while the capture was streaming.
+    Sink(std::io::Error),
+    VolatileUnavailable,
+    VolatileCapacity,
+    CaptureCapacity,
+    AllocationExceeded,
+    Allocation(std::collections::TryReserveError),
+    CapacityRange(std::num::TryFromIntError),
+    ChunkMapBound,
+    PublishedArtifact(crate::artifact::CarryObservation),
     /// The digest did not yield a usable identity. Unreachable in practice —
     /// a 64-character hex string is never empty — but represented rather than
     /// unwrapped, because `unwrap_used` is denied.
@@ -76,6 +85,28 @@ impl core::fmt::Display for CaptureError {
         match self {
             CaptureError::Source(error) => write!(f, "the capture source failed: {error}"),
             CaptureError::Store(error) => write!(f, "the artifact store failed: {error}"),
+            // Streaming sink failures have historically shared the source prefix.
+            CaptureError::Sink(error) => write!(f, "the capture source failed: {error}"),
+            CaptureError::VolatileUnavailable => {
+                f.write_str("the artifact store failed: memory artifact store is unavailable")
+            }
+            CaptureError::VolatileCapacity => {
+                f.write_str("the artifact store failed: memory artifact store capacity exceeded")
+            }
+            CaptureError::CaptureCapacity => {
+                f.write_str("the artifact store failed: memory capture capacity exceeded")
+            }
+            CaptureError::AllocationExceeded => f.write_str(
+                "the artifact store failed: memory capture allocation exceeded reservation",
+            ),
+            CaptureError::Allocation(error) => write!(f, "the artifact store failed: {error}"),
+            CaptureError::CapacityRange(error) => write!(f, "the artifact store failed: {error}"),
+            CaptureError::ChunkMapBound => {
+                f.write_str("the artifact store failed: chunk map exceeded its cap")
+            }
+            CaptureError::PublishedArtifact(_) => f.write_str(
+                "the artifact store failed: the published artifact record or object is unreadable",
+            ),
             CaptureError::UnusableIdentity => {
                 f.write_str("the capture produced no usable identity")
             }
@@ -83,14 +114,29 @@ impl core::fmt::Display for CaptureError {
     }
 }
 
-impl std::error::Error for CaptureError {}
+impl std::error::Error for CaptureError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Source(error) | Self::Store(error) | Self::Sink(error) => Some(error),
+            Self::Allocation(error) => Some(error),
+            Self::CapacityRange(error) => Some(error),
+            Self::UnusableIdentity
+            | Self::VolatileUnavailable
+            | Self::VolatileCapacity
+            | Self::CaptureCapacity
+            | Self::AllocationExceeded
+            | Self::ChunkMapBound
+            | Self::PublishedArtifact(_) => None,
+        }
+    }
+}
 
 /// The streaming sink a capture writes into.
 ///
 /// Implemented by the store. The capture drives it; it never sees the whole
 /// value, which is what keeps the working set at one buffer.
 pub(in crate::artifact) trait CaptureSink {
-    fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error>;
+    fn write(&mut self, bytes: &[u8]) -> Result<(), CaptureError>;
 }
 
 /// Reads `source` into `sink` under `bound`, stopping at the boundary.
@@ -105,7 +151,7 @@ pub(in crate::artifact) fn drain_bounded<R, S>(
     source: &mut R,
     sink: &mut S,
     bound: crate::artifact::CaptureBound,
-) -> Result<(u64, CaptureDisposition), std::io::Error>
+) -> Result<(u64, CaptureDisposition), CaptureError>
 where
     R: std::io::Read,
     S: CaptureSink,
@@ -125,7 +171,7 @@ where
         if slice.is_empty() {
             break;
         }
-        let read = source.read(slice)?;
+        let read = source.read(slice).map_err(CaptureError::Source)?;
         if read == 0 {
             // Source ended at or under the bound: the whole value fit.
             return Ok((stored, CaptureDisposition::Complete));
@@ -140,7 +186,7 @@ where
     // off-by-one that decides whether a bounded capture may be presented as the
     // whole value.
     let mut probe = [0_u8; 1];
-    let over = source.read(&mut probe)?;
+    let over = source.read(&mut probe).map_err(CaptureError::Source)?;
     if over == 0 {
         Ok((stored, CaptureDisposition::Complete))
     } else {
@@ -161,7 +207,7 @@ mod tests {
     }
 
     impl CaptureSink for Counting {
-        fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), CaptureError> {
             self.written.extend_from_slice(bytes);
             Ok(())
         }
@@ -181,6 +227,39 @@ mod tests {
             Err(error) => panic!("draining a slice cannot fail: {error}"),
         };
         (stored, disposition, sink.written)
+    }
+
+    #[test]
+    fn a_source_failure_keeps_its_io_cause() -> Result<(), Box<dyn std::error::Error>> {
+        let error = std::io::Error::other("cannot read fixture");
+        let mut broken = std::io::Read::chain(&b"prefix"[..], FailingRead(Some(error)));
+        let mut sink = Counting {
+            written: Vec::new(),
+        };
+        let limit = CaptureBound::new(16, 8).ok_or("invalid fixture bound")?;
+        let error = drain_bounded(&mut broken, &mut sink, limit)
+            .err()
+            .ok_or("source failure was ignored")?;
+        assert!(matches!(error, CaptureError::Source(_)));
+        assert_eq!(
+            error.to_string(),
+            "the capture source failed: cannot read fixture"
+        );
+        assert!(
+            std::error::Error::source(&error).is_some_and(|source| source.is::<std::io::Error>())
+        );
+        Ok(())
+    }
+
+    struct FailingRead(Option<std::io::Error>);
+
+    impl std::io::Read for FailingRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(self
+                .0
+                .take()
+                .unwrap_or_else(|| std::io::Error::other("read after failure")))
+        }
     }
 
     #[test]

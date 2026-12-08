@@ -228,6 +228,7 @@ impl ContinuationRead<'_, '_> {
     ) -> Result<bool, String> {
         let inbox = self.inbox;
         boundary::is_promoted(inbox.store(), &self.continuation.session, boundary)
+            .map_err(String::from)
     }
 
     /// Find the newest complete-history boundary before a failed window.
@@ -317,6 +318,7 @@ fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
             unpreviewed_tools: &unpreviewed_builtins,
         }),
     )
+    .map_err(String::from)
 }
 
 /// Every structural bound must mirror the read it guards; the agent-mail

@@ -27,6 +27,12 @@ use serde_json::{json, Value};
 pub enum FormError {
     #[error("global form: {0}")]
     Global(String),
+    #[error("global form: {0}")]
+    GlobalBinding(#[source] crate::form::global::GlobalFormBindingError),
+    #[error("global form: {0}")]
+    GlobalJson(#[source] serde_json::Error),
+    #[error("sqlite: Invalid column type Null at index: 2, name: CASE WHEN octet_length(global_binding) <= 8192 THEN global_binding END")]
+    GlobalBindingBound,
     #[error(transparent)]
     Store(#[from] WriteError),
     #[error("sqlite: {0}")]
@@ -47,7 +53,14 @@ impl FormError {
         match self {
             Self::Store(error) => error.is_storage_failure(),
             Self::Sqlite(error) => crate::sqlite_storage_failure(error),
-            _ => false,
+            Self::Global(_)
+            | Self::GlobalBinding(_)
+            | Self::GlobalJson(_)
+            | Self::GlobalBindingBound
+            | Self::Corruption { .. }
+            | Self::InvalidFields { .. }
+            | Self::InvalidPresentation { .. }
+            | Self::Version => false,
         }
     }
 }
@@ -482,10 +495,10 @@ impl FormService {
             }
             Some(row) => {
                 if let Some(raw) = &row.global_binding {
-                    let binding: Value = serde_json::from_str(raw)
-                        .map_err(|error| FormError::Global(error.to_string()))?;
+                    let binding: Value =
+                        serde_json::from_str(raw).map_err(FormError::GlobalJson)?;
                     crate::form::global::GlobalFormBinding::decode(&binding)
-                        .map_err(FormError::Global)?;
+                        .map_err(FormError::GlobalBinding)?;
                     let data =
                         json!({"formID":id.as_str(), "owner":binding, "reason":reason_str(reason)});
                     Self::append_global(
@@ -599,10 +612,10 @@ impl FormService {
             // Pending OR Suspended: both settle — the Permission contrast.
             Some(row) => {
                 if let Some(raw) = &row.global_binding {
-                    let binding: Value = serde_json::from_str(raw)
-                        .map_err(|error| FormError::Global(error.to_string()))?;
+                    let binding: Value =
+                        serde_json::from_str(raw).map_err(FormError::GlobalJson)?;
                     let decoded = crate::form::global::GlobalFormBinding::decode(&binding)
-                        .map_err(FormError::Global)?;
+                        .map_err(FormError::GlobalBinding)?;
                     // COMPATIBILITY, NOT EQUALITY — see `GlobalFormBinding::compatible_with`.
                     // The ownership coordinates must match; the observational
                     // dispatch must not contradict. Comparing whole structs

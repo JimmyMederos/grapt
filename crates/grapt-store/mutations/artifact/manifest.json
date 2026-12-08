@@ -15,9 +15,9 @@
       "id": "A02",
       "law": "A source that exactly fills the bound is Complete, not truncated",
       "file": "crates/grapt-store/src/artifact/capture.rs",
-      "test": "capture::tests::a_source_exactly_at_the_bound_is_complete_not_truncated",
-      "old": "    let over = source.read(&mut probe)?;\n    if over == 0 {",
-      "new": "    let over = source.read(&mut probe)?;\n    if false && over == 0 {"
+      "test": "artifact::capture::tests::a_source_exactly_at_the_bound_is_complete_not_truncated",
+      "old": "    let over = source.read(&mut probe).map_err(CaptureError::Source)?;\n    if over == 0 {",
+      "new": "    let over = source.read(&mut probe).map_err(CaptureError::Source)?;\n    if false && over == 0 {"
     },
     {
       "id": "A03",

@@ -108,7 +108,19 @@ impl AdmittedReaders {
     ) -> Result<ReadLease, ReadPoolError> {
         let permit = self.0.bound.admit().map_err(|error| match error {
             GatewayError::Closed => ReadPoolError::Closed,
-            _ => ReadPoolError::Busy,
+            GatewayError::StorageStalled
+            | GatewayError::Busy
+            | GatewayError::WriterReentry
+            | GatewayError::Panicked
+            | GatewayError::ExclusivePanicked
+            | GatewayError::LeftOpen
+            | GatewayError::OutcomeUnknown
+            | GatewayError::Storage(_)
+            | GatewayError::SqliteStorage(_)
+            | GatewayError::WriterStopped(_)
+            | GatewayError::Close(_)
+            | GatewayError::Read(_)
+            | GatewayError::Start(_) => ReadPoolError::Busy,
         })?;
         self.0.lease(Arc::new(permit), remaining)
     }

@@ -3,7 +3,9 @@
 //! below `EventStore`.
 
 use super::{EventStore, WriteError};
-use crate::mcp_credential::{self, McpCredentialKey, McpCredentialRevision, McpCredentialSnapshot};
+use crate::mcp_credential::{
+    self, McpCredentialKey, McpCredentialReadError, McpCredentialRevision, McpCredentialSnapshot,
+};
 use crate::plugin_compatibility::{
     self, IntegrationCredentialRecord, IntegrationCredentialWrite, WebsearchProviderSelection,
 };
@@ -14,7 +16,7 @@ impl EventStore {
     pub fn mcp_credential(
         &self,
         key: &McpCredentialKey,
-    ) -> Result<McpCredentialSnapshot, WriteError> {
+    ) -> Result<McpCredentialSnapshot, McpCredentialReadError> {
         mcp_credential::read(self.connection(), key)
     }
 

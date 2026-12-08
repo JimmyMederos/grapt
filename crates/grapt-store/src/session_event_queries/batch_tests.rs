@@ -2,9 +2,10 @@
 use super::batch::Selection;
 use super::*;
 use rusqlite::StatementStatus;
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Rows = Vec<(u64, String)>;
 struct Probe {
-    pages: Vec<Result<Rows, String>>,
+    pages: Vec<Result<Rows, SessionQueryError>>,
     vm_steps: Option<u64>,
     statements: usize,
 }
@@ -15,7 +16,7 @@ fn batch(
     targets: &[ToolCallId],
     selection: Selection,
     bound: usize,
-) -> Result<Probe, String> {
+) -> Result<Probe, SessionQueryError> {
     match super::batch::read(store, session, kind, targets, selection, bound)? {
         Some(pages) => Ok(Probe {
             pages: pages.rows.into_iter().map(Ok).collect(),
@@ -56,7 +57,7 @@ struct Fixture {
     raw: rusqlite::Connection,
     _scratch: Scratch,
 }
-fn fixture() -> Result<Fixture, String> {
+fn fixture() -> TestResult<Fixture> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ORDINAL: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -87,7 +88,7 @@ fn insert(
     seq: i64,
     kind: &str,
     data: &str,
-) -> Result<(), String> {
+) -> TestResult {
     conn.execute(
         "INSERT INTO event (id, aggregate_family, aggregate_id, seq, created, type, data, writer_epoch) VALUES (?1, 'session', ?2, ?3, 0, ?4, ?5, 1)",
         (format!("evt_history_batch_{seq}"), session.as_str(), seq, kind, data),
@@ -96,7 +97,7 @@ fn insert(
 }
 
 #[test]
-fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result<(), String> {
+fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> TestResult {
     let fixture = fixture()?;
     let (store, session) = (&fixture.store, &fixture.session);
     let targets = ["call_a", "call_b", "call_absent"]
@@ -126,7 +127,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
         assert_eq!(
             full[0]
                 .as_ref()
-                .map_err(Clone::clone)?
+                .map_err(ToString::to_string)?
                 .iter()
                 .map(|row| row.0)
                 .collect::<Vec<_>>(),
@@ -135,7 +136,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
         assert_eq!(
             full[1]
                 .as_ref()
-                .map_err(Clone::clone)?
+                .map_err(ToString::to_string)?
                 .iter()
                 .map(|row| row.0)
                 .collect::<Vec<_>>(),
@@ -145,7 +146,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
         assert_eq!(
             full[2]
                 .as_ref()
-                .map_err(Clone::clone)?
+                .map_err(ToString::to_string)?
                 .iter()
                 .map(|row| row.0)
                 .collect::<Vec<_>>(),
@@ -168,7 +169,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
             assert!(queries <= 1 + targets.len());
             for (target, actual) in targets.iter().zip(pages) {
                 assert_eq!(
-                    actual,
+                    actual.map_err(String::from),
                     scoped_rows(
                         store,
                         session,
@@ -177,7 +178,8 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
                         None,
                         selection.scope(target),
                         bound
-                    ),
+                    )
+                    .map_err(String::from),
                     "{target}, bound={bound}"
                 );
             }
@@ -186,7 +188,7 @@ fn br_h_bounded_batch_preserves_exact_target_rows_and_query_refusals() -> Result
     Ok(())
 }
 
-fn seed_batch_targets(fixture: &Fixture) -> Result<(), String> {
+fn seed_batch_targets(fixture: &Fixture) -> TestResult {
     let session = &fixture.session;
     for (index, data) in [
         r#"{"call":"call_a","attempt":"pat_a"}"#,
@@ -257,7 +259,7 @@ fn seed_batch_targets(fixture: &Fixture) -> Result<(), String> {
 }
 
 #[test]
-fn br_h_batch_vm_work_improves_selected_calls_without_a_new_index() -> Result<(), String> {
+fn br_h_batch_vm_work_improves_selected_calls_without_a_new_index() -> TestResult {
     let fixture = fixture()?;
     let (store, session) = (&fixture.store, &fixture.session);
     let targets = (0..8)
@@ -336,7 +338,7 @@ fn br_h_batch_vm_work_improves_selected_calls_without_a_new_index() -> Result<()
 }
 
 #[test]
-fn br_h_nested_terminals_cannot_resurrect_model_outcomes() -> Result<(), String> {
+fn br_h_nested_terminals_cannot_resurrect_model_outcomes() -> TestResult {
     let fixture = fixture()?;
     let (store, session) = (&fixture.store, &fixture.session);
     let targets = [
@@ -373,13 +375,13 @@ fn br_h_nested_terminals_cannot_resurrect_model_outcomes() -> Result<(), String>
         128,
     )?;
     assert!(
-        pages[0].as_ref().map_err(Clone::clone)?.is_empty(),
+        pages[0].as_ref().map_err(ToString::to_string)?.is_empty(),
         "a nested terminal resurrected a model outcome"
     );
     assert_eq!(
         pages[1]
             .as_ref()
-            .map_err(Clone::clone)?
+            .map_err(ToString::to_string)?
             .iter()
             .map(|row| row.0)
             .collect::<Vec<_>>(),
@@ -409,7 +411,7 @@ fn materialization_probe(
     count: usize,
     copied_rows: usize,
     fallback: bool,
-) -> Result<(), String> {
+) -> TestResult {
     let fixture = fixture()?;
     let mut targets = Vec::new();
     let mut expected_copied = 0usize;
@@ -451,12 +453,12 @@ fn materialization_probe(
 }
 
 #[test]
-fn br_h_continuation_probe_refuses_one_oversized_row_before_copying() -> Result<(), String> {
+fn br_h_continuation_probe_refuses_one_oversized_row_before_copying() -> TestResult {
     materialization_probe(600 * 1024, 1, 0, true)
 }
 
 #[test]
-fn br_h_continuation_probe_stops_cumulative_copies_before_the_budget() -> Result<(), String> {
+fn br_h_continuation_probe_stops_cumulative_copies_before_the_budget() -> TestResult {
     materialization_probe(200 * 1024, 2, 2, false)?;
     materialization_probe(200 * 1024, 3, 2, true)
 }
@@ -464,7 +466,7 @@ fn br_h_continuation_probe_stops_cumulative_copies_before_the_budget() -> Result
 /// Terminals past the stored-terminal bound are read as their call hint:
 /// the batch copies none of their payload and needs no fallback.
 #[test]
-fn br_h_batched_terminals_never_copy_an_oversized_row() -> Result<(), String> {
+fn br_h_batched_terminals_never_copy_an_oversized_row() -> TestResult {
     let fixture = fixture()?;
     let mut targets = Vec::new();
     for seq in 1..=8 {
@@ -492,7 +494,7 @@ fn br_h_batched_terminals_never_copy_an_oversized_row() -> Result<(), String> {
     assert!(super::batch::take_materialized_bytes() < 1024);
     for (target, rows) in targets.iter().zip(pages.rows) {
         let [(_, data)] = rows.as_slice() else {
-            return Err(format!("{target}: expected one row"));
+            return Err(format!("{target}: expected one row").into());
         };
         assert_eq!(
             data,
@@ -505,7 +507,7 @@ fn br_h_batched_terminals_never_copy_an_oversized_row() -> Result<(), String> {
 /// A non-terminal row stored as a blob is refused by its strict individual
 /// reader, so the batch hands it back to that reader instead of reading it.
 #[test]
-fn br_h_a_non_terminal_blob_row_takes_the_individual_refusal() -> Result<(), String> {
+fn br_h_a_non_terminal_blob_row_takes_the_individual_refusal() -> TestResult {
     let fixture = fixture()?;
     let target = ToolCallId::new("call_blob").ok_or("target")?;
     insert(
@@ -554,7 +556,7 @@ fn br_h_a_non_terminal_blob_row_takes_the_individual_refusal() -> Result<(), Str
 /// length, even when the `{"call": ...}` hint alone is past the bound; no
 /// row copies the target to say so.
 #[test]
-fn an_oversized_terminal_keeps_a_long_call_identity() -> Result<(), String> {
+fn an_oversized_terminal_keeps_a_long_call_identity() -> TestResult {
     for (length, count) in [(257, 1), (70 * 1024, 128)] {
         let fixture = fixture()?;
         let target = ToolCallId::new("c".repeat(length)).ok_or("target")?;
@@ -579,7 +581,7 @@ fn an_oversized_terminal_keeps_a_long_call_identity() -> Result<(), String> {
         for row in &rows {
             assert!(row.names_target, "{length}");
             let StoredTerminal::Unreadable { call } = &row.terminal else {
-                return Err(format!("{length}: an oversized row decoded"));
+                return Err(format!("{length}: an oversized row decoded").into());
             };
             // Only a hint that fits the bound is kept; the long one is not copied.
             assert_eq!(call.is_some(), length == 257);
@@ -602,7 +604,7 @@ fn an_oversized_terminal_keeps_a_long_call_identity() -> Result<(), String> {
 }
 
 #[test]
-fn br_h_continuation_step_failure_stays_unreadable() -> Result<(), String> {
+fn br_h_continuation_step_failure_stays_unreadable() -> TestResult {
     let fixture = fixture()?;
     fixture.raw.execute_batch("DROP TABLE event; CREATE VIEW event AS SELECT 'session' AS aggregate_family, 'ses_history_batch' AS aggregate_id, 1 AS seq, 'session.tool.terminal.1' AS type, abs(-9223372036854775808) AS data").map_err(|error| error.to_string())?;
     let target = ToolCallId::new("call_step").ok_or("target")?;
@@ -616,7 +618,9 @@ fn br_h_continuation_step_failure_stays_unreadable() -> Result<(), String> {
     )
     .err()
     .ok_or("SQLite step failure became fallback or absence")?;
-    assert!(error.contains("integer overflow"));
+    assert!(matches!(error, SessionQueryError::Sqlite(_)));
+    assert_eq!(error.to_string(), "integer overflow");
+    assert!(std::error::Error::source(&error).is_some_and(|cause| cause.is::<rusqlite::Error>()));
     Ok(())
 }
 
@@ -625,7 +629,7 @@ fn br_h_continuation_step_failure_stays_unreadable() -> Result<(), String> {
 /// terminal without an attempt stays a model outcome, and a nested start
 /// without one hides no terminal.
 #[test]
-fn model_selection_keeps_null_pair_semantics_of_the_correlated_probe() -> Result<(), String> {
+fn model_selection_keeps_null_pair_semantics_of_the_correlated_probe() -> TestResult {
     let fixture = fixture()?;
     let (store, session) = (&fixture.store, &fixture.session);
     let targets = [
@@ -671,10 +675,10 @@ fn model_selection_keeps_null_pair_semantics_of_the_correlated_probe() -> Result
         Selection::Model,
         128,
     )?;
-    let seqs = |index: usize| -> Result<Vec<u64>, String> {
+    let seqs = |index: usize| -> TestResult<Vec<u64>> {
         Ok(pages[index]
             .as_ref()
-            .map_err(Clone::clone)?
+            .map_err(ToString::to_string)?
             .iter()
             .map(|row| row.0)
             .collect())

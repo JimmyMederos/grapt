@@ -3,15 +3,15 @@
 //! The body exists once, as its existing canonical record. Delivery coordinates
 //! survive reconnect; current attention/disposition never rewrites identity.
 use super::record::{decode_record, encode_record, push_field, Reader};
-use super::{decode_row, decode_row_checked, next_seq, StoredRow};
+use super::{decode_row, decode_row_checked, next_seq, MailboxRecordError, StoredRow};
 use crate::persistence::governed::{GovernedTable, GovernedTransaction};
 use crate::persistence::write_error::WriteError;
 use crate::{MailboxAdmitted, MAX_MAILBOX_PAGE_MESSAGES};
 use grapt_types::remote_mail::ack::{DeliveryAdmissionAck, DeliveryAdmissionAckParts};
 use grapt_types::remote_mail::*;
 use grapt_types::{
-    MailboxAdmissionSeq, MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor,
-    ProtocolVersion, SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
+    MailboxAdmissionSeq, MailboxBody, MailboxCursor, MailboxIdentityError, MailboxMessageId,
+    MailboxSourceCursor, ProtocolVersion, SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
 };
 
 pub(super) const TAG: &[u8; 6] = b"SEMRM2";
@@ -216,6 +216,10 @@ fn refusal(reason: impl Into<String>) -> WriteError {
         reason: reason.into(),
     }
 }
+fn record_refusal(reason: MailboxRecordError) -> WriteError {
+    WriteError::RemoteMailboxRecord(reason)
+}
+
 mod codec;
 pub(in crate::persistence) mod presentation;
 pub mod progress;
@@ -232,7 +236,7 @@ pub use wake::{RemoteMailRecentWakeScan, RemoteMailWakeClaim, RemoteMailWakeScan
 pub(super) fn decode_message_checked(
     bytes: &[u8],
     check: Check,
-) -> Result<SeatMailboxMessage, String> {
+) -> Result<SeatMailboxMessage, MailboxRecordError> {
     codec::decode_message_checked(bytes, check)
 }
 
@@ -252,7 +256,7 @@ fn read_record_budgeted(
     let (message, metadata) = decode_checked(&stored.record_bytes, check).map_err(|reason| {
         WriteError::MailboxUndecodable {
             message: stored.message_id.clone(),
-            reason,
+            reason: Box::new(reason),
         }
     })?;
     // Cached: a scan reads this marker once per row it examines.
@@ -281,7 +285,7 @@ fn read_record_budgeted(
     let superseded_locally = if let Some(successor) = successor {
         decode_row_checked(&successor, check)?;
         let (_, successor_metadata) =
-            decode_checked(&successor.record_bytes, check).map_err(refusal)?;
+            decode_checked(&successor.record_bytes, check).map_err(record_refusal)?;
         if successor_metadata.scope != metadata.scope {
             return Err(refusal("superseding row belongs to another remote scope"));
         }
@@ -358,7 +362,7 @@ fn build_remote_admission_record(
     let message = SeatMailboxMessage::new(
         input.protocol.clone(),
         id.clone(),
-        sender_address(expected, &input.sender)?,
+        sender_address(expected, &input.sender).map_err(|error| record_refusal(error.into()))?,
         expected.recipient.clone(),
         input.kind.clone(),
         input.body.clone(),
@@ -366,7 +370,8 @@ fn build_remote_admission_record(
             .supersedes
             .as_ref()
             .map(|source| local_id(expected, source))
-            .transpose()?,
+            .transpose()
+            .map_err(|error| record_refusal(error.into()))?,
         MailboxSourceCursor::new(cursor.as_str()).ok_or_else(|| refusal("empty source cursor"))?,
     )
     .map_err(|e| refusal(e.to_string()))?;
@@ -399,8 +404,9 @@ fn build_remote_admission_record(
     if metadata.refs.iter().any(String::is_empty) {
         return Err(refusal("empty remote reference"));
     }
-    validate_edges(&metadata).map_err(refusal)?;
-    let canonical_message_digest = digest(&message, &metadata)?;
+    validate_edges(&metadata).map_err(record_refusal)?;
+    let canonical_message_digest =
+        digest(&message, &metadata).map_err(|error| record_refusal(error.into()))?;
     metadata.ack = DeliveryAdmissionAck::new(DeliveryAdmissionAckParts {
         ack_id: DeliveryAdmissionAckId::try_new(format!("delivery:{}", id.as_str()))
             .map_err(|e| refusal(e.to_string()))?,
@@ -437,7 +443,8 @@ pub(in crate::persistence) fn admit_remote_mailbox_within(
             return Err(refusal("invalid or oversized remote references"));
         }
     }
-    let id = local_id(expected, &input.source_message)?;
+    let id =
+        local_id(expected, &input.source_message).map_err(|error| record_refusal(error.into()))?;
     let existing = bounded_read_row(tx, id.as_str())?;
     let original = match &existing {
         Some(stored) => Some(read_record(tx, stored)?),

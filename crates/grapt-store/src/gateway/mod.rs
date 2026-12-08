@@ -38,6 +38,7 @@ mod job;
 mod read;
 mod wal_cap;
 mod writer;
+mod writer_stop;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ pub(in crate::persistence) use job::savepoint_name;
 use job::{Exclusive, ExclusiveReply, Job, Write};
 pub use read::AdmittedReaders;
 use read::Readers;
+pub use writer_stop::{RollbackContext, TransactionCleanupError, WriterStop};
 
 /// How a write's transaction commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,11 +132,14 @@ pub enum GatewayError {
     /// SQLite refused the transaction; nothing in it was committed.
     #[error("storage failed; nothing was committed: {0}")]
     Storage(String),
+    /// SQLite refused the transaction; nothing in it was committed.
+    #[error(transparent)]
+    SqliteStorage(SqliteStorageError),
     /// The writer could not return its connection to a clean state and
     /// stopped. What earlier jobs committed stays committed; queued work
     /// is answered with [`GatewayError::Closed`].
     #[error("the store writer stopped: {0}")]
-    WriterStopped(String),
+    WriterStopped(#[source] WriterStop),
     /// The writer finished but could not hand the store back as it arrived.
     #[error("the store could not be handed back: {0}")]
     Close(String),
@@ -160,25 +165,65 @@ impl GatewayError {
                 | Self::Closed
                 | Self::WriterReentry
                 | Self::Storage(_)
+                | Self::SqliteStorage(_)
         )
     }
 
-    pub(in crate::persistence) fn sqlite(error: &rusqlite::Error) -> Self {
-        match error.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-                Self::Busy
-            }
-            _ => Self::Storage(error.to_string()),
+    fn sqlite(error: rusqlite::Error) -> Self {
+        if sqlite_is_busy(&error) {
+            Self::Busy
+        } else {
+            Self::SqliteStorage(SqliteStorageError(Arc::new(error)))
         }
     }
 }
+
+fn sqlite_is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// The original SQLite failure shared by clones of a gateway error.
+#[derive(Debug, Clone)]
+pub struct SqliteStorageError(Arc<rusqlite::Error>);
+
+impl std::fmt::Display for SqliteStorageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "storage failed; nothing was committed: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for SqliteStorageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+impl PartialEq for SqliteStorageError {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for SqliteStorageError {}
 
 impl From<ReadPoolError> for GatewayError {
     fn from(error: ReadPoolError) -> Self {
         match error {
             ReadPoolError::Busy => Self::Busy,
             ReadPoolError::Closed => Self::Closed,
-            error => Self::Read(error.to_string()),
+            ReadPoolError::Poisoned
+            | ReadPoolError::Identity(_)
+            | ReadPoolError::Replaced
+            | ReadPoolError::JournalMode(_)
+            | ReadPoolError::Store(_)
+            | ReadPoolError::Sqlite(_) => Self::Read(error.to_string()),
         }
     }
 }

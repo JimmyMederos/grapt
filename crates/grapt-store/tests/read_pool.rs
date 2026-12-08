@@ -56,7 +56,7 @@ fn a_reader_finishes_while_the_writer_mutex_and_immediate_transaction_are_held()
     guard.connection().execute_batch("BEGIN IMMEDIATE")?;
     let (done, received) = mpsc::sync_channel(1);
     let task = std::thread::spawn(move || {
-        let result = (|| -> Result<i64, String> {
+        let result = (|| -> Result<i64, Box<dyn std::error::Error + Send + Sync>> {
             let read = pool.checkout().map_err(|error| error.to_string())?;
             let value = count(read.store()).map_err(|error| error.to_string())?;
             read.finish().map_err(|error| error.to_string())?;
@@ -69,7 +69,8 @@ fn a_reader_finishes_while_the_writer_mutex_and_immediate_transaction_are_held()
     drop(guard);
     task.join().map_err(|_| "reader panicked")?;
     assert_eq!(
-        result??, before,
+        result?.map_err(|error| -> Box<dyn std::error::Error> { error })?,
+        before,
         "reader did not finish independently of writer ownership"
     );
     Ok(())

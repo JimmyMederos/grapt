@@ -1,5 +1,6 @@
 //! Replayable permission withdrawals, keyed by the approvals they retire.
-use crate::persistence::migration_contract::Migration;
+use crate::persistence::migration_contract::{Migration, MigrationStepError};
+use crate::WriteError;
 use grapt_types::MigrationId;
 use rusqlite::{Connection, Transaction};
 
@@ -13,32 +14,30 @@ impl Migration for CreatePermissionRuleRevocations {
         self.id.clone()
     }
 
-    fn validate(&self, connection: &Connection) -> Result<(), String> {
+    fn validate(&self, connection: &Connection) -> Result<(), MigrationStepError> {
         for table in [
             "permission_http_rule_revocation",
             "permission_http_rule_origin",
         ] {
-            let present: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
-                    [table],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            if present {
-                validate(connection, table).map_err(|error| error.to_string())?;
+            let present: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if present && !valid_shape(connection, table)? {
+                return Err(MigrationStepError::PermissionRevocationShape { table });
             }
         }
         Ok(())
     }
 
-    fn up(&self, transaction: &Transaction<'_>) -> Result<(), String> {
-        ensure_schema(transaction).map_err(|error| error.to_string())?;
+    fn up(&self, transaction: &Transaction<'_>) -> Result<(), MigrationStepError> {
+        create_tables(transaction)?;
+        self.validate(transaction)?;
         // Existing rules predate withdrawals. Reconstruct their origins from
         // the already durable HTTP asks and Always replies, once at migration.
-        transaction
-            .execute(
-                "INSERT INTO permission_http_rule_origin(project_id,action,resource,permission_id)
+        transaction.execute(
+            "INSERT INTO permission_http_rule_origin(project_id,action,resource,permission_id)
              SELECT DISTINCT h.project_id,p.action,saved.value,p.id
              FROM permission_request p JOIN permission_http_request h ON h.id=p.id
              JOIN json_each(h.save_json) saved JOIN permission_http_rule rule
@@ -48,14 +47,13 @@ impl Migration for CreatePermissionRuleRevocations {
                  WHERE revoked.permission_id=p.id AND revoked.project_id=h.project_id
                      AND revoked.action=p.action AND revoked.resource=saved.value)
              ON CONFLICT DO NOTHING",
-                [],
-            )
-            .map_err(|error| error.to_string())?;
+            [],
+        )?;
         Ok(())
     }
 }
 
-pub(in crate::persistence) fn ensure_schema(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+fn create_tables(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     // There is deliberately no request FK: a withdrawal may replay before
     // the independently ordered aggregate that contains its original ask.
     transaction.execute_batch(
@@ -73,17 +71,25 @@ pub(in crate::persistence) fn ensure_schema(transaction: &Transaction<'_>) -> ru
             permission_id TEXT NOT NULL,
             PRIMARY KEY(project_id, action, resource, permission_id)
         );",
-    )?;
+    )
+}
+
+pub(in crate::persistence) fn ensure_schema(
+    transaction: &Transaction<'_>,
+) -> Result<(), WriteError> {
+    create_tables(transaction)?;
     for table in [
         "permission_http_rule_revocation",
         "permission_http_rule_origin",
     ] {
-        validate(transaction, table)?;
+        if !valid_shape(transaction, table)? {
+            return Err(WriteError::PermissionRevocationShape { table });
+        }
     }
     Ok(())
 }
 
-fn validate(connection: &Connection, table: &str) -> rusqlite::Result<()> {
+fn valid_shape(connection: &Connection, table: &str) -> rusqlite::Result<bool> {
     let mut query = connection.prepare(
         "SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1)
          ORDER BY cid LIMIT 5",
@@ -125,11 +131,5 @@ fn validate(connection: &Connection, table: &str) -> rusqlite::Result<()> {
         [table],
         |row| row.get(0),
     )?;
-    if !correct || foreign_keys || collation_override {
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),
-            Some(format!("{table} has an unsupported shape")),
-        ));
-    }
-    Ok(())
+    Ok(correct && !foreign_keys && !collation_override)
 }

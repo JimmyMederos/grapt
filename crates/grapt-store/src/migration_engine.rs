@@ -119,7 +119,7 @@ fn validate_and_plan(
             .validate(conn)
             .map_err(|message| MigrationError::Failed {
                 id: migration.id(),
-                message,
+                message: Box::new(message),
             })?;
     }
     Ok(pending)
@@ -466,7 +466,7 @@ fn apply_inner_with_authorization(
             .up(&tx)
             .map_err(|message| MigrationError::Failed {
                 id: migration.id(),
-                message,
+                message: Box::new(message),
             })?;
 
         // CUT POINT: `up` succeeded but nothing has settled. Dropping the
@@ -782,8 +782,9 @@ mod readiness_tests {
                 grapt_types::MigrationId::new(self.0)
                     .unwrap_or_else(|| panic!("invalid migration id: {}", self.0))
             }
-            fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-                tx.execute_batch(self.1).map_err(|error| error.to_string())
+            fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), crate::MigrationStepError> {
+                tx.execute_batch(self.1)
+                    .map_err(crate::MigrationStepError::from)
             }
         }
 
@@ -833,9 +834,9 @@ mod readiness_tests {
                 grapt_types::MigrationId::new("20260801_concurrent_step")
                     .unwrap_or_else(|| panic!("invalid migration id"))
             }
-            fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+            fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), crate::MigrationStepError> {
                 tx.execute_batch("CREATE TABLE t_concurrent (id INTEGER);")
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::MigrationStepError::from)
             }
         }
 
@@ -860,7 +861,7 @@ mod readiness_tests {
             let barrier = Arc::clone(&barrier);
             let backups = Arc::clone(&backups);
             handles.push(std::thread::spawn(
-                move || -> Result<(i64, PathBuf), String> {
+                move || -> Result<(i64, PathBuf), Box<dyn std::error::Error + Send + Sync>> {
                     let clock = FixedClock(1_700_000_000_000);
                     let step = NoopStep;
                     barrier.wait();
@@ -869,7 +870,7 @@ mod readiness_tests {
                             .map_err(|error| error.to_string())?;
                     match outcome {
                         MigrationOutcome::Applied { backup, .. } => Ok((marker, backup.backup)),
-                        other => Err(format!("expected Applied, got {other:?}")),
+                        other => Err(format!("expected Applied, got {other:?}").into()),
                     }
                 },
             ));
@@ -879,7 +880,8 @@ mod readiness_tests {
         for handle in handles {
             let (expected_marker, backup_path) = handle
                 .join()
-                .map_err(|_| "backup thread panicked".to_owned())??;
+                .map_err(|_| "backup thread panicked".to_owned())?
+                .map_err(|error| -> Box<dyn std::error::Error> { error })?;
             assert!(
                 seen_paths.insert(backup_path.clone()),
                 "duplicate backup path claimed: {}",

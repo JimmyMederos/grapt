@@ -79,9 +79,9 @@ pub fn read(
     targets: &[ToolCallId],
     selection: Selection,
     bound: usize,
-) -> Result<Option<Pages>, String> {
+) -> Result<Option<Pages>, SessionQueryError> {
     if targets.is_empty() || targets.len() > TARGETS || bound > MAX_ROWS {
-        return Err("invalid selected-call batch bound".into());
+        return Err(SessionQueryError::BatchBound);
     }
     let (_, path, _) = scope_selection(selection.scope(&targets[0]));
     let comparison = "IN (SELECT value FROM json_each(?5))";
@@ -89,8 +89,7 @@ pub fn read(
         Selection::Call(_) => call_predicate(comparison),
         Selection::Model => model_predicate(comparison),
     };
-    let visible = crate::history_visibility::HistoryVisibility::read(store.connection(), session)
-        .map_err(|error| error.to_string())?
+    let visible = crate::history_visibility::HistoryVisibility::read(store.connection(), session)?
         .sql("e.seq");
     let terminal_kind = kind == "session.tool.terminal.1";
     let sql = scoped_sql(
@@ -106,12 +105,9 @@ pub fn read(
     );
     let target_json =
         serde_json::to_string(&targets.iter().map(ToolCallId::as_str).collect::<Vec<_>>())
-            .map_err(|error| error.to_string())?;
-    let limit = i64::try_from(bound.saturating_add(1)).map_err(|error| error.to_string())?;
-    let mut statement = match store.connection().prepare(&sql) {
-        Ok(statement) => statement,
-        Err(error) => return Err(error.to_string()),
-    };
+            .map_err(SessionQueryError::TargetEncoding)?;
+    let limit = i64::try_from(bound.saturating_add(1))?;
+    let mut statement = store.connection().prepare(&sql)?;
     let rows = {
         let mut cursor = statement
             .query((
@@ -123,14 +119,17 @@ pub fn read(
                 path,
                 Option::<i64>::None,
             ))
-            .map_err(|error| format!("continuation query failed: {error}"))?;
+            .map_err(|source| SessionQueryError::SqliteProbe {
+                operation: "continuation query failed",
+                source,
+            })?;
         let mut rows = Vec::new();
         let mut bytes = 0usize;
-        while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+        while let Some(row) = cursor.next()? {
             if rows.len() == bound {
                 return Ok(None);
             }
-            let value = row.get_ref(1).map_err(|error| error.to_string())?;
+            let value = row.get_ref(1)?;
             let Some(data) = row_text(value, terminal_kind) else {
                 return Ok(None);
             };
@@ -145,7 +144,7 @@ pub fn read(
             let (seq, key) = match header {
                 Ok(header) => header,
                 Err(error) if error.sqlite_error().is_none() => return Ok(None),
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.into()),
             };
             if seq < 0 {
                 return Ok(None);
@@ -156,8 +155,7 @@ pub fn read(
         rows
     };
     #[cfg(test)]
-    let steps = u64::try_from(statement.get_status(rusqlite::StatementStatus::VmStep))
-        .map_err(|error| error.to_string())?;
+    let steps = u64::try_from(statement.get_status(rusqlite::StatementStatus::VmStep))?;
     Ok(Some(Pages {
         rows: targets
             .iter()

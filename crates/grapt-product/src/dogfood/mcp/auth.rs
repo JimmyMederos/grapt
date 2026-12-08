@@ -9,8 +9,10 @@ use grapt_mcp::client::{
 use grapt_session::inbox::InboxGateway;
 use grapt_store::{
     gateway::WriteFailure,
-    mcp_credential::{self, McpCredentialKey, McpCredentialRevision, McpCredentialSnapshot},
-    WriteError,
+    mcp_credential::{
+        self, McpCredentialKey, McpCredentialReadError, McpCredentialRevision,
+        McpCredentialSnapshot,
+    },
 };
 use grapt_types::{ClockAuthority, McpLoginId, Secret};
 use std::{
@@ -96,8 +98,8 @@ impl AuthManager {
             .await
             .map_err(|_| AuthError::ReadUnavailable)?
             .map_err(|error| match error {
-                WriteError::McpCredentialCorrupt => Refused("stored credential is unreadable"),
-                _ => AuthError::ReadUnavailable,
+                McpCredentialReadError::Corrupt => Refused("stored credential is unreadable"),
+                McpCredentialReadError::Sqlite(_) => AuthError::ReadUnavailable,
             })
     }
     async fn write(

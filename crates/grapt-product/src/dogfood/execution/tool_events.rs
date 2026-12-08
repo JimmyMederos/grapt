@@ -155,6 +155,7 @@ impl LiveSink {
                 second_kind.as_deref(),
                 &path,
             )
+            .map_err(String::from)
         })?;
         Ok(CommittedPosition {
             event: position.event,

@@ -290,7 +290,8 @@ impl DurableContinuation {
         let prior_from = window_from.map(grapt_types::EventSeq::value);
         let messages = self.summary_messages(inbox, window_from, until)?;
         let source_head =
-            grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)?
+            grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)
+                .map_err(String::from)?
                 .ok_or("summary source head is invalid")?;
         let head = source_head.value();
         let recent = recent::prepare_recent(inbox, &self.artifacts, &self.session, head)
@@ -700,6 +701,7 @@ fn first_content_after<S: grapt_session::inbox::ExposedStore>(
         grapt_types::EventSeq::new(head),
     )
     .map(|seq| seq.map(grapt_types::EventSeq::value))
+    .map_err(String::from)
 }
 
 /// A cut selected for a summary: where it cuts, the quote's text, the bytes it

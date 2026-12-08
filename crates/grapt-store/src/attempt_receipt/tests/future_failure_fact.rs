@@ -274,7 +274,9 @@ fn a_proven_none_initiated_terminal_still_denies_a_permitted_receipt() -> TestRe
     ) {
         Err(WriteError::ReceiptTerminalUnproven { detail, .. }) => {
             assert!(
-                detail.contains("denies a surviving attempt's send permit"),
+                detail
+                    .to_string()
+                    .contains("denies a surviving attempt's send permit"),
                 "the known contradiction must still fire: {detail}"
             );
             Ok(())

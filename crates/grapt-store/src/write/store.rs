@@ -1,4 +1,3 @@
-use super::WriteError;
 use crate::event::AggregateId;
 use crate::persistence::election::WriterOwnerId;
 use crate::persistence::governed::WriteGate;
@@ -59,7 +58,7 @@ impl EventStore {
     pub(in crate::persistence) fn guarded(
         mut conn: Connection,
         ids: &dyn IdAuthority,
-    ) -> Result<Self, WriteError> {
+    ) -> rusqlite::Result<Self> {
         let gate = WriteGate::new();
         gate.install(&mut conn)?;
         Ok(Self {
@@ -115,7 +114,8 @@ impl EventStore {
     /// Accounting shares the enclosing pooled pin and owns its query budget.
     pub fn pooled_read_snapshot(
         &mut self,
-    ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, String> {
+    ) -> Result<crate::read_snapshot::ReadSnapshot<'_>, crate::read_snapshot::ReadSnapshotError>
+    {
         crate::read_snapshot::ReadSnapshot::pooled(&mut self.conn, &self.gate)
     }
 }

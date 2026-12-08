@@ -4,6 +4,38 @@
 use grapt_types::{CompactionId, PhysicalAttemptId, StepNumber};
 use serde_json::{json, Value};
 
+#[derive(Debug, thiserror::Error)]
+pub enum CompactionCallError {
+    #[error("compaction call is not an object")]
+    StartNotObject,
+    #[error("compaction call has unknown or missing fields")]
+    StartFields,
+    #[error("compaction id is absent")]
+    MissingCompaction,
+    #[error("compaction id is invalid")]
+    InvalidCompaction,
+    #[error("attempt is absent")]
+    MissingAttempt,
+    #[error("attempt is invalid")]
+    InvalidAttempt,
+    #[error("step is invalid")]
+    InvalidStep,
+    #[error("compaction call end is not an object")]
+    EndNotObject,
+    #[error("compaction call end has unknown or missing fields")]
+    EndFields,
+    #[error("call coordinates absent")]
+    MissingCoordinates,
+    #[error("compaction call outcome is invalid")]
+    InvalidOutcome,
+}
+
+impl From<CompactionCallError> for String {
+    fn from(error: CompactionCallError) -> Self {
+        error.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallEnd {
     Completed,
@@ -22,34 +54,34 @@ pub fn encode_started(coordinates: &CallCoordinates) -> Value {
     json!({"compaction":coordinates.compaction.as_str(),"attempt":coordinates.attempt.as_str(),"step":coordinates.step.value()})
 }
 
-pub fn decode_started(value: &Value) -> Result<CallCoordinates, String> {
+pub fn decode_started(value: &Value) -> Result<CallCoordinates, CompactionCallError> {
     let object = value
         .as_object()
-        .ok_or("compaction call is not an object")?;
+        .ok_or(CompactionCallError::StartNotObject)?;
     if object.len() != 3 {
-        return Err("compaction call has unknown or missing fields".to_owned());
+        return Err(CompactionCallError::StartFields);
     }
     Ok(CallCoordinates {
         compaction: CompactionId::new(
             object
                 .get("compaction")
                 .and_then(Value::as_str)
-                .ok_or("compaction id is absent")?,
+                .ok_or(CompactionCallError::MissingCompaction)?,
         )
-        .ok_or("compaction id is invalid")?,
+        .ok_or(CompactionCallError::InvalidCompaction)?,
         attempt: PhysicalAttemptId::new(
             object
                 .get("attempt")
                 .and_then(Value::as_str)
-                .ok_or("attempt is absent")?,
+                .ok_or(CompactionCallError::MissingAttempt)?,
         )
-        .ok_or("attempt is invalid")?,
+        .ok_or(CompactionCallError::InvalidAttempt)?,
         step: object
             .get("step")
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .and_then(StepNumber::new)
-            .ok_or("step is invalid")?,
+            .ok_or(CompactionCallError::InvalidStep)?,
     })
 }
 
@@ -57,19 +89,21 @@ pub fn encode_ended(coordinates: &CallCoordinates, outcome: CallEnd) -> Value {
     json!({"call":encode_started(coordinates),"outcome":match outcome { CallEnd::Completed => "completed", CallEnd::Failed => "failed", CallEnd::Cancelled => "cancelled" }})
 }
 
-pub fn decode_ended(value: &Value) -> Result<(CallCoordinates, CallEnd), String> {
-    let object = value
-        .as_object()
-        .ok_or("compaction call end is not an object")?;
+pub fn decode_ended(value: &Value) -> Result<(CallCoordinates, CallEnd), CompactionCallError> {
+    let object = value.as_object().ok_or(CompactionCallError::EndNotObject)?;
     if object.len() != 2 {
-        return Err("compaction call end has unknown or missing fields".to_owned());
+        return Err(CompactionCallError::EndFields);
     }
-    let coordinates = decode_started(object.get("call").ok_or("call coordinates absent")?)?;
+    let coordinates = decode_started(
+        object
+            .get("call")
+            .ok_or(CompactionCallError::MissingCoordinates)?,
+    )?;
     let outcome = match object.get("outcome").and_then(Value::as_str) {
         Some("completed") => CallEnd::Completed,
         Some("failed") => CallEnd::Failed,
         Some("cancelled") => CallEnd::Cancelled,
-        _ => return Err("compaction call outcome is invalid".to_owned()),
+        _ => return Err(CompactionCallError::InvalidOutcome),
     };
     Ok((coordinates, outcome))
 }
@@ -78,7 +112,8 @@ pub fn decode_ended(value: &Value) -> Result<(CallCoordinates, CallEnd), String>
 mod tests {
     use super::*;
     #[test]
-    fn scc_call_codec_refuses_unknown_null_and_invalid_coordinates() -> Result<(), String> {
+    fn scc_call_codec_refuses_unknown_null_and_invalid_coordinates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let value = json!({"compaction":"scc-call","attempt":"scc-attempt","step":1});
         let coordinates = decode_started(&value)?;
         assert_eq!(encode_started(&coordinates), value);

@@ -3,12 +3,15 @@
 //! takes the whole store. Either way the next job starts outside any
 //! transaction, or the writer stops. [`project_read_only`] runs a
 //! projection, with the same cleanup, on a connection the caller holds.
-use super::{Committed, Durability, GatewayError, WriteFailure};
+use super::{
+    Committed, Durability, GatewayError, RollbackContext, TransactionCleanupError, WriteFailure,
+    WriterStop,
+};
 use crate::{EventStore, GovernedTransaction};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::SyncSender;
+use std::sync::{mpsc::SyncSender, Arc};
 use tokio::sync::oneshot;
 
 pub(super) enum Job {
@@ -26,11 +29,13 @@ impl std::fmt::Debug for Job {
     }
 }
 
+pub(super) type TransactionCleanup = Result<(), Arc<TransactionCleanupError>>;
+
 /// One job on the writer thread.
 pub(super) trait Run: Send {
     /// `Err` means the job left the connection in a state the writer cannot
     /// safely continue from; the job has already been answered.
-    fn run(self: Box<Self>, store: &mut EventStore) -> Result<(), String>;
+    fn run(self: Box<Self>, store: &mut EventStore) -> TransactionCleanup;
 
     /// Answer `error` without running: nothing began, so nothing committed.
     fn refuse(self: Box<Self>, error: GatewayError);
@@ -38,19 +43,19 @@ pub(super) trait Run: Send {
 
 /// Return the connection to autocommit so the next job starts clean. True
 /// when a transaction was still open and has been rolled back.
-pub(super) fn leave_transaction(store: &EventStore) -> Result<bool, String> {
+pub(super) fn leave_transaction(store: &EventStore) -> Result<bool, Arc<TransactionCleanupError>> {
     if store.connection().is_autocommit() {
         return Ok(false);
     }
     #[cfg(test)]
     if super::tests::ROLLBACK_FAILS.load(Ordering::SeqCst) {
-        return Err("injected rollback failure".into());
+        return Err(Arc::new(TransactionCleanupError::InjectedFailure));
     }
     store
         .connection()
         .execute_batch("ROLLBACK")
         .map(|()| true)
-        .map_err(|error| error.to_string())
+        .map_err(|error| Arc::new(TransactionCleanupError::Rollback(error)))
 }
 
 type WriteAnswer<R, E> = Result<Committed<R>, WriteFailure<E>>;
@@ -78,7 +83,7 @@ where
     R: Send + 'static,
     E: Send + 'static,
 {
-    fn run(self: Box<Self>, store: &mut EventStore) -> Result<(), String> {
+    fn run(self: Box<Self>, store: &mut EventStore) -> TransactionCleanup {
         let Self {
             durability,
             work,
@@ -106,11 +111,14 @@ where
 fn settle_write<R, E>(
     store: &EventStore,
     answer: Option<WriteAnswer<R, E>>,
-) -> (Option<WriteAnswer<R, E>>, Result<(), String>) {
+) -> (Option<WriteAnswer<R, E>>, TransactionCleanup) {
     let stopped = leave_transaction(store).map(drop);
     let answer = match (&stopped, answer) {
         (Err(error), _) => Some(Err(WriteFailure::Gateway(GatewayError::WriterStopped(
-            format!("the write's transaction could not be rolled back: {error}"),
+            WriterStop::Cleanup {
+                context: RollbackContext::LeftByWrite,
+                error: Arc::clone(error),
+            },
         )))),
         (Ok(()), answer) => answer,
     };
@@ -120,11 +128,12 @@ fn settle_write<R, E>(
 /// Before work on a store the writer thread does not own: a transaction
 /// still open here was leaked by earlier work, so roll it back first, and
 /// refuse if that is impossible rather than run inside it.
-fn enter(store: &EventStore) -> Result<(), GatewayError> {
+pub(super) fn enter(store: &EventStore) -> Result<(), GatewayError> {
     leave_transaction(store).map(drop).map_err(|error| {
-        GatewayError::WriterStopped(format!(
-            "a transaction left open on the store could not be rolled back: {error}"
-        ))
+        GatewayError::WriterStopped(WriterStop::Cleanup {
+            context: RollbackContext::PresentAtEntry,
+            error,
+        })
     })
 }
 
@@ -152,7 +161,7 @@ pub fn project_read_only<R>(
 fn run_exclusive<R>(
     store: &mut EventStore,
     work: impl FnOnce(&mut EventStore) -> R,
-) -> (Result<R, GatewayError>, Result<(), String>) {
+) -> (Result<R, GatewayError>, TransactionCleanup) {
     let ran = catch_unwind(AssertUnwindSafe(|| work(store)));
     settle_exclusive(store, ran)
 }
@@ -160,12 +169,13 @@ fn run_exclusive<R>(
 fn settle_exclusive<R>(
     store: &EventStore,
     ran: std::thread::Result<R>,
-) -> (Result<R, GatewayError>, Result<(), String>) {
+) -> (Result<R, GatewayError>, TransactionCleanup) {
     let left = leave_transaction(store);
     let answer = match (ran, &left) {
-        (_, Err(error)) => Err(GatewayError::WriterStopped(format!(
-            "the job left a transaction open that could not be rolled back: {error}"
-        ))),
+        (_, Err(error)) => Err(GatewayError::WriterStopped(WriterStop::Cleanup {
+            context: RollbackContext::LeftByExclusiveJob,
+            error: Arc::clone(error),
+        })),
         (Err(_), Ok(_)) => Err(GatewayError::ExclusivePanicked),
         (Ok(_), Ok(true)) => Err(GatewayError::LeftOpen),
         (Ok(value), Ok(false)) => Ok(value),
@@ -221,13 +231,13 @@ where
     };
     let tx = match begun {
         Ok(tx) => tx,
-        Err(error) => return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error)))),
+        Err(error) => return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error)))),
     };
     if abandoned() {
         return None;
     }
     if let Err(error) = tx.execute_batch(&format!("SAVEPOINT {witness}")) {
-        return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error))));
+        return Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error))));
     }
     let ran = catch_unwind(AssertUnwindSafe(|| work(&tx)));
     if tx.is_autocommit() {
@@ -243,7 +253,7 @@ where
             }
             return match catch_unwind(AssertUnwindSafe(|| tx.commit())) {
                 Ok(Ok(notices)) => Some(Ok(Committed { value, notices })),
-                Ok(Err(error)) => Some(Err(WriteFailure::Gateway(GatewayError::sqlite(&error)))),
+                Ok(Err(error)) => Some(Err(WriteFailure::Gateway(GatewayError::sqlite(error)))),
                 Err(_) => unknown(),
             };
         }
@@ -282,7 +292,7 @@ where
     F: FnOnce(&mut EventStore) -> R + Send + 'static,
     R: Send + 'static,
 {
-    fn run(self: Box<Self>, store: &mut EventStore) -> Result<(), String> {
+    fn run(self: Box<Self>, store: &mut EventStore) -> TransactionCleanup {
         let Self { work, reply } = *self;
         if matches!(&reply, ExclusiveReply::Async(reply) if reply.is_closed()) {
             return Ok(());

@@ -79,18 +79,52 @@ pub struct ProviderAttemptAccounting {
     pub attempts: Vec<AttemptReceiptRecord>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum AttemptAccountingError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Snapshot(#[from] crate::read_snapshot::ReadSnapshotError),
+    #[error("{0}")]
+    AttemptLimitRange(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    Receipt(#[from] crate::attempt_receipt::AttemptReceiptDecodeError),
+    #[error("invalid provider attempt coverage")]
+    InvalidCoverage,
+    #[error("provider attempt limit overflow")]
+    AttemptLimitOverflow,
+    #[error("provider attempt accounting exceeds attempt bound")]
+    AttemptBound,
+    #[error("provider attempt identity exceeds byte bound")]
+    IdentityBound,
+    #[error("provider attempt record exceeds byte bound")]
+    RecordBound,
+    #[error("accounting byte overflow")]
+    ByteOverflow,
+    #[error("provider attempt accounting exceeds 64 MiB")]
+    PageByteBound,
+    #[error("provider attempt record disagrees with its send-permit identity")]
+    InconsistentRecord,
+}
+
+impl From<AttemptAccountingError> for String {
+    fn from(error: AttemptAccountingError) -> Self {
+        error.to_string()
+    }
+}
+
 pub fn read(
     source: &ReadSnapshot<'_>,
     session: &SessionId,
     ceiling: AttemptRecordCeiling,
     max_attempts: usize,
-) -> Result<ProviderAttemptAccounting, String> {
-    let installed: bool = source.prepare(
+) -> Result<ProviderAttemptAccounting, AttemptAccountingError> {
+    let installed: bool = source.prepare_read(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='provider_attempt_coverage')"
-    ).map_err(|e| e.to_string())?.query_row([], |row| row.get(0)).map_err(|e| e.to_string())?;
-    let receipt_table: bool = source.prepare(
+    )?.query_row([], |row| row.get(0))?;
+    let receipt_table: bool = source.prepare_read(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='attempt_receipt')"
-    ).map_err(|e| e.to_string())?.query_row([], |row| row.get(0)).map_err(|e| e.to_string())?;
+    )?.query_row([], |row| row.get(0))?;
     if !installed && !receipt_table {
         return Ok(ProviderAttemptAccounting {
             coverage_complete: false,
@@ -100,16 +134,14 @@ pub fn read(
     }
     let coverage: Option<i64> = if installed {
         source
-            .prepare("SELECT complete FROM provider_attempt_coverage WHERE session_id=?1")
-            .map_err(|e| e.to_string())?
+            .prepare_read("SELECT complete FROM provider_attempt_coverage WHERE session_id=?1")?
             .query_row([session.as_str()], |row| row.get(0))
-            .optional()
-            .map_err(|e| e.to_string())?
+            .optional()?
     } else {
         None
     };
     if coverage.is_some_and(|value| value != 0 && value != 1) {
-        return Err("invalid provider attempt coverage".into());
+        return Err(AttemptAccountingError::InvalidCoverage);
     }
     // Read each indexed source independently: a UNION sorted with its blobs
     // can materialize the entire Session before the row/byte limits are checked.
@@ -129,30 +161,28 @@ pub fn read(
                      CASE WHEN length(record_bytes)<=?2 THEN record_bytes END
               FROM attempt_receipt WHERE session_id=?1 AND request_sent_ms IS NOT NULL ORDER BY attempt_id LIMIT ?3"]
     };
-    let limit = i64::try_from(max_attempts)
-        .map_err(|e| e.to_string())?
+    let limit = i64::try_from(max_attempts)?
         .checked_add(1)
-        .ok_or("provider attempt limit overflow")?;
+        .ok_or(AttemptAccountingError::AttemptLimitOverflow)?;
     let mut attempts = Vec::new();
     let mut bytes_read = 0_usize;
     for query in queries {
-        let mut statement = source.prepare(query).map_err(|e| e.to_string())?;
-        let mut rows = statement
-            .query(rusqlite::params![session.as_str(), ceiling.get(), limit])
-            .map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let mut statement = source.prepare_read(query)?;
+        let mut rows =
+            statement.query(rusqlite::params![session.as_str(), ceiling.get(), limit])?;
+        while let Some(row) = rows.next()? {
             if attempts.len() == max_attempts {
-                return Err("provider attempt accounting exceeds attempt bound".into());
+                return Err(AttemptAccountingError::AttemptBound);
             }
-            let id: Option<String> = row.get(0).map_err(|e| e.to_string())?;
-            let id = id.ok_or("provider attempt identity exceeds byte bound")?;
-            let bytes: Option<Vec<u8>> = row.get(1).map_err(|e| e.to_string())?;
-            let bytes = bytes.ok_or("provider attempt record exceeds byte bound")?;
+            let id: Option<String> = row.get(0)?;
+            let id = id.ok_or(AttemptAccountingError::IdentityBound)?;
+            let bytes: Option<Vec<u8>> = row.get(1)?;
+            let bytes = bytes.ok_or(AttemptAccountingError::RecordBound)?;
             bytes_read = bytes_read
                 .checked_add(bytes.len())
-                .ok_or("accounting byte overflow")?;
+                .ok_or(AttemptAccountingError::ByteOverflow)?;
             if bytes_read > 64 * 1024 * 1024 {
-                return Err("provider attempt accounting exceeds 64 MiB".into());
+                return Err(AttemptAccountingError::PageByteBound);
             }
             let record = decode_record(&bytes, ceiling)?;
             if record.receipt().attempt().as_str() != id
@@ -163,9 +193,7 @@ pub fn read(
                     .request_sent_at()
                     .is_some_and(|sent| sent < record.receipt().reserved_at())
             {
-                return Err(
-                    "provider attempt record disagrees with its send-permit identity".into(),
-                );
+                return Err(AttemptAccountingError::InconsistentRecord);
             }
             attempts.push(record);
         }

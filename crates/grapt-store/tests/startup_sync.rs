@@ -257,7 +257,7 @@ fn psf_torn_preparation_writer() {
             std::process::exit(1);
         }
         std::thread::sleep(std::time::Duration::from_secs(SLEEP_SECONDS));
-        Ok(0)
+        Ok::<_, grapt_store::EpochError>(0)
     });
     // Reaching here means the parent never killed the writer: the tear did
     // not happen, and the run must not pass as one.

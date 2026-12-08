@@ -779,10 +779,10 @@
       "id": "M01",
       "law": "The child's rows are copied out BEFORE the old parent is dropped: with foreign keys on, DROP TABLE event_sequence performs an implicit DELETE that CASCADES into event, so dropping first silently migrates an empty log",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::every_row_leaves_the_old_table_before_the_old_parent_is_dropped",
+      "test": "production_migration::typescript_rebuild::every_row_leaves_the_old_table_before_the_old_parent_is_dropped",
       "test_target": "integration",
-      "old": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        // 4. Only now may the old tables go.\n        tx.execute_batch(\n            \"DROP TABLE event;\n             DROP TABLE event_sequence;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
-      "new": "        // M01: the old parent is dropped BEFORE the child is copied out.\n        tx.execute_batch(\"DROP TABLE event_sequence\")\n            .map_err(|e| e.to_string())?;\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        interrupt_between_rebuild_steps()?;\n\n        tx.execute_batch(\n            \"DROP TABLE event;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )\n        .map_err(|e| e.to_string())?;\n\n",
+      "old": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))?;\n\n        interrupt_between_rebuild_steps()?;\n\n        // 4. Only now may the old tables go.\n        tx.execute_batch(\n            \"DROP TABLE event;\n             DROP TABLE event_sequence;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )?;\n\n",
+      "new": "        // M01: the old parent is dropped BEFORE the child is copied out.\n        tx.execute_batch(\"DROP TABLE event_sequence\")?;\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))?;\n\n        interrupt_between_rebuild_steps()?;\n\n        tx.execute_batch(\n            \"DROP TABLE event;\n             ALTER TABLE event_sequence_rebuilt RENAME TO event_sequence;\n             ALTER TABLE event_rebuilt RENAME TO event;\",\n        )?;\n\n",
       "attribution_note": "The silent-loss class, and the ONLY ordering here whose violation raises no error. Measured on a real SQLite before the code was written: two rows in, zero rows out, COMMITTED, no diagnostic. SCOPE INVERSION, also measured: with PRAGMA foreign_keys=OFF the identical statement order preserves both rows, so the loss is attributable to the CASCADE and not to the ordering as such. REJECTED ALTERNATIVE: swapping the two DROP statements in step 4 (parent before child) is NOT a loss in a copy-first rebuild, because the rows are already in event_rebuilt by then - it reds nothing, and a row claiming it would have been a witness that passes for the wrong reason. EVIDENCE SEPARATION: M01 is witnessed by a COUNT and M05 by a byte comparison. Pointed at one shared witness they reddened the same assertion with the same message, and the runner's duplicate-evidence guard scored them as one law witnessed twice - measured, not anticipated."
     },
     {
@@ -799,10 +799,10 @@
       "id": "M03",
       "law": "The parent's cursor rows are copied before the child's events, because the rebuilt event resolves a composite foreign key into the rebuilt event_sequence",
       "file": "crates/grapt-store/src/migrations.rs",
-      "test": "production_migration::migrates_a_typescript_era_database_and_a_real_store_opens_it",
+      "test": "production_migration::typescript_rebuild::migrates_a_typescript_era_database_and_a_real_store_opens_it",
       "test_target": "integration",
-      "old": "        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
-      "new": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))\n        .map_err(|e| e.to_string())?;\n\n        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))\n        .map_err(|e| e.to_string())?;\n\n",
+      "old": "        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))?;\n\n        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))?;\n\n",
+      "new": "        // 3. CHILD, BEFORE THE OLD PARENT IS DROPPED. Payload columns are\n        //    copied verbatim: no re-encode, no re-hash, no normalisation.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_rebuilt\n                 (id, aggregate_family, aggregate_id, seq, created, type,\n                  data, writer_epoch, envelope_bytes, campaign_transition_id)\n             SELECT id, {}, aggregate_id, seq, created, type,\n                    data, {}, {}, {}\n             FROM event\",\n            source.family_expr(),\n            source.column_or_null(\"writer_epoch\"),\n            source.column_or_null(\"envelope_bytes\"),\n            source.column_or_null(\"campaign_transition_id\"),\n        ))?;\n\n        // 2. PARENT FIRST. The rebuilt child's composite foreign key resolves\n        //    against these rows, so copying the child first fails loudly.\n        tx.execute_batch(&format!(\n            \"INSERT INTO event_sequence_rebuilt (aggregate_family, aggregate_id, seq, owner_id)\n             SELECT {}, aggregate_id, seq, owner_id FROM event_sequence\",\n            parent.family_expr()\n        ))?;\n\n",
       "attribution_note": "Unlike M01 this ordering fails LOUDLY - FOREIGN KEY constraint failed - which is exactly why the two are separate rows rather than one 'statement order matters' claim: one is caught by the database and one is caught only by counting rows afterwards."
     },
     {
@@ -1329,7 +1329,7 @@
       "file": "crates/grapt-store/src/session_list/migration.rs",
       "test": "session_list_migration::sc20_corrupt_source_is_not_skipped",
       "test_target": "integration",
-      "old": "    scan_legacy(conn, |_| Ok(())).map(|_| ())",
+      "old": "    scan_legacy(conn).map(|_| ())",
       "new": "    Ok(())"
     },
     {
@@ -1623,9 +1623,9 @@
       "id": "PS15",
       "law": "The terminal read-back binds the durable KIND, so an ordinary session event cannot authorise a deletion",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::an_event_that_is_not_a_step_terminal_cannot_prove_this_receipt",
-      "old": "            other => {\n                return Err(unproven(format!(\n                    \"{other:?} is not a durable Step terminal fact\"\n                )))\n            }",
-      "new": "            _other => |value| {\n                crate::event::session_step_failed::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            }"
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::an_event_that_is_not_a_step_terminal_cannot_prove_this_receipt",
+      "old": "        other => {\n            return Err(unproven(format!(\n                \"{other:?} is not a durable Step terminal fact\"\n            )))\n        }",
+      "new": "        _other => |value| {\n            crate::event::session_step_failed::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Failed)\n        }"
     },
     {
       "id": "PS16",
@@ -1655,8 +1655,8 @@
       "id": "PS19",
       "law": "The strict decoder refuses a marker flagged ABSENT that carries a value, so two byte strings cannot decode to one record",
       "file": "crates/grapt-store/src/attempt_receipt/record.rs",
-      "test": "attempt_receipt::tests::the_strict_decoder_refuses_every_malformed_record",
-      "old": "            0 if value == 0 => Ok(None),\n            0 => Err(format!(\n                \"{name} is marked absent but carries the value {value}\"\n            )),",
+      "test": "persistence::attempt_receipt::tests::corruption_and_recovery::the_strict_decoder_refuses_every_malformed_record",
+      "old": "            0 if value == 0 => Ok(None),\n            0 => Err(AttemptReceiptDecodeError::ValuedAbsentMarker { name, value }),",
       "new": "            0 => Ok(None),"
     },
     {
@@ -1855,17 +1855,17 @@
       "id": "LB01",
       "law": "The terminal proof DISPATCHES the success contract, so a real session.step.ended.2 can prove its own receipt",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_receipt_is_proven_and_reclaimed_by_its_success_terminal",
-      "old": "            STEP_ENDED_TERMINAL => |value| {\n                crate::event::session_step_ended::decode(value)\n                    .map(|fact| fact.step())\n                    .map_err(|error| error.to_string())\n            },",
-      "new": "            // MUTANT: the success terminal dispatch arm removed"
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_receipt_is_proven_and_reclaimed_by_its_success_terminal",
+      "old": "        STEP_ENDED_TERMINAL => |value| {\n            crate::event::session_step_ended::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Ended)\n        },",
+      "new": "        // MUTANT: the success terminal dispatch arm removed"
     },
     {
       "id": "LB02",
       "law": "The KIND selects the codec, so a success-named terminal carrying a failure payload cannot be read by the failure decoder and authorise a deletion",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_success_terminal_carrying_a_failure_payload_refuses",
-      "old": "                crate::event::session_step_ended::decode(value)",
-      "new": "                crate::event::session_step_failed::decode(value)"
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_success_terminal_carrying_a_failure_payload_refuses",
+      "old": "            crate::event::session_step_ended::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Ended)",
+      "new": "            crate::event::session_step_failed::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Failed)"
     },
     {
       "id": "LB03",
@@ -1879,9 +1879,9 @@
       "id": "LB04",
       "law": "The dispatch is exact in BOTH directions: a failure-named terminal carrying a success payload is not read by the success decoder",
       "file": "crates/grapt-store/src/attempt_receipt/lifecycle.rs",
-      "test": "attempt_receipt::tests::a_failure_terminal_carrying_a_success_payload_refuses",
-      "old": "                crate::event::session_step_failed::decode(value)",
-      "new": "                crate::event::session_step_ended::decode(value)"
+      "test": "persistence::attempt_receipt::tests::quarantine_and_terminal::a_failure_terminal_carrying_a_success_payload_refuses",
+      "old": "            crate::event::session_step_failed::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Failed)",
+      "new": "            crate::event::session_step_ended::decode(value)\n                .map(|fact| fact.step())\n                .map_err(TerminalPayloadError::Ended)"
     },
     {
       "id": "LTS01",

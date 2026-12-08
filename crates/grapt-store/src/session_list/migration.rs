@@ -10,27 +10,81 @@ use super::{
     SESSION_LIST_PROJECTION,
 };
 
-pub(in crate::persistence) fn validate_legacy_source(conn: &Connection) -> Result<(), String> {
-    if table_exists(conn, "session_list_projection").map_err(|error| error.to_string())? {
-        return verify_schema(conn).map_err(|error| error.to_string());
+#[derive(Debug, thiserror::Error)]
+pub enum SessionListImportError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Schema(#[from] super::SessionListSchemaError),
+    #[error("legacy session source is missing {column}")]
+    MissingColumn { column: &'static str },
+    #[error("{detail}")]
+    NumericRange {
+        detail: &'static str,
+        source: std::num::TryFromIntError,
+    },
+    #[error("legacy session source has {count} rows; maximum is {MAX_IMPORTED_ROWS}")]
+    TooManyRows { count: usize },
+    #[error("legacy session row {rowid} is corrupt or oversized")]
+    InvalidRow { rowid: i64 },
+    #[error("legacy row count overflow")]
+    LegacyCountOverflow,
+    #[error("projected row count overflow")]
+    ProjectedCountOverflow,
+    #[error("legacy session source exceeds {MAX_IMPORTED_ROWS} rows")]
+    ScanBound,
+    #[error("session-list import postcondition failed: legacy source recorded {expected_rows} rows with domain digest {expected_digest}, projection holds {projected_rows} rows with domain digest {projected_digest}")]
+    ImportMismatch {
+        expected_rows: usize,
+        expected_digest: String,
+        projected_rows: usize,
+        projected_digest: String,
+    },
+    #[error("legacy session identity {id}: {source}")]
+    SessionIdentity {
+        id: String,
+        source: grapt_types::IdError,
+    },
+    #[error("legacy session {id} has an empty project identity")]
+    EmptyProject { id: String },
+    #[error("legacy session {id} has an empty workspace identity")]
+    EmptyWorkspace { id: String },
+    #[error("legacy session {id} parent identity: {source}")]
+    ParentIdentity {
+        id: String,
+        source: grapt_types::IdError,
+    },
+    #[error("legacy session {id} directory: {source}")]
+    Directory {
+        id: String,
+        source: grapt_types::LocationRefError,
+    },
+    #[error("legacy session {id} has negative updated_ms")]
+    NegativeUpdated { id: String },
+}
+
+pub(in crate::persistence) fn validate_legacy_source(
+    conn: &Connection,
+) -> Result<(), SessionListImportError> {
+    if table_exists(conn, "session_list_projection")? {
+        return verify_schema(conn).map_err(SessionListImportError::Schema);
     }
-    if !table_exists(conn, "session").map_err(|error| error.to_string())? {
+    if !table_exists(conn, "session")? {
         return Ok(());
     }
-    let columns = columns_of(conn, "session").map_err(|error| error.to_string())?;
+    let columns = columns_of(conn, "session")?;
     for column in LEGACY_SESSION_COLUMNS {
         if !columns.iter().any(|present| present == column) {
-            return Err(format!("legacy session source is missing {column}"));
+            return Err(SessionListImportError::MissingColumn { column });
         }
     }
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))
-        .map_err(|error| error.to_string())?;
-    let count = usize::try_from(count).map_err(|_| "negative legacy session count".to_owned())?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0))?;
+    let count = usize::try_from(count).map_err(|source| SessionListImportError::NumericRange {
+        detail: "negative legacy session count",
+        source,
+    })?;
     if count > MAX_IMPORTED_ROWS {
-        return Err(format!(
-            "legacy session source has {count} rows; maximum is {MAX_IMPORTED_ROWS}"
-        ));
+        return Err(SessionListImportError::TooManyRows { count });
     }
     let corrupt: Option<i64> = conn
         .query_row(
@@ -49,8 +103,12 @@ pub(in crate::persistence) fn validate_legacy_source(conn: &Connection) -> Resul
                 OR length(CAST(directory AS BLOB)) > ?1
                 OR length(CAST(title AS BLOB)) > ?1
              LIMIT 1",
-            [i64::try_from(MAX_ROW_TEXT_BYTES)
-                .map_err(|_| "row byte bound overflow".to_owned())?],
+            [i64::try_from(MAX_ROW_TEXT_BYTES).map_err(|source| {
+                SessionListImportError::NumericRange {
+                    detail: "row byte bound overflow",
+                    source,
+                }
+            })?],
             |row| row.get(0),
         )
         .map(Some)
@@ -60,33 +118,31 @@ pub(in crate::persistence) fn validate_legacy_source(conn: &Connection) -> Resul
             } else {
                 Err(error)
             }
-        })
-        .map_err(|error| error.to_string())?;
+        })?;
     if let Some(rowid) = corrupt {
-        return Err(format!(
-            "legacy session row {rowid} is corrupt or oversized"
-        ));
+        return Err(SessionListImportError::InvalidRow { rowid });
     }
-    scan_legacy(conn, |_| Ok(())).map(|_| ())
+    scan_legacy(conn).map(|_| ())
 }
 
-pub(in crate::persistence) fn import_legacy(tx: &Transaction<'_>) -> Result<(), String> {
-    if table_exists(tx, "session_list_projection").map_err(|error| error.to_string())? {
-        return verify_schema(tx).map_err(|error| error.to_string());
+pub(in crate::persistence) fn import_legacy(
+    tx: &Transaction<'_>,
+) -> Result<(), SessionListImportError> {
+    if table_exists(tx, "session_list_projection")? {
+        return verify_schema(tx).map_err(SessionListImportError::Schema);
     }
-    create_schema(tx).map_err(|error| error.to_string())?;
-    if !table_exists(tx, "session").map_err(|error| error.to_string())? {
+    create_schema(tx)?;
+    if !table_exists(tx, "session")? {
         tx.execute(
             "INSERT INTO session_list_import_meta
                 (singleton, source_domain, source_rows, domain_digest)
              VALUES (1, 'empty-rust-store', 0, ?1)",
             [EMPTY_SHA256],
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         return Ok(());
     }
 
-    let (rows, digest) = scan_legacy(tx, |_| Ok(()))?;
+    let (rows, digest) = scan_legacy(tx)?;
     copy_legacy_batches(tx, &digest)?;
     // Bounded import postcondition. The batch loop is the only writer, but a
     // successful loop is NOT evidence that the domain arrived: a continuation
@@ -106,15 +162,17 @@ pub(in crate::persistence) fn import_legacy(tx: &Transaction<'_>) -> Result<(), 
          VALUES (1, ?1, ?2, ?3)",
         rusqlite::params![
             LEGACY_SOURCE,
-            i64::try_from(rows).map_err(|_| "legacy row count overflow".to_owned())?,
+            i64::try_from(rows).map_err(|source| SessionListImportError::NumericRange {
+                detail: "legacy row count overflow",
+                source
+            })?,
             digest
         ],
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     Ok(())
 }
 
-fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), String> {
+fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), SessionListImportError> {
     let mut last: Option<String> = None;
     loop {
         // The continuation predicate and the batch ORDER BY must be the SAME
@@ -128,19 +186,21 @@ fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), String>
         // the comparison carries its own explicit BINARY collation. An
         // explicit COLLATE on an operand overrides the column's declared
         // collation, which is exactly what makes the two agree.
-        let mut statement = tx
-            .prepare(
-                "SELECT id, project_id, workspace_id, parent_id, directory, title, time_updated
+        let mut statement = tx.prepare(
+            "SELECT id, project_id, workspace_id, parent_id, directory, title, time_updated
                  FROM session
                  WHERE (?1 IS NULL OR id > ?1 COLLATE BINARY)
                  ORDER BY id COLLATE BINARY
                  LIMIT ?2",
-            )
-            .map_err(|error| error.to_string())?;
-        let batch_limit = i64::try_from(IMPORT_BATCH_ROWS)
-            .map_err(|_| "import batch bound overflow".to_owned())?;
-        let mapped = statement
-            .query_map(rusqlite::params![last.as_deref(), batch_limit], |row| {
+        )?;
+        let batch_limit = i64::try_from(IMPORT_BATCH_ROWS).map_err(|source| {
+            SessionListImportError::NumericRange {
+                detail: "import batch bound overflow",
+                source,
+            }
+        })?;
+        let mapped =
+            statement.query_map(rusqlite::params![last.as_deref(), batch_limit], |row| {
                 Ok(LegacyRow {
                     id: row.get(0)?,
                     project_id: row.get(1)?,
@@ -150,32 +210,26 @@ fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), String>
                     title: row.get(5)?,
                     updated_ms: row.get(6)?,
                 })
-            })
-            .map_err(|error| error.to_string())?;
-        let batch = mapped
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
+            })?;
+        let batch = mapped.collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         if batch.is_empty() {
             break;
         }
         for row in &batch {
             validate_row(row)?;
-            let cutover_seq: i64 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), -1) FROM event
+            let cutover_seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), -1) FROM event
                      WHERE aggregate_family = 'session' AND aggregate_id = ?1",
-                    [&row.id],
-                    |result| result.get(0),
-                )
-                .map_err(|error| error.to_string())?;
+                [&row.id],
+                |result| result.get(0),
+            )?;
             tx.execute(
                 "INSERT INTO session_list_legacy_baseline
                     (session_id, updated_ms, source_domain, source_digest, cutover_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 rusqlite::params![row.id, row.updated_ms, LEGACY_SOURCE, digest, cutover_seq],
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             tx.execute(
                 "INSERT INTO session_list_projection
                     (session_id, project_id, workspace_id, parent_id, directory, title,
@@ -192,16 +246,14 @@ fn copy_legacy_batches(tx: &Transaction<'_>, digest: &str) -> Result<(), String>
                     digest,
                     cutover_seq
                 ],
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             if cutover_seq >= 0 {
                 tx.execute(
                     "INSERT INTO projection_watermark
                         (projection, aggregate_family, aggregate_id, seq)
                      VALUES (?1, 'session', ?2, ?3)",
                     rusqlite::params![SESSION_LIST_PROJECTION.as_str(), row.id, cutover_seq],
-                )
-                .map_err(|error| error.to_string())?;
+                )?;
             }
         }
         last = batch.last().map(|row| row.id.clone());
@@ -220,43 +272,33 @@ pub(super) struct LegacyRow {
     pub(super) updated_ms: i64,
 }
 
-fn scan_legacy(
-    conn: &Connection,
-    mut observe: impl FnMut(&LegacyRow) -> Result<(), String>,
-) -> Result<(usize, String), String> {
-    let mut statement = conn
-        .prepare(
-            "SELECT id, project_id, workspace_id, parent_id, directory, title, time_updated
+fn scan_legacy(conn: &Connection) -> Result<(usize, String), SessionListImportError> {
+    let mut statement = conn.prepare(
+        "SELECT id, project_id, workspace_id, parent_id, directory, title, time_updated
              FROM session ORDER BY id COLLATE BINARY",
-        )
-        .map_err(|error| error.to_string())?;
-    let mapped = statement
-        .query_map([], |row| {
-            Ok(LegacyRow {
-                id: row.get(0)?,
-                project_id: row.get(1)?,
-                workspace_id: row.get(2)?,
-                parent_id: row.get(3)?,
-                directory: row.get(4)?,
-                title: row.get(5)?,
-                updated_ms: row.get(6)?,
-            })
+    )?;
+    let mapped = statement.query_map([], |row| {
+        Ok(LegacyRow {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            workspace_id: row.get(2)?,
+            parent_id: row.get(3)?,
+            directory: row.get(4)?,
+            title: row.get(5)?,
+            updated_ms: row.get(6)?,
         })
-        .map_err(|error| error.to_string())?;
+    })?;
     let mut hasher = Sha256::new();
     let mut count = 0usize;
     for row in mapped {
-        let row = row.map_err(|error| error.to_string())?;
+        let row = row?;
         validate_row(&row)?;
-        observe(&row)?;
         feed_row(&mut hasher, &row);
         count = count
             .checked_add(1)
-            .ok_or_else(|| "legacy row count overflow".to_owned())?;
+            .ok_or(SessionListImportError::LegacyCountOverflow)?;
         if count > MAX_IMPORTED_ROWS {
-            return Err(format!(
-                "legacy session source exceeds {MAX_IMPORTED_ROWS} rows"
-            ));
+            return Err(SessionListImportError::ScanBound);
         }
     }
     Ok((count, format!("{:x}", hasher.finalize())))
@@ -288,49 +330,48 @@ pub(super) fn verify_import_postcondition(
     conn: &Connection,
     expected_rows: usize,
     expected_digest: &str,
-) -> Result<(), String> {
+) -> Result<(), SessionListImportError> {
     let (projected_rows, projected_digest) = projected_domain(conn)?;
     if projected_rows != expected_rows || projected_digest != expected_digest {
-        return Err(format!(
-            "session-list import postcondition failed: legacy source recorded {expected_rows} \
-             rows with domain digest {expected_digest}, projection holds {projected_rows} rows \
-             with domain digest {projected_digest}"
-        ));
+        return Err(SessionListImportError::ImportMismatch {
+            expected_rows,
+            expected_digest: expected_digest.to_owned(),
+            projected_rows,
+            projected_digest,
+        });
     }
     Ok(())
 }
 
 /// Recomputes the imported domain from the PROJECTION, in the same total order
 /// and the same encoding the read-only preflight used over the source.
-pub(super) fn projected_domain(conn: &Connection) -> Result<(usize, String), String> {
-    let mut statement = conn
-        .prepare(
-            "SELECT session_id, project_id, workspace_id, parent_id, directory, title, updated_ms
+pub(super) fn projected_domain(
+    conn: &Connection,
+) -> Result<(usize, String), SessionListImportError> {
+    let mut statement = conn.prepare(
+        "SELECT session_id, project_id, workspace_id, parent_id, directory, title, updated_ms
              FROM session_list_projection
              ORDER BY session_id COLLATE BINARY",
-        )
-        .map_err(|error| error.to_string())?;
-    let mapped = statement
-        .query_map([], |row| {
-            Ok(LegacyRow {
-                id: row.get(0)?,
-                project_id: row.get(1)?,
-                workspace_id: row.get(2)?,
-                parent_id: row.get(3)?,
-                directory: row.get(4)?,
-                title: row.get(5)?,
-                updated_ms: row.get(6)?,
-            })
+    )?;
+    let mapped = statement.query_map([], |row| {
+        Ok(LegacyRow {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            workspace_id: row.get(2)?,
+            parent_id: row.get(3)?,
+            directory: row.get(4)?,
+            title: row.get(5)?,
+            updated_ms: row.get(6)?,
         })
-        .map_err(|error| error.to_string())?;
+    })?;
     let mut hasher = Sha256::new();
     let mut count = 0usize;
     for row in mapped {
-        let row = row.map_err(|error| error.to_string())?;
+        let row = row?;
         feed_row(&mut hasher, &row);
         count = count
             .checked_add(1)
-            .ok_or_else(|| "projected row count overflow".to_owned())?;
+            .ok_or(SessionListImportError::ProjectedCountOverflow)?;
     }
     Ok((count, format!("{:x}", hasher.finalize())))
 }
@@ -346,30 +387,40 @@ fn feed(hasher: &mut Sha256, value: Option<&str>) {
     }
 }
 
-fn validate_row(row: &LegacyRow) -> Result<(), String> {
+fn validate_row(row: &LegacyRow) -> Result<(), SessionListImportError> {
     row.id
         .parse::<SessionId>()
-        .map_err(|error| format!("legacy session identity {}: {error}", row.id))?;
+        .map_err(|source| SessionListImportError::SessionIdentity {
+            id: row.id.clone(),
+            source,
+        })?;
     ProjectId::new(row.project_id.clone())
-        .ok_or_else(|| format!("legacy session {} has an empty project identity", row.id))?;
+        .ok_or_else(|| SessionListImportError::EmptyProject { id: row.id.clone() })?;
     if let Some(workspace) = &row.workspace_id {
         WorkspaceId::new(workspace.clone())
-            .ok_or_else(|| format!("legacy session {} has an empty workspace identity", row.id))?;
+            .ok_or_else(|| SessionListImportError::EmptyWorkspace { id: row.id.clone() })?;
     }
     if let Some(parent) = &row.parent_id {
         parent
             .parse::<SessionId>()
-            .map_err(|error| format!("legacy session {} parent identity: {error}", row.id))?;
+            .map_err(|source| SessionListImportError::ParentIdentity {
+                id: row.id.clone(),
+                source,
+            })?;
     }
     let platform = if row.directory.starts_with('/') {
         Platform::Posix
     } else {
         Platform::Windows
     };
-    LocationRef::on(platform, &row.directory, None)
-        .map_err(|error| format!("legacy session {} directory: {error}", row.id))?;
+    LocationRef::on(platform, &row.directory, None).map_err(|source| {
+        SessionListImportError::Directory {
+            id: row.id.clone(),
+            source,
+        }
+    })?;
     if row.updated_ms < 0 {
-        return Err(format!("legacy session {} has negative updated_ms", row.id));
+        return Err(SessionListImportError::NegativeUpdated { id: row.id.clone() });
     }
     Ok(())
 }

@@ -68,7 +68,9 @@ fn head_generation(
     session: &SessionId,
 ) -> Result<HistoryGeneration, CompactionError> {
     let latest = grapt_store::session_event_queries::bounds::head(store, session)
-        .map_err(|error| CompactionError { reason: error })?
+        .map_err(|error| CompactionError {
+            reason: error.to_string(),
+        })?
         .ok_or_else(|| CompactionError {
             reason: "durable history has no head to advance from".to_owned(),
         })?;

@@ -1,6 +1,6 @@
 //! Bounded independent WAL snapshots for finite synchronous projections.
 use crate::persistence::migration_engine::authority::DatabaseFileHandle;
-use crate::{EventStore, WriteError};
+use crate::{EpochError, EventStore, WriteError};
 use rusqlite::{ErrorCode, OpenFlags};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -43,13 +43,13 @@ impl From<rusqlite::Error> for ReadPoolError {
     }
 }
 
-impl From<WriteError> for ReadPoolError {
-    fn from(error: WriteError) -> Self {
+impl From<EpochError> for ReadPoolError {
+    fn from(error: EpochError) -> Self {
         match error {
-            WriteError::Sqlite(error) | WriteError::Epoch(crate::EpochError::Sqlite(error)) => {
-                error.into()
+            EpochError::Sqlite(error) => error.into(),
+            EpochError::ForeignEpoch { .. } | EpochError::CorruptAttribution { .. } => {
+                Self::Store(WriteError::Epoch(error))
             }
-            error => Self::Store(error),
         }
     }
 }
@@ -204,13 +204,10 @@ impl ReadPool {
             .busy_timeout(remaining().min(READ_WAIT))?;
         store.connection().execute_batch("BEGIN DEFERRED")?;
         // Pin the database now, before a projection makes its first query.
-        if crate::validate_read_only(store.connection())
-            .map_err(WriteError::from)?
-            .is_none()
-        {
-            return Err(WriteError::Epoch(crate::EpochError::CorruptAttribution {
+        if crate::validate_read_only(store.connection())?.is_none() {
+            return Err(EpochError::CorruptAttribution {
                 reason: "reader requires an initialized engine database".into(),
-            })
+            }
             .into());
         }
         self.validate()?;
@@ -255,7 +252,8 @@ impl ReadPool {
         if journal != "wal" {
             return Err(ReadPoolError::JournalMode(journal));
         }
-        let ids = crate::OsRandomIds::seed().map_err(WriteError::from)?;
+        let ids = crate::OsRandomIds::seed()
+            .map_err(|error| ReadPoolError::Store(WriteError::InstanceSeed(error)))?;
         // Install normal query guards without schema preparation or election.
         let store = EventStore::guarded(connection, &ids)?;
         // A read inbox is already inside this pool's pin. Nested projections

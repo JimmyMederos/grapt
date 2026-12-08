@@ -103,7 +103,7 @@ fn every_indexed_column_is_checked_against_the_decoded_bytes() -> TestResult {
         stage(&store, row)?;
         match store.attempt_receipt(&attempt_id(&staged_id), wide()) {
             Err(WriteError::ReceiptRecordMismatch { detail, .. }) => assert!(
-                detail.contains(expect),
+                detail.to_string().contains(expect),
                 "the {dimension} disagreement must be named, got: {detail}"
             ),
             other => panic!(
@@ -143,7 +143,7 @@ fn the_strict_decoder_refuses_every_malformed_record() -> TestResult {
         stage(&store, base_row(bytes))?;
         match store.attempt_receipt(&attempt_id(ATTEMPT), wide()) {
             Err(WriteError::ReceiptUndecodable { reason, .. }) => assert!(
-                reason.contains(expect),
+                reason.to_string().contains(expect),
                 "the refusal must name {expect:?}, got: {reason}"
             ),
             other => {
@@ -178,7 +178,7 @@ fn markers_that_run_backwards_are_refused() -> TestResult {
         Err(WriteError::ReceiptMarkerOrder { attempt, detail }) => {
             assert_eq!(attempt, ATTEMPT);
             assert!(
-                detail.contains("precedes the reserve"),
+                detail.to_string().contains("precedes the reserve"),
                 "the refusal must say which order broke, got: {detail}"
             );
             Ok(())

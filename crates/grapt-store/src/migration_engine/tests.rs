@@ -26,9 +26,9 @@ impl Migration for AddTable {
     fn id(&self) -> MigrationId {
         mid("20260808_add_widget")
     }
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), crate::MigrationStepError> {
         tx.execute_batch("CREATE TABLE widget (id TEXT PRIMARY KEY)")
-            .map_err(|e| e.to_string())
+            .map_err(crate::MigrationStepError::from)
     }
 }
 struct AddSecond;
@@ -36,9 +36,9 @@ impl Migration for AddSecond {
     fn id(&self) -> MigrationId {
         mid("20260808_add_second")
     }
-    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    fn up(&self, tx: &rusqlite::Transaction<'_>) -> Result<(), crate::MigrationStepError> {
         tx.execute_batch("CREATE TABLE second (id TEXT PRIMARY KEY)")
-            .map_err(|e| e.to_string())
+            .map_err(crate::MigrationStepError::from)
     }
 }
 struct Boom;
@@ -46,8 +46,8 @@ impl Migration for Boom {
     fn id(&self) -> MigrationId {
         mid("20260808_boom")
     }
-    fn up(&self, _tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        Err("boom".into())
+    fn up(&self, _tx: &rusqlite::Transaction<'_>) -> Result<(), crate::MigrationStepError> {
+        Err(crate::MigrationStepError::Interrupted("boom"))
     }
 }
 

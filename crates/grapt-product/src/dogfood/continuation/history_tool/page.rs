@@ -201,6 +201,7 @@ impl GroupSelector<'_> {
             Ok(Some(pages)) => Some(pages.rows.into_iter().map(Ok).collect()),
             Ok(None) => None,
             Err(error) => {
+                let error = error.to_string();
                 self.fault = Some(error.clone());
                 Some(self.targets.iter().map(|_| Err(error.clone())).collect())
             }

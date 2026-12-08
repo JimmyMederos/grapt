@@ -204,7 +204,15 @@ impl EventStore {
             crate::session_list::SqliteVmBudget::open_verification(),
         )?;
         let deferred = budget.suspend();
-        budget.stamp_and_prepare(engine_version, |tx| Self::ensure_schema(tx, &deferred))?;
+        budget.stamp_and_prepare(engine_version, |tx| {
+            Self::ensure_schema(tx, &deferred).map_err(|error| {
+                if let WriteError::Sqlite(source) = error {
+                    WriteError::Epoch(crate::EpochError::Sqlite(source))
+                } else {
+                    error
+                }
+            })
+        })?;
         budget.finish()?;
         // AFTER it, and deliberately so. `ensure_schema` creates the target
         // indexes with `IF NOT EXISTS`, which is a no-op against a same-named
@@ -214,7 +222,7 @@ impl EventStore {
         // Admission and legacy rollback-journal recovery finish before the
         // journal mode changes; refused databases remain untouched.
         journal::configure(&conn)?;
-        Self::guarded(conn, ids)
+        Ok(Self::guarded(conn, ids)?)
     }
 
     /// Refuses a database whose migration run entered quarantine and never

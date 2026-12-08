@@ -472,9 +472,9 @@ struct FileSink<'a> {
 }
 
 impl CaptureSink for FileSink<'_> {
-    fn write(&mut self, bytes: &[u8]) -> Result<(), std::io::Error> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), CaptureError> {
         self.rolling.update(bytes);
-        self.file.write_all(bytes)
+        self.file.write_all(bytes).map_err(CaptureError::Sink)
     }
 }
 
@@ -617,7 +617,7 @@ impl ArtifactStore for FilesystemArtifactStore {
                 file: temp.file().map_err(CaptureError::Store)?,
                 rolling: &mut rolling,
             };
-            drain_bounded(&mut source, &mut sink, bound).map_err(CaptureError::Source)?
+            drain_bounded(&mut source, &mut sink, bound)?
         };
         {
             let _sync = self
@@ -642,8 +642,7 @@ impl ArtifactStore for FilesystemArtifactStore {
                     open_regular(path).map_err(CaptureError::Store)?,
                     length,
                     key,
-                )
-                .map_err(CaptureError::Store)?
+                )?
             }
         };
         let identity = identity_of(kind, disposition, length, &bytes_digest);
@@ -699,12 +698,7 @@ impl ArtifactStore for FilesystemArtifactStore {
         // check accepts, so a capture never succeeds where `stat` or `fetch`
         // would then refuse.
         let reference = ArtifactRef::new(id, length, digest);
-        disk_structure(disk, &reference).map_err(|_| {
-            CaptureError::Store(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "the published artifact record or object is unreadable",
-            ))
-        })?;
+        disk_structure(disk, &reference).map_err(CaptureError::PublishedArtifact)?;
         Ok(CapturedArtifact::new(reference, disposition))
     }
 

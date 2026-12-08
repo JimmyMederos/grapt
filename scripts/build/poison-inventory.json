@@ -2245,7 +2245,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 173,
+   "line": 191,
    "function": "read_blocking",
    "guard": null,
    "kind": "unresolved",
@@ -2263,7 +2263,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 243,
+   "line": 261,
    "function": "read_projection",
    "guard": null,
    "kind": "unresolved",

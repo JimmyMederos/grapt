@@ -24,7 +24,8 @@ pub fn run(service: &Path, session: &str, price_path: Option<&Path>) -> Result<S
     let log = grapt_store::EventLog::open_read_only(&path)
         .map_err(|e| format!("accounting read-only database open failed: {e}"))?;
     let snapshot = log
-        .with_read_snapshot(|source| SessionHistoryStore::accounting_snapshot(source, &session))?;
+        .read_snapshot(|source| SessionHistoryStore::accounting_snapshot(source, &session))
+        .map_err(|error| error.to_string())??;
     let report = report(
         snapshot,
         Some(match prices.as_ref() {

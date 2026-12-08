@@ -131,6 +131,7 @@ mod persistence {
     pub use migration::{
         apply as apply_migrations, apply_with_clock as apply_migrations_with_clock, BackupReceipt,
         BoundDatabaseError, BoundDatabaseFile, Migration, MigrationError, MigrationOutcome,
+        MigrationStepError,
     };
     pub use migrations::ProductionMigrations;
     pub use quarantine::{MigrationQuarantine, QuarantineError};

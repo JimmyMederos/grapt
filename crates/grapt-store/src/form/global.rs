@@ -3,6 +3,28 @@ use crate::{DecodedFormFact, ProjectorError};
 use grapt_types::{FormOwner, LocationRef, McpElicitationId, ToolCallId};
 use serde_json::{json, Value};
 
+#[derive(Debug, thiserror::Error)]
+pub enum GlobalFormBindingError {
+    #[error("global form dispatch call is not a bounded string")]
+    DispatchCallBound,
+    #[error("global form dispatch generation is not an unsigned integer")]
+    DispatchGeneration,
+    #[error("global form dispatch attempt is not a bounded string")]
+    DispatchAttemptBound,
+    #[error("global form dispatch call identity")]
+    DispatchCallIdentity,
+    #[error("global form binding lacks {key}")]
+    MissingField { key: &'static str },
+    #[error("global form binding exceeds its bound")]
+    BindingBound,
+    #[error("elicitation identity")]
+    ElicitationIdentity,
+    #[error("connection identity")]
+    ConnectionIdentity,
+    #[error("{0}")]
+    Location(#[from] grapt_types::LocationRefError),
+}
+
 /// The dispatch that raised an elicitation: the admitted tool call, and the
 /// connection generation it was admitted under.
 ///
@@ -56,16 +78,16 @@ impl CallDispatch {
         value
     }
 
-    pub fn decode(value: &Value) -> Result<Self, String> {
+    pub fn decode(value: &Value) -> Result<Self, GlobalFormBindingError> {
         let call = value
             .get("call")
             .and_then(Value::as_str)
             .filter(|call| call.len() <= 512)
-            .ok_or("global form dispatch call is not a bounded string")?;
+            .ok_or(GlobalFormBindingError::DispatchCallBound)?;
         let generation = value
             .get("generation")
             .and_then(Value::as_u64)
-            .ok_or("global form dispatch generation is not an unsigned integer")?;
+            .ok_or(GlobalFormBindingError::DispatchGeneration)?;
         // ABSENT is legal (no attempt framed the call, or a pre-attempt event);
         // present-but-unreadable is corruption and refuses.
         let attempt = match value.get("attempt") {
@@ -73,10 +95,10 @@ impl CallDispatch {
             Some(Value::String(attempt)) if !attempt.is_empty() && attempt.len() <= 512 => {
                 Some(attempt.clone())
             }
-            Some(_) => return Err("global form dispatch attempt is not a bounded string".into()),
+            Some(_) => return Err(GlobalFormBindingError::DispatchAttemptBound),
         };
         Ok(Self {
-            call: ToolCallId::new(call).ok_or("global form dispatch call identity")?,
+            call: ToolCallId::new(call).ok_or(GlobalFormBindingError::DispatchCallIdentity)?,
             generation,
             attempt,
         })
@@ -151,18 +173,18 @@ impl GlobalFormBinding {
         value
     }
 
-    pub fn decode(value: &Value) -> Result<Self, String> {
+    pub fn decode(value: &Value) -> Result<Self, GlobalFormBindingError> {
         let text = |key| {
             value
                 .get(key)
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("global form binding lacks {key}"))
+                .ok_or(GlobalFormBindingError::MissingField { key })
         };
         let elicitation = text("elicitation")?;
         let directory = text("directory")?;
         let connection = text("connection")?;
         if elicitation.len() > 512 || connection.len() > 512 || directory.len() > 4096 {
-            return Err("global form binding exceeds its bound".into());
+            return Err(GlobalFormBindingError::BindingBound);
         }
         // ABSENT is legacy and legal. PRESENT-BUT-UNREADABLE is corruption and is
         // refused: a binding carrying a `dispatch` key it cannot read must not
@@ -172,9 +194,11 @@ impl GlobalFormBinding {
             Some(dispatch) => Some(CallDispatch::decode(dispatch)?),
         };
         Ok(Self {
-            elicitation: McpElicitationId::new(elicitation).ok_or("elicitation identity")?,
-            location: LocationRef::new(directory, None).map_err(|error| error.to_string())?,
-            connection: McpElicitationId::new(connection).ok_or("connection identity")?,
+            elicitation: McpElicitationId::new(elicitation)
+                .ok_or(GlobalFormBindingError::ElicitationIdentity)?,
+            location: LocationRef::new(directory, None)?,
+            connection: McpElicitationId::new(connection)
+                .ok_or(GlobalFormBindingError::ConnectionIdentity)?,
             call,
         })
     }
@@ -186,7 +210,8 @@ pub(in crate::form) fn project(
     tx: &rusqlite::Transaction<'_>,
     event: &DecodedFormFact,
 ) -> Result<(), ProjectorError> {
-    let binding = GlobalFormBinding::decode(&event.data["owner"])?;
+    let binding = GlobalFormBinding::decode(&event.data["owner"])
+        .map_err(|error| ProjectorError::Fact(Box::new(error)))?;
     if event.kind.name() == "form.created" {
         let form = &event.data["form"];
         let title = form["title"].as_str().ok_or("global form title absent")?;
@@ -207,10 +232,12 @@ pub(in crate::form) fn project(
         [event.form.as_str()],
         |row| row.get(0),
     )?;
-    let stored: Value = serde_json::from_str(&stored).map_err(|error| error.to_string())?;
+    let stored: Value =
+        serde_json::from_str(&stored).map_err(|error| ProjectorError::Fact(Box::new(error)))?;
     // COMPATIBILITY, NOT EQUALITY. The ownership coordinates must match; the
     // observational call identity must not contradict. See `compatible_with`.
-    let stored = GlobalFormBinding::decode(&stored)?;
+    let stored = GlobalFormBinding::decode(&stored)
+        .map_err(|error| ProjectorError::Fact(Box::new(error)))?;
     if !stored.compatible_with(&binding) {
         return Err(if stored.call.is_some() && binding.call.is_some() {
             "global form dispatch identity changed".into()
@@ -225,7 +252,7 @@ pub(in crate::form) fn project(
                 "SELECT CASE WHEN length(CAST(data AS BLOB)) <= 262144 THEN data END FROM event
                  WHERE aggregate_family='form' AND aggregate_id=?1 AND type='form.created.2' ORDER BY seq LIMIT 1",
                 [event.form.as_str()], |row| row.get(0))?;
-            let created: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+            let created: Value = serde_json::from_str(&raw).map_err(|error| ProjectorError::Fact(Box::new(error)))?;
             if let Some(error) = crate::form::answer::validate_answer(&created["form"]["fields"], answer) { return Err(error.into()); }
             tx.execute("UPDATE form_request SET status='answered', answer=?2 WHERE id=?1 AND status IN ('pending','suspended')",
                 rusqlite::params![event.form.as_str(), answer.to_string()])

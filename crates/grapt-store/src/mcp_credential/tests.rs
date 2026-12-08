@@ -257,7 +257,7 @@ fn corrupt_credential_bytes_are_refused_instead_of_becoming_absent() -> TestResu
         assert!(
             matches!(
                 store.mcp_credential(&key),
-                Err(WriteError::McpCredentialCorrupt)
+                Err(super::McpCredentialReadError::Corrupt)
             ),
             "invalid credential fixture was accepted: {invalid}"
         );
