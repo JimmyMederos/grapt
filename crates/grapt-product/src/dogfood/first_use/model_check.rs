@@ -64,7 +64,7 @@ pub(crate) fn check(input: &mut impl Read) -> Result<(), ModelCheckError> {
         &snapshots.source,
         &snapshots.family,
     )
-    .map_err(ModelCheckError::Inventory)?;
+    .map_err(|error| ModelCheckError::Inventory(error.to_string()))?;
     let selected = inventory
         .available()
         .iter()

@@ -222,7 +222,8 @@ mod listing_capability_tests {
     }
 
     #[test]
-    fn a_listing_row_reports_only_the_capabilities_it_actually_states() -> Result<(), String> {
+    fn a_listing_row_reports_only_the_capabilities_it_actually_states(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut catalog = CatalogProjection {
             accounts: Default::default(),
             protocols: Default::default(),

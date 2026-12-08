@@ -2,7 +2,8 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn account_count_is_refused_before_opening_any_snapshot() -> Result<(), String> {
+fn account_count_is_refused_before_opening_any_snapshot() -> Result<(), Box<dyn std::error::Error>>
+{
     let account = InventoryAccount {
         provider: ProviderId::new("openai").ok_or("provider")?,
         catalog_provider: ProviderId::new("openai").ok_or("catalog provider")?,
@@ -27,12 +28,12 @@ fn account_count_is_refused_before_opening_any_snapshot() -> Result<(), String> 
         let error = ModelInventory::load(root, &accounts, None)
             .err()
             .ok_or("admitted")?;
-        assert_eq!(error, expected);
+        assert_eq!(error.to_string(), expected);
     }
     Ok(())
 }
 
-fn model() -> Result<ConnectedModel, String> {
+fn model() -> Result<ConnectedModel, Box<dyn std::error::Error>> {
     Ok(ConnectedModel {
         provider: ProviderId::new("openai").ok_or("provider")?,
         id: ModelId::new("first").ok_or("model")?,
@@ -48,7 +49,7 @@ fn model() -> Result<ConnectedModel, String> {
 }
 
 #[test]
-fn variant_expansion_counts_against_the_record_bound() -> Result<(), String> {
+fn variant_expansion_counts_against_the_record_bound() -> Result<(), Box<dyn std::error::Error>> {
     let mut inventory = ModelInventory {
         providers: BTreeMap::new(),
         connected: Vec::new(),
@@ -63,15 +64,18 @@ fn variant_expansion_counts_against_the_record_bound() -> Result<(), String> {
     first
         .variants
         .push(ModelVariantId::new("high").ok_or("variant")?);
+    let refusal = inventory.records().err().ok_or("admitted excess variant")?;
+    assert!(matches!(refusal, InventoryError::IssuableRecordBound));
     assert_eq!(
-        inventory.records().err().ok_or("admitted excess variant")?,
+        refusal.to_string(),
         "configured accounts exceed the issuable record bound"
     );
     Ok(())
 }
 
 #[test]
-fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), String> {
+fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), Box<dyn std::error::Error>>
+{
     let model = model()?;
     let mut available = vec![model.clone(); MAX_ISSUABLE_RECORDS - 1];
     let metadata = serde_json::Map::from_iter([("first".into(), model.metadata.clone())]);
@@ -86,7 +90,7 @@ fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), String
         &mut available,
     )?;
     assert_eq!(available.len(), MAX_ISSUABLE_RECORDS);
-    assert_eq!(
+    assert!(matches!(
         ModelInventory::admit_account(
             &model.provider,
             &metadata,
@@ -94,8 +98,8 @@ fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), String
             Metadata::Catalog,
             &mut available
         ),
-        Err("configured accounts exceed the issuable model bound".into())
-    );
+        Err(InventoryError::IssuableModelBound)
+    ));
     assert_eq!(available.len(), MAX_ISSUABLE_RECORDS);
     Ok(())
 }

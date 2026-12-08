@@ -36,7 +36,8 @@ pub use integration::{
     IntegrationCredentialRefusal, IntegrationOAuthWrite, ResolvedIntegrationCredential,
 };
 pub use model_inventory::{
-    catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, ModelInventory,
+    catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, InventoryError,
+    ModelInventory,
 };
 pub use provider_inputs::{PreparedProviderInputs, ProviderInputParts};
 pub use store::{FirstContactKind, PlatformFirstContact, PlatformStoreRefusal};

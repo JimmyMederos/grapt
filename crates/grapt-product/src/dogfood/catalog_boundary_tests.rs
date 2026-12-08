@@ -206,7 +206,7 @@ fn approved_profile_catalog_uses_captured_bytes_and_project_origin() -> Result<(
             .map_err(|error| error.to_string())?
             .approval()
             .clone();
-        install(&profile, &approval)?;
+        install(&profile, &approval).map_err(|error| error.to_string())?;
         #[cfg(windows)]
         let short = super::super::authority_path::short_alias(&path)?;
         let previously_absent = profile.join("grapt.json");

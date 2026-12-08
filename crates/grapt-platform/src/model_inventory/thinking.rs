@@ -6,35 +6,37 @@
 
 use serde_json::Value;
 
+use super::InventoryError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnthropicThinkingMode {
     Adaptive,
     Manual,
 }
 
-pub(super) fn mode(id: &str, row: &Value) -> Result<Option<AnthropicThinkingMode>, String> {
+pub(super) fn mode(id: &str, row: &Value) -> Result<Option<AnthropicThinkingMode>, InventoryError> {
     if row
         .get("capabilities")
         .is_some_and(|value| !value.is_null() && !value.is_object())
     {
-        return Err("account model has invalid capabilities".into());
+        return Err(InventoryError::CapabilitiesInvalid);
     }
     let thinking = row.pointer("/capabilities/thinking");
     if let Some(thinking) = thinking.filter(|value| !value.is_null()) {
         let supported = thinking
             .get("supported")
             .and_then(Value::as_bool)
-            .ok_or("account model has invalid thinking capabilities")?;
+            .ok_or(InventoryError::ThinkingCapabilitiesInvalid)?;
         if !supported {
             return Ok(None);
         }
-        let flag = |kind: &str| {
+        let flag = |kind: &'static str| {
             thinking
                 .get("types")
                 .and_then(|types| types.get(kind))
                 .and_then(|value| value.get("supported"))
                 .and_then(Value::as_bool)
-                .ok_or_else(|| format!("account model has invalid {kind} thinking support"))
+                .ok_or(InventoryError::ThinkingSupportInvalid { kind })
         };
         let adaptive = flag("adaptive")?;
         let enabled = flag("enabled")?;
@@ -64,7 +66,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn adaptive_and_legacy_modes_are_distinct_without_model_name_guessing() -> Result<(), String> {
+    fn adaptive_and_legacy_modes_are_distinct_without_model_name_guessing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             mode("claude-opus-5-5", &Value::Null)?,
             Some(AnthropicThinkingMode::Adaptive)
@@ -89,7 +92,8 @@ mod tests {
     }
 
     #[test]
-    fn discovery_overrides_fallback_and_supports_new_model_identities() -> Result<(), String> {
+    fn discovery_overrides_fallback_and_supports_new_model_identities(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let capabilities = |adaptive, enabled| {
             json!({"capabilities":{"thinking": {
                 "supported":true,"types": {
@@ -131,7 +135,8 @@ mod tests {
         }
     }
     #[test]
-    fn native_first_run_retains_capabilities_in_the_connected_model() -> Result<(), String> {
+    fn native_first_run_retains_capabilities_in_the_connected_model(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let public = json!({"anthropic":{"id":"anthropic","models":{
             "new-native":{"id":"new-native","limit":{"context":200_000}}
         }}});

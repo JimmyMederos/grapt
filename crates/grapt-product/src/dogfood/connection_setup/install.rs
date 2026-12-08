@@ -216,7 +216,8 @@ impl ConnectionSetup {
                     &self.root,
                     provider.id(),
                     selected.model.as_str(),
-                )?;
+                )
+                .map_err(|error| error.to_string())?;
                 if !offers_variant(
                     provider,
                     listing,
@@ -459,7 +460,11 @@ fn offers_variant(
     else {
         return Ok(false);
     };
-    Ok(grapt_platform::offered_variants(provider.id(), model, row, catalog)?.contains(variant))
+    Ok(
+        grapt_platform::offered_variants(provider.id(), model, row, catalog)
+            .map_err(|error| error.to_string())?
+            .contains(variant),
+    )
 }
 
 #[cfg(test)]

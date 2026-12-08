@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 /// Copy the reported catalogue fields onto provider-listing metadata.
 /// The context length is validated here but combined in `admit_listing`,
 /// where the explicit window takes precedence over the endpoint's report.
-pub(super) fn apply(metadata: &mut Value, row: &Value) -> Result<(), String> {
+pub(super) fn apply(metadata: &mut Value, row: &Value) {
     if let Some(output) = optional_positive(row.get("max_completion_tokens")) {
         // A reported ceiling joins an existing limit object only. When the
         // stored limit is not an object, that is a local-catalogue fault the
@@ -43,7 +43,6 @@ pub(super) fn apply(metadata: &mut Value, row: &Value) -> Result<(), String> {
         }
         metadata["modalities"][side] = json!(names);
     }
-    Ok(())
 }
 
 /// A reported limit must be a positive integer within what a consumer can read;

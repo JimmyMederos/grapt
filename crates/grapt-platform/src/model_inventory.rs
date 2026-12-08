@@ -4,7 +4,7 @@
 //! discovery snapshot determines which of its models may actually be issued.
 //! Reading metadata never creates a connection to another provider.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 
 use grapt_types::{
@@ -23,7 +23,7 @@ pub fn offered_variants(
     model: &str,
     row: &Value,
     catalog: Option<&Value>,
-) -> Result<Vec<grapt_types::ModelVariantId>, String> {
+) -> Result<Vec<grapt_types::ModelVariantId>, InventoryError> {
     reasoning::offered(provider, model, row, catalog)
 }
 
@@ -36,6 +36,210 @@ mod image_capabilities;
 mod provider_listing;
 mod refreshed;
 pub use provider_listing::catalog_model;
+
+/// Why an inventory could not be read, composed or admitted. Every variant
+/// preserves the exact diagnostic the bounded catalog rules produced; where a
+/// filesystem or JSON failure caused the refusal, that typed failure stays
+/// reachable through [`std::error::Error::source`] instead of being folded
+/// into the message.
+#[derive(Debug, thiserror::Error)]
+pub enum InventoryError {
+    // First-run composition.
+    #[error("first-run catalog composition is not supported")]
+    UnsupportedComposition,
+    #[error("first-run provider identity is invalid")]
+    FirstRunProviderInvalid,
+
+    // Configured accounts.
+    #[error("an inventory needs at least one configured account")]
+    NoAccounts,
+    #[error("configured account count exceeds its bound")]
+    AccountCountBound,
+    #[error("two configured accounts both claim provider {0}")]
+    DuplicateProviderClaim(ProviderId),
+    #[error("configured accounts exceed the issuable model bound")]
+    IssuableModelBound,
+    #[error("configured accounts exceed the issuable record bound")]
+    IssuableRecordBound,
+
+    // The public catalog's own shape.
+    #[error("model catalog must be an object")]
+    CatalogNotObject,
+    #[error("model catalog provider count is outside its bound")]
+    ProviderCountBound,
+    #[error("catalog provider identity disagrees with key {id}")]
+    ProviderIdentityDisagrees { id: String },
+    #[error("provider {id} has no model object")]
+    ProviderWithoutModels { id: String },
+    #[error("model catalog exceeds its model bound")]
+    CatalogModelBound,
+    #[error("connected provider is absent from catalog")]
+    ConnectedProviderAbsent,
+    #[error("refreshed provider is absent from catalog")]
+    RefreshedProviderAbsent,
+    #[error("connection catalog provider is absent")]
+    AliasCatalogProviderAbsent,
+    #[error("connection label is invalid")]
+    LabelInvalid,
+
+    // One account's discovery snapshot.
+    #[error("account discovery must contain a model array")]
+    DiscoveryWithoutModels,
+    #[error("account model count exceeds its bound")]
+    AccountModelCountBound,
+    #[error("account model has no identity")]
+    ModelWithoutIdentity,
+    #[error("account discovery repeats a model")]
+    RepeatedModel,
+    #[error("connected account has no available catalog models")]
+    NoAvailableModels,
+    #[error("connected account has no listed models")]
+    NoListedModels,
+    #[error("account model listing continues past one page")]
+    ListingPaginated,
+    #[error("account model listing must contain a data array")]
+    ListingWithoutData,
+
+    // Model admission against catalog metadata.
+    #[error("an account model has no catalog metadata")]
+    CatalogMetadataAbsent,
+    #[error("model catalog identity disagrees with its listing key")]
+    CatalogIdentityDisagrees,
+    #[error("model catalog identity for {provider}/{model} disagrees with its listing key")]
+    CatalogModelIdentityDisagrees { provider: String, model: String },
+    #[error("account model identity is invalid")]
+    AccountIdentityInvalid,
+    #[error("model base identity is invalid")]
+    BaseIdentityInvalid,
+    #[error("model family identity is invalid")]
+    FamilyIdentityInvalid,
+    #[error("an account model has an invalid display name")]
+    DisplayNameInvalid,
+    #[error("an account model has invalid input modalities")]
+    AccountInputModalitiesInvalid,
+    #[error("account model {key} is not a boolean")]
+    NotABoolean { key: &'static str },
+    #[error("account model is not an object")]
+    ModelRowNotObject,
+
+    // Context windows.
+    #[error("account model has no positive context window")]
+    ContextWindowAbsent,
+    #[error("account context percentage is invalid")]
+    ContextPercentInvalid,
+    #[error("account context window overflows")]
+    ContextWindowOverflow,
+    #[error("ChatGPT context window must be a bounded positive integer")]
+    ChatGptWindowInvalid,
+    #[error("ChatGPT discovery must contain a model array")]
+    ChatGptDiscoveryWithoutModels,
+    #[error("ChatGPT model has no declared maximum for an override")]
+    ChatGptOverrideWithoutMaximum,
+    #[error("ChatGPT model has no declared standard context window")]
+    ChatGptWithoutStandard,
+    #[error("a listed model has an invalid {field}")]
+    ListedLimitInvalid { field: &'static str },
+    #[error("model limits is not an object")]
+    LimitsNotObject,
+
+    // Reasoning levels.
+    #[error("account model has no reasoning-level array")]
+    ReasoningLevelsAbsent,
+    #[error("model reasoning levels are not an array")]
+    ReasoningLevelsNotArray,
+    #[error("model reasoning levels exceed their bound")]
+    ReasoningLevelBound,
+    #[error("reasoning level has no effort")]
+    ReasoningLevelWithoutEffort,
+    #[error("account reasoning level is repeated")]
+    RepeatedReasoningLevel,
+    #[error("model reasoning level is repeated")]
+    RepeatedModelLevel,
+    #[error("reasoning effort identity is invalid")]
+    EffortIdentityInvalid,
+    #[error("default reasoning effort is not a string")]
+    DefaultEffortNotString,
+    #[error("invalid effort support")]
+    EffortSupportInvalid,
+    #[error("invalid effort level support")]
+    EffortLevelSupportInvalid,
+    #[error("effort support has no offered levels")]
+    EffortSupportEmpty,
+    #[error("catalog reasoning options are not an array")]
+    CatalogOptionsNotArray,
+    #[error("catalog effort option has no values")]
+    CatalogOptionWithoutValues,
+    #[error("catalog effort levels exceed their bound")]
+    CatalogEffortBound,
+    #[error("catalog effort level is not a string")]
+    CatalogEffortNotString,
+
+    // Anthropic thinking capabilities.
+    #[error("account model has invalid capabilities")]
+    CapabilitiesInvalid,
+    #[error("account model has invalid thinking capabilities")]
+    ThinkingCapabilitiesInvalid,
+    #[error("account model has invalid {kind} thinking support")]
+    ThinkingSupportInvalid { kind: &'static str },
+
+    // Image modalities.
+    #[error("model modalities is not an object")]
+    ModalitiesNotObject,
+    #[error("model input modalities is not a bounded string array")]
+    InputModalitiesUnreadable,
+
+    // Azure deployment listings.
+    #[error("Azure deployment catalog identity is invalid")]
+    AzureDeploymentIdentityInvalid,
+    #[error("Azure deployment model is absent from catalog")]
+    AzureDeploymentAbsent,
+    #[error("a listed model has an invalid display name")]
+    ListedDisplayNameInvalid,
+    #[error("model-catalog.json is not a regular file")]
+    PublicCatalogNotFile,
+    #[error("model-catalog.json is unreadable: {source}")]
+    PublicCatalogUnreadable {
+        #[source]
+        source: io::Error,
+    },
+
+    // Profile snapshot files.
+    #[error("account discovery file name is outside its bound")]
+    DiscoveryNameBound,
+    #[error("account discovery file name {name:?} is not a plain name")]
+    DiscoveryNameNotPlain { name: String },
+    #[error("{name} is unreadable: {source}")]
+    Unreadable {
+        name: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    MetadataUnreadable(io::Error),
+    #[error("{name} is not a regular file")]
+    NotAFile { name: String },
+    #[error(transparent)]
+    ReadFailed(io::Error),
+    #[error("{name} exceeds its 16 MiB bound")]
+    TooLarge { name: String },
+    #[error("{name} is malformed: {source}")]
+    Malformed {
+        name: String,
+        #[source]
+        source: serde_json::Error,
+    },
+
+    // The refreshed catalog cache and its bound.
+    #[error(
+        "with it the catalog would describe {described} models, \
+         more than the {bound} a model list holds"
+    )]
+    RefreshedBound { described: usize, bound: usize },
+    /// A bundled supplement, the refresh cache, or bundled provider metadata
+    /// failed; the typed catalog failure is kept whole as the cause.
+    #[error(transparent)]
+    Catalog(#[from] grapt_connections::catalog::CatalogError),
+}
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 256;
@@ -209,7 +413,7 @@ impl ModelInventory {
     /// Validate the ChatGPT first-run snapshots in memory, using exactly the
     /// same catalog, discovery and record rules as profile publication. This
     /// creates no profile, credential, store or provider connection.
-    pub fn chatgpt_listing(public: Value, listing: Value) -> Result<Self, String> {
+    pub fn chatgpt_listing(public: Value, listing: Value) -> Result<Self, InventoryError> {
         Self::first_run(
             public,
             listing,
@@ -227,14 +431,14 @@ impl ModelInventory {
         provider: &str,
         source: &str,
         family: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         let pair = crate::COMPOSED_CATALOGS
             .iter()
             .find(|pair| {
                 pair.provider == provider && pair.source == source && pair.family == family
             })
-            .ok_or("first-run catalog composition is not supported")?;
-        let provider = ProviderId::new(provider).ok_or("first-run provider identity is invalid")?;
+            .ok_or(InventoryError::UnsupportedComposition)?;
+        let provider = ProviderId::new(provider).ok_or(InventoryError::FirstRunProviderInvalid)?;
         let metadata = match pair.shape {
             DiscoveryShape::Codex => Metadata::CatalogOrListing,
             DiscoveryShape::ProviderList | DiscoveryShape::ProviderListOrLegacyCodex => {
@@ -256,7 +460,7 @@ impl ModelInventory {
         root: &Path,
         accounts: &[InventoryAccount],
         window: Option<u64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         let public = read(root, "model-catalog.json")?;
         Self::load_with_public(root, public, accounts, window)
@@ -267,7 +471,7 @@ impl ModelInventory {
         public: Value,
         accounts: &[InventoryAccount],
         window: Option<u64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         // A refreshed public catalog describes the connected providers' models
         // published since the profile's own catalog was written.
@@ -297,7 +501,7 @@ impl ModelInventory {
     }
 
     #[cfg(test)]
-    fn decode(public: Value, accounts: Vec<(ProviderId, Value)>) -> Result<Self, String> {
+    fn decode(public: Value, accounts: Vec<(ProviderId, Value)>) -> Result<Self, InventoryError> {
         Self::compose(
             public,
             accounts
@@ -312,7 +516,7 @@ impl ModelInventory {
     fn compose(
         public: Value,
         accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         Self::compose_with_window(public, accounts, None)
     }
 
@@ -320,7 +524,7 @@ impl ModelInventory {
         public: Value,
         accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         Self::compose_with_aliases(public, accounts, window, &BTreeMap::new(), BTreeMap::new())
     }
 
@@ -333,14 +537,14 @@ impl ModelInventory {
         account: &Value,
         source: Metadata,
         available: &mut Vec<ConnectedModel>,
-    ) -> Result<(), String> {
+    ) -> Result<(), InventoryError> {
         let discovered = account
             .get("models")
             .and_then(Value::as_array)
             .or_else(|| account.as_array())
-            .ok_or("account discovery must contain a model array")?;
+            .ok_or(InventoryError::DiscoveryWithoutModels)?;
         if discovered.len() > MAX_ACCOUNT_MODELS {
-            return Err("account model count exceeds its bound".into());
+            return Err(InventoryError::AccountModelCountBound);
         }
         let mut seen = BTreeSet::new();
         let mut admitted = 0usize;
@@ -349,22 +553,22 @@ impl ModelInventory {
                 .get("slug")
                 .or_else(|| row.get("id"))
                 .and_then(Value::as_str)
-                .ok_or("account model has no identity")?;
+                .ok_or(InventoryError::ModelWithoutIdentity)?;
             if !seen.insert(raw) {
-                return Err("account discovery repeats a model".into());
+                return Err(InventoryError::RepeatedModel);
             }
             if !account_row_offered(row, source) {
                 continue;
             }
             let model = decode_account_model(provider, models, raw, row, source)?;
             if available.len() >= MAX_ISSUABLE_RECORDS {
-                return Err("configured accounts exceed the issuable model bound".into());
+                return Err(InventoryError::IssuableModelBound);
             }
             available.push(model);
             admitted = admitted.saturating_add(1);
         }
         if admitted == 0 {
-            return Err("connected account has no available catalog models".into());
+            return Err(InventoryError::NoAvailableModels);
         }
         Ok(())
     }
@@ -383,17 +587,17 @@ impl ModelInventory {
         &self.available
     }
 
-    pub(crate) fn records(&self) -> Result<Vec<ModelCatalogRecord>, String> {
+    pub(crate) fn records(&self) -> Result<Vec<ModelCatalogRecord>, InventoryError> {
         let count = self.available.iter().try_fold(0usize, |count, model| {
             count
                 .checked_add(1 + model.variants.len())
                 .filter(|count| *count <= MAX_ISSUABLE_RECORDS)
-                .ok_or("configured accounts exceed the issuable record bound")
+                .ok_or(InventoryError::IssuableRecordBound)
         })?;
         let mut records = Vec::with_capacity(count);
         for model in &self.available {
             let base =
-                BaseModelId::new(model.id.as_str()).ok_or("model base identity is invalid")?;
+                BaseModelId::new(model.id.as_str()).ok_or(InventoryError::BaseIdentityInvalid)?;
             // An absent family is isolated to this base model, never inferred
             // from a provider name to permit a cross-model agent-default hop.
             let family = ModelFamilyId::new(
@@ -403,7 +607,7 @@ impl ModelInventory {
                     .and_then(Value::as_str)
                     .unwrap_or(model.id.as_str()),
             )
-            .ok_or("model family identity is invalid")?;
+            .ok_or(InventoryError::FamilyIdentityInvalid)?;
             for variant in std::iter::once(None).chain(model.variants.iter().cloned().map(Some)) {
                 records.push(ModelCatalogRecord::new(
                     model.provider.clone(),
@@ -418,12 +622,12 @@ impl ModelInventory {
     }
 }
 
-fn check_account_count(count: usize) -> Result<(), String> {
+fn check_account_count(count: usize) -> Result<(), InventoryError> {
     if count == 0 {
-        return Err("an inventory needs at least one configured account".into());
+        return Err(InventoryError::NoAccounts);
     }
     if count > MAX_ACCOUNTS {
-        return Err("configured account count exceeds its bound".into());
+        return Err(InventoryError::AccountCountBound);
     }
     Ok(())
 }
@@ -438,33 +642,33 @@ fn account_row_offered(row: &Value, source: Metadata) -> bool {
         && (source != Metadata::CatalogOrListing || offered)
 }
 
-fn account_context_window(row: &Value) -> Result<u64, String> {
+fn account_context_window(row: &Value) -> Result<u64, InventoryError> {
     let context = row
         .get("context_window")
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
-        .ok_or("account model has no positive context window")?;
+        .ok_or(InventoryError::ContextWindowAbsent)?;
     let percent = match row.get("effective_context_window_percent") {
         None => 95,
         Some(value) => value
             .as_u64()
             .filter(|value| (1..=100).contains(value))
-            .ok_or("account context percentage is invalid")?,
+            .ok_or(InventoryError::ContextPercentInvalid)?,
     };
     context
         .checked_mul(percent)
         .map(|value| value / 100)
         .filter(|value| *value > 0)
-        .ok_or_else(|| "account context window overflows".into())
+        .ok_or(InventoryError::ContextWindowOverflow)
 }
 
-fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, String> {
+fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, InventoryError> {
     let efforts = row
         .get("supported_reasoning_levels")
         .and_then(Value::as_array)
-        .ok_or("account model has no reasoning-level array")?;
+        .ok_or(InventoryError::ReasoningLevelsAbsent)?;
     if efforts.len() > MAX_VARIANTS {
-        return Err("model reasoning levels exceed their bound".into());
+        return Err(InventoryError::ReasoningLevelBound);
     }
     let mut variants = Vec::new();
     let mut seen_efforts = BTreeSet::new();
@@ -472,11 +676,11 @@ fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, String> {
         let raw = effort
             .get("effort")
             .and_then(Value::as_str)
-            .ok_or("reasoning level has no effort")?;
+            .ok_or(InventoryError::ReasoningLevelWithoutEffort)?;
         if !seen_efforts.insert(raw) {
-            return Err("account reasoning level is repeated".into());
+            return Err(InventoryError::RepeatedReasoningLevel);
         }
-        variants.push(ModelVariantId::new(raw).ok_or("reasoning effort identity is invalid")?);
+        variants.push(ModelVariantId::new(raw).ok_or(InventoryError::EffortIdentityInvalid)?);
     }
     Ok(variants)
 }
@@ -484,12 +688,10 @@ fn account_variants(row: &Value) -> Result<Vec<ModelVariantId>, String> {
 fn account_capabilities(
     row: &Value,
     metadata: &Value,
-) -> Result<(ResponsesCapabilities, ImageCapabilities), String> {
-    let flag = |key: &str| match row.get(key) {
+) -> Result<(ResponsesCapabilities, ImageCapabilities), InventoryError> {
+    let flag = |key: &'static str| match row.get(key) {
         None => Ok(false),
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| format!("account model {key} is not a boolean")),
+        Some(value) => value.as_bool().ok_or(InventoryError::NotABoolean { key }),
     };
     let image_input = image_capabilities::supports_images(metadata, row.get("input_modalities"))?;
     let original_detail = flag("supports_image_detail_original")?;
@@ -520,16 +722,14 @@ fn decode_account_model(
     raw: &str,
     row: &Value,
     source: Metadata,
-) -> Result<ConnectedModel, String> {
+) -> Result<ConnectedModel, InventoryError> {
     let metadata = match (models.get(raw), source) {
         (Some(metadata), _) => metadata.clone(),
         (None, Metadata::CatalogOrListing) => listing_metadata(raw, row)?,
-        (None, Metadata::Catalog) => {
-            return Err("an account model has no catalog metadata".into());
-        }
+        (None, Metadata::Catalog) => return Err(InventoryError::CatalogMetadataAbsent),
     };
     if metadata.get("id").and_then(Value::as_str) != Some(raw) {
-        return Err("model catalog identity disagrees with its listing key".into());
+        return Err(InventoryError::CatalogIdentityDisagrees);
     }
     let context = account_context_window(row)?;
     let variants = account_variants(row)?;
@@ -537,7 +737,7 @@ fn decode_account_model(
     let (responses, images) = account_capabilities(row, &metadata)?;
     Ok(ConnectedModel {
         provider: provider.clone(),
-        id: ModelId::new(raw).ok_or("account model identity is invalid")?,
+        id: ModelId::new(raw).ok_or(InventoryError::AccountIdentityInvalid)?,
         metadata,
         context: Some(context),
         variants,
@@ -558,13 +758,13 @@ fn decode_account_model(
 /// it drives a shell tool, and its input modalities. The row states no output
 /// limit, which stays absent rather than becoming a measured zero. The context
 /// window is read from the row for every model, described or not.
-fn listing_metadata(raw: &str, row: &Value) -> Result<Value, String> {
+fn listing_metadata(raw: &str, row: &Value) -> Result<Value, InventoryError> {
     let name = match row.get("display_name") {
         None => raw,
         Some(value) => value
             .as_str()
             .filter(|name| !name.is_empty() && name.len() <= 256)
-            .ok_or("an account model has an invalid display name")?,
+            .ok_or(InventoryError::DisplayNameInvalid)?,
     };
     let input = match row.get("input_modalities") {
         None => vec!["text"],
@@ -572,7 +772,7 @@ fn listing_metadata(raw: &str, row: &Value) -> Result<Value, String> {
             .as_array()
             .filter(|modalities| !modalities.is_empty() && modalities.len() <= MAX_MODALITIES)
             .and_then(|modalities| modalities.iter().map(Value::as_str).collect())
-            .ok_or("an account model has invalid input modalities")?,
+            .ok_or(InventoryError::AccountInputModalitiesInvalid)?,
     };
     Ok(serde_json::json!({
         "id": raw,
@@ -589,50 +789,62 @@ fn listing_metadata(raw: &str, row: &Value) -> Result<Value, String> {
 /// service root. A separator, a drive prefix, a parent hop or a non-JSON suffix
 /// is refused here rather than reaching the filesystem: configuration names an
 /// input, it never widens where the platform is allowed to read.
-fn discovery_name(name: &str) -> Result<&str, String> {
+fn discovery_name(name: &str) -> Result<&str, InventoryError> {
     if name.is_empty() || name.len() > 64 {
-        return Err("account discovery file name is outside its bound".into());
+        return Err(InventoryError::DiscoveryNameBound);
     }
     if !name
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     {
-        return Err(format!(
-            "account discovery file name {name:?} is not a plain name"
-        ));
+        return Err(InventoryError::DiscoveryNameNotPlain {
+            name: name.to_owned(),
+        });
     }
     if name.starts_with('.') || name.contains("..") || !name.ends_with(".json") {
-        return Err(format!(
-            "account discovery file name {name:?} is not a plain name"
-        ));
+        return Err(InventoryError::DiscoveryNameNotPlain {
+            name: name.to_owned(),
+        });
     }
     Ok(name)
 }
 
-fn read(root: &Path, name: &str) -> Result<Value, String> {
+fn read(root: &Path, name: &str) -> Result<Value, InventoryError> {
     let path = root.join(name);
-    let file =
-        std::fs::File::open(&path).map_err(|error| format!("{name} is unreadable: {error}"))?;
+    let file = std::fs::File::open(&path).map_err(|error| InventoryError::Unreadable {
+        name: name.to_owned(),
+        source: error,
+    })?;
     if !file
         .metadata()
-        .map_err(|error| error.to_string())?
+        .map_err(InventoryError::MetadataUnreadable)?
         .is_file()
     {
-        return Err(format!("{name} is not a regular file"));
+        return Err(InventoryError::NotAFile {
+            name: name.to_owned(),
+        });
     }
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+        .map_err(InventoryError::ReadFailed)?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("{name} exceeds its 16 MiB bound"));
+        return Err(InventoryError::TooLarge {
+            name: name.to_owned(),
+        });
     }
-    serde_json::from_slice(&bytes).map_err(|error| format!("{name} is malformed: {error}"))
+    serde_json::from_slice(&bytes).map_err(|error| InventoryError::Malformed {
+        name: name.to_owned(),
+        source: error,
+    })
 }
 
 #[cfg(test)]
 #[path = "model_inventory_bounds_tests.rs"]
 mod bounds_tests;
+
+#[cfg(test)]
+mod typed_error_tests;
 
 #[cfg(test)]
 mod tests {
@@ -658,7 +870,7 @@ mod tests {
 
     #[test]
     fn discovery_keeps_provider_breadth_but_only_issues_connected_account_rows(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (public, account) = inputs();
         let provider = ProviderId::new("openai").ok_or("provider")?;
         let inventory = ModelInventory::decode(public, vec![(provider.clone(), account)])?;
@@ -685,7 +897,7 @@ mod tests {
     /// `use_responses_lite` is read per account row: true where the account
     /// says so, false where it is absent, and refused when it is not a boolean.
     #[test]
-    fn responses_lite_is_read_from_the_account_row() -> Result<(), String> {
+    fn responses_lite_is_read_from_the_account_row() -> Result<(), Box<dyn std::error::Error>> {
         let provider = ProviderId::new("openai").ok_or("provider")?;
         let (public, mut account) = inputs();
         account["models"][0]["use_responses_lite"] = json!(true);
@@ -715,7 +927,8 @@ mod tests {
     }
 
     #[test]
-    fn image_capabilities_preserve_explicit_account_values() -> Result<(), String> {
+    fn image_capabilities_preserve_explicit_account_values(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let provider = ProviderId::new("openai").ok_or("provider")?;
         let (mut public, mut account) = inputs();
         public["openai"]["models"]["first"]["modalities"] = json!({"input":["text","image"]});
@@ -736,14 +949,17 @@ mod tests {
             let error = ModelInventory::decode(public, vec![(provider.clone(), account)])
                 .err()
                 .ok_or("malformed image capability was accepted")?;
-            assert!(error.contains("supports_image_detail_original"), "{error}");
+            assert!(
+                error.to_string().contains("supports_image_detail_original"),
+                "{error}"
+            );
         }
         Ok(())
     }
 
     #[test]
     fn inconsistent_or_partial_discovery_refuses_instead_of_fabricating_limits(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let provider = ProviderId::new("openai").ok_or("provider")?;
         for mutation in 0..4 {
             let (mut public, mut account) = inputs();
@@ -765,7 +981,8 @@ mod tests {
     /// contributes only its OWN provider's rows, and every issuable record
     /// carries the provider it is actually reachable through.
     #[test]
-    fn a_second_configured_account_issues_its_own_provider_rows() -> Result<(), String> {
+    fn a_second_configured_account_issues_its_own_provider_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let (public, account) = inputs();
         let openai = ProviderId::new("openai").ok_or("provider")?;
         let openrouter = ProviderId::new("openrouter").ok_or("provider")?;
@@ -799,7 +1016,8 @@ mod tests {
     /// provider another already connected, and an account may not issue a model
     /// its own provider's catalog does not describe.
     #[test]
-    fn account_composition_refuses_duplicate_and_foreign_claims() -> Result<(), String> {
+    fn account_composition_refuses_duplicate_and_foreign_claims(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let openai = ProviderId::new("openai").ok_or("provider")?;
         let openrouter = ProviderId::new("openrouter").ok_or("provider")?;
         let (public, account) = inputs();
@@ -825,7 +1043,8 @@ mod tests {
     /// FIRST-RUN-MODEL-MATCH: the ChatGPT primary's listing describes a model
     /// the public catalog does not yet; a catalog-only account still refuses.
     #[test]
-    fn the_chatgpt_primary_reads_an_undescribed_model_from_its_listing() -> Result<(), String> {
+    fn the_chatgpt_primary_reads_an_undescribed_model_from_its_listing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let openai = ProviderId::new("openai").ok_or("provider")?;
         let (public, mut account) = inputs();
         account["models"].as_array_mut().ok_or("models")?.push(
@@ -871,18 +1090,21 @@ mod tests {
         )?;
         assert_eq!(disabled.available[2].metadata()["tool_call"], false);
         assert_eq!(disabled.available[2].context(), Some(380000));
+        let refusal = ModelInventory::compose(
+            public.clone(),
+            vec![(
+                openai.clone(),
+                account.clone(),
+                Metadata::Catalog,
+                DiscoveryShape::Codex,
+            )],
+        )
+        .err()
+        .ok_or("a catalog-only account admitted an undescribed model")?;
+        assert!(matches!(refusal, InventoryError::CatalogMetadataAbsent));
         assert_eq!(
-            ModelInventory::compose(
-                public.clone(),
-                vec![(
-                    openai.clone(),
-                    account.clone(),
-                    Metadata::Catalog,
-                    DiscoveryShape::Codex
-                )]
-            )
-            .err(),
-            Some("an account model has no catalog metadata".to_owned())
+            refusal.to_string(),
+            "an account model has no catalog metadata"
         );
         for (key, bad) in [
             ("display_name", json!("")),
@@ -906,7 +1128,7 @@ mod tests {
             );
             // Refused, without repeating the identity the account returned.
             assert!(
-                refusal.is_err_and(|refusal| !refusal.contains(&slug)),
+                refusal.is_err_and(|refusal| !refusal.to_string().contains(&slug)),
                 "an invalid {key} survived or its refusal named the model"
             );
         }
@@ -928,13 +1150,13 @@ mod tests {
                 "discovery name {name:?} was admitted"
             );
         }
-        assert_eq!(
+        assert!(matches!(
             discovery_name("account-models.json"),
-            Ok("account-models.json")
-        );
-        assert_eq!(
+            Ok(name) if name == "account-models.json"
+        ));
+        assert!(matches!(
             discovery_name("openrouter-account-models.json"),
-            Ok("openrouter-account-models.json")
-        );
+            Ok(name) if name == "openrouter-account-models.json"
+        ));
     }
 }

@@ -371,7 +371,7 @@ pub(crate) fn install_approval(
     encoded: &str,
 ) -> Result<std::path::PathBuf, String> {
     use grapt_platform::profile_configuration::{install, ProfileApproval};
-    let decision = ProfileApproval::decode(encoded)?;
-    install(service_root, &decision)?;
+    let decision = ProfileApproval::decode(encoded).map_err(|error| error.to_string())?;
+    install(service_root, &decision).map_err(|error| error.to_string())?;
     Ok(decision.canonical().to_path_buf())
 }

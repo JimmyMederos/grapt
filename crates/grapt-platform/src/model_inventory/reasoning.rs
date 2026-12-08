@@ -1,6 +1,7 @@
 //! Offered reasoning controls, read from discovery before model selection.
 //! Claude capability shape: https://platform.claude.com/docs/en/api/models/retrieve.
 //! Exact fallback aliases follow the documented effort compatibility table.
+use super::InventoryError;
 use grapt_types::ModelVariantId;
 use serde_json::Value;
 
@@ -13,7 +14,7 @@ pub(super) fn offered(
     id: &str,
     row: &Value,
     catalog: Option<&Value>,
-) -> Result<Vec<ModelVariantId>, String> {
+) -> Result<Vec<ModelVariantId>, InventoryError> {
     choices(provider, id, row, catalog).map(|(levels, _)| levels)
 }
 
@@ -23,7 +24,7 @@ pub(super) fn choices(
     id: &str,
     row: &Value,
     catalog: Option<&Value>,
-) -> Result<(Vec<ModelVariantId>, bool), String> {
+) -> Result<(Vec<ModelVariantId>, bool), InventoryError> {
     let mut passthrough = false;
     let names = if let Some(levels) = row.get("supported_reasoning_levels") {
         discovered_levels(levels)?
@@ -41,21 +42,21 @@ pub(super) fn choices(
     };
     let mut variants = Vec::new();
     for name in names {
-        let variant = ModelVariantId::new(name).ok_or("reasoning effort identity is invalid")?;
+        let variant = ModelVariantId::new(name).ok_or(InventoryError::EffortIdentityInvalid)?;
         if variants.contains(&variant) {
-            return Err("model reasoning level is repeated".into());
+            return Err(InventoryError::RepeatedModelLevel);
         }
         variants.push(variant);
     }
     Ok((variants, passthrough))
 }
 
-fn discovered_levels(levels: &Value) -> Result<Vec<&str>, String> {
+fn discovered_levels(levels: &Value) -> Result<Vec<&str>, InventoryError> {
     let levels = levels
         .as_array()
-        .ok_or("model reasoning levels are not an array")?;
+        .ok_or(InventoryError::ReasoningLevelsNotArray)?;
     if levels.len() > super::MAX_VARIANTS {
-        return Err("model reasoning levels exceed their bound".into());
+        return Err(InventoryError::ReasoningLevelBound);
     }
     levels
         .iter()
@@ -63,13 +64,16 @@ fn discovered_levels(levels: &Value) -> Result<Vec<&str>, String> {
             level
                 .get("effort")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "reasoning level has no effort".to_owned())
+                .ok_or(InventoryError::ReasoningLevelWithoutEffort)
         })
         .collect()
 }
 
 /// Claude's discovered effort capability, when the listing states one.
-fn claude_capabilities<'a>(provider: &str, row: &'a Value) -> Result<Option<Vec<&'a str>>, String> {
+fn claude_capabilities<'a>(
+    provider: &str,
+    row: &'a Value,
+) -> Result<Option<Vec<&'a str>>, InventoryError> {
     if provider != "anthropic" {
         return Ok(None);
     }
@@ -83,7 +87,7 @@ fn claude_capabilities<'a>(provider: &str, row: &'a Value) -> Result<Option<Vec<
     if !effort
         .get("supported")
         .and_then(Value::as_bool)
-        .ok_or("invalid effort support")?
+        .ok_or(InventoryError::EffortSupportInvalid)?
     {
         return Ok(Some(names));
     }
@@ -95,13 +99,13 @@ fn claude_capabilities<'a>(provider: &str, row: &'a Value) -> Result<Option<Vec<
             .get(name)
             .and_then(|level| level.get("supported"))
             .and_then(Value::as_bool)
-            .ok_or("invalid effort level support")?
+            .ok_or(InventoryError::EffortLevelSupportInvalid)?
         {
             names.push(name);
         }
     }
     if names.is_empty() {
-        return Err("effort support has no offered levels".into());
+        return Err(InventoryError::EffortSupportEmpty);
     }
     Ok(Some(names))
 }
@@ -113,7 +117,7 @@ fn catalog_levels<'a>(
     provider: &str,
     id: &str,
     catalog: Option<&'a Value>,
-) -> Result<Option<Vec<&'a str>>, String> {
+) -> Result<Option<Vec<&'a str>>, InventoryError> {
     let Some(options) = catalog
         .and_then(|record| record.get("reasoning_options"))
         .filter(|value| !value.is_null())
@@ -122,7 +126,7 @@ fn catalog_levels<'a>(
     };
     let options = options
         .as_array()
-        .ok_or("catalog reasoning options are not an array")?;
+        .ok_or(InventoryError::CatalogOptionsNotArray)?;
     let mut names = Vec::new();
     for option in options {
         if option.get("type").and_then(Value::as_str) != Some("effort") {
@@ -131,14 +135,14 @@ fn catalog_levels<'a>(
         let values = option
             .get("values")
             .and_then(Value::as_array)
-            .ok_or("catalog effort option has no values")?;
+            .ok_or(InventoryError::CatalogOptionWithoutValues)?;
         if values.len() > super::MAX_VARIANTS {
-            return Err("catalog effort levels exceed their bound".into());
+            return Err(InventoryError::CatalogEffortBound);
         }
         for value in values {
             let name = value
                 .as_str()
-                .ok_or("catalog effort level is not a string")?;
+                .ok_or(InventoryError::CatalogEffortNotString)?;
             if sendable(provider, id, name) && !names.contains(&name) {
                 names.push(name);
             }
@@ -209,7 +213,7 @@ fn fallback(provider: &str, id: &str) -> &'static [&'static str] {
 pub(super) fn default_variant(
     row: &Value,
     variants: &[ModelVariantId],
-) -> Result<Option<ModelVariantId>, String> {
+) -> Result<Option<ModelVariantId>, InventoryError> {
     match row.get("default_reasoning_level") {
         None | Some(Value::Null) => Ok(None),
         // An account default outside its offered list stays unselected.
@@ -218,7 +222,7 @@ pub(super) fn default_variant(
             .iter()
             .find(|effort| effort.as_str() == value)
             .cloned()),
-        Some(_) => Err("default reasoning effort is not a string".into()),
+        Some(_) => Err(InventoryError::DefaultEffortNotString),
     }
 }
 
@@ -228,7 +232,7 @@ pub(super) fn default_for(
     id: &str,
     row: &Value,
     variants: &[ModelVariantId],
-) -> Result<Option<ModelVariantId>, String> {
+) -> Result<Option<ModelVariantId>, InventoryError> {
     let explicit = default_variant(row, variants)?;
     if provider != "anthropic"
         || row
@@ -256,8 +260,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn documented_defaults_never_override_discovery_or_invent_unknown_values() -> Result<(), String>
-    {
+    fn documented_defaults_never_override_discovery_or_invent_unknown_values(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for (id, expected) in [
             ("claude-opus-5-5", Some("medium")),
             ("claude-haiku-5-5", Some("medium")),
@@ -308,7 +312,8 @@ mod tests {
     }
 
     #[test]
-    fn effort_capabilities_override_aliases_and_refuse_malformed_levels() -> Result<(), String> {
+    fn effort_capabilities_override_aliases_and_refuse_malformed_levels(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             offered("anthropic", "claude-opus-5-5", &Value::Null, None)?.len(),
             5
@@ -360,7 +365,8 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn effort_optional_xhigh_is_unoffered_but_malformed_support_refuses() -> Result<(), String> {
+    fn effort_optional_xhigh_is_unoffered_but_malformed_support_refuses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut row = json!({"capabilities":{"effort":{"supported":true,
             "low":{"supported":true},"medium":{"supported":true},
             "high":{"supported":true},"max":{"supported":false}}}});
@@ -388,7 +394,8 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn effort_is_retained_from_the_real_claude_discovery_shape() -> Result<(), String> {
+    fn effort_is_retained_from_the_real_claude_discovery_shape(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let public = json!({"anthropic":{"id":"anthropic","models":{"new-model":{"id":"new-model","limit":{"context":200000}}}}});
         let row = json!({"data":[{"id":"new-model","capabilities":{"effort":{"supported":true,"low":{"supported":false},"medium":{"supported":false},"high":{"supported":true},"xhigh":{"supported":false},"max":{"supported":false}}}}]});
         let inventory = super::super::ModelInventory::first_run(
@@ -428,8 +435,13 @@ mod tests {
     }
 
     #[test]
-    fn catalog_levels_offer_what_the_wire_sends_and_yield_to_discovery() -> Result<(), String> {
-        let names = |provider, id, row: &Value, catalog: &Value| -> Result<Vec<String>, String> {
+    fn catalog_levels_offer_what_the_wire_sends_and_yield_to_discovery(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let names = |provider,
+                     id,
+                     row: &Value,
+                     catalog: &Value|
+         -> Result<Vec<String>, Box<dyn std::error::Error>> {
             Ok(offered(provider, id, row, Some(catalog))?
                 .iter()
                 .map(|variant| variant.as_str().to_owned())

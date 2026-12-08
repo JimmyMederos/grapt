@@ -58,8 +58,8 @@ impl ModelInventory {
     /// providers it describes. Only those records are parsed. The bound counts
     /// all of them and the bundled supplement, so it never depends on which
     /// providers are connected.
-    fn refreshed(root: &Path, public: &Value) -> Result<Option<Refreshed>, String> {
-        let Some(cached) = Cached::read(root).map_err(|error| error.to_string())? else {
+    fn refreshed(root: &Path, public: &Value) -> Result<Option<Refreshed>, InventoryError> {
+        let Some(cached) = Cached::read(root)? else {
             return Ok(None);
         };
         let mut added = BTreeMap::new();
@@ -98,13 +98,12 @@ impl ModelInventory {
             added
                 .get(provider)
                 .is_some_and(|models: &serde_json::Map<String, Value>| models.contains_key(id))
-        })
-        .map_err(|error| error.to_string())?;
+        })?;
         if described > MAX_MODELS {
-            return Err(format!(
-                "with it the catalog would describe {described} models, \
-                 more than the {MAX_MODELS} a model list holds"
-            ));
+            return Err(InventoryError::RefreshedBound {
+                described,
+                bound: MAX_MODELS,
+            });
         }
         Ok(Some(Refreshed { added, refused }))
     }
