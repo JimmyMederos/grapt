@@ -7,6 +7,22 @@
 use grapt_platform::{AnthropicThinkingMode, ConnectedModel};
 use grapt_provider::{MaxOutputTokens, ThinkingConfig};
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum OutputLimitError {
+    #[error("selected model catalog row is unavailable")]
+    MissingModel,
+    #[error("selected model output limit is unavailable")]
+    MissingLimit,
+    #[error("selected model output limit is invalid")]
+    InvalidLimit,
+    #[error("selected model output limit must be positive")]
+    ZeroLimit,
+    #[error("requested output budget must be positive")]
+    ZeroBudget,
+    #[error("selected model output limit cannot fit the minimum thinking budget")]
+    ThinkingBudget,
+}
+
 pub(super) fn configuration(row: Option<&ConnectedModel>) -> Option<ThinkingConfig> {
     Some(match row?.anthropic_thinking()? {
         AnthropicThinkingMode::Adaptive => ThinkingConfig::Adaptive,
@@ -19,32 +35,31 @@ pub(super) fn configuration(row: Option<&ConnectedModel>) -> Option<ThinkingConf
 }
 
 /// Read the canonical catalog value; a DTO's display fallback is not capacity.
-pub(super) fn output_limit(row: Option<&ConnectedModel>) -> Result<MaxOutputTokens, String> {
-    let metadata = row
-        .ok_or("selected model catalog row is unavailable")?
-        .metadata();
+pub(super) fn output_limit(
+    row: Option<&ConnectedModel>,
+) -> Result<MaxOutputTokens, OutputLimitError> {
+    let metadata = row.ok_or(OutputLimitError::MissingModel)?.metadata();
     let value = metadata
         .pointer("/limit/output")
-        .ok_or("selected model output limit is unavailable")?;
+        .ok_or(OutputLimitError::MissingLimit)?;
     let tokens = value
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
-        .ok_or("selected model output limit is invalid")?;
-    MaxOutputTokens::new(tokens)
-        .ok_or_else(|| "selected model output limit must be positive".into())
+        .ok_or(OutputLimitError::InvalidLimit)?;
+    MaxOutputTokens::new(tokens).ok_or(OutputLimitError::ZeroLimit)
 }
 
 /// Missing capacity leaves the caller's explicit budget intact; malformed capacity refuses.
 pub(super) fn output_bound(
     row: Option<&ConnectedModel>,
     requested: u32,
-) -> Result<MaxOutputTokens, String> {
-    let row = row.ok_or("selected model catalog row is unavailable")?;
+) -> Result<MaxOutputTokens, OutputLimitError> {
+    let row = row.ok_or(OutputLimitError::MissingModel)?;
     let bound = match row.metadata().pointer("/limit/output") {
         None | Some(serde_json::Value::Null) => requested,
         Some(_) => requested.min(output_limit(Some(row))?.value()),
     };
-    MaxOutputTokens::new(bound).ok_or_else(|| "requested output budget must be positive".into())
+    MaxOutputTokens::new(bound).ok_or(OutputLimitError::ZeroBudget)
 }
 
 /// Manual thinking shares max_tokens with the answer. Never emit an invalid
@@ -52,14 +67,12 @@ pub(super) fn output_bound(
 pub(super) fn bounded(
     thinking: Option<ThinkingConfig>,
     max_tokens: MaxOutputTokens,
-) -> Result<Option<ThinkingConfig>, String> {
+) -> Result<Option<ThinkingConfig>, OutputLimitError> {
     Ok(match thinking {
         Some(ThinkingConfig::Enabled { budget_tokens }) => {
             let budget_tokens = budget_tokens.min(max_tokens.value().saturating_sub(1));
             if budget_tokens < 1024 {
-                return Err(
-                    "selected model output limit cannot fit the minimum thinking budget".into(),
-                );
+                return Err(OutputLimitError::ThinkingBudget);
             }
             Some(ThinkingConfig::Enabled { budget_tokens })
         }
@@ -91,7 +104,7 @@ mod tests {
 
     #[test]
     fn catalog_output_is_positive_and_representable_without_fabricating_capacity(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for tokens in [1025, 4096, 32000, 64000, 128000] {
             let inventory = model(Some(json!(tokens)))?;
             assert_eq!(output_limit(inventory.available().first())?.value(), tokens);
@@ -114,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_and_answer_share_the_catalog_ceiling() -> Result<(), String> {
+    fn thinking_and_answer_share_the_catalog_ceiling() -> Result<(), Box<dyn std::error::Error>> {
         for (total, expected) in [(1025, 1024), (2048, 2047), (4096, 2048), (64000, 2048)] {
             let limit = MaxOutputTokens::new(total).ok_or("output limit")?;
             assert_eq!(

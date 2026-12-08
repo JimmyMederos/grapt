@@ -44,7 +44,7 @@ fn only_the_users_own_documents_name_a_seat() -> TestResult {
     let (service, config) = (root.path().join("service"), root.path().join("config"));
     std::fs::create_dir_all(&service)?;
     std::fs::create_dir_all(&config)?;
-    let seat = || from_documents(&documents_in(&environment)?);
+    let seat = || -> TestResult<_> { Ok(from_documents(&documents_in(&environment)?)?) };
     // No declaration: a standalone service starts nothing.
     assert_eq!(seat()?, None);
     let state = root.path().join("state");
@@ -153,7 +153,9 @@ struct Host {
 }
 
 impl SeatHost for Host {
-    async fn activity(&mut self, state: Activity) -> Result<SeatSession, String> {
+    type Error = std::io::Error;
+
+    async fn activity(&mut self, state: Activity) -> Result<SeatSession, Self::Error> {
         refuse(&mut self.refused_reports)?;
         self.reports.push(state);
         Ok(SeatSession {
@@ -162,7 +164,7 @@ impl SeatHost for Host {
         })
     }
 
-    async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), String> {
+    async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), Self::Error> {
         refuse(&mut self.refused_turns)?;
         self.published
             .push((seat.session.clone(), turn.vendor_turn.clone()));
@@ -170,12 +172,12 @@ impl SeatHost for Host {
     }
 }
 
-fn refuse(remaining: &mut usize) -> Result<(), String> {
+fn refuse(remaining: &mut usize) -> std::io::Result<()> {
     if *remaining == 0 {
         return Ok(());
     }
     *remaining -= 1;
-    Err("the StateEngine connection failed".into())
+    Err(std::io::Error::other("the StateEngine connection failed"))
 }
 
 fn turn(vendor: &str) -> Command {
@@ -659,11 +661,13 @@ async fn repeated_timed_out_endpoint_checks_do_not_stack_threads() -> TestResult
     // fail at once instead of stacking another blocked worker.
     let outcome = source.subscribe(&agent, None).await;
     let first = outcome.err().ok_or("answered")?;
-    assert!(first.contains("did not answer"), "{first}");
+    assert!(first.to_string().contains("did not answer"), "{first}");
+    assert!(std::error::Error::source(&first)
+        .is_some_and(|source| source.is::<tokio::time::error::Elapsed>()));
     for _ in 0..2 {
         let outcome = source.subscribe(&agent, None).await;
         let retry = outcome.err().ok_or("answered")?;
-        assert!(retry.contains("still held"), "{retry}");
+        assert!(retry.to_string().contains("still held"), "{retry}");
     }
     // A writer's arrival ends the held read, so the worker finishes and ends.
     std::fs::OpenOptions::new().write(true).open(&binary)?;
@@ -674,7 +678,8 @@ async fn repeated_timed_out_endpoint_checks_do_not_stack_threads() -> TestResult
     tokio::time::sleep(Duration::from_millis(200)).await;
     let outcome = source.subscribe(&agent, None).await;
     let recovered = outcome.err().ok_or("answered")?;
-    let refused = recovered.contains("still held") || recovered.contains("did not answer");
+    let diagnostic = recovered.to_string();
+    let refused = diagnostic.contains("still held") || diagnostic.contains("did not answer");
     assert!(!refused, "{recovered}");
     Ok(())
 }

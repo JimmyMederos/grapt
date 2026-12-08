@@ -13,7 +13,7 @@ pub(super) fn normalise(
     items: &mut [CodexInputItem],
     supports_images: bool,
     original_supported: bool,
-) -> Result<(), String> {
+) -> Result<(), grapt_provider::CodexToolTextTooLarge> {
     use grapt_provider::{CodexToolText, InputMessage, MessageRole};
     const OMITTED: &str =
         "[Image input omitted: the selected model does not advertise image input.]";
@@ -28,8 +28,7 @@ pub(super) fn normalise(
             CodexInputItem::ImageToolOutput { call, output, .. } if !supports_images => {
                 *item = CodexInputItem::ToolOutput {
                     call: call.clone(),
-                    output: CodexToolText::try_new(format!("{}\n{OMITTED}", output.as_str()))
-                        .map_err(|error| error.to_string())?,
+                    output: CodexToolText::try_new(format!("{}\n{OMITTED}", output.as_str()))?,
                     is_error: false,
                 };
             }
@@ -49,7 +48,8 @@ mod tests {
     use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
 
     #[test]
-    fn image_detail_fallback_preserves_pixels_and_supported_original() -> Result<(), String> {
+    fn image_detail_fallback_preserves_pixels_and_supported_original(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for supported in [false, true] {
             let image =
                 InputImage::try_new(ImageMedia::Png, "YWJj".into(), ImageDetail::Original, 8, 6)?;
@@ -77,8 +77,8 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_text_preserves_the_tool_result_and_marks_omitted_pixels() -> Result<(), String>
-    {
+    fn switching_to_text_preserves_the_tool_result_and_marks_omitted_pixels(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let call = grapt_types::ToolCallId::new("call_image").ok_or("call identity")?;
         let image =
             InputImage::try_new(ImageMedia::Png, "YWJj".into(), ImageDetail::Original, 8, 6)?;

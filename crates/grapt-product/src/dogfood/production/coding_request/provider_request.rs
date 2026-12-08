@@ -13,8 +13,8 @@ pub(super) struct Shaped<'a> {
     pub(super) epochs: bool,
 }
 
-fn refusal(detail: String) -> PlanRefusal {
-    PlanRefusal::new(detail, None)
+fn refusal(detail: impl ToString) -> PlanRefusal {
+    PlanRefusal::new(detail.to_string(), None)
 }
 
 impl ProductPlan {
@@ -128,7 +128,7 @@ impl ProductPlan {
             .value()
             .min(OUTPUT_RESERVE);
         let max_tokens = grapt_provider::MaxOutputTokens::new(bound)
-            .ok_or_else(|| refusal("Bedrock output bound is invalid".into()))?;
+            .ok_or_else(|| refusal("Bedrock output bound is invalid"))?;
         Ok(ProviderRequest::BedrockConverse(
             grapt_provider::BedrockConverseRequest {
                 model,

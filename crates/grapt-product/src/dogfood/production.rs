@@ -24,6 +24,8 @@ use grapt_types::{
 use super::continuation::DurableContinuation;
 
 mod targets;
+pub(in crate::dogfood) use targets::TargetError;
+pub(in crate::dogfood) use thinking::OutputLimitError;
 mod thinking;
 mod tool_catalog;
 pub(crate) use super::provider_limits::ProductionProviderLimits;
@@ -39,9 +41,11 @@ enum PlanContext {
 
 /// The platform-owned issuer is adapted to this consumer port. It remains the
 /// sole authority able to mint a fresh linear target for every attempt.
-pub trait ProductTargetAuthority: Send + Sync + 'static {
+pub(in crate::dogfood) trait ProductTargetAuthority:
+    Send + Sync + 'static
+{
     fn protocol_family(&self) -> ProtocolFamily;
-    fn issue(&self) -> Result<ResolvedModelTarget, String>;
+    fn issue(&self) -> Result<ResolvedModelTarget, TargetError>;
     fn context_tokens(&self) -> Option<u64> {
         None
     }
@@ -49,13 +53,15 @@ pub trait ProductTargetAuthority: Send + Sync + 'static {
         Default::default()
     }
     /// The selected model's total output ceiling, including thinking tokens.
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, String> {
-        Err("selected model output limit is unavailable".into())
+    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        Err(OutputLimitError::MissingLimit)
     }
     /// A requested output budget, capped by the selected model's reported ceiling.
-    fn output_bound(&self, requested: u32) -> Result<grapt_provider::MaxOutputTokens, String> {
-        grapt_provider::MaxOutputTokens::new(requested)
-            .ok_or_else(|| "requested output budget must be positive".into())
+    fn output_bound(
+        &self,
+        requested: u32,
+    ) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        grapt_provider::MaxOutputTokens::new(requested).ok_or(OutputLimitError::ZeroBudget)
     }
     fn anthropic_thinking(&self) -> Option<grapt_provider::ThinkingConfig> {
         None
@@ -85,11 +91,15 @@ pub trait ProductTargetAuthority: Send + Sync + 'static {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("product tool definition has an invalid name")]
+pub(super) struct ToolVisibilityError;
+
 /// The visibility a coding attempt grants each tool it offers. A provider
 /// compaction call offers the same tools, so it grants the same.
 pub(super) fn tool_visibilities(
     tools: &[grapt_provider::ToolDefinition],
-) -> Result<Vec<ToolVisibility>, String> {
+) -> Result<Vec<ToolVisibility>, ToolVisibilityError> {
     tools
         .iter()
         .map(|definition| tool_visibility(&definition.name))
@@ -102,16 +112,23 @@ pub(super) fn tool_visibilities(
 /// request offers no hosted search.
 pub(super) fn hosted_visibility(
     request: &ProviderRequest,
-) -> Option<Result<ToolVisibility, String>> {
+) -> Option<Result<ToolVisibility, ToolVisibilityError>> {
     let offered = match request {
         ProviderRequest::OpenAiResponses(request) => request.web_search.is_some(),
         ProviderRequest::ChatGptCodex(request) => request.web_search.is_some(),
-        _ => false,
+        ProviderRequest::OpenAiCompatible(_)
+        | ProviderRequest::AnthropicMessages(_)
+        | ProviderRequest::VertexAnthropic(_)
+        | ProviderRequest::GoogleGemini(_)
+        | ProviderRequest::VertexGemini(_)
+        | ProviderRequest::BedrockConverse(_)
+        | ProviderRequest::WatsonxChat(_)
+        | ProviderRequest::CohereChat(_) => false,
     };
     offered.then(|| tool_visibility("web_search"))
 }
 
-fn tool_visibility(name: &str) -> Result<ToolVisibility, String> {
+fn tool_visibility(name: &str) -> Result<ToolVisibility, ToolVisibilityError> {
     let required = CapabilityId::derive(&ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,
@@ -120,8 +137,7 @@ fn tool_visibility(name: &str) -> Result<ToolVisibility, String> {
         RealizedEnforcement::HarnessOnly,
     ));
     Ok(ToolVisibility {
-        tool: ToolName::new(name.to_owned())
-            .ok_or("product tool definition has an invalid name")?,
+        tool: ToolName::new(name.to_owned()).ok_or(ToolVisibilityError)?,
         required,
         visible: true,
     })
@@ -253,7 +269,7 @@ impl ProductPlan {
     ) -> Result<(), PlanRefusal> {
         if let Some(hook) = &self.context_hook {
             apply_session_context_hook(hook, target, input, tools, boundary)
-                .map_err(context_trim::refusal)?;
+                .map_err(|error| context_trim::refusal(error.to_string()))?;
         }
         Ok(())
     }

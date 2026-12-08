@@ -26,33 +26,54 @@ impl LiveExecutor {
         let mut wake_cancelled = wake.cancellation();
         let restarting = wake.restarting();
         let entered = async {
-            let Some(mut wake) = wake.enter(&session, &started, shutdown).await? else {
+            let Some(mut wake) = wake
+                .enter(&session, &started, shutdown)
+                .await
+                .map_err(ExecutionRefusal::run_source)?
+            else {
                 return Ok(None);
             };
             let gateway = self.location.access.gateway();
-            if task_application::already_promoted(&gateway, &session, &input).await? {
+            if task_application::already_promoted(&gateway, &session, &input)
+                .await
+                .map_err(ExecutionRefusal::run_source)?
+            {
                 return Ok(None);
             }
             let max = crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS;
             let active = self
                 .active
-                .register(session.clone(), execution.clone(), max)?;
-            let location = self.location.resolved(&session).await?;
-            let checked = self.location.preflight(&session)?;
+                .register(session.clone(), execution.clone(), max)
+                .map_err(ExecutionRefusal::Run)?;
+            let location = self
+                .location
+                .resolved(&session)
+                .await
+                .map_err(ExecutionRefusal::run_source)?;
+            let checked = self
+                .location
+                .preflight(&session)
+                .map_err(ExecutionRefusal::run_source)?;
             let roots = super::super::instructions::InstructionRoots::discover(
                 &location,
                 &self.plugins,
                 agent.as_str(),
             )
-            .await?;
-            let workspace = wake.bind_workspace(&self.wake_slots, &checked.tool_root)?;
+            .await
+            .map_err(ExecutionRefusal::Run)?;
+            let workspace = wake
+                .bind_workspace(&self.wake_slots, &checked.tool_root)
+                .map_err(ExecutionRefusal::run_source)?;
             let registry_key = super::super::session_config::registry_key(
                 &self.location.access.gateway(),
                 &session,
                 checked.record.placement.directory(),
-            )?;
+            )
+            .map_err(ExecutionRefusal::Run)?;
             let mcp_location = self.mcp.hold_location(&registry_key).await.ok_or_else(|| {
-                "MCP location capacity reached; this turn remains queued".to_owned()
+                ExecutionRefusal::Run(
+                    "MCP location capacity reached; this turn remains queued".to_owned(),
+                )
             })?;
             let marks = (
                 started.clone(),
@@ -62,18 +83,17 @@ impl LiveExecutor {
                 input.clone(),
                 external_notice,
             );
-            let custody = self
-                .principals
-                .register(session.clone(), principal, agent, roots, marks)
-                .map_err(ExecutionRefusal::reason)?;
-            Ok::<_, String>(Some((wake, active, custody, mcp_location)))
+            let custody =
+                self.principals
+                    .register(session.clone(), principal, agent, roots, marks)?;
+            Ok::<_, ExecutionRefusal>(Some((wake, active, custody, mcp_location)))
         };
         // Reservation cancellation also covers the acquired-but-unregistered
         // gap and asynchronous preflight, before an active signal exists.
         let entered = tokio::select! {
             biased;
             _ = wake_cancelled.wait_for(|stopped| *stopped) =>
-                crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(String::from),
+                crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(ExecutionRefusal::run_source),
             result = entered => result,
         };
         let (_wake, _active, _principal_custody, _mcp_location) = match entered {
@@ -82,7 +102,9 @@ impl LiveExecutor {
                 started.settle(Ok(()));
                 return Ok(None);
             }
-            Err(reason) => return self.not_run_yet(&session, &execution, &input, &started, reason),
+            Err(error) => {
+                return self.not_run_yet(&session, &execution, &input, &started, error.reason())
+            }
         };
         // From BEFORE the acknowledgement until the drain ends, clients see
         // this Session as active, and an interrupt reaches it even before its
@@ -127,7 +149,7 @@ impl LiveExecutor {
             }
             .map(|_| ()),
             Ok(None) => Ok(()),
-            Err(reason) => Err(reason.clone()),
+            Err(reason) => Err(reason.to_string()),
         };
         // Snapshot the MCP catalog BEFORE planning begins. This is the async
         // boundary; everything after it plans synchronously. An interrupt
@@ -191,7 +213,10 @@ impl LiveExecutor {
         &self,
         run: &Execution<'_>,
         settlement: Settlement,
-        child_hooks: Result<Option<Arc<crate::dogfood::hooks::HookRuntime>>, String>,
+        child_hooks: Result<
+            Option<Arc<crate::dogfood::hooks::HookRuntime>>,
+            super::plugin::HookError,
+        >,
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
         let Settlement {
             result,
@@ -229,12 +254,20 @@ impl LiveExecutor {
                 ));
             }
         }
-        let outcome = result.map_err(|refusal| match (refusal, &terminal) {
-            (
-                ExecutionRefusal::Run(reason),
-                Ok(observations::ObservationPublication::Published),
-            ) => ExecutionRefusal::PublishedFailure(reason),
-            (other, _) => other,
+        let outcome = result.map_err(|refusal| match refusal {
+            refusal @ (ExecutionRefusal::Run(_) | ExecutionRefusal::RunSource(_))
+                if matches!(
+                    terminal,
+                    Ok(observations::ObservationPublication::Published)
+                ) =>
+            {
+                ExecutionRefusal::PublishedFailure(refusal.reason())
+            }
+            ExecutionRefusal::Run(_)
+            | ExecutionRefusal::RunSource(_)
+            | ExecutionRefusal::Compose(_)
+            | ExecutionRefusal::ComposeSource(_)
+            | ExecutionRefusal::PublishedFailure(_) => refusal,
         })?;
         terminal?;
         // Session-scoped diagnostics are consumed by their own run and never
@@ -329,7 +362,9 @@ struct Settlement {
 
 /// Why a failed start may not be recorded here, given whether this instance
 /// is confirmed as the Session's writer: anything short of a durable yes refuses.
-pub(super) fn failed_start_refusal(owned: Result<bool, String>) -> Option<String> {
+pub(super) fn failed_start_refusal(
+    owned: Result<bool, super::inbox_access::InboxAccessError<grapt_store::WriteError>>,
+) -> Option<String> {
     match owned {
         Ok(true) => None,
         Ok(false) => Some("another writer holds this Session".to_owned()),

@@ -59,7 +59,9 @@ impl ServerApplication {
                     inbox.store().connection(),
                     &owner,
                     turn_origin_seq,
-                )? {
+                )
+                .map_err(|error| error.to_string())?
+                {
                     return Ok(Err(reason));
                 }
                 let admission = inbox
@@ -145,6 +147,7 @@ pub(in crate::dogfood) async fn drive(
         // Recovery scans the writer: a saturated reader pool must not stall it.
         let page = on_writer(&application, move |inbox| {
             recovery::list_runnable_after(inbox.store().connection(), &after, AUTO_RESUME_PAGE_SIZE)
+                .map_err(|error| error.to_string())
         });
         let rows = match page {
             Ok(rows) if rows.is_empty() => break,
@@ -189,6 +192,7 @@ fn settle_drive_outcome(
                     Some(&reason_text),
                     now_ms,
                 )
+                .map_err(|error| error.to_string())
             })
     });
     let retired = match retired {
@@ -343,12 +347,15 @@ fn claim_next_attempt(
             ResumeState::Stopped,
             Some("max_auto_resume_attempts_exceeded"),
             now_ms,
-        )?;
-        recovery::record_cap_status(store, &application.clock, &application.ids, session)?;
+        )
+        .map_err(|error| error.to_string())?;
+        recovery::record_cap_status(store, &application.clock, &application.ids, session)
+            .map_err(|error| error.to_string())?;
         return Ok(ClaimOutcome::Skip);
     }
     let next_attempt = current.attempts.saturating_add(1);
-    let msg_id = recovery::synthetic_message_id(session, current.turn_origin_seq, next_attempt)?;
+    let msg_id = recovery::synthetic_message_id(session, current.turn_origin_seq, next_attempt)
+        .map_err(|error| error.to_string())?;
     recovery::upsert_row_with_input(
         store,
         session,
@@ -359,7 +366,8 @@ fn claim_next_attempt(
         None,
         now_ms,
         Some(&msg_id),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     Ok(ClaimOutcome::Launch {
         attempt: next_attempt,
     })
@@ -371,17 +379,18 @@ fn claim_row(
     row: &PendingRow,
 ) -> Result<ClaimOutcome, String> {
     let now_ms = application.clock.now().as_millis();
-    let Some(current) = recovery::load_row(store.connection(), &row.session)? else {
+    let Some(current) =
+        recovery::load_row(store.connection(), &row.session).map_err(|error| error.to_string())?
+    else {
         return Ok(ClaimOutcome::Skip);
     };
     if current.turn_origin_seq != row.turn_origin_seq {
         return Ok(ClaimOutcome::Skip);
     }
-    if let Some(reason) = recovery::verify_before_admission(
-        store.connection(),
-        &row.session,
-        current.turn_origin_seq,
-    )? {
+    if let Some(reason) =
+        recovery::verify_before_admission(store.connection(), &row.session, current.turn_origin_seq)
+            .map_err(|error| error.to_string())?
+    {
         let next_state = if reason.starts_with("superseded") {
             ResumeState::Completed
         } else {
@@ -396,7 +405,8 @@ fn claim_row(
             next_state,
             Some(reason),
             now_ms,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         if retired > 0 {
             application.hub.invalidate_session_because(
                 &row.session,
@@ -417,8 +427,11 @@ fn claim_row(
                 &row.session,
                 current.turn_origin_seq,
                 current.attempts,
-            )?;
-            match recovery::synthetic_input_progress(store.connection(), &row.session, &msg_id)? {
+            )
+            .map_err(|error| error.to_string())?;
+            match recovery::synthetic_input_progress(store.connection(), &row.session, &msg_id)
+                .map_err(|error| error.to_string())?
+            {
                 SyntheticProgress::Started => {
                     recovery::upsert_row(
                         store,
@@ -429,7 +442,8 @@ fn claim_row(
                         ResumeState::Completed,
                         Some("already_started"),
                         now_ms,
-                    )?;
+                    )
+                    .map_err(|error| error.to_string())?;
                     Ok(ClaimOutcome::Skip)
                 }
                 SyntheticProgress::NotPromoted => {
@@ -443,7 +457,8 @@ fn claim_row(
                         None,
                         now_ms,
                         Some(&msg_id),
-                    )?;
+                    )
+                    .map_err(|error| error.to_string())?;
                     Ok(ClaimOutcome::Launch {
                         attempt: current.attempts,
                     })

@@ -16,7 +16,7 @@ use grapt_types::{DeterministicAuthorities, EventId, EventVersion, ExecutionId, 
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-fn test_store() -> Result<(EventStore, OsRandomIds, SystemClock), String> {
+fn test_store() -> Result<(EventStore, OsRandomIds, SystemClock), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
     grapt_session::inbox::Inbox::ensure_tables(store.connection())
         .map_err(|error| error.to_string())?;
@@ -138,7 +138,8 @@ fn seed_active_turn(
 }
 
 #[test]
-fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<(), String> {
+fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let empty_forms = HashSet::new();
     let session: SessionId = "ses_auto_resume_cap".parse().map_err(|e| format!("{e}"))?;
@@ -224,7 +225,8 @@ fn eligible_interrupted_turn_enqueues_and_respects_crash_loop_cap() -> Result<()
 }
 
 #[test]
-fn quarantined_attempt_pre_recovery_ask_and_subagent_child_do_not_enqueue() -> Result<(), String> {
+fn quarantined_attempt_pre_recovery_ask_and_subagent_child_do_not_enqueue(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let empty_forms = HashSet::new();
 
@@ -322,7 +324,8 @@ fn quarantined_attempt_pre_recovery_ask_and_subagent_child_do_not_enqueue() -> R
 }
 
 #[test]
-fn queued_prompt_and_seat_startup_do_not_shift_or_satisfy_turn_origin() -> Result<(), String> {
+fn queued_prompt_and_seat_startup_do_not_shift_or_satisfy_turn_origin(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let empty_forms = HashSet::new();
 
@@ -384,7 +387,8 @@ fn queued_prompt_and_seat_startup_do_not_shift_or_satisfy_turn_origin() -> Resul
 }
 
 #[test]
-fn synthetic_message_ids_never_collide_on_shared_session_prefix() -> Result<(), String> {
+fn synthetic_message_ids_never_collide_on_shared_session_prefix(
+) -> Result<(), Box<dyn std::error::Error>> {
     let s1: SessionId = "ses_shared_prefix_0000000000000000_alpha"
         .parse()
         .map_err(|e| format!("{e}"))?;
@@ -399,18 +403,25 @@ fn synthetic_message_ids_never_collide_on_shared_session_prefix() -> Result<(), 
 }
 
 #[test]
-fn blocker_queries_fail_closed_on_corrupt_schema() -> Result<(), String> {
+fn blocker_queries_fail_closed_on_corrupt_schema() -> Result<(), Box<dyn std::error::Error>> {
     let conn = rusqlite::Connection::open_in_memory().map_err(|error| error.to_string())?;
     let session: SessionId = "ses_auto_corrupt".parse().map_err(|e| format!("{e}"))?;
     // Corrupt permission_request table missing required columns must return Err, not Ok(false).
     conn.execute_batch("CREATE TABLE permission_request (broken INTEGER);")
         .map_err(|error| error.to_string())?;
-    assert!(has_pending_approval_or_form(&conn, &session).is_err());
+    let error = has_pending_approval_or_form(&conn, &session)
+        .err()
+        .ok_or("a corrupt permission table was accepted")?;
+    assert!(error
+        .to_string()
+        .starts_with("permission_request lookup failed: "));
+    assert!(std::error::Error::source(&error).is_some_and(|source| source.is::<rusqlite::Error>()));
     Ok(())
 }
 
 #[test]
-fn running_claim_without_execution_start_is_reclaimed_on_restart() -> Result<(), String> {
+fn running_claim_without_execution_start_is_reclaimed_on_restart(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_reclaim".parse().map_err(|e| format!("{e}"))?;
     let origin_seq = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_r1")?;
@@ -517,7 +528,7 @@ fn append_process_loss_step(
     clock: &SystemClock,
     session: &SessionId,
     step_num: u32,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let step = grapt_types::StepNumber::new(step_num).ok_or("step")?;
     let fact = grapt_store::event::session_step_failed::StepFailedFact::new(
         step,
@@ -541,7 +552,8 @@ fn append_process_loss_step(
 }
 
 #[test]
-fn real_serialized_process_loss_step_failed_blocks_auto_resume() -> Result<(), String> {
+fn real_serialized_process_loss_step_failed_blocks_auto_resume(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let empty_forms = HashSet::new();
     let session: SessionId = "ses_auto_real_pl".parse().map_err(|e| format!("{e}"))?;
@@ -613,7 +625,8 @@ fn real_serialized_process_loss_step_failed_blocks_auto_resume() -> Result<(), S
 }
 
 #[test]
-fn global_null_form_does_not_abort_and_durable_fence_survives_second_crash() -> Result<(), String> {
+fn global_null_form_does_not_abort_and_durable_fence_survives_second_crash(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_fence".parse().map_err(|e| format!("{e}"))?;
     let _origin = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_f1")?;
@@ -698,8 +711,8 @@ fn append_promoted_execution(
 }
 
 #[test]
-fn non_resume_synthetic_or_missing_start_never_inherits_finished_human_turn() -> Result<(), String>
-{
+fn non_resume_synthetic_or_missing_start_never_inherits_finished_human_turn(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_synth".parse().map_err(|e| format!("{e}"))?;
     let origin = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_h1")?;
@@ -828,7 +841,8 @@ fn admit_resume_in_inbox(
 }
 
 #[test]
-fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), String> {
+fn retired_auto_resume_input_is_skipped_by_inbox_promotion(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_retire".parse().map_err(|e| format!("{e}"))?;
     let origin = seed_active_turn(&mut store, &ids, &clock, &session, None, "exec_ret1")?;
@@ -922,8 +936,8 @@ fn retired_auto_resume_input_is_skipped_by_inbox_promotion() -> Result<(), Strin
 }
 
 #[test]
-fn queued_prompt_promoted_after_prior_process_loss_does_not_inherit_ambiguity() -> Result<(), String>
-{
+fn queued_prompt_promoted_after_prior_process_loss_does_not_inherit_ambiguity(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let empty_forms = HashSet::new();
     let session: SessionId = "ses_auto_queued_pl".parse().map_err(|e| format!("{e}"))?;
@@ -965,7 +979,8 @@ fn queued_prompt_promoted_after_prior_process_loss_does_not_inherit_ambiguity() 
 }
 
 #[test]
-fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion() -> Result<(), String> {
+fn stale_writer_epoch_cannot_retire_resume_input_on_empty_promotion(
+) -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::Builder::new()
         .prefix("grapt-auto-resume-stale-")
         .tempdir()
@@ -1082,7 +1097,9 @@ struct StaleTwoStoreFixture {
     stale_writer: grapt_store::FencedWriter,
 }
 
-fn open_two_store_stale_resume_fixture(session_raw: &str) -> Result<StaleTwoStoreFixture, String> {
+fn open_two_store_stale_resume_fixture(
+    session_raw: &str,
+) -> Result<StaleTwoStoreFixture, Box<dyn std::error::Error>> {
     let dir = tempfile::Builder::new()
         .prefix("grapt-auto-resume-stale-reg-")
         .tempdir()
@@ -1134,7 +1151,8 @@ fn open_two_store_stale_resume_fixture(session_raw: &str) -> Result<StaleTwoStor
 }
 
 #[test]
-fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), String> {
+fn stale_writer_epoch_cannot_register_or_retire_resume_input(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut fx = open_two_store_stale_resume_fixture("ses_auto_stale_reg")?;
     let clock = SystemClock;
     let resume_2 = synthetic_message_id(&fx.session, fx.origin, 2)?;
@@ -1170,7 +1188,7 @@ fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), Str
     )
     .err()
     .ok_or("stale upsert_row_with_input must fail")?;
-    assert!(reg_err.contains("writer fence"), "{reg_err}");
+    assert!(reg_err.to_string().contains("writer fence"), "{reg_err}");
 
     {
         let tx = fx
@@ -1200,7 +1218,7 @@ fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), Str
     )
     .err()
     .ok_or("stale upsert_row retirement must fail")?;
-    assert!(ret_err.contains("writer fence"), "{ret_err}");
+    assert!(ret_err.to_string().contains("writer fence"), "{ret_err}");
 
     let (active, pending_count): (i64, i64) = (
         fx.store_b
@@ -1225,7 +1243,8 @@ fn stale_writer_epoch_cannot_register_or_retire_resume_input() -> Result<(), Str
 }
 
 #[test]
-fn empty_promotion_retirement_reports_retired_only_for_stream_refresh() -> Result<(), String> {
+fn empty_promotion_retirement_reports_retired_only_for_stream_refresh(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_retired_only"
         .parse()
@@ -1285,7 +1304,8 @@ fn empty_promotion_retirement_reports_retired_only_for_stream_refresh() -> Resul
 }
 
 #[test]
-fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Result<(), String> {
+fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_proj_retired"
         .parse()
@@ -1342,7 +1362,7 @@ fn promoted_and_retired_resume_retry_returns_settled_not_wake_advised() -> Resul
 
 #[test]
 fn custody_tied_terminal_settlement_ignores_unrelated_input_and_commits_atomically(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut store, ids, clock) = test_store()?;
     let session: SessionId = "ses_auto_custody_settle"
         .parse()

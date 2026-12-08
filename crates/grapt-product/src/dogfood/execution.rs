@@ -79,13 +79,11 @@ use super::wake_custody;
 use super::wake_custody::WakeSlots;
 #[cfg(test)]
 mod workspace_custody_tests;
+pub(super) use artifacts::open_checkpoint_artifacts;
 use wake_custody::WakeCustody;
-pub(super) fn open_checkpoint_artifacts(service: &Path) -> Result<FilesystemArtifactStore, String> {
-    open_artifacts(service).map_err(ExecutionRefusal::reason)
-}
 
 pub(super) use self::authorities::{RuntimeClock, RuntimeEventIds};
-use self::location::registry_location;
+use self::location::{registry_location, SessionTargetError};
 use self::principals::{PromptPrincipal, PromptPrincipals};
 use super::session_status::LiveActiveExecutions;
 
@@ -209,20 +207,23 @@ impl LocationRuntime for LiveLocation {
     type Owner = LiveOwner;
 
     fn input_step_limit(&self, session: &SessionId) -> Result<Option<NonZeroU32>, LocationError> {
-        let read = || -> Result<Option<NonZeroU32>, String> {
+        use location::PreparationError;
+        let read = || -> Result<Option<NonZeroU32>, PreparationError> {
             let record = self.access.record_blocking(session)?;
             let agents = super::agent_definitions::Catalog::read(
                 &self.service_root,
                 Path::new(record.placement.directory()),
-            )?;
+            )
+            .map_err(PreparationError::Agent)?;
             Ok(agents
-                .selected(record.agent.as_deref().unwrap_or("default"))?
+                .selected(record.agent.as_deref().unwrap_or("default"))
+                .map_err(PreparationError::Agent)?
                 .and_then(|agent| agent.steps))
         };
-        read().map_err(|reason| LocationError::Refused {
+        read().map_err(|error| LocationError::Refused {
             location: self.service_root.to_string_lossy().into_owned(),
             session: session.as_str().to_owned(),
-            reason,
+            reason: error.to_string(),
         })
     }
 
@@ -343,7 +344,7 @@ impl LiveExecutor {
     pub(super) fn session_target(
         &self,
         selected: Option<&serde_json::Value>,
-    ) -> Result<ResolvedModelTarget, String> {
+    ) -> Result<ResolvedModelTarget, SessionTargetError> {
         self.location.resolve_target(selected)
     }
 

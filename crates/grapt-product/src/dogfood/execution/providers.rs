@@ -183,8 +183,8 @@ fn custody(
     let (credential, reloadable) = credential
         .into_refreshable(request)
         .map_err(|error| failure(error.to_string()))?;
-    let owner =
-        super::credentials::LiveCredentials::open(reloadable, family, clock).map_err(failure)?;
+    let owner = super::credentials::LiveCredentials::open(reloadable, family, clock)
+        .map_err(ExecutionRefusal::compose_source)?;
     Ok((credential, Some(owner)))
 }
 
@@ -302,6 +302,10 @@ fn with_watsonx_project(
     opener.with_watsonx_project(project)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct ProviderCapacityError(String);
+
 impl LiveLocation {
     pub(super) fn provider_attempts<P: AttemptPlan>(
         &self,
@@ -311,7 +315,7 @@ impl LiveLocation {
         plan: P,
         retry_feedback: crate::dogfood::session_status::RetryFeedback,
         execution: &ExecutionId,
-    ) -> Result<ProviderAttemptSource<P>, String> {
+    ) -> Result<ProviderAttemptSource<P>, ProviderCapacityError> {
         let mut attempts = ProviderAttemptSource::new(
             Arc::clone(opener),
             self.access.gateway(),
@@ -339,7 +343,8 @@ impl LiveLocation {
             let limit = crate::dogfood::provider_capacity::effective(
                 &self.service_root,
                 Path::new(record.placement.directory()),
-            )?;
+            )
+            .map_err(ProviderCapacityError)?;
             attempts = attempts.with_child_capacity(limit);
         }
         Ok(attempts)

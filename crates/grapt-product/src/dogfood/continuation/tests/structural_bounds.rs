@@ -34,7 +34,7 @@ fn plan_with_window(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         tokens,
     )?;
-    let first = targets.issue()?;
+    let first = targets.issue().map_err(|error| error.to_string())?;
     Ok(crate::dogfood::production::ProductPlan::new(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         "use the tool".to_owned(),
@@ -710,7 +710,7 @@ async fn a_trimmed_retry_past_the_read_bounds_plans_instead_of_compacting() -> R
         grapt_provider::ProtocolFamily::ChatGptCodex,
         1_000_000,
     )?;
-    let first = targets.issue()?;
+    let first = targets.issue().map_err(|error| error.to_string())?;
     let mut plan = crate::dogfood::production::ProductPlan::new(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         "carry on".to_owned(),

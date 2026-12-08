@@ -1,35 +1,45 @@
 use super::*;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum InputReadError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("promoted input text is unavailable: {0}")]
+    Promoted(#[source] grapt_session::inbox::InboxError),
+    #[error("last Step unreadable: {0}")]
+    LastStep(#[source] rusqlite::Error),
+    #[error("next Step identity was refused")]
+    StepIdentity,
+}
+
 pub(super) async fn promoted_text(
     gateway: &InboxGateway,
     session: &SessionId,
     promotion: &Promotion,
-) -> Result<String, String> {
+) -> Result<String, InputReadError> {
     let session = session.clone();
     let input = promotion.input.message().clone();
     gateway
         .exclusive(move |inbox| inbox.promoted_input(&session, &input))
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map(|input| input.text)
-        .map_err(|error| format!("promoted input text is unavailable: {error}"))
+        .map_err(InputReadError::Promoted)
 }
 
 pub(in crate::dogfood) async fn next_step(
     gateway: &InboxGateway,
     session: &SessionId,
-) -> Result<StepNumber, String> {
+) -> Result<StepNumber, InputReadError> {
     let session = session.clone();
     gateway
         .exclusive(move |inbox| next_step_on(inbox.store(), &session))
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
 }
 
 fn next_step_on(
     store: &grapt_store::EventStore,
     session: &SessionId,
-) -> Result<StepNumber, String> {
+) -> Result<StepNumber, InputReadError> {
     let last: i64 = store.connection()
         .query_row(
             "SELECT COALESCE(MAX(CAST(json_extract(data, '$.step') AS INTEGER)), 0) \
@@ -38,11 +48,11 @@ fn next_step_on(
             [session.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| format!("last Step unreadable: {error}"))?;
+        .map_err(InputReadError::LastStep)?;
     last.checked_add(1)
         .and_then(|value| u32::try_from(value).ok())
         .and_then(StepNumber::new)
-        .ok_or_else(|| "next Step identity was refused".to_owned())
+        .ok_or(InputReadError::StepIdentity)
 }
 
 pub(super) fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, ExecutionRefusal> {

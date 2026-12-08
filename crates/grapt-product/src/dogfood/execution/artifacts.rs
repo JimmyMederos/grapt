@@ -7,10 +7,15 @@ use std::path::Path;
 pub(in crate::dogfood) fn open_artifacts(
     service_root: &Path,
 ) -> Result<FilesystemArtifactStore, ExecutionRefusal> {
+    open_checkpoint_artifacts(service_root).map_err(ExecutionRefusal::compose_source)
+}
+
+pub(in crate::dogfood) fn open_checkpoint_artifacts(
+    service_root: &Path,
+) -> std::io::Result<FilesystemArtifactStore> {
     FilesystemArtifactStore::open(
         service_root.join("dogfood-artifacts"),
         crate::dogfood::PRODUCTION_ARTIFACT_KEY.to_vec(),
         Box::new(SystemClock),
     )
-    .map_err(|error| ExecutionRefusal::Compose(error.to_string()))
 }

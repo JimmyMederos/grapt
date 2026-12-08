@@ -12,7 +12,10 @@ impl From<ExecutionRefusal> for ExecutionFailure {
         let reason = error.to_string();
         match error {
             ExecutionRefusal::PublishedFailure(_) => Self::Published(reason),
-            _ => Self::Unpublished(reason),
+            ExecutionRefusal::Compose(_)
+            | ExecutionRefusal::ComposeSource(_)
+            | ExecutionRefusal::Run(_)
+            | ExecutionRefusal::RunSource(_) => Self::Unpublished(reason),
         }
     }
 }

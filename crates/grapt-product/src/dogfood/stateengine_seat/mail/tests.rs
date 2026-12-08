@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// One scripted subscription: its frames, then the host goes away.
-type Script = Result<Vec<StreamFrame>, String>;
+type Script = std::io::Result<Vec<StreamFrame>>;
 
 /// Subscriptions and wakes in the order they happened: `subscribe:<after>`
 /// (`head` for none), at its paused-clock second, and `wake:<notice>`.
@@ -40,12 +40,12 @@ impl Source for Scripted {
         &mut self,
         _agent: &AgentId,
         after: Option<EventCursor>,
-    ) -> Result<Frames, String> {
+    ) -> std::io::Result<Frames> {
         let after = after.map_or("head".to_owned(), |cursor| cursor.as_str().to_owned());
         let second = self.start.elapsed().as_secs();
         self.log
             .lock()
-            .map_err(|_| "poisoned")?
+            .map_err(|_| std::io::Error::other("poisoned"))?
             .push(format!("subscribe:{after}@{second}"));
         match self.scripts.pop_front() {
             Some(script) => script.map(|frames| Frames(frames.into())),
@@ -55,10 +55,12 @@ impl Source for Scripted {
 }
 
 impl Feed for Frames {
-    async fn next(&mut self) -> Result<StreamFrame, String> {
+    type Error = std::io::Error;
+
+    async fn next(&mut self) -> std::io::Result<StreamFrame> {
         self.0
             .pop_front()
-            .ok_or_else(|| "the StateEngine host closed the stream".to_owned())
+            .ok_or_else(|| std::io::Error::other("the StateEngine host closed the stream"))
     }
 }
 
@@ -69,7 +71,7 @@ struct Recorded {
     log: Log,
     refuse: Vec<usize>,
     calls: Mutex<usize>,
-    redrives: Mutex<VecDeque<(usize, Redrive)>>,
+    redrives: Mutex<VecDeque<(usize, Redrive<std::io::Error>)>>,
     called: tokio::sync::Notify,
 }
 
@@ -86,25 +88,30 @@ impl Recorded {
 }
 
 impl Wake for Recorded {
-    async fn wake(&self, _agent: &AgentId, notice: &Notice) -> Result<(), String> {
+    type Error = std::io::Error;
+
+    async fn wake(&self, _agent: &AgentId, notice: &Notice) -> std::io::Result<()> {
         let call = {
-            let mut calls = self.calls.lock().map_err(|_| "poisoned")?;
+            let mut calls = self
+                .calls
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?;
             *calls += 1;
             *calls
         };
         self.called.notify_waiters();
         let notice = &notice.id;
         if self.refuse.contains(&call) || self.refuse.contains(&0) {
-            return Err("the writer is unavailable".to_owned());
+            return Err(std::io::Error::other("the writer is unavailable"));
         }
         self.log
             .lock()
-            .map_err(|_| "poisoned")?
+            .map_err(|_| std::io::Error::other("poisoned"))?
             .push(format!("wake:{notice}"));
         Ok(())
     }
 
-    async fn redrive(&self) -> Redrive {
+    async fn redrive(&self) -> Redrive<std::io::Error> {
         loop {
             let called = self.called.notified();
             let calls = self.calls.lock().map_or(0, |calls| *calls);
@@ -198,7 +205,7 @@ async fn each_notice_wakes_once_and_a_dropped_host_resumes_after_the_last() -> T
     ];
     // The host restarts and replays nothing already handled.
     let restarted = vec![event(EventKind::MailNotice, "ev_three", "e")?];
-    let gone = Err("the StateEngine endpoint is gone".to_owned());
+    let gone = Err(std::io::Error::other("the StateEngine endpoint is gone"));
     let log = settle(&log, [Ok(first), gone, Ok(restarted)], &[]).await?;
     assert_eq!(
         log,
@@ -243,7 +250,7 @@ async fn only_well_formed_mail_from_others_wakes() -> TestResult {
             payload,
         )?);
     }
-    let gone = Err("the StateEngine endpoint is gone".to_owned());
+    let gone = Err(std::io::Error::other("the StateEngine endpoint is gone"));
     let log = settle(&Log::default(), [Ok(first), gone], &[]).await?;
     assert_eq!(
         log,
@@ -318,7 +325,7 @@ async fn lost_events_are_woken_for_once_a_reopened_stream_has_opened() -> TestRe
 #[tokio::test(start_paused = true)]
 async fn a_subscription_that_delivers_resets_the_wait() -> TestResult {
     let log = Log::default();
-    let down = || Err("the StateEngine endpoint is gone".to_owned());
+    let down = || Err(std::io::Error::other("the StateEngine endpoint is gone"));
     let log = settle(
         &log,
         [down(), down(), down(), Ok(vec![beat("a")?]), down()],
@@ -390,7 +397,7 @@ async fn a_wake_refused_after_it_was_scheduled_is_woken_again() -> TestResult {
             seq: 2,
             id: "ev_late".to_owned(),
         },
-        refused: Some("the turn could not start".to_owned()),
+        refused: Some(std::io::Error::other("the turn could not start")),
     };
     wake.redrives
         .lock()
@@ -414,7 +421,7 @@ async fn an_older_redrive_never_replaces_newer_debt() -> TestResult {
             seq: 1,
             id: "ev_one".to_owned(),
         },
-        refused: Some("the turn could not start".to_owned()),
+        refused: Some(std::io::Error::other("the turn could not start")),
     };
     wake.redrives
         .lock()

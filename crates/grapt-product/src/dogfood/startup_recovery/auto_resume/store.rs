@@ -6,6 +6,8 @@ use grapt_store::{EventStore, GovernedTransaction};
 use grapt_types::{ExecutionId, MessageId, SessionId};
 use rusqlite::OptionalExtension;
 
+use super::ResumeError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::dogfood) enum ResumeState {
     Pending,
@@ -52,7 +54,7 @@ pub(in crate::dogfood) struct StoredRow {
     pub(in crate::dogfood) reason: Option<String>,
 }
 
-pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), String> {
+pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), ResumeError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS pending_resume (
                 session_id TEXT PRIMARY KEY NOT NULL,
@@ -66,29 +68,29 @@ pub(super) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), S
             CREATE INDEX IF NOT EXISTS idx_pending_resume_state_session
                 ON pending_resume (state, session_id);",
     )
-    .map_err(|error| format!("pending_resume schema failed: {error}"))
+    .map_err(ResumeError::ResumeSchema)
 }
 
 /// Install `pending_resume` only when upgrading a pre-existing store that lacks
 /// it; fresh stores install it in `schemas::install_fresh` and steady restarts
 /// perform zero writes.
-pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), String> {
+pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), ResumeError> {
     grapt_session::inbox::Inbox::ensure_tables(store.connection())
-        .map_err(|error| format!("inbox schema setup failed: {error}"))?;
+        .map_err(ResumeError::InboxSchemaSetup)?;
     if table_exists(store.connection(), "pending_resume")? {
         return Ok(());
     }
     let tx = store
         .governed_transaction()
-        .map_err(|error| format!("pending_resume schema transaction refused: {error}"))?;
+        .map_err(ResumeError::ResumeSchemaTransaction)?;
     ensure_schema_within(&tx)?;
     tx.commit()
-        .map_err(|error| format!("pending_resume schema commit failed: {error}"))?
+        .map_err(ResumeError::ResumeSchemaCommit)?
         .discard();
     Ok(())
 }
 
-pub(super) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, String> {
+pub(super) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<bool, ResumeError> {
     let found: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
@@ -96,13 +98,16 @@ pub(super) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<b
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("sqlite_master probe for {table} failed: {error}"))?;
+        .map_err(|source| ResumeError::TableProbeForTable {
+            table: table.to_owned(),
+            source,
+        })?;
     Ok(found.is_some())
 }
 
 pub(super) fn collect_pre_recovery_form_sessions(
     conn: &rusqlite::Connection,
-) -> Result<HashSet<SessionId>, String> {
+) -> Result<HashSet<SessionId>, ResumeError> {
     if !table_exists(conn, "form_request")? {
         return Ok(HashSet::new());
     }
@@ -111,16 +116,16 @@ pub(super) fn collect_pre_recovery_form_sessions(
             "SELECT DISTINCT session_id FROM form_request
              WHERE status = 'pending' AND session_id IS NOT NULL",
         )
-        .map_err(|error| format!("pre-recovery form scan prepare failed: {error}"))?;
+        .map_err(ResumeError::PreRecoveryFormScanPrepare)?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| format!("pre-recovery form scan failed: {error}"))?;
+        .map_err(ResumeError::PreRecoveryFormScan)?;
     let mut sessions = HashSet::new();
     for entry in rows {
-        let raw = entry.map_err(|error| format!("pre-recovery form row failed: {error}"))?;
+        let raw = entry.map_err(ResumeError::PreRecoveryFormRow)?;
         let session = raw
             .parse::<SessionId>()
-            .map_err(|error| format!("pre-recovery form session id invalid: {error}"))?;
+            .map_err(ResumeError::PreRecoveryFormSessionId)?;
         sessions.insert(session);
     }
     Ok(sessions)
@@ -129,13 +134,13 @@ pub(super) fn collect_pre_recovery_form_sessions(
 pub(in crate::dogfood) fn load_row(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<StoredRow>, String> {
+) -> Result<Option<StoredRow>, ResumeError> {
     let mut stmt = conn
         .prepare(
             "SELECT turn_origin_seq, interrupted_execution_id, attempts, state, reason
              FROM pending_resume WHERE session_id = ?1",
         )
-        .map_err(|error| format!("pending_resume read prepare failed: {error}"))?;
+        .map_err(ResumeError::ResumeReadPrepare)?;
     let row = stmt
         .query_row([session.as_str()], |row| {
             Ok((
@@ -147,16 +152,14 @@ pub(in crate::dogfood) fn load_row(
             ))
         })
         .optional()
-        .map_err(|error| format!("pending_resume read failed: {error}"))?;
+        .map_err(ResumeError::ResumeRead)?;
     let Some((seq, execution, attempts, raw_state, reason)) = row else {
         return Ok(None);
     };
-    let turn_origin_seq =
-        u64::try_from(seq).map_err(|_| "pending_resume turn_origin_seq negative".to_owned())?;
-    let attempts =
-        u32::try_from(attempts).map_err(|_| "pending_resume attempts negative".to_owned())?;
-    let state = ResumeState::parse(&raw_state)
-        .ok_or_else(|| format!("pending_resume state invalid: {raw_state}"))?;
+    let turn_origin_seq = u64::try_from(seq).map_err(ResumeError::OriginNegative)?;
+    let attempts = u32::try_from(attempts).map_err(ResumeError::AttemptsInvalid)?;
+    let state =
+        ResumeState::parse(&raw_state).ok_or_else(|| ResumeError::StateInvalid(raw_state))?;
     Ok(Some(StoredRow {
         turn_origin_seq,
         interrupted_execution_id: execution,
@@ -176,7 +179,7 @@ pub(in crate::dogfood) fn upsert_row(
     state: ResumeState,
     reason: Option<&str>,
     updated_at: i64,
-) -> Result<usize, String> {
+) -> Result<usize, ResumeError> {
     upsert_row_with_input(
         store,
         session,
@@ -202,13 +205,12 @@ pub(super) fn upsert_row_within(
     reason: Option<&str>,
     updated_at: i64,
     active_input: Option<&MessageId>,
-) -> Result<usize, String> {
-    let seq = i64::try_from(turn_origin_seq)
-        .map_err(|_| "turn_origin_seq overflows SQLite INTEGER".to_owned())?;
+) -> Result<usize, ResumeError> {
+    let seq = i64::try_from(turn_origin_seq).map_err(ResumeError::OriginOverflow)?;
     let attempts = i64::from(attempts);
     let aggregate = grapt_store::AggregateId::Session(session.clone());
     EventStore::verify_writer_within(tx, &aggregate, writer)
-        .map_err(|error| format!("pending_resume writer fence failed: {error}"))?;
+        .map_err(ResumeError::ResumeWriterFence)?;
     tx.execute(
         "INSERT INTO pending_resume (
              session_id, turn_origin_seq, interrupted_execution_id,
@@ -231,7 +233,7 @@ pub(super) fn upsert_row_within(
             updated_at
         ],
     )
-    .map_err(|error| format!("pending_resume upsert failed: {error}"))?;
+    .map_err(ResumeError::ResumeUpsert)?;
     if let Some(input_id) = active_input {
         grapt_session::inbox::Inbox::register_resume_input_within(
             tx,
@@ -240,11 +242,11 @@ pub(super) fn upsert_row_within(
             input_id,
             turn_origin_seq,
         )
-        .map_err(|error| format!("resume input registration failed: {error}"))?;
+        .map_err(ResumeError::ResumeInputRegistration)?;
         Ok(0)
     } else if matches!(state, ResumeState::Completed | ResumeState::Stopped) {
         grapt_session::inbox::Inbox::retire_resume_inputs_within(tx, writer, session)
-            .map_err(|error| format!("resume input retirement failed: {error}"))
+            .map_err(ResumeError::ResumeInputRetirement)
     } else {
         Ok(0)
     }
@@ -257,9 +259,8 @@ pub(super) fn is_newer_human_input_within(
     session: &SessionId,
     input: &MessageId,
     after_seq: u64,
-) -> Result<bool, String> {
-    let after_seq = i64::try_from(after_seq)
-        .map_err(|_| "turn_origin_seq overflows SQLite INTEGER".to_owned())?;
+) -> Result<bool, ResumeError> {
+    let after_seq = i64::try_from(after_seq).map_err(ResumeError::OriginOverflow)?;
     let found: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM event
@@ -277,7 +278,7 @@ pub(super) fn is_newer_human_input_within(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("human input ownership check failed: {error}"))?;
+        .map_err(ResumeError::HumanInputOwnershipCheck)?;
     Ok(found.is_some())
 }
 
@@ -292,25 +293,25 @@ pub(in crate::dogfood) fn upsert_row_with_input(
     reason: Option<&str>,
     updated_at: i64,
     active_input: Option<&MessageId>,
-) -> Result<usize, String> {
+) -> Result<usize, ResumeError> {
     let aggregate = grapt_store::AggregateId::Session(session.clone());
     let (writer, elected_locally) = match store.fencing_token(&aggregate) {
         Ok(writer) => (writer, false),
         Err(grapt_store::WriteError::NotElected { .. }) => {
             store
                 .elect_writer(&aggregate)
-                .map_err(|error| format!("pending_resume writer election failed: {error}"))?;
+                .map_err(ResumeError::ResumeWriterElection)?;
             let writer = store
                 .fencing_token(&aggregate)
-                .map_err(|error| format!("pending_resume writer token failed: {error}"))?;
+                .map_err(ResumeError::ResumeWriterToken)?;
             (writer, true)
         }
-        Err(error) => return Err(format!("pending_resume writer token failed: {error}")),
+        Err(error) => return Err(ResumeError::ResumeWriterToken(error)),
     };
-    let result = (|| -> Result<usize, String> {
+    let result = (|| -> Result<usize, ResumeError> {
         let tx = store
             .governed_transaction()
-            .map_err(|error| format!("pending_resume transaction refused: {error}"))?;
+            .map_err(ResumeError::ResumeTransaction)?;
         let retired = upsert_row_within(
             &tx,
             writer,
@@ -323,9 +324,7 @@ pub(in crate::dogfood) fn upsert_row_with_input(
             updated_at,
             active_input,
         )?;
-        tx.commit()
-            .map_err(|error| format!("pending_resume commit failed: {error}"))?
-            .discard();
+        tx.commit().map_err(ResumeError::ResumeCommit)?.discard();
         Ok(retired)
     })();
     if elected_locally {
@@ -338,11 +337,11 @@ pub(in crate::dogfood) fn list_runnable_after(
     conn: &rusqlite::Connection,
     after: &str,
     limit: usize,
-) -> Result<Vec<PendingRow>, String> {
+) -> Result<Vec<PendingRow>, ResumeError> {
     if !table_exists(conn, "pending_resume")? {
         return Ok(Vec::new());
     }
-    let limit = i64::try_from(limit.max(1)).map_err(|error| error.to_string())?;
+    let limit = i64::try_from(limit.max(1))?;
     let mut stmt = conn
         .prepare(
             "SELECT session_id, turn_origin_seq, interrupted_execution_id, attempts
@@ -351,7 +350,7 @@ pub(in crate::dogfood) fn list_runnable_after(
              ORDER BY session_id
              LIMIT ?2",
         )
-        .map_err(|error| format!("pending_resume list prepare failed: {error}"))?;
+        .map_err(ResumeError::ResumeListPrepare)?;
     let rows = stmt
         .query_map(rusqlite::params![after, limit], |row| {
             Ok((
@@ -361,18 +360,15 @@ pub(in crate::dogfood) fn list_runnable_after(
                 row.get::<_, i64>(3)?,
             ))
         })
-        .map_err(|error| format!("pending_resume list failed: {error}"))?;
+        .map_err(ResumeError::ResumeList)?;
     let mut out = Vec::new();
     for entry in rows {
-        let (raw_session, seq, execution, attempts) =
-            entry.map_err(|error| format!("pending_resume list row failed: {error}"))?;
+        let (raw_session, seq, execution, attempts) = entry.map_err(ResumeError::ResumeListRow)?;
         let session = raw_session
             .parse::<SessionId>()
-            .map_err(|error| format!("pending_resume session id invalid: {error}"))?;
-        let turn_origin_seq =
-            u64::try_from(seq).map_err(|_| "pending_resume turn_origin_seq negative".to_owned())?;
-        let attempts =
-            u32::try_from(attempts).map_err(|_| "pending_resume attempts negative".to_owned())?;
+            .map_err(ResumeError::ResumeSessionId)?;
+        let turn_origin_seq = u64::try_from(seq).map_err(ResumeError::OriginNegative)?;
+        let attempts = u32::try_from(attempts).map_err(ResumeError::AttemptsInvalid)?;
         out.push(PendingRow {
             session,
             turn_origin_seq,
@@ -393,7 +389,7 @@ fn admitted_input_by_id(
     conn: &rusqlite::Connection,
     session: &SessionId,
     input_id: &str,
-) -> Result<Option<AdmittedInputOrigin>, String> {
+) -> Result<Option<AdmittedInputOrigin>, ResumeError> {
     conn.query_row(
         "SELECT seq,
                 CASE WHEN json_valid(data) THEN COALESCE(json_extract(data, '$.input.type'), json_extract(data, '$.kind'), 'user') END,
@@ -417,7 +413,7 @@ fn admitted_input_by_id(
         },
     )
     .optional()
-    .map_err(|error| format!("admitted input lookup failed: {error}"))
+    .map_err(ResumeError::AdmittedInputLookup)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -440,7 +436,7 @@ pub(super) fn interrupted_turn(
     conn: &rusqlite::Connection,
     session: &SessionId,
     execution: &ExecutionId,
-) -> Result<Option<InterruptedTurn>, String> {
+) -> Result<Option<InterruptedTurn>, ResumeError> {
     let Some(exec_start): Option<i64> = conn
         .query_row(
             "SELECT MIN(seq) FROM event
@@ -453,12 +449,12 @@ pub(super) fn interrupted_turn(
             rusqlite::params![session.as_str(), execution.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| format!("execution start lookup failed: {error}"))?
+        .map_err(ResumeError::ExecutionStartLookup)?
     else {
         return Ok(None);
     };
     let execution_start_seq =
-        u64::try_from(exec_start).map_err(|_| "execution start seq negative".to_owned())?;
+        u64::try_from(exec_start).map_err(ResumeError::ExecutionStartNegative)?;
 
     let prev_terminal: i64 = conn
         .query_row(
@@ -474,7 +470,7 @@ pub(super) fn interrupted_turn(
             rusqlite::params![session.as_str(), exec_start],
             |row| row.get(0),
         )
-        .map_err(|error| format!("previous execution terminal lookup failed: {error}"))?;
+        .map_err(ResumeError::PreviousExecutionTerminalLookup)?;
 
     let promoted_input_id: Option<String> = conn
         .query_row(
@@ -489,7 +485,7 @@ pub(super) fn interrupted_turn(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("promoted input lookup failed: {error}"))?
+        .map_err(ResumeError::PromotedInputLookup)?
         .flatten();
     let Some(input_id) = promoted_input_id else {
         return Ok(None);
@@ -499,11 +495,11 @@ pub(super) fn interrupted_turn(
     };
     let origin_seq = match origin.input_type.as_deref() {
         Some("user") if origin.user_origin.as_deref() != Some("seat-startup") => {
-            Some(u64::try_from(origin.seq).map_err(|_| "turn origin seq negative".to_owned())?)
+            Some(u64::try_from(origin.seq).map_err(ResumeError::PromotedOriginNegative)?)
         }
         Some("synthetic") => {
             grapt_session::inbox::Inbox::resume_input_origin(conn, session, &input_id)
-                .map_err(|error| format!("resume input lineage lookup failed: {error}"))?
+                .map_err(ResumeError::ResumeInputLineageLookup)?
         }
         _ => None,
     };
@@ -518,7 +514,7 @@ pub(super) fn interrupted_turn(
 pub(super) fn latest_human_input_seq(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, ResumeError> {
     let seq: Option<i64> = conn
         .query_row(
             "SELECT MAX(seq) FROM event
@@ -532,15 +528,15 @@ pub(super) fn latest_human_input_seq(
             [session.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| format!("human input lookup failed: {error}"))?;
-    seq.map(|value| u64::try_from(value).map_err(|_| "human input seq negative".to_owned()))
+        .map_err(ResumeError::HumanInputLookup)?;
+    seq.map(|value| u64::try_from(value).map_err(ResumeError::HumanInputNegative))
         .transpose()
 }
 
 pub(super) fn is_child_session(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<bool, String> {
+) -> Result<bool, ResumeError> {
     let parent: Option<String> = conn
         .query_row(
             "SELECT CASE WHEN json_valid(data) THEN json_extract(data, '$.info.parentID') END
@@ -552,7 +548,7 @@ pub(super) fn is_child_session(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("child session lookup failed: {error}"))?
+        .map_err(ResumeError::ChildSessionLookup)?
         .flatten();
     Ok(parent.is_some_and(|value| !value.is_empty()))
 }
@@ -562,7 +558,7 @@ pub(super) fn is_child_session(
 pub(super) fn has_unresolved_or_quarantined_attempt(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<bool, String> {
+) -> Result<bool, ResumeError> {
     for table in ["attempt_receipt", "attempt_receipt_quarantine"] {
         if !table_exists(conn, table)? {
             continue;
@@ -570,7 +566,10 @@ pub(super) fn has_unresolved_or_quarantined_attempt(
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1");
         let count: i64 = conn
             .query_row(&sql, [session.as_str()], |row| row.get(0))
-            .map_err(|error| format!("{table} lookup failed: {error}"))?;
+            .map_err(|source| ResumeError::TableLookup {
+                table: table.to_owned(),
+                source,
+            })?;
         if count > 0 {
             return Ok(true);
         }
@@ -590,8 +589,8 @@ pub(super) fn has_ambiguous_process_loss_step(
     conn: &rusqlite::Connection,
     session: &SessionId,
     since_seq: u64,
-) -> Result<bool, String> {
-    let since = i64::try_from(since_seq).map_err(|_| "since_seq overflow".to_owned())?;
+) -> Result<bool, ResumeError> {
+    let since = i64::try_from(since_seq).map_err(ResumeError::SinceOverflow)?;
     let latest_fail_seq: Option<i64> = conn
         .query_row(
             "SELECT seq
@@ -609,7 +608,7 @@ pub(super) fn has_ambiguous_process_loss_step(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("process-loss step lookup failed: {error}"))?;
+        .map_err(ResumeError::ProcessLossStepLookup)?;
     let Some(fail_seq) = latest_fail_seq else {
         return Ok(false);
     };
@@ -627,7 +626,7 @@ pub(super) fn has_ambiguous_process_loss_step(
             rusqlite::params![session.as_str(), since, fail_seq],
             |row| row.get(0),
         )
-        .map_err(|error| format!("step boundary lookup failed: {error}"))?;
+        .map_err(ResumeError::StepBoundaryLookup)?;
     let terminal_provider_events: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM event
@@ -641,7 +640,7 @@ pub(super) fn has_ambiguous_process_loss_step(
             rusqlite::params![session.as_str(), step_floor, fail_seq],
             |row| row.get(0),
         )
-        .map_err(|error| format!("step terminal usage lookup failed: {error}"))?;
+        .map_err(ResumeError::StepTerminalUsageLookup)?;
     Ok(terminal_provider_events == 0)
 }
 
@@ -649,7 +648,7 @@ pub(super) fn has_ambiguous_process_loss_step(
 pub(super) fn has_pending_approval_or_form(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<bool, String> {
+) -> Result<bool, ResumeError> {
     if table_exists(conn, "permission_request")? {
         let open_permissions: i64 = conn
             .query_row(
@@ -658,7 +657,7 @@ pub(super) fn has_pending_approval_or_form(
                 [session.as_str()],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("permission_request lookup failed: {error}"))?;
+            .map_err(ResumeError::PermissionRequestLookup)?;
         if open_permissions > 0 {
             return Ok(true);
         }
@@ -671,7 +670,7 @@ pub(super) fn has_pending_approval_or_form(
                 [session.as_str()],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("form_request lookup failed: {error}"))?;
+            .map_err(ResumeError::FormRequestLookup)?;
         if open_forms > 0 {
             return Ok(true);
         }
@@ -683,7 +682,7 @@ pub(super) fn has_pending_approval_or_form(
 pub(super) fn has_active_or_lost_subagent_child(
     conn: &rusqlite::Connection,
     session: &SessionId,
-) -> Result<bool, String> {
+) -> Result<bool, ResumeError> {
     if !table_exists(conn, "subagent_operation")? {
         return Ok(false);
     }
@@ -694,7 +693,7 @@ pub(super) fn has_active_or_lost_subagent_child(
             [session.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| format!("subagent_operation lookup failed: {error}"))?;
+        .map_err(ResumeError::SubagentOperationLookup)?;
     Ok(active_children > 0)
 }
 
@@ -716,7 +715,7 @@ pub(in crate::dogfood) fn synthetic_input_progress(
     conn: &rusqlite::Connection,
     session: &SessionId,
     input: &MessageId,
-) -> Result<SyntheticProgress, String> {
+) -> Result<SyntheticProgress, ResumeError> {
     let promo_seq: Option<i64> = conn
         .query_row(
             "SELECT MIN(seq) FROM event
@@ -729,7 +728,7 @@ pub(in crate::dogfood) fn synthetic_input_progress(
             rusqlite::params![session.as_str(), input.as_str()],
             |row| row.get(0),
         )
-        .map_err(|error| format!("synthetic promotion lookup failed: {error}"))?;
+        .map_err(ResumeError::SyntheticPromotionLookup)?;
     let Some(promo_seq) = promo_seq else {
         return Ok(SyntheticProgress::NotPromoted);
     };
@@ -742,7 +741,7 @@ pub(in crate::dogfood) fn synthetic_input_progress(
             rusqlite::params![session.as_str(), promo_seq],
             |row| row.get::<_, Option<i64>>(0),
         )
-        .map_err(|error| format!("next promotion lookup failed: {error}"))?
+        .map_err(ResumeError::NextPromotionLookup)?
         .unwrap_or(i64::MAX);
     let started: Option<i64> = conn
         .query_row(
@@ -755,7 +754,7 @@ pub(in crate::dogfood) fn synthetic_input_progress(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("synthetic execution start lookup failed: {error}"))?;
+        .map_err(ResumeError::SyntheticExecutionStartLookup)?;
     if started.is_some() {
         Ok(SyntheticProgress::Started)
     } else {
@@ -769,7 +768,7 @@ pub(in crate::dogfood) fn synthetic_message_id(
     session: &SessionId,
     turn_origin_seq: u64,
     attempt: u32,
-) -> Result<MessageId, String> {
+) -> Result<MessageId, ResumeError> {
     let preimage = format!("{}\0{turn_origin_seq}\0{attempt}", session.as_str());
     let digest = ring::digest::digest(&ring::digest::SHA256, preimage.as_bytes());
     let mut hex = String::with_capacity(32);
@@ -779,5 +778,5 @@ pub(in crate::dogfood) fn synthetic_message_id(
     }
     let raw = format!("msg_ar_{hex}");
     raw.parse::<MessageId>()
-        .map_err(|error| format!("auto-resume message id invalid: {error}"))
+        .map_err(ResumeError::AutoResumeMessageId)
 }

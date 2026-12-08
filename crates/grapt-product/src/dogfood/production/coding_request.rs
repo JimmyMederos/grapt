@@ -52,7 +52,7 @@ impl ProductPlan {
             None => self
                 .targets
                 .issue()
-                .map_err(|detail| PlanRefusal::new(detail, None))?,
+                .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?,
         };
         self.admission_diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target) {
@@ -136,9 +136,7 @@ impl ProductPlan {
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
         if let Some(hooks) = &self.lifecycle {
-            let note = hooks
-                .request_context()
-                .map_err(|detail| PlanRefusal::new(detail, None))?;
+            let note = hooks.request_context().map_err(PlanRefusal::from)?;
             input.splice(boundary.turn_end..boundary.turn_end, note);
         }
         let operation_mail = self.operation_mail(step, &mut input)?;
@@ -147,7 +145,7 @@ impl ProductPlan {
             self.targets.image_input_supported(),
             self.targets.original_image_detail_supported(),
         )
-        .map_err(|detail| PlanRefusal::new(detail, None))?;
+        .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         #[cfg(test)]
         super::super::continuation::tests::response_groups::assert_coding_final_turn(&input);
         let mut request = self.provider_request(provider_request::Shaped {
@@ -241,7 +239,7 @@ impl ProductPlan {
     ) -> Result<Vec<grapt_provider::ToolDefinition>, PlanRefusal> {
         use grapt_provider::tool_eligibility::{eligibility, Eligibility};
         Ok(tool_catalog::offered(&self.published)
-            .map_err(|detail| PlanRefusal::new(detail, None))?
+            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
             .into_iter()
             .filter(|tool| match eligibility(tool) {
                 Eligibility::Eligible => true,
@@ -260,7 +258,7 @@ impl ProductPlan {
         offered: &[grapt_provider::ToolDefinition],
     ) -> Result<Option<crate::dogfood::instructions::PreparedInstructions>, PlanRefusal> {
         let mcp_guidance = tool_catalog::guidance(&self.published, self.policy.as_ref())
-            .map_err(|detail| PlanRefusal::new(detail, None))?;
+            .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         self.instructions
             .as_ref()
             .map(|instructions| {
@@ -573,14 +571,19 @@ fn tool_authority(
     web_search: bool,
 ) -> Result<grapt_config::policy::SnapshotBuilder, PlanRefusal> {
     let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-    for visibility in tool_visibilities(tools).map_err(|detail| PlanRefusal::new(detail, None))? {
+    for visibility in
+        tool_visibilities(tools).map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
+    {
         builder
             .tool(visibility)
             .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
     }
     if web_search {
         builder
-            .tool(tool_visibility("web_search").map_err(|detail| PlanRefusal::new(detail, None))?)
+            .tool(
+                tool_visibility("web_search")
+                    .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?,
+            )
             .map_err(|error| PlanRefusal::new(error.to_string(), None))?;
     }
     Ok(builder)

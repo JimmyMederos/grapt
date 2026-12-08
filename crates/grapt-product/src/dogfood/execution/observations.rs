@@ -157,7 +157,6 @@ pub(super) fn record_mcp_notice(
             unavailable,
         )
         .map(drop)
-        .map_err(|error| error.to_string())
     });
 }
 
@@ -189,8 +188,16 @@ pub(super) fn record_config_notices(
                 reason,
             );
         }
-        Ok(())
+        Ok::<(), std::convert::Infallible>(())
     });
+}
+
+#[derive(Debug, thiserror::Error)]
+enum QueueNoticeError {
+    #[error("testkit: the notice append was refused")]
+    TestkitRefusal,
+    #[error("{0}")]
+    Write(#[from] super::inbox_access::InboxAccessError<grapt_session::notice::NoticeError>),
 }
 
 impl LiveExecutor {
@@ -206,7 +213,7 @@ impl LiveExecutor {
         reason: String,
     ) -> Result<Option<super::WakeOutcome>, ExecutionRefusal> {
         let recorded = if notice_append_faulted() {
-            Err("testkit: the notice append was refused".to_owned())
+            Err(QueueNoticeError::TestkitRefusal)
         } else {
             let (session, execution, input, reason) = (
                 session.clone(),
@@ -226,8 +233,8 @@ impl LiveExecutor {
                         &reason,
                     )
                     .map(drop)
-                    .map_err(|error| error.to_string())
                 })
+                .map_err(QueueNoticeError::from)
         };
         // The input is admitted and queued either way, so it is never
         // refused: the acceptance itself carries the
@@ -295,7 +302,6 @@ impl LiveExecutor {
                     )
                     .map(drop)
                 }
-                .map_err(|error| error.to_string())
             });
         match recorded {
             Ok(()) => self.hub.reconcile_because(
@@ -304,7 +310,7 @@ impl LiveExecutor {
             ),
             Err(error) => {
                 crate::diagnostics::report(format!(
-                "session {session}: execution {execution} stopped {what}, and its notice could not be written: {error}"
+                    "session {session}: execution {execution} stopped {what}, and its notice could not be written: {error}"
                 ));
             }
         }
@@ -345,7 +351,6 @@ impl LiveExecutor {
                     grapt_session::interrupted_turn::Resume::Unsupported,
                 )
                 .map(drop)
-                .map_err(|error| error.to_string())
             });
         if let Err(error) = recorded {
             crate::server_log::warn(format_args!(
@@ -416,12 +421,11 @@ impl LiveExecutor {
                         }
                     },
                 )
-                .map_err(|error| error.to_string())
             })
         };
         let (durable, retired_resume_inputs) = match committed {
             Ok((observation, retired)) => (Ok(observation), retired),
-            Err(error) => (Err(error), 0),
+            Err(error) => (Err(ExecutionRefusal::run_source(error)), 0),
         };
         if retired_resume_inputs > 0 {
             self.hub.invalidate_session_because(
@@ -532,9 +536,9 @@ pub(super) fn announce(
     hub: &DogfoodEventHub,
     session: &SessionId,
     execution: &ExecutionId,
-    durable: Result<Observation, String>,
+    durable: Result<Observation, ExecutionRefusal>,
 ) -> Result<ObservationPublication, ExecutionRefusal> {
-    let observation = durable.map_err(ExecutionRefusal::Run)?;
+    let observation = durable?;
     let terminal = observation.outcome.is_some();
     if terminal {
         active.settle(session, execution);

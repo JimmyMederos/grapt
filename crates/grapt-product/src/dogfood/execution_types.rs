@@ -6,17 +6,34 @@ pub(super) const ATTEMPT_RECEIPT_BYTES: u32 = 2_048;
 pub(in crate::dogfood) enum ExecutionRefusal {
     #[error("live provider composition refused: {0}")]
     Compose(String),
+    #[error("live provider composition refused: {0}")]
+    ComposeSource(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("live provider execution refused: {0}")]
     Run(String),
+    #[error("live provider execution refused: {0}")]
+    RunSource(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("live provider execution refused: {0}")]
     PublishedFailure(String),
 }
 
 impl ExecutionRefusal {
+    pub(in crate::dogfood) fn compose_source(
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::ComposeSource(Box::new(error))
+    }
+
+    pub(in crate::dogfood) fn run_source(
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::RunSource(Box::new(error))
+    }
+
     /// The product-authored reason, without the refusal's own label.
     pub(in crate::dogfood) fn reason(self) -> String {
         match self {
             Self::Compose(reason) | Self::Run(reason) | Self::PublishedFailure(reason) => reason,
+            Self::ComposeSource(error) | Self::RunSource(error) => error.to_string(),
         }
     }
 }

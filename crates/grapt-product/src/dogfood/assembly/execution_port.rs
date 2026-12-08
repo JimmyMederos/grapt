@@ -65,7 +65,11 @@ impl ExecutionPort for LiveExecutor {
         &'a self,
         session: &'a SessionId,
     ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(LiveExecutor::waiting_for_input(self, session))
+        Box::pin(async move {
+            LiveExecutor::waiting_for_input(self, session)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn close_terminals(&self, session: &SessionId) {
@@ -88,7 +92,9 @@ impl ExecutionPort for LiveExecutor {
     }
 
     fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String> {
-        LiveExecutor::session_target(self, selected).map(|target| Some(target.model_ref().clone()))
+        LiveExecutor::session_target(self, selected)
+            .map(|target| Some(target.model_ref().clone()))
+            .map_err(|error| error.to_string())
     }
 
     fn cache_request_metadata(
@@ -109,6 +115,7 @@ impl ExecutionPort for LiveExecutor {
         execution: Option<&ExecutionId>,
     ) -> Result<Option<ExecutionId>, String> {
         self.interrupt_target(session, execution)
+            .map_err(|error| error.to_string())
     }
 
     fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
@@ -162,9 +169,11 @@ impl ExecutionPort for LiveExecutor {
         prompt: String,
         source: TransientContext,
     ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(LiveExecutor::transient_generate(
-            self, session, prompt, source,
-        ))
+        Box::pin(async move {
+            LiveExecutor::transient_generate(self, session, prompt, source)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn plugin_shell_interpolation(
@@ -175,9 +184,13 @@ impl ExecutionPort for LiveExecutor {
         principal: SealedPrincipal,
         command: String,
     ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(LiveExecutor::plugin_shell_interpolation(
-            self, session, message, agent, principal, command,
-        ))
+        Box::pin(async move {
+            LiveExecutor::plugin_shell_interpolation(
+                self, session, message, agent, principal, command,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        })
     }
 
     fn plugin_integration_command(
@@ -188,9 +201,11 @@ impl ExecutionPort for LiveExecutor {
         principal: SealedPrincipal,
         argv: Vec<String>,
     ) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(LiveExecutor::plugin_integration_command(
-            self, session, message, agent, principal, argv,
-        ))
+        Box::pin(async move {
+            LiveExecutor::plugin_integration_command(self, session, message, agent, principal, argv)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 
     fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String> {
@@ -219,5 +234,6 @@ impl ExecutionPort for LiveExecutor {
         limits: ProductionProviderLimits,
     ) -> Result<Generation, String> {
         LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
+            .map_err(|error| error.to_string())
     }
 }
