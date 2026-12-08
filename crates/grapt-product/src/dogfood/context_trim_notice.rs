@@ -3,11 +3,9 @@ use std::sync::Arc;
 
 use grapt_api::DogfoodEventHub;
 use grapt_session::inbox::InboxGateway;
-use grapt_session::notice::{ContextEstimate, ContextTrimNotice};
+use grapt_session::notice::ContextEstimate;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, ExecutionId, SessionId};
-
-use super::wire_dto::decode;
 
 pub(in crate::dogfood) const LABEL: &str = "Context trimmed: older complete exchanges were omitted from this request because automatic compaction could not reduce the context enough. Current instructions, authorization and the latest user prompt are retained; your durable history is intact.";
 
@@ -70,20 +68,4 @@ impl TrimFeedback {
         );
         Ok(())
     }
-}
-pub(in crate::dogfood) fn row(notice: ContextTrimNotice) -> Result<(u64, String, String), String> {
-    let suffix = notice
-        .position
-        .event
-        .as_str()
-        .strip_prefix("evt_")
-        .ok_or("context trim event has no prefix")?;
-    let id = format!("msg_{suffix}");
-    let message: grapt_api::u3a::SessionMessageSystemDto = decode(serde_json::json!({
-        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":LABEL,
-        "metadata":{"contextTrimmed":true,"executionID":notice.execution.as_str(),"contextEstimate":notice.estimate.metadata(),
-            "omittedBeforeSeq":notice.window_floor.map(grapt_types::EventSeq::value)}
-    }))?;
-    let raw = serde_json::to_string(&message).map_err(|error| error.to_string())?;
-    Ok((notice.position.seq, id, raw))
 }

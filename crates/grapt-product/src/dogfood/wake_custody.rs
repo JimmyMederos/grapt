@@ -15,11 +15,130 @@ const PER_SESSION: usize = 4;
 /// How long a stop waits for admitted owners and their settlement to end.
 const DRAIN_BOUND: Duration = Duration::from_secs(15);
 
-fn drain_timeout() -> String {
-    format!(
-        "Session stop could not confirm execution-owner completion within {} seconds",
-        DRAIN_BOUND.as_secs()
-    )
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WakeError {
+    #[error("{0}")]
+    WorkspaceRoot(#[source] std::io::Error),
+    #[cfg(windows)]
+    #[error("workspace is not UTF-8")]
+    WorkspaceEncoding,
+    #[error("Session stop could not confirm execution-owner completion within {} seconds", DRAIN_BOUND.as_secs())]
+    DrainTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("Session execution-owner completion is unavailable")]
+    DrainUnavailable(#[source] tokio::sync::AcquireError),
+    #[error("the Session wake capacity is unavailable")]
+    SessionCapacity,
+    #[error("Session stop is in progress; wait for its completion")]
+    StopInProgress,
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
+    AdmittedWake,
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
+    IdleCapacity(#[source] tokio::sync::TryAcquireError),
+    #[error("the active execution identity changed")]
+    ExecutionChanged,
+    #[error("Session stop is in progress; retry the prompt after it completes")]
+    PromptDuringStop,
+    #[error("the Session is busy with a rewind or reconcile; retry the prompt after it completes")]
+    ExclusiveSession,
+    #[error("Session waiter custody is unavailable")]
+    WaiterCapacity,
+    #[error("workspace wake owner is unavailable")]
+    WorkspaceOwnerUnavailable,
+    #[error("this workspace or a nested workspace has admitted work or file undo in progress")]
+    OverlappingWorkspace,
+    #[error("workspace wake capacity is unavailable")]
+    WorkspaceCapacity,
+    #[error("workspace wake capacity is unavailable")]
+    WorkspacePermit(#[source] tokio::sync::TryAcquireError),
+    #[error("wake custody belongs to a different Session")]
+    WrongSession,
+    #[error("Session activity was cancelled")]
+    ActivityCancelled,
+    #[error("this Session already has four running wake owners")]
+    RunningCapacity(#[source] tokio::sync::TryAcquireError),
+    #[error(
+        "Restart cancelled before execution custody was acquired; the message remains queued."
+    )]
+    RestartCancelled,
+    #[error("Interrupted execution has not released custody; the message remains queued.")]
+    RestartTimeout(#[source] tokio::time::error::Elapsed),
+}
+
+impl From<WakeError> for String {
+    fn from(error: WakeError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum StopAdmissionError<E> {
+    #[error("{0}")]
+    Custody(#[from] WakeError),
+    #[error("{0}")]
+    Interrupt(#[source] E),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum StopReceiptError {
+    #[error("Session stop owner ended without a completion receipt; retry stop")]
+    Dropped,
+    #[error("Session stop owner ended without a completion receipt; retry stop")]
+    Closed(#[source] watch::error::RecvError),
+    #[error("Session stop incomplete: {0}. Retry stop to confirm cleanup before relaunching.")]
+    Incomplete(#[source] StopIncomplete),
+    #[error("{0}")]
+    ResumePending(String),
+    #[error("{0}")]
+    PendingRead(#[source] grapt_session::inbox::InboxError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum StopFailure {
+    #[error("{0}")]
+    Custody(#[from] WakeError),
+    #[error("native wake hold could not be saved: {0}")]
+    Hold(#[source] WakeHoldError),
+    #[error("Session execution is still listed as running")]
+    ExecutionStillRunning,
+    #[error("{0}")]
+    Processes(#[source] Box<super::execution_types::ProcessStopError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WakeHoldError {
+    #[error("{0}")]
+    Writer(#[source] super::writer_refusal::WriterRefusal),
+    #[error("{0}")]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Persist(#[source] grapt_session::inbox::InboxError),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{first}{}", additional_stop_failures(.rest))]
+pub(in crate::dogfood) struct StopIncomplete {
+    #[source]
+    first: StopFailure,
+    rest: Vec<StopFailure>,
+}
+
+impl StopIncomplete {
+    pub(super) fn from_failures(failures: Vec<StopFailure>) -> Option<Self> {
+        let mut failures = failures.into_iter();
+        Some(Self {
+            first: failures.next()?,
+            rest: failures.collect(),
+        })
+    }
+}
+
+fn additional_stop_failures(rest: &[StopFailure]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for failure in rest {
+        let _ = write!(text, "; {failure}");
+    }
+    text
 }
 
 #[path = "wake_custody/followup_wakes.rs"]
@@ -38,13 +157,13 @@ enum SlotKey {
     Workspace(PathBuf),
 }
 
-pub(in crate::dogfood) fn workspace_key(root: &Path) -> Result<PathBuf, String> {
-    let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+pub(in crate::dogfood) fn workspace_key(root: &Path) -> Result<PathBuf, WakeError> {
+    let root = std::fs::canonicalize(root).map_err(WakeError::WorkspaceRoot)?;
     #[cfg(windows)]
     {
         Ok(PathBuf::from(
             root.to_str()
-                .ok_or("workspace is not UTF-8")?
+                .ok_or(WakeError::WorkspaceEncoding)?
                 .to_lowercase(),
         ))
     }
@@ -170,9 +289,9 @@ impl Drop for IdleReservation {
 /// Keeps admission closed until every admitted owner and its cleanup have ended.
 pub(in crate::dogfood) struct StopReservation {
     slot: Arc<Slot>,
-    completed: watch::Sender<Option<Result<(), String>>>,
+    completed: watch::Sender<Option<Result<(), Arc<StopReceiptError>>>>,
     released: bool,
-    outcome: Option<Result<(), String>>,
+    outcome: Option<Result<(), Arc<StopReceiptError>>>,
 }
 
 pub(in crate::dogfood) enum StopAdmission<T> {
@@ -187,18 +306,19 @@ pub(in crate::dogfood) enum StopRelease {
 
 #[derive(Debug, Clone)]
 pub(in crate::dogfood) struct StopReceipt {
-    completed: watch::Receiver<Option<Result<(), String>>>,
+    completed: watch::Receiver<Option<Result<(), Arc<StopReceiptError>>>>,
 }
 
 impl StopReceipt {
-    pub(in crate::dogfood) async fn wait(mut self) -> Result<(), String> {
+    pub(in crate::dogfood) async fn wait(mut self) -> Result<(), Arc<StopReceiptError>> {
         loop {
             if let Some(result) = self.completed.borrow().clone() {
                 return result;
             }
-            self.completed.changed().await.map_err(|_| {
-                "Session stop owner ended without a completion receipt; retry stop".to_owned()
-            })?;
+            self.completed
+                .changed()
+                .await
+                .map_err(|error| Arc::new(StopReceiptError::Closed(error)))?;
         }
     }
 }
@@ -236,7 +356,7 @@ impl StopReservation {
         &mut self,
         processes_stopped: bool,
         resume: Option<&SessionId>,
-    ) -> Result<StopRelease, String> {
+    ) -> Result<StopRelease, WakeError> {
         let mut state = self.slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stop.as_ref().is_some_and(|flight| flight.processes) && !processes_stopped {
             return Ok(StopRelease::ProcessesRequested);
@@ -258,11 +378,11 @@ impl StopReservation {
         Ok(StopRelease::Released(wake))
     }
 
-    pub(in crate::dogfood) fn finish(mut self, result: Result<(), String>) {
-        self.outcome = Some(result);
+    pub(in crate::dogfood) fn finish(mut self, result: Result<(), StopReceiptError>) {
+        self.outcome = Some(result.map_err(Arc::new));
     }
 
-    pub(in crate::dogfood) async fn drained(&self) -> Result<OwnedSemaphorePermit, String> {
+    pub(in crate::dogfood) async fn drained(&self) -> Result<OwnedSemaphorePermit, WakeError> {
         // Wait for owner lifecycle, not running permits. A parked or cancelled
         // owner holds no running permit, so the semaphore can be fully free
         // while such an owner (or its retained completion handle) is alive.
@@ -285,7 +405,7 @@ impl StopReservation {
         };
         tokio::time::timeout_at(deadline, settled)
             .await
-            .map_err(|_| drain_timeout())?;
+            .map_err(WakeError::DrainTimeout)?;
         // Admission reopens holding every running permit, so no owner can start
         // between this drain and the release of admission.
         tokio::time::timeout_at(
@@ -293,8 +413,8 @@ impl StopReservation {
             Arc::clone(&self.slot.capacity).acquire_many_owned(PER_SESSION as u32),
         )
         .await
-        .map_err(|_| drain_timeout())?
-        .map_err(|_| "Session execution-owner completion is unavailable".into())
+        .map_err(WakeError::DrainTimeout)?
+        .map_err(WakeError::DrainUnavailable)
     }
 }
 
@@ -305,10 +425,11 @@ impl Drop for StopReservation {
             state.stopping = false;
             state.stop = None;
         }
-        self.completed
-            .send_replace(Some(self.outcome.take().unwrap_or_else(|| {
-                Err("Session stop owner ended without a completion receipt; retry stop".into())
-            })));
+        self.completed.send_replace(Some(
+            self.outcome
+                .take()
+                .unwrap_or_else(|| Err(Arc::new(StopReceiptError::Dropped))),
+        ));
     }
 }
 
@@ -338,7 +459,7 @@ impl WakeSlots {
         self.1.claim(message)
     }
 
-    fn slot(&self, key: SlotKey) -> Result<Arc<Slot>, String> {
+    fn slot(&self, key: SlotKey) -> Result<Arc<Slot>, WakeError> {
         let mut slots = self
             .0
             .lock()
@@ -348,7 +469,7 @@ impl WakeSlots {
             Some(slot) => slot,
             None => {
                 if slots.len() >= 2 * MAX_ACTIVE_EXECUTIONS {
-                    return Err("the Session wake capacity is unavailable".into());
+                    return Err(WakeError::SessionCapacity);
                 }
                 let slot = Arc::new(Slot {
                     custody: Arc::new(tokio::sync::Mutex::new(())),
@@ -372,19 +493,19 @@ impl WakeSlots {
     pub(in crate::dogfood) fn reserve_idle(
         &self,
         session: &SessionId,
-    ) -> Result<IdleReservation, String> {
+    ) -> Result<IdleReservation, WakeError> {
         let slot = self.slot(SlotKey::Session(session.clone()))?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stopping {
-            return Err("Session stop is in progress; wait for its completion".into());
+            return Err(WakeError::StopInProgress);
         }
         state.waiters.retain(|waiter| waiter.strong_count() > 0);
         if !state.waiters.is_empty() {
-            return Err("the Session has an admitted wake; wait for it before rewinding".into());
+            return Err(WakeError::AdmittedWake);
         }
         let capacity = Arc::clone(&slot.capacity)
             .try_acquire_many_owned(PER_SESSION as u32)
-            .map_err(|_| "the Session has an admitted wake; wait for it before rewinding")?;
+            .map_err(WakeError::IdleCapacity)?;
         state.idle = true;
         drop(state);
         Ok(IdleReservation {
@@ -395,26 +516,26 @@ impl WakeSlots {
         })
     }
 
-    pub(in crate::dogfood) fn reserve_stop<T>(
+    pub(in crate::dogfood) fn reserve_stop<T, E>(
         &self,
         session: &SessionId,
         processes: bool,
         resume_pending: bool,
         expected: Option<&ExecutionId>,
-        interrupt: impl FnOnce() -> Result<(Option<ExecutionId>, T), String>,
-    ) -> Result<StopAdmission<T>, String> {
+        interrupt: impl FnOnce() -> Result<(Option<ExecutionId>, T), E>,
+    ) -> Result<StopAdmission<T>, StopAdmissionError<E>> {
         let slot = self.slot(SlotKey::Session(session.clone()))?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(flight) = &mut state.stop {
             if expected.is_some_and(|expected| Some(expected) != flight.execution.as_ref()) {
-                return Err("the active execution identity changed".into());
+                return Err(WakeError::ExecutionChanged.into());
             }
             flight.processes |= processes;
             // False omits an intent; it does not veto another caller's request.
             flight.resume_pending |= resume_pending;
             return Ok(StopAdmission::Joined(flight.receipt.clone()));
         }
-        let (execution, control) = interrupt()?;
+        let (execution, control) = interrupt().map_err(StopAdmissionError::Interrupt)?;
         let (completed, response) = watch::channel(None);
         state.stopping = true;
         state.stop = Some(StopFlight {
@@ -440,11 +561,11 @@ impl WakeSlots {
     pub(in crate::dogfood) fn reserve(
         &self,
         session: &SessionId,
-    ) -> Result<WakeReservation, String> {
+    ) -> Result<WakeReservation, WakeError> {
         let slot = self.slot(SlotKey::Session(session.clone()))?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stopping {
-            return Err("Session stop is in progress; retry the prompt after it completes".into());
+            return Err(WakeError::PromptDuringStop);
         }
         Self::reservation(session, Arc::clone(&slot), &mut state)
     }
@@ -453,19 +574,16 @@ impl WakeSlots {
         session: &SessionId,
         slot: Arc<Slot>,
         state: &mut SlotState,
-    ) -> Result<WakeReservation, String> {
+    ) -> Result<WakeReservation, WakeError> {
         if state.idle {
-            return Err(
-                "the Session is busy with a rewind or reconcile; retry the prompt after it completes"
-                    .into(),
-            );
+            return Err(WakeError::ExclusiveSession);
         }
         let (cancel, cancelled) = watch::channel(false);
         let cancel = Arc::new(cancel);
         {
             state.waiters.retain(|waiter| waiter.strong_count() > 0);
             if state.waiters.len() >= MAX_WAITING {
-                return Err("Session waiter custody is unavailable".into());
+                return Err(WakeError::WaiterCapacity);
             }
             state.waiters.push(Arc::downgrade(&cancel));
             // Counted before the reservation exists, so a stop that observes
@@ -489,7 +607,7 @@ impl WakeSlots {
         &self,
         session: &SessionId,
         root: &Path,
-    ) -> Result<WakeReservation, String> {
+    ) -> Result<WakeReservation, WakeError> {
         self.bind_reservation(self.reserve(session)?, root)
     }
 
@@ -497,7 +615,7 @@ impl WakeSlots {
         &self,
         mut wake: WakeReservation,
         root: &Path,
-    ) -> Result<WakeReservation, String> {
+    ) -> Result<WakeReservation, WakeError> {
         // Preserve admission of an unreadable directory: normal preflight
         // reports it as not-run-yet before promotion. Every live wake must
         // bind the canonical root again at that preflight boundary.
@@ -507,7 +625,7 @@ impl WakeSlots {
         Ok(wake)
     }
 
-    fn bind_workspace(&self, wake: &mut WakeReservation, root: PathBuf) -> Result<(), String> {
+    fn bind_workspace(&self, wake: &mut WakeReservation, root: PathBuf) -> Result<(), WakeError> {
         if wake
             ._workspace
             .as_ref()
@@ -524,7 +642,7 @@ impl WakeSlots {
     pub(in crate::dogfood) fn reserve_workspace_idle(
         &self,
         root: &Path,
-    ) -> Result<WorkspaceIdleReservation, String> {
+    ) -> Result<WorkspaceIdleReservation, WakeError> {
         let root = workspace_key(root)?;
         let (slot, capacity) = self.workspace_capacity(&root, true)?;
         Ok(WorkspaceIdleReservation {
@@ -540,12 +658,12 @@ impl WakeSlots {
         &self,
         root: &Path,
         idle: bool,
-    ) -> Result<(Arc<Slot>, OwnedSemaphorePermit), String> {
+    ) -> Result<(Arc<Slot>, OwnedSemaphorePermit), WakeError> {
         let max = MAX_ACTIVE_EXECUTIONS;
         let mut slots = self
             .0
             .lock()
-            .map_err(|_| "workspace wake owner is unavailable")?;
+            .map_err(|_| WakeError::WorkspaceOwnerUnavailable)?;
         slots.retain(|_, slot| slot.strong_count() > 0);
         for (key, slot) in slots.iter() {
             let SlotKey::Workspace(other) = key else {
@@ -557,7 +675,7 @@ impl WakeSlots {
             if let Some(slot) = slot.upgrade() {
                 let available = slot.capacity.available_permits();
                 if (idle && available < max) || (!idle && available == 0) {
-                    return Err("this workspace or a nested workspace has admitted work or file undo in progress".into());
+                    return Err(WakeError::OverlappingWorkspace);
                 }
             }
         }
@@ -566,7 +684,7 @@ impl WakeSlots {
             Some(slot) => slot,
             None => {
                 if slots.len() >= 2 * max {
-                    return Err("workspace wake capacity is unavailable".into());
+                    return Err(WakeError::WorkspaceCapacity);
                 }
                 let slot = Arc::new(Slot {
                     custody: Arc::new(tokio::sync::Mutex::new(())),
@@ -581,7 +699,7 @@ impl WakeSlots {
         let count = if idle { max } else { 1 };
         let permit = Arc::clone(&slot.capacity)
             .try_acquire_many_owned(count as u32)
-            .map_err(|_| "workspace wake capacity is unavailable")?;
+            .map_err(WakeError::WorkspacePermit)?;
         Ok((slot, permit))
     }
 
@@ -609,9 +727,9 @@ impl WakeGuard {
     pub(super) fn cancellation(&self) -> watch::Receiver<bool> {
         self._reservation.cancellation()
     }
-    pub(in crate::dogfood) fn require_session(&self, session: &SessionId) -> Result<(), String> {
+    pub(in crate::dogfood) fn require_session(&self, session: &SessionId) -> Result<(), WakeError> {
         if self._reservation.session != *session {
-            return Err("wake custody belongs to a different Session".into());
+            return Err(WakeError::WrongSession);
         }
         Ok(())
     }
@@ -622,7 +740,7 @@ impl WakeGuard {
         &mut self,
         slots: &WakeSlots,
         root: &Path,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PathBuf, WakeError> {
         let root = workspace_key(root)?;
         slots.bind_workspace(&mut self._reservation, root.clone())?;
         Ok(root)
@@ -633,19 +751,19 @@ impl WakeReservation {
     /// Retain admission for nested helpers without acquiring execution's mutex.
     /// The helper itself is running work, so it takes the running allowance for
     /// its own lifetime and keeps a rewind out.
-    pub(in crate::dogfood) async fn run_activity<T>(
+    pub(in crate::dogfood) async fn run_activity<T, E: From<WakeError>>(
         mut self,
-        future: impl std::future::Future<Output = Result<T, String>>,
-    ) -> Result<T, String> {
+        future: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         let capacity = self.take_capacity()?;
         let result = {
             tokio::pin!(future);
             if *self.cancelled.borrow() {
-                Err("Session activity was cancelled".to_owned())
+                Err(WakeError::ActivityCancelled.into())
             } else {
                 tokio::select! {
                     biased;
-                    _ = self.cancelled.changed() => Err("Session activity was cancelled".to_owned()),
+                    _ = self.cancelled.changed() => Err(WakeError::ActivityCancelled.into()),
                     result = &mut future => result,
                 }
             }
@@ -658,7 +776,7 @@ impl WakeReservation {
 
     /// Take the Session's running allowance for custody this owner has won.
     /// A refused acquisition leaves the wake queued instead of running.
-    fn take_capacity(&self) -> Result<Arc<OwnedSemaphorePermit>, String> {
+    fn take_capacity(&self) -> Result<Arc<OwnedSemaphorePermit>, WakeError> {
         let mut held = self
             .capacity
             .lock()
@@ -669,7 +787,7 @@ impl WakeReservation {
         let capacity = Arc::new(
             Arc::clone(&self.slot.capacity)
                 .try_acquire_owned()
-                .map_err(|_| "this Session already has four running wake owners".to_owned())?,
+                .map_err(WakeError::RunningCapacity)?,
         );
         *held = Some(Arc::clone(&capacity));
         Ok(capacity)
@@ -683,9 +801,9 @@ impl WakeReservation {
             _life: Arc::clone(&self._life),
         }
     }
-    pub(super) fn cancelled_result(restarting: bool) -> Result<Option<WakeGuard>, String> {
+    pub(super) fn cancelled_result(restarting: bool) -> Result<Option<WakeGuard>, WakeError> {
         if restarting {
-            Err("Restart cancelled before execution custody was acquired; the message remains queued.".into())
+            Err(WakeError::RestartCancelled)
         } else {
             Ok(None)
         }
@@ -706,7 +824,7 @@ impl WakeReservation {
         mut self,
         started: &Started,
         mut shutdown: watch::Receiver<bool>,
-    ) -> Result<Option<WakeGuard>, String> {
+    ) -> Result<Option<WakeGuard>, WakeError> {
         if *self.cancelled.borrow() || *shutdown.borrow() {
             return Self::cancelled_result(self.interrupt_wait.is_some());
         }
@@ -722,9 +840,9 @@ impl WakeReservation {
                 let acquire = async {
                     let lock = Arc::clone(&self.slot.custody).lock_owned();
                     match self.interrupt_wait {
-                        Some(bound) => tokio::time::timeout(bound, lock).await.map_err(|_| {
-                            "Interrupted execution has not released custody; the message remains queued.".to_owned()
-                        }),
+                        Some(bound) => tokio::time::timeout(bound, lock)
+                            .await
+                            .map_err(WakeError::RestartTimeout),
                         None => Ok(lock.await),
                     }
                 };
@@ -777,7 +895,7 @@ impl WakeCustody {
         session: &SessionId,
         started: &Started,
         shutdown: watch::Receiver<bool>,
-    ) -> Result<Option<WakeGuard>, String> {
+    ) -> Result<Option<WakeGuard>, WakeError> {
         let guard = match self {
             Self::Reserved(reservation) => reservation.enter(started, shutdown.clone()).await?,
             Self::Acquired(guard) => Some(guard),
@@ -800,6 +918,31 @@ mod interrupt_tests;
 #[cfg(test)]
 mod tests {
     use super::{watch, SessionId, Started, WakeCustody, WakeSlots, PER_SESSION};
+
+    #[test]
+    fn workspace_key_preserves_the_canonicalization_error() -> std::io::Result<()> {
+        use super::{workspace_key, WakeError};
+        use std::error::Error;
+
+        let scratch = tempfile::tempdir()?;
+        let root = scratch.path().join("missing");
+        let legacy = std::fs::canonicalize(&root)
+            .err()
+            .ok_or_else(|| std::io::Error::other("fixture unexpectedly exists"))?;
+        let Err(error) = workspace_key(&root) else {
+            panic!("wake custody accepted an absent workspace");
+        };
+        assert!(matches!(error, WakeError::WorkspaceRoot(_)));
+        let source = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>());
+        assert_eq!(
+            source.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(error.to_string(), legacy.to_string());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn acquired_followup_custody_cannot_run_another_session() -> Result<(), String> {

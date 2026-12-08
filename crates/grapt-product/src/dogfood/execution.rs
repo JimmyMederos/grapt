@@ -316,19 +316,21 @@ impl LiveExecutor {
         self.location.terminals.cancel_session(session);
     }
 
-    pub(super) async fn stop_processes(&self, session: &SessionId) -> Result<(), String> {
+    pub(super) async fn stop_processes(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), super::execution_types::ProcessStopError> {
+        use super::execution_types::ProcessStopError;
+
         let (terminals, workers) = tokio::join!(
             self.location.terminals.stop_session(session),
             self.location.codemode_workers.stop_session(session),
         );
-        let failures: Vec<_> = [terminals, workers]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("; "))
+        match (terminals, workers) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(terminals), Ok(())) => Err(ProcessStopError::Terminal(terminals)),
+            (Ok(()), Err(workers)) => Err(ProcessStopError::Workers(workers)),
+            (Err(terminals), Err(workers)) => Err(ProcessStopError::Both { terminals, workers }),
         }
     }
 

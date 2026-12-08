@@ -225,26 +225,6 @@ fn linked(metadata: &fs::Metadata) -> bool {
     false
 }
 
-/// Fixed advisory copy rendered through the public system-message DTO.
-pub(crate) fn notice_row(
-    notice: grapt_session::notice::ProviderErrorDetailNotice,
-) -> Result<(u64, String, String), String> {
-    let suffix = notice
-        .position
-        .event
-        .as_str()
-        .strip_prefix("evt_")
-        .ok_or("notice event identity has no prefix")?;
-    let id = format!("msg_{suffix}");
-    let message: grapt_api::u3a::SessionMessageSystemDto = serde_json::from_value(serde_json::json!({
-        "type":"system", "id":id,
-        "metadata":{"providerErrorDetail":true,"executionID":notice.execution.as_str(),"attemptID":notice.attempt.as_str()},
-        "time":{"created":notice.position.created_ms}, "text":notice.outcome.text(),
-    })).map_err(|error| error.to_string())?;
-    let raw = serde_json::to_string(&message).map_err(|error| error.to_string())?;
-    Ok((notice.position.seq, id, raw))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

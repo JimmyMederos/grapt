@@ -1,6 +1,7 @@
 //! Restart acknowledgement must follow the interrupted owner's release.
-use super::{Started, StopAdmission, WakeSlots};
+use super::{Started, StopAdmission, WakeError, WakeSlots};
 use grapt_types::SessionId;
+use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -66,7 +67,15 @@ async fn restart_timeout_and_cancellation_release_capacity_without_a_success_ack
         Err(error) => error,
         Ok(_) => return Err("restart ignored its deadline".into()),
     };
-    assert!(error.contains("message remains queued"));
+    assert!(matches!(error, WakeError::RestartTimeout(_)));
+    assert_eq!(
+        error.to_string(),
+        "Interrupted execution has not released custody; the message remains queued."
+    );
+    assert!(error
+        .source()
+        .and_then(|source| source.downcast_ref::<tokio::time::error::Elapsed>())
+        .is_some());
     assert!(matches!(
         accepted.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
@@ -97,7 +106,10 @@ fn idle_release_keeps_a_successor_reservation_closed() -> Result<(), String> {
         let replacement = match slot.state.try_lock() {
             Ok(state) => {
                 drop(state);
-                contender.reserve_idle(&target).map(Some)
+                contender
+                    .reserve_idle(&target)
+                    .map(Some)
+                    .map_err(String::from)
             }
             Err(std::sync::TryLockError::WouldBlock) => Ok(None),
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -136,7 +148,12 @@ async fn stop_waits_for_a_cancelled_parked_owner_and_its_completion() -> Result<
         .map_err(|error| error.to_string())?;
     let waiting = slots.reserve(&session)?;
     let completion = waiting.completion();
-    let stop = match slots.reserve_stop(&session, false, false, None, || Ok((None, ())))? {
+    let stop = match slots
+        .reserve_stop(&session, false, false, None, || {
+            Ok::<_, std::convert::Infallible>((None, ()))
+        })
+        .map_err(|error| error.to_string())?
+    {
         StopAdmission::Owner(stop, ()) => stop,
         StopAdmission::Joined(_) => return Err("unexpected joined stop".into()),
     };

@@ -73,7 +73,7 @@ impl LiveExecutor {
         let entered = tokio::select! {
             biased;
             _ = wake_cancelled.wait_for(|stopped| *stopped) =>
-                crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None),
+                crate::dogfood::wake_custody::WakeReservation::cancelled_result(restarting).map(|_| None).map_err(String::from),
             result = entered => result,
         };
         let (_wake, _active, _principal_custody, _mcp_location) = match entered {

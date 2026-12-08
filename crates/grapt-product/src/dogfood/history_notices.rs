@@ -2,10 +2,38 @@
 use grapt_types::{ExecutionId, MessageId, SessionId};
 use serde_json::json;
 
-use super::history::IndexedRow;
-
 mod interrupted_turn;
 mod provider_error_detail;
+
+pub(super) trait NoticeRows {
+    fn push_rendered(&mut self, seq: u64, id: String, raw: String);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HistoryNoticeError {
+    #[error("{0}")]
+    Decode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Encode(#[source] serde_json::Error),
+    #[error("notice event identity has no prefix")]
+    MissingEventPrefix,
+    #[error("sandbox notice event identity has no prefix")]
+    MissingSandboxPrefix,
+    #[error("tool exclusion event identity has no prefix")]
+    MissingToolExclusionPrefix,
+    #[error("interrupted-turn notice event identity has no prefix")]
+    MissingInterruptedTurnPrefix,
+    #[error("context trim event has no prefix")]
+    MissingContextTrimPrefix,
+    #[error("hook notice id has no prefix")]
+    MissingLifecycleHookPrefix,
+}
+
+fn system_row(value: serde_json::Value) -> Result<String, HistoryNoticeError> {
+    let message: grapt_api::u3a::SessionMessageSystemDto =
+        serde_json::from_value(value).map_err(HistoryNoticeError::Decode)?;
+    serde_json::to_string(&message).map_err(HistoryNoticeError::Encode)
+}
 
 /// A Session and the exact skipped kind names, as a structured key: no
 /// delimiter can make two different kind sets look alike.
@@ -108,17 +136,16 @@ fn not_run_yet_message(
     created: i64,
     queued: &MessageId,
     reason: &str,
-) -> Result<String, String> {
+) -> Result<String, HistoryNoticeError> {
     // messageID names the queued prompt, which history shows only once it
     // runs: a client that admitted it finds this notice by it.
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+    system_row(json!({
         "type": "system",
         "id": id,
         "metadata": {"notRunYet": true, "messageID": queued.as_str()},
         "time": {"created": created},
         "text": not_run_yet_text(reason),
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
 }
 
 /// What the user is told when an execution stopped because the model kept
@@ -131,15 +158,14 @@ fn context_repeated_message(
     id: &str,
     created: i64,
     execution: &ExecutionId,
-) -> Result<String, String> {
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+) -> Result<String, HistoryNoticeError> {
+    system_row(json!({
         "type": "system",
         "id": id,
         "metadata": {"contextRepeated": true, "executionID": execution.as_str()},
         "time": {"created": created},
         "text": CONTEXT_REPEATED_TEXT,
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
 }
 
 /// Why an execution stopped on an unusable summary, and what to do next.
@@ -152,15 +178,14 @@ fn compaction_failed_message(
     id: &str,
     created: i64,
     execution: &ExecutionId,
-) -> Result<String, String> {
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+) -> Result<String, HistoryNoticeError> {
+    system_row(json!({
         "type": "system",
         "id": id,
         "metadata": {"compactionFailed": true, "executionID": execution.as_str()},
         "time": {"created": created},
         "text": COMPACTION_FAILED_TEXT,
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
 }
 
 /// A config key the Session's configuration sets that SE accepts but does
@@ -170,15 +195,14 @@ fn config_ignored_message(
     created: i64,
     key: &str,
     reason: &str,
-) -> Result<String, String> {
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+) -> Result<String, HistoryNoticeError> {
+    system_row(json!({
         "type": "system",
         "id": id,
         "metadata": {"configIgnored": true, "key": key},
         "time": {"created": created},
         "text": config_ignored_text(key, reason),
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
 }
 
 /// The config-ignored notice's words.
@@ -199,7 +223,7 @@ fn notice_message(
     id: &str,
     created: i64,
     unavailable: &[grapt_session::notice::Unavailable],
-) -> Result<String, String> {
+) -> Result<String, HistoryNoticeError> {
     let text = if unavailable.is_empty() {
         "MCP servers are available again.".to_owned()
     } else {
@@ -210,41 +234,85 @@ fn notice_message(
             .join("; ");
         format!("MCP unavailable this turn: {sources}")
     };
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+    system_row(json!({
         "type": "system",
         "id": id,
         "metadata": {"mcpUnavailable": true},
         "time": {"created": created},
         "text": text,
-    }))?;
-    serde_json::to_string(&message).map_err(|error| error.to_string())
+    }))
 }
 
 fn append_execution_notices(
     trimmed: Vec<grapt_session::notice::ContextTrimNotice>,
     failed: Vec<grapt_session::notice::StepFailureNotice>,
-    rows: &mut Vec<IndexedRow>,
-) -> Result<(), String> {
-    for row in trimmed
-        .into_iter()
-        .map(super::context_trim_notice::row)
-        .chain(
-            failed
-                .into_iter()
-                .map(super::execution::failure_notice::row),
-        )
-    {
-        let (seq, id, raw) = row?;
-        rows.push(IndexedRow::rendered(seq, id, raw));
+    rows: &mut impl NoticeRows,
+) -> Result<(), HistoryNoticeError> {
+    for notice in trimmed {
+        let (seq, id, raw) = context_trim_row(notice)?;
+        rows.push_rendered(seq, id, raw);
+    }
+    for notice in failed {
+        let (seq, id, raw) = step_failure_row(notice)?;
+        rows.push_rendered(seq, id, raw);
     }
     Ok(())
+}
+
+fn context_trim_row(
+    notice: grapt_session::notice::ContextTrimNotice,
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    let id = message_id(
+        &notice.position,
+        HistoryNoticeError::MissingContextTrimPrefix,
+    )?;
+    let raw = system_row(json!({
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":super::context_trim_notice::LABEL,
+        "metadata":{"contextTrimmed":true,"executionID":notice.execution.as_str(),"contextEstimate":notice.estimate.metadata(),
+            "omittedBeforeSeq":notice.window_floor.map(grapt_types::EventSeq::value)}
+    }))?;
+    Ok((notice.position.seq, id, raw))
+}
+
+fn lifecycle_hook_row(
+    notice: grapt_session::notice::LifecycleHookNotice,
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    use grapt_session::notice::LifecycleHookScope;
+    let id = message_id(
+        &notice.position,
+        HistoryNoticeError::MissingLifecycleHookPrefix,
+    )?;
+    let mut metadata = serde_json::json!({"lifecycleHook":true,"event":notice.event.as_str()});
+    match &notice.scope {
+        LifecycleHookScope::Session => metadata["sessionOnly"] = true.into(),
+        LifecycleHookScope::Execution(id) => metadata["executionID"] = id.as_str().into(),
+        LifecycleHookScope::Input(id) => metadata["messageID"] = id.as_str().into(),
+    }
+    let raw = system_row(json!({
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms},
+        "metadata": metadata,
+        "text":format!("{} hook: {}", notice.event.as_str(), notice.text),
+    }))?;
+    Ok((notice.position.seq, id, raw))
+}
+
+fn step_failure_row(
+    notice: grapt_session::notice::StepFailureNotice,
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
+    let raw = system_row(json!({
+        "type":"system","id":id,
+        "metadata":{"stepFailureDetail":true,"executionID":notice.execution.as_str(),"step":notice.step.value()},
+        "time":{"created":notice.position.created_ms},"text":notice.text()
+    }))?;
+    Ok((notice.position.seq, id, raw))
 }
 
 /// The history message id a notice row takes from its committed event.
 fn message_id(
     position: &grapt_session::CommittedPosition,
-    refusal: &'static str,
-) -> Result<String, String> {
+    refusal: HistoryNoticeError,
+) -> Result<String, HistoryNoticeError> {
     let suffix = position
         .event
         .as_str()
@@ -255,36 +323,31 @@ fn message_id(
 
 fn sandbox_worktree_config_row(
     notice: grapt_session::notice::SandboxWorktreeConfigNotice,
-) -> Result<IndexedRow, String> {
-    let id = message_id(
-        &notice.position,
-        "sandbox notice event identity has no prefix",
-    )?;
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    let id = message_id(&notice.position, HistoryNoticeError::MissingSandboxPrefix)?;
+    let raw = system_row(json!({
         "type": "system", "id": id,
         "metadata": {"sandboxWorktreeConfig": true},
         "time": {"created": notice.position.created_ms},
         "text": notice.text,
     }))?;
-    let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
-    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+    Ok((notice.position.seq, id, raw))
 }
 
 fn tool_excluded_row(
     notice: &grapt_session::notice::ToolExcludedNotice,
-) -> Result<IndexedRow, String> {
+) -> Result<(u64, String, String), HistoryNoticeError> {
     let id = message_id(
         &notice.position,
-        "tool exclusion event identity has no prefix",
+        HistoryNoticeError::MissingToolExclusionPrefix,
     )?;
-    let message: grapt_api::u3a::SessionMessageSystemDto = super::decode(json!({
+    let raw = system_row(json!({
         "type": "system", "id": id,
         "metadata": {"toolExcluded": true},
         "time": {"created": notice.position.created_ms},
         "text": tool_excluded_text(notice).trim_end(),
     }))?;
-    let raw = serde_json::to_string(&message).map_err(|e| e.to_string())?;
-    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+    Ok((notice.position.seq, id, raw))
 }
 
 /// One line per excluded definition, then a bounded summary: a reader must be
@@ -316,8 +379,8 @@ fn tool_excluded_text(notice: &grapt_session::notice::ToolExcludedNotice) -> Str
 pub(super) fn append(
     session: &SessionId,
     notices: grapt_session::notice::NoticeRead,
-    rows: &mut Vec<IndexedRow>,
-) -> Result<(), String> {
+    rows: &mut impl NoticeRows,
+) -> Result<(), HistoryNoticeError> {
     let grapt_session::notice::NoticeRead {
         mcp: notices,
         not_run_yet,
@@ -335,11 +398,12 @@ pub(super) fn append(
     } = notices;
     append_execution_notices(context_trimmed, step_failure, rows)?;
     for notice in sandbox_worktree_config {
-        rows.push(sandbox_worktree_config_row(notice)?);
+        let (seq, id, raw) = sandbox_worktree_config_row(notice)?;
+        rows.push_rendered(seq, id, raw);
     }
     for notice in lifecycle_hook {
-        let (seq, id, raw) = super::hooks::notice_row(notice)?;
-        rows.push(IndexedRow::rendered(seq, id, raw));
+        let (seq, id, raw) = lifecycle_hook_row(notice)?;
+        rows.push_rendered(seq, id, raw);
     }
     provider_error_detail::append(rows, provider_error_detail)?;
     // A later build's notice kind is skipped, never silently: one
@@ -356,38 +420,39 @@ pub(super) fn append(
     }
     interrupted_turn::append(rows, interrupted_turn)?;
     for notice in tool_excluded {
-        rows.push(tool_excluded_row(&notice)?);
+        let (seq, id, raw) = tool_excluded_row(&notice)?;
+        rows.push_rendered(seq, id, raw);
     }
     for notice in not_run_yet {
-        let id = message_id(&notice.position, "notice event identity has no prefix")?;
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = not_run_yet_message(
             &id,
             notice.position.created_ms,
             &notice.message,
             &notice.reason,
         )?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push_rendered(notice.position.seq, id, raw);
     }
     for notice in context_repeated {
-        let id = message_id(&notice.position, "notice event identity has no prefix")?;
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = context_repeated_message(&id, notice.position.created_ms, &notice.execution)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push_rendered(notice.position.seq, id, raw);
     }
     for notice in compaction_failed {
-        let id = message_id(&notice.position, "notice event identity has no prefix")?;
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = compaction_failed_message(&id, notice.position.created_ms, &notice.execution)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push_rendered(notice.position.seq, id, raw);
     }
     for notice in config_ignored {
-        let id = message_id(&notice.position, "notice event identity has no prefix")?;
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw =
             config_ignored_message(&id, notice.position.created_ms, &notice.key, &notice.reason)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push_rendered(notice.position.seq, id, raw);
     }
     for notice in notices {
-        let id = message_id(&notice.position, "notice event identity has no prefix")?;
+        let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = notice_message(&id, notice.position.created_ms, &notice.unavailable)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push_rendered(notice.position.seq, id, raw);
     }
     Ok(())
 }
@@ -395,6 +460,32 @@ pub(super) fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_system_notice_keeps_the_wire_decoder_error() -> Result<(), String> {
+        use std::error::Error;
+
+        let malformed = json!({
+            "type": "system",
+            "id": "msg_notice",
+            "time": {"created": 1},
+            "text": 7,
+        });
+        let legacy =
+            super::super::decode::<grapt_api::u3a::SessionMessageSystemDto>(malformed.clone())
+                .err()
+                .ok_or("legacy decoder accepted a numeric notice body")?;
+        let error = system_row(malformed)
+            .err()
+            .ok_or("numeric notice body was accepted")?;
+        assert!(matches!(error, HistoryNoticeError::Decode(_)));
+        let source = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<serde_json::Error>());
+        assert!(source.is_some_and(serde_json::Error::is_data));
+        assert_eq!(error.to_string(), legacy);
+        Ok(())
+    }
 
     /// Two polls of one Session with the same skipped
     /// kinds report once; a new kind set, or another Session, reports again.
@@ -456,7 +547,8 @@ mod tests {
     #[test]
     fn a_not_run_yet_row_names_its_queued_prompt() -> Result<(), String> {
         let queued: MessageId = "msg_queued_row".parse().map_err(|_| "message id")?;
-        let row = not_run_yet_message("msg_notice_row", 7, &queued, "the reason")?;
+        let row = not_run_yet_message("msg_notice_row", 7, &queued, "the reason")
+            .map_err(|error| error.to_string())?;
         let value: serde_json::Value = serde_json::from_str(&row).map_err(|e| e.to_string())?;
         assert_eq!(value["metadata"]["notRunYet"], true);
         assert_eq!(value["metadata"]["messageID"], "msg_queued_row");

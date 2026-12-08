@@ -69,11 +69,15 @@ impl ServerApplication {
         let (reservation, wake) = if synthetic.resume {
             let directory = Path::new(record.placement.directory());
             (
-                Some(self.prompt_mailbox.reserve().map_err(unavailable)?),
+                Some(
+                    self.prompt_mailbox
+                        .reserve()
+                        .map_err(|error| unavailable(error.to_string()))?,
+                ),
                 Some(
                     self.wake_slots
                         .reserve_for_workspace(session, directory)
-                        .map_err(unavailable)?,
+                        .map_err(|error| unavailable(error.to_string()))?,
                 ),
             )
         } else {

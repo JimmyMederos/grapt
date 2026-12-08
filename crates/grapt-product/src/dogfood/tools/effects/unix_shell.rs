@@ -1,10 +1,13 @@
 //! Unix shell supervision shares the effect owner and bounded capture path.
 use super::{collect_shell, containment_notice, shell_cancelled, ShellOutcome, ShellWait};
-use crate::dogfood::process_control::{ShellCleanup, ShellControl};
+use crate::dogfood::process_control::{
+    CleanupResult, ShellCleanup, ShellCleanupError, ShellControl,
+};
 #[cfg(target_os = "linux")]
 use crate::dogfood::tools::sandbox;
 use crate::tools_local::terminal::STOP_SETTLE_BOUND;
 use grapt_types::RealizedEnforcement;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -76,8 +79,8 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
             .await;
             let exit = match observed {
                 Some(Err(error)) => Some(Err(error)),
-                Some(Ok(())) => Some(reaped),
-                None if cancelled => Some(reaped),
+                Some(Ok(())) => Some(reaped.map_err(std::io::Error::other)),
+                None if cancelled => Some(reaped.map_err(std::io::Error::other)),
                 None => None,
             };
             ShellWait { exit, cleanup, cancelled, receipt: receipt.clone() }
@@ -136,10 +139,11 @@ async fn spawn_contained(
             let child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
-                    let cleanup =
-                        "shell containment is unavailable; failed launch cleanup is unconfirmed";
-                    receipt.settled(Err(cleanup.into()));
-                    return Err(format!("shell spawn failed: {error}; {cleanup}"));
+                    let spawn = format!("shell spawn failed: {error}");
+                    let cleanup = ShellCleanupError::UncontainedLaunch(error);
+                    let reason = format!("{spawn}; {cleanup}");
+                    receipt.settled(Err(Arc::new(cleanup)));
+                    return Err(reason);
                 }
             };
             Ok((child, None))
@@ -170,7 +174,10 @@ async fn settle_setup_failure(
                 .err()
                 .unwrap_or_else(|| "shell setup failed".into());
             #[cfg(target_os = "linux")]
-            return Err(sandbox::posix::failed_cleanup(&reason, &cleanup));
+            return Err(sandbox::posix::failed_cleanup(
+                &reason,
+                &cleanup.to_string(),
+            ));
             #[cfg(not(target_os = "linux"))]
             return Err(format!("{reason}; shell cleanup unconfirmed: {cleanup}"));
         }
@@ -182,52 +189,54 @@ async fn stop(
     child: &mut tokio::process::Child,
     group: Option<&processkit::ProcessGroup>,
     #[cfg(target_os = "linux")] plan: Option<&sandbox::Plan>,
-) -> (
-    std::io::Result<std::process::ExitStatus>,
-    Result<(), String>,
-) {
+) -> (Result<std::process::ExitStatus, String>, CleanupResult) {
     #[cfg(target_os = "linux")]
     if plan.is_some() {
         request_sandbox_stop(child).await;
     }
     // Always stop background jobs, even when the root exited successfully.
-    let killed = group.map_or(Ok(()), |group| group.kill_all().map_err(|e| e.to_string()));
+    let killed = group.map_or(Ok(()), |group| {
+        group.kill_all().map_err(ShellCleanupError::GroupKill)
+    });
     let requested = if cfg!(target_os = "macos") && group.is_some() && killed.is_ok() {
         // The group kill includes the reserved leader. A redundant PID signal
         // can reject that leader once it is a zombie; census and reap still owe
         // proof that the whole original group stopped.
         Ok(())
     } else {
-        child.start_kill().map_err(|error| error.to_string())
+        child.start_kill().map_err(ShellCleanupError::RootKill)
     };
     let deadline = tokio::time::Instant::now() + STOP_SETTLE_BOUND;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let confirmed = confirm(group, child.id(), deadline).await;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let confirmed = Err::<(), _>(
-        "shell descendant exit confirmation is unavailable on this platform".to_owned(),
-    );
-    let reaped = match tokio::time::timeout_at(deadline, child.wait()).await {
-        Ok(Ok(status)) => Ok(status),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(std::io::Error::other("shell root reap was not confirmed")),
+    let confirmed = Err(ShellCleanupError::ShellConfirmationUnavailable);
+    let (reaped, reaped_cleanup) = match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => (Ok(status), Ok(())),
+        Ok(Err(error)) => (
+            Err(error.to_string()),
+            Err(ShellCleanupError::RootWait(error)),
+        ),
+        Err(error) => (
+            Err("shell root reap was not confirmed".into()),
+            Err(ShellCleanupError::ShellReapTimeout(error)),
+        ),
     };
     #[cfg(target_os = "linux")]
     let settled = match plan {
-        Some(plan) => sandbox::posix::settle(plan).await,
+        Some(plan) => sandbox::posix::settle(plan)
+            .await
+            .map_err(ShellCleanupError::SandboxSettle),
         None => Ok(()),
     };
     #[cfg(not(target_os = "linux"))]
     let settled = Ok(());
-    let reaped_cleanup = reaped
-        .as_ref()
-        .map(|_| ())
-        .map_err(|error| format!("shell root wait failed: {error}"));
     let cleanup = killed
         .and(requested)
         .and(confirmed)
         .and(reaped_cleanup)
-        .and(settled);
+        .and(settled)
+        .map_err(Arc::new);
     (reaped, cleanup)
 }
 
@@ -292,38 +301,39 @@ async fn confirm(
     group: Option<&processkit::ProcessGroup>,
     leader: Option<u32>,
     deadline: tokio::time::Instant,
-) -> Result<(), String> {
-    let group =
-        group.ok_or("shell containment is unavailable; descendant cleanup cannot be confirmed")?;
+) -> Result<(), ShellCleanupError> {
+    let group = group.ok_or(ShellCleanupError::ShellContainmentMissing)?;
     loop {
         let running = match group.mechanism() {
             processkit::Mechanism::CgroupV2 => !group
                 .members()
-                .map_err(|error| format!("shell cgroup census failed: {error}"))?
+                .map_err(ShellCleanupError::ShellCgroupCensus)?
                 .is_empty(),
             #[cfg(target_os = "linux")]
             processkit::Mechanism::ProcessGroup => {
                 crate::dogfood::process_control::linux::group_running(
-                    leader.ok_or("shell group leader identity is unavailable")?,
+                    leader.ok_or(ShellCleanupError::ShellLeaderMissing)?,
                     deadline,
                 )
-                .await?
+                .await
+                .map_err(ShellCleanupError::LinuxCensus)?
             }
             #[cfg(target_os = "macos")]
             processkit::Mechanism::ProcessGroup => {
                 crate::dogfood::process_control::macos::group_running(
-                    leader.ok_or("shell group leader identity is unavailable")?,
+                    leader.ok_or(ShellCleanupError::ShellLeaderMissing)?,
                     deadline,
                 )
-                .await?
+                .await
+                .map_err(ShellCleanupError::MacCensus)?
             }
-            _ => return Err("shell containment has no supported exit witness".into()),
+            _ => return Err(ShellCleanupError::ShellWitnessMissing),
         };
         if !running {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err("shell descendants did not exit within the cleanup bound".into());
+            return Err(ShellCleanupError::ShellDescendantTimeout);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

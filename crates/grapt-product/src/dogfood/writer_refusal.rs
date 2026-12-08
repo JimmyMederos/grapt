@@ -55,7 +55,14 @@ impl std::fmt::Display for WriterRefusal {
     }
 }
 
-impl std::error::Error for WriterRefusal {}
+impl std::error::Error for WriterRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Gateway(error) => Some(error),
+            Self::Refused(_) => None,
+        }
+    }
+}
 
 impl From<GatewayError> for WriterRefusal {
     fn from(error: GatewayError) -> Self {

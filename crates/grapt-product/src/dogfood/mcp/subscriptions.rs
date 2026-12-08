@@ -285,7 +285,9 @@ impl McpRegistry {
             true
         });
     }
-    pub(crate) async fn close_resource_subscriptions(&self) -> Result<(), String> {
+    pub(crate) async fn close_resource_subscriptions(
+        &self,
+    ) -> Result<(), tokio::time::error::Elapsed> {
         self.resources_closing
             .store(true, std::sync::atomic::Ordering::Release);
         self.end_resource_subscriptions(None);
@@ -305,7 +307,6 @@ impl McpRegistry {
             }
         })
         .await
-        .map_err(|_| "MCP resource unsubscribe cleanup exceeded five seconds".into())
     }
 
     pub(crate) async fn resource_subscriptions(

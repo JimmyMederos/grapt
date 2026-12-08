@@ -1,6 +1,7 @@
 //! Configured hooks share the existing command owner and durable notices.
 //! V1 bindings receive metadata; v2 tool bindings additionally receive tool input.
 //! Prompt, transcript, provider credentials and inherited seat identity stay absent.
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub(in crate::dogfood) mod session_end;
 mod waiting;
 pub(in crate::dogfood) use decision::{HookError, HookResult, PermissionDecision};
 pub(in crate::dogfood) mod plan;
+use super::process_control::ShellRunError;
 use super::shell_environment::Environment;
 pub(in crate::dogfood) use config::Event;
 pub(in crate::dogfood) use config::HookSettings;
@@ -38,6 +40,48 @@ pub(in crate::dogfood) struct NoticeContext {
     pub ids: Arc<OsRandomIds>,
     pub clock: Arc<SystemClock>,
     pub scope: LifecycleHookScope,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookDispatchError {
+    #[error("configured hook environment is absent")]
+    MissingEnvironment,
+    #[error("{} hook {hook}: {source}", .event.as_str())]
+    Command {
+        event: Event,
+        hook: grapt_types::HookId,
+        #[source]
+        source: HookAttemptError,
+    },
+    #[error("{} hook event exceeded {} ms", .event.as_str(), .deadline.as_millis())]
+    Timeout {
+        event: Event,
+        deadline: Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[error("combined hook annotations exceed 8192 bytes")]
+    AnnotationBound,
+    #[error("hook result encoding failed")]
+    Encode(#[source] serde_json::Error),
+    #[error("{0}")]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Record(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookAttemptError {
+    #[error("{0}")]
+    Command(#[from] HookError),
+    #[error("{0}")]
+    Owner(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<HookDispatchError> for String {
+    fn from(error: HookDispatchError) -> Self {
+        error.to_string()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +165,7 @@ impl HookRuntime {
     ) -> Result<HookResult, String> {
         self.dispatch(event, session, Some(tool), Some(input), alias)
             .await
+            .map_err(String::from)
     }
 
     async fn dispatch(
@@ -130,7 +175,7 @@ impl HookRuntime {
         tool: Option<(&str, &ToolCallId)>,
         payload: Option<&serde_json::Value>,
         alias: Option<&str>,
-    ) -> Result<HookResult, String> {
+    ) -> Result<HookResult, HookDispatchError> {
         let commands = self.settings.commands(event);
         let name = tool.map(|(name, _)| name);
         if !commands.iter().any(|hook| hook.matches(name, alias)) {
@@ -139,7 +184,7 @@ impl HookRuntime {
         let environment = self
             .environment
             .as_ref()
-            .ok_or("configured hook environment is absent")?;
+            .ok_or(HookDispatchError::MissingEnvironment)?;
         let deadline = if matches!(
             event,
             Event::Stop | Event::Notification | Event::SubagentStop | Event::SessionEnd
@@ -169,35 +214,38 @@ impl HookRuntime {
                 finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let output = match output {
                     Ok(output) => output,
-                    Err(HookError::Failed(reason)) if skippable(hook) => {
+                    Err(
+                        error @ (HookAttemptError::Command(HookError::Failed(_))
+                        | HookAttemptError::Owner(_)),
+                    ) if skippable(hook) => {
                         warnings.push(format!(
-                            "{} hook {} failed and was skipped: {reason}",
+                            "{} hook {} failed and was skipped: {error}",
                             event.as_str(),
                             hook.name.as_str()
                         ));
                         continue;
                     }
-                    Err(error) => {
-                        return Err(format!(
-                            "{} hook {}: {error}",
-                            event.as_str(),
-                            hook.name.as_str()
-                        ))
+                    Err(source) => {
+                        return Err(HookDispatchError::Command {
+                            event,
+                            hook: hook.name.clone(),
+                            source,
+                        });
                     }
                 };
                 merge(event, hook, output, result, &mut bytes)?;
             }
-            Ok::<_, String>(())
+            Ok::<_, HookDispatchError>(())
         })
         .await;
         let result = match outcome {
             Ok(ran) => ran.map(|()| completed),
-            Err(_) => {
-                let reason = format!(
-                    "{} hook event exceeded {} ms",
-                    event.as_str(),
-                    deadline.as_millis()
-                );
+            Err(source) => {
+                let error = HookDispatchError::Timeout {
+                    event,
+                    deadline,
+                    source,
+                };
                 // Only a hook that never completed can be the cause.
                 let done = finished.load(std::sync::atomic::Ordering::Relaxed);
                 if commands
@@ -206,9 +254,9 @@ impl HookRuntime {
                     .skip(done)
                     .any(|hook| !skippable(hook))
                 {
-                    Err(reason)
+                    Err(error)
                 } else {
-                    warnings.push(format!("{reason}; its unfinished hooks were skipped"));
+                    warnings.push(format!("{error}; its unfinished hooks were skipped"));
                     Ok(completed)
                 }
             }
@@ -227,26 +275,26 @@ impl HookRuntime {
         hook: &config::HookCommand,
         prior: Option<&serde_json::Value>,
         environment: &Environment,
-    ) -> Result<HookResult, HookError> {
-        let input = metadata(event, session, &self.workspace, tool, prior);
-        match (input, &self.process_owner) {
-            (Err(reason), _) => Err(HookError::Failed(reason)),
-            (Ok(input), Some(shells)) => {
-                let hook = hook.clone();
-                let environment = environment.clone();
-                shells
-                    .run_helper_owned(session.clone(), move |control| async move {
-                        Ok(
-                            command::run_controlled(&hook, &environment, &input, Some(&control))
-                                .await,
-                        )
-                    })
-                    .await
-                    .unwrap_or_else(|reason| Err(HookError::Failed(reason)))
-            }
-            (Ok(input), None) => command::run(hook, environment, &input).await,
-        }
-        .and_then(|output| conforms(event, hook, output).map_err(HookError::Failed))
+    ) -> Result<HookResult, HookAttemptError> {
+        let input =
+            metadata(event, session, &self.workspace, tool, prior).map_err(HookError::Failed)?;
+        let output = if let Some(shells) = &self.process_owner {
+            let hook = hook.clone();
+            let environment = environment.clone();
+            shells
+                .run_helper_owned(session.clone(), move |control| async move {
+                    Ok::<_, Infallible>(
+                        command::run_controlled(&hook, &environment, &input, Some(&control)).await,
+                    )
+                })
+                .await
+                .map_err(|error: ShellRunError<Infallible>| {
+                    HookAttemptError::Owner(Box::new(error))
+                })?
+        } else {
+            command::run(hook, environment, &input).await
+        }?;
+        Ok(conforms(event, hook, output).map_err(HookError::Failed)?)
     }
 
     /// Record the event's outcome, then each warning, as bounded notices.
@@ -254,16 +302,16 @@ impl HookRuntime {
         &self,
         session: &SessionId,
         event: Event,
-        result: &Result<HookResult, String>,
+        result: &Result<HookResult, HookDispatchError>,
         warnings: Vec<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HookDispatchError> {
         let text = match result {
             Ok(output) => serde_json::to_string(&serde_json::json!({
                 "decision":format!("{:?}", output.permission),
                 "modifiedInput":output.input.is_some(), "notes":output.notes,
             }))
-            .map_err(|_| "hook result encoding failed")?,
-            Err(reason) => reason.clone(),
+            .map_err(HookDispatchError::Encode)?,
+            Err(reason) => reason.to_string(),
         };
         let warnings = warnings
             .into_iter()
@@ -285,8 +333,14 @@ impl HookRuntime {
             bounded_notice(&format!("hook modified input rejected: {reason}")),
         )
         .await
+        .map_err(String::from)
     }
-    async fn record(&self, session: &SessionId, event: Event, text: String) -> Result<(), String> {
+    async fn record(
+        &self,
+        session: &SessionId,
+        event: Event,
+        text: String,
+    ) -> Result<(), HookDispatchError> {
         let Some(context) = &self.notices else {
             return Ok(());
         };
@@ -335,10 +389,11 @@ impl HookRuntime {
                         )?;
                     }
                 }
-                Ok(())
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
             })
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(HookDispatchError::Gateway)?
+            .map_err(HookDispatchError::Record)
     }
 }
 
@@ -350,7 +405,7 @@ fn merge(
     output: HookResult,
     result: &mut HookResult,
     bytes: &mut usize,
-) -> Result<(), String> {
+) -> Result<(), HookDispatchError> {
     if matches!(event, Event::PreToolUse | Event::PermissionRequest) && hook.matcher.is_some() {
         // Approval is bound to the arguments the approving hook saw.
         // A later replacement cannot carry an earlier allow to a new call.
@@ -367,7 +422,7 @@ fn merge(
     for note in output.notes {
         *bytes = bytes.saturating_add(note.len());
         if *bytes > grapt_session::notice::MAX_HOOK_RESULT_BYTES / 2 {
-            return Err("combined hook annotations exceed 8192 bytes".into());
+            return Err(HookDispatchError::AnnotationBound);
         }
         result.notes.push(note);
     }
@@ -450,29 +505,4 @@ fn metadata(
         return Err("hook metadata exceeds 16384 bytes".into());
     }
     Ok(bytes)
-}
-
-pub(super) fn notice_row(
-    notice: grapt_session::notice::LifecycleHookNotice,
-) -> Result<(u64, String, String), String> {
-    let suffix = notice
-        .position
-        .event
-        .as_str()
-        .strip_prefix("evt_")
-        .ok_or("hook notice id has no prefix")?;
-    let id = format!("msg_{suffix}");
-    let mut metadata = serde_json::json!({"lifecycleHook":true,"event":notice.event.as_str()});
-    match &notice.scope {
-        LifecycleHookScope::Session => metadata["sessionOnly"] = true.into(),
-        LifecycleHookScope::Execution(id) => metadata["executionID"] = id.as_str().into(),
-        LifecycleHookScope::Input(id) => metadata["messageID"] = id.as_str().into(),
-    }
-    let dto: grapt_api::u3a::SessionMessageSystemDto = super::decode(serde_json::json!({
-        "type":"system", "id":id, "time":{"created":notice.position.created_ms},
-        "metadata": metadata,
-        "text":format!("{} hook: {}", notice.event.as_str(), notice.text),
-    }))?;
-    let raw = serde_json::to_string(&dto).map_err(|e| e.to_string())?;
-    Ok((notice.position.seq, id, raw))
 }

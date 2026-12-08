@@ -13,10 +13,14 @@ use tokio::task::JoinSet;
 
 use super::{ChildOptions, ServerApplication};
 
+use crate::dogfood::execution_types::{
+    SpawnCloseError, SpawnSettlementError, SpawnSettlementWriteError,
+};
+
 /// Bounds unsettled spawns and joins them after shutdown has drained the
 /// prompt tasks that hold their tool-side handles.
 pub(in crate::dogfood) struct SpawnCustody {
-    tasks: Mutex<Option<JoinSet<Result<(), String>>>>,
+    tasks: Mutex<Option<JoinSet<Result<(), SpawnSettlementError>>>>,
     closing: watch::Sender<bool>,
 }
 
@@ -30,16 +34,16 @@ impl SpawnCustody {
 
     async fn start(
         &self,
-        work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+        work: impl std::future::Future<Output = Result<(), SpawnSettlementError>> + Send + 'static,
     ) -> Result<(), String> {
         let mut held = self.tasks.lock().await;
         let tasks = held.as_mut().ok_or("the spawn owner has shut down")?;
         while let Some(outcome) = tasks.try_join_next() {
             if let Err(error) = outcome
-                .map_err(|error| error.to_string())
-                .and_then(|done| done)
+                .map_err(SpawnCloseError::Join)
+                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
             {
-                crate::diagnostics::report(error);
+                crate::diagnostics::report(error.to_string());
             }
         }
         if tasks.len() >= crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS {
@@ -51,7 +55,7 @@ impl SpawnCustody {
         Ok(())
     }
 
-    pub(in crate::dogfood) async fn close(&self) -> Result<(), String> {
+    pub(in crate::dogfood) async fn close(&self) -> Result<(), SpawnCloseError> {
         let Some(mut tasks) = self.tasks.lock().await.take() else {
             return Ok(());
         };
@@ -59,10 +63,10 @@ impl SpawnCustody {
         let mut result = Ok(());
         while let Some(outcome) = tasks.join_next().await {
             if let Err(error) = outcome
-                .map_err(|error| error.to_string())
-                .and_then(|done| done)
+                .map_err(SpawnCloseError::Join)
+                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
             {
-                crate::diagnostics::report(error.clone());
+                crate::diagnostics::report(error.to_string());
                 result = Err(error);
             }
         }
@@ -176,7 +180,7 @@ async fn finish(
     worktree: Option<(PathBuf, PathBuf)>,
     disposition: Result<Disposition, oneshot::error::RecvError>,
     closing: watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> Result<(), SpawnSettlementError> {
     let (operation, terminal, receipt) = match disposition {
         Ok(Disposition::HandedOff) => return Ok(()),
         Ok(Disposition::Unstarted(operation)) => (
@@ -189,7 +193,7 @@ async fn finish(
             terminal,
             receipt,
         }) => (Some(operation), terminal, Some(receipt)),
-        Err(_) => return Err("spawn ended without returning custody to its owner".into()),
+        Err(error) => return Err(SpawnSettlementError::LostCustody(error)),
     };
     if let Some(operation) = operation {
         if !settle(application, &operation, terminal, receipt, closing).await? {
@@ -199,13 +203,7 @@ async fn finish(
     if let Some((source, checkout)) = worktree {
         grapt_worktree::remove(Path::new(&source), Path::new(&checkout))
             .await
-            .map_err(|error| {
-                format!(
-                    "unused child worktree {} was not removed: {}",
-                    checkout.display(),
-                    error.message()
-                )
-            })?;
+            .map_err(|source| SpawnSettlementError::RemoveWorktree { checkout, source })?;
     }
     Ok(())
 }
@@ -218,7 +216,7 @@ async fn settle(
     terminal: SubagentTerminal,
     mut receipt: Option<oneshot::Sender<Result<(), String>>>,
     mut closing: watch::Receiver<bool>,
-) -> Result<bool, String> {
+) -> Result<bool, SpawnSettlementError> {
     let submission_failed = receipt.is_some();
     let mut reported = false;
     let mut final_attempt = false;
@@ -235,19 +233,16 @@ async fn settle(
                 } else {
                     subagent_service::settle_admitted_on(store, &id, &terminal, now)
                 }
-                .map_err(|error| error.to_string())
+                .map_err(SpawnSettlementWriteError::Store)
             })
             .await
-            .map_err(|error| error.to_string())
+            .map_err(SpawnSettlementWriteError::Gateway)
             .and_then(|result| result);
         match outcome {
             Ok(CasOutcome::NotLive) => {
-                let error = format!(
-                    "spawned child {} disappeared before settlement",
-                    operation.as_str()
-                );
+                let error = SpawnSettlementError::ChildDisappeared(operation.clone());
                 if let Some(receipt) = receipt.take() {
-                    let _ = receipt.send(Err(error.clone()));
+                    let _ = receipt.send(Err(error.to_string()));
                 }
                 return Err(error);
             }
@@ -260,19 +255,19 @@ async fn settle(
                 }
                 return Ok(outcome == CasOutcome::Applied);
             }
-            Err(cause) => {
-                let error = format!(
-                    "could not settle spawned child {}: {cause}",
-                    operation.as_str()
-                );
+            Err(source) => {
+                let error = SpawnSettlementError::ChildSettlement {
+                    operation: operation.clone(),
+                    source,
+                };
                 if let Some(receipt) = receipt.take() {
-                    let _ = receipt.send(Err(error.clone()));
+                    let _ = receipt.send(Err(error.to_string()));
                 }
                 if final_attempt {
                     return Err(error);
                 }
                 if !reported {
-                    crate::diagnostics::report(error);
+                    crate::diagnostics::report(error.to_string());
                     reported = true;
                 }
                 final_attempt = *closing.borrow();

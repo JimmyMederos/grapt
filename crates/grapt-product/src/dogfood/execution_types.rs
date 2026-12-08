@@ -72,6 +72,70 @@ impl StopReason {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnCloseError {
+    #[error("{0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Settlement(#[source] SpawnSettlementError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnSettlementError {
+    #[error("spawn ended without returning custody to its owner")]
+    LostCustody(#[source] tokio::sync::oneshot::error::RecvError),
+    #[error("unused child worktree {} was not removed: {source}", .checkout.display())]
+    RemoveWorktree {
+        checkout: std::path::PathBuf,
+        #[source]
+        source: grapt_worktree::WorktreeError,
+    },
+    #[error("spawned child {0} disappeared before settlement")]
+    ChildDisappeared(grapt_types::SubagentOperationId),
+    #[error("could not settle spawned child {operation}: {source}")]
+    ChildSettlement {
+        operation: grapt_types::SubagentOperationId,
+        #[source]
+        source: SpawnSettlementWriteError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnSettlementWriteError {
+    #[error("{0}")]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Store(#[source] grapt_session::subagent::service::SubagentError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum TerminalStopError {
+    #[error("{0}")]
+    Terminal(String),
+    #[error("{0}")]
+    Shell(#[source] super::process_control::ShellStopError),
+    #[error("{terminals}; {shells}")]
+    Both {
+        terminals: String,
+        #[source]
+        shells: super::process_control::ShellStopError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ProcessStopError {
+    #[error("{0}")]
+    Terminal(#[source] TerminalStopError),
+    #[error("{0}")]
+    Workers(String),
+    #[error("{terminals}; {workers}")]
+    Both {
+        #[source]
+        terminals: TerminalStopError,
+        workers: String,
+    },
+}
+
 /// A single registry observation; never retained as a second activity map.
 #[derive(Clone)]
 pub(in crate::dogfood) struct StatusInputs {

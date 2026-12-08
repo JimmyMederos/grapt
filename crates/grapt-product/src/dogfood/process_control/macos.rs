@@ -6,30 +6,124 @@ use nix::errno::Errno;
 const MAX_CENSUS_BYTES: usize = 1024 * 1024;
 const MAX_CENSUS_ROWS: usize = 32_768;
 
-fn parse(bytes: &[u8], group: i32) -> Result<bool, String> {
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum MacCensusError {
+    #[error("terminal group census exceeds 1 MiB")]
+    TooManyBytes,
+    #[error("terminal group census is not UTF-8")]
+    BadEncoding(#[source] std::str::Utf8Error),
+    #[error("terminal group census exceeds 32768 rows")]
+    TooManyRows,
+    #[error("terminal group census has an invalid identity")]
+    BadIdentity,
+    #[error("terminal group census has an invalid identity")]
+    BadIdentityNumber(#[source] std::num::ParseIntError),
+    #[error("terminal group census has no state")]
+    MissingState,
+    #[error("terminal group census has malformed fields")]
+    MalformedFields,
+    #[error("terminal census did not contain the reserved group leader")]
+    MissingLeader,
+    #[error("terminal cleanup needs a private positive group")]
+    NonPrivateTerminal,
+    #[error("terminal group cleanup failed: {0}")]
+    SignalGroup(#[source] Errno),
+    #[error("terminal group cleanup denied while live members remain")]
+    Denied,
+    #[error("terminal group still has live members after cleanup")]
+    LiveMembers,
+    #[cfg(target_os = "macos")]
+    #[error("terminal census unavailable: {0}")]
+    TerminalProbeSpawn(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("terminal census has no pipe")]
+    TerminalPipeMissing,
+    #[cfg(target_os = "macos")]
+    #[error("terminal census pipe unavailable: {0}")]
+    TerminalPipeUnavailable(#[source] Errno),
+    #[cfg(target_os = "macos")]
+    #[error("terminal census pipe could not be bounded: {0}")]
+    TerminalPipeUnbounded(#[source] Errno),
+    #[cfg(target_os = "macos")]
+    #[error("terminal census read failed: {0}")]
+    TerminalProbeRead(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("terminal census wait failed: {0}")]
+    TerminalProbeWait(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("terminal census command failed")]
+    TerminalProbeFailed,
+    #[cfg(target_os = "macos")]
+    #[error("terminal census exceeded its 500 ms observation bound")]
+    TerminalProbeDeadline,
+    #[cfg(target_os = "macos")]
+    #[error("command process group exceeds platform identity bounds")]
+    CommandGroupBounds(#[source] std::num::TryFromIntError),
+    #[cfg(target_os = "macos")]
+    #[error("command group observation requires a private positive group")]
+    NonPrivateCommand,
+    #[cfg(target_os = "macos")]
+    #[error("command group cleanup exceeded its observation deadline")]
+    CommandDeadline,
+    #[cfg(target_os = "macos")]
+    #[error("command group census unavailable: {0}")]
+    CommandProbeSpawn(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("command group census has no pipe")]
+    CommandPipeMissing,
+    #[cfg(target_os = "macos")]
+    #[error("command group census read failed: {0}")]
+    CommandProbeRead(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("command group census exceeds 1 MiB")]
+    CommandProbeTooLarge,
+    #[cfg(target_os = "macos")]
+    #[error("command group census wait failed: {0}")]
+    CommandProbeWait(#[source] std::io::Error),
+    #[cfg(target_os = "macos")]
+    #[error("command group census command failed")]
+    CommandProbeFailed,
+    #[cfg(target_os = "macos")]
+    #[error("command group census exceeded its observation bound")]
+    CommandProbeTimeout(#[source] tokio::time::error::Elapsed),
+    #[cfg(target_os = "macos")]
+    #[error("{reason}; census probe cleanup unconfirmed: kill={killed:?}, reap={reaped:?}")]
+    ProbeCleanup {
+        #[source]
+        reason: Box<MacCensusError>,
+        killed: std::io::Result<()>,
+        reaped: Result<std::io::Result<std::process::ExitStatus>, tokio::time::error::Elapsed>,
+    },
+}
+
+fn parse(bytes: &[u8], group: i32) -> Result<bool, MacCensusError> {
     if bytes.len() > MAX_CENSUS_BYTES {
-        return Err("terminal group census exceeds 1 MiB".into());
+        return Err(MacCensusError::TooManyBytes);
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "terminal group census is not UTF-8")?;
+    let text = std::str::from_utf8(bytes).map_err(MacCensusError::BadEncoding)?;
     let mut live = false;
     let mut leader = false;
     for (index, line) in text.lines().enumerate() {
         if index >= MAX_CENSUS_ROWS {
-            return Err("terminal group census exceeds 32768 rows".into());
+            return Err(MacCensusError::TooManyRows);
         }
         let mut fields = line.split_whitespace();
         let mut number = || {
-            fields
+            let number: i32 = fields
                 .next()
-                .and_then(|field| field.parse::<i32>().ok())
-                .filter(|number| *number >= 0)
-                .ok_or("terminal group census has an invalid identity")
+                .ok_or(MacCensusError::BadIdentity)?
+                .parse()
+                .map_err(MacCensusError::BadIdentityNumber)?;
+            if number < 0 {
+                return Err(MacCensusError::BadIdentity);
+            }
+            Ok(number)
         };
         let pid = number()?;
         let pgid = number()?;
-        let state = fields.next().ok_or("terminal group census has no state")?;
+        let state = fields.next().ok_or(MacCensusError::MissingState)?;
         if state.len() > 32 || fields.next().is_some() {
-            return Err("terminal group census has malformed fields".into());
+            return Err(MacCensusError::MalformedFields);
         }
         if pgid == group {
             leader |= pid == group;
@@ -37,7 +131,7 @@ fn parse(bytes: &[u8], group: i32) -> Result<bool, String> {
         }
     }
     if !leader {
-        return Err("terminal census did not contain the reserved group leader".into());
+        return Err(MacCensusError::MissingLeader);
     }
     Ok(live)
 }
@@ -45,10 +139,10 @@ fn parse(bytes: &[u8], group: i32) -> Result<bool, String> {
 fn cleanup(
     group: i32,
     mut signal_group: impl FnMut(i32) -> Result<(), Errno>,
-    mut census: impl FnMut(i32) -> Result<bool, String>,
-) -> Result<(), String> {
+    mut census: impl FnMut(i32) -> Result<bool, MacCensusError>,
+) -> Result<(), MacCensusError> {
     if group <= 1 {
-        return Err("terminal cleanup needs a private positive group".into());
+        return Err(MacCensusError::NonPrivateTerminal);
     }
     // Each census has a half-second observation bound. The unreaped leader
     // reserves the group identity; individual member PIDs are never signalled.
@@ -57,21 +151,21 @@ fn cleanup(
             Ok(()) => false,
             Err(Errno::EPERM) => true,
             Err(Errno::ESRCH) => return Ok(()),
-            Err(error) => return Err(format!("terminal group cleanup failed: {error}")),
+            Err(error) => return Err(MacCensusError::SignalGroup(error)),
         };
         if !census(group)? {
             return Ok(());
         }
         if denied {
-            return Err("terminal group cleanup denied while live members remain".into());
+            return Err(MacCensusError::Denied);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    Err("terminal group still has live members after cleanup".into())
+    Err(MacCensusError::LiveMembers)
 }
 
 #[cfg(target_os = "macos")]
-pub(in crate::dogfood) fn cancel(group: i32) -> Result<(), String> {
+pub(in crate::dogfood) fn cancel(group: i32) -> Result<(), MacCensusError> {
     cleanup(
         group,
         |group| {
@@ -85,7 +179,7 @@ pub(in crate::dogfood) fn cancel(group: i32) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn census() -> Result<Vec<u8>, String> {
+fn census() -> Result<Vec<u8>, MacCensusError> {
     use nix::fcntl::{fcntl, FcntlArg, OFlag};
     use std::io::{ErrorKind, Read};
     use std::process::{Child, Command, Stdio};
@@ -109,16 +203,20 @@ fn census() -> Result<Vec<u8>, String> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|error| format!("terminal census unavailable: {error}"))?,
+            .map_err(MacCensusError::TerminalProbeSpawn)?,
     );
-    let mut output = probe.0.stdout.take().ok_or("terminal census has no pipe")?;
-    let flags = fcntl(&output, FcntlArg::F_GETFL)
-        .map_err(|error| format!("terminal census pipe unavailable: {error}"))?;
+    let mut output = probe
+        .0
+        .stdout
+        .take()
+        .ok_or(MacCensusError::TerminalPipeMissing)?;
+    let flags =
+        fcntl(&output, FcntlArg::F_GETFL).map_err(MacCensusError::TerminalPipeUnavailable)?;
     fcntl(
         &output,
         FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
     )
-    .map_err(|error| format!("terminal census pipe could not be bounded: {error}"))?;
+    .map_err(MacCensusError::TerminalPipeUnbounded)?;
     let mut bytes = Vec::new();
     let mut buffer = [0; 4096];
     let mut eof = false;
@@ -131,22 +229,22 @@ fn census() -> Result<Vec<u8>, String> {
                 }
                 Ok(count) => {
                     if bytes.len() + count > MAX_CENSUS_BYTES {
-                        return Err("terminal group census exceeds 1 MiB".into());
+                        return Err(MacCensusError::TooManyBytes);
                     }
                     bytes.extend_from_slice(&buffer[..count]);
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == ErrorKind::Interrupted => (),
-                Err(error) => return Err(format!("terminal census read failed: {error}")),
+                Err(error) => return Err(MacCensusError::TerminalProbeRead(error)),
             }
         }
         if let Some(status) = probe
             .0
             .try_wait()
-            .map_err(|error| format!("terminal census wait failed: {error}"))?
+            .map_err(MacCensusError::TerminalProbeWait)?
         {
             if !status.success() {
-                return Err("terminal census command failed".into());
+                return Err(MacCensusError::TerminalProbeFailed);
             }
             if eof {
                 return Ok(bytes);
@@ -154,7 +252,7 @@ fn census() -> Result<Vec<u8>, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    Err("terminal census exceeded its 500 ms observation bound".into())
+    Err(MacCensusError::TerminalProbeDeadline)
 }
 
 /// Observe exit without releasing the leader's identity before the final census.
@@ -193,22 +291,21 @@ pub(in crate::dogfood) async fn root_exited(child: &tokio::process::Child) -> st
 pub(in crate::dogfood) async fn group_running(
     group: u32,
     deadline: tokio::time::Instant,
-) -> Result<bool, String> {
-    let group = i32::try_from(group)
-        .map_err(|_| "command process group exceeds platform identity bounds")?;
+) -> Result<bool, MacCensusError> {
+    let group = i32::try_from(group).map_err(MacCensusError::CommandGroupBounds)?;
     if group <= 1 {
-        return Err("command group observation requires a private positive group".into());
+        return Err(MacCensusError::NonPrivateCommand);
     }
     let bytes = census_async(deadline).await?;
     let running = parse(&bytes, group)?;
     if tokio::time::Instant::now() >= deadline {
-        return Err("command group cleanup exceeded its observation deadline".into());
+        return Err(MacCensusError::CommandDeadline);
     }
     Ok(running)
 }
 
 #[cfg(target_os = "macos")]
-async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String> {
+async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, MacCensusError> {
     use std::process::Stdio;
     use std::time::Duration;
     use tokio::io::AsyncReadExt;
@@ -216,7 +313,7 @@ async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String>
     use tokio::time::{timeout, timeout_at, Instant};
 
     if Instant::now() >= deadline {
-        return Err("command group cleanup exceeded its observation deadline".into());
+        return Err(MacCensusError::CommandDeadline);
     }
     // Fixed trusted executable and fields only: never inspect command content.
     let mut probe = Command::new("/bin/ps")
@@ -229,35 +326,36 @@ async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String>
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| format!("command group census unavailable: {error}"))?;
+        .map_err(MacCensusError::CommandProbeSpawn)?;
     let observed = timeout_at(
         deadline.min(Instant::now() + Duration::from_millis(500)),
         async {
             let output = probe
                 .stdout
                 .take()
-                .ok_or("command group census has no pipe")?;
+                .ok_or(MacCensusError::CommandPipeMissing)?;
             let mut bytes = Vec::new();
             output
                 .take(MAX_CENSUS_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .await
-                .map_err(|error| format!("command group census read failed: {error}"))?;
+                .map_err(MacCensusError::CommandProbeRead)?;
             if bytes.len() > MAX_CENSUS_BYTES {
-                return Err("command group census exceeds 1 MiB".to_owned());
+                return Err(MacCensusError::CommandProbeTooLarge);
             }
             let status = probe
                 .wait()
                 .await
-                .map_err(|error| format!("command group census wait failed: {error}"))?;
+                .map_err(MacCensusError::CommandProbeWait)?;
             if !status.success() {
-                return Err("command group census command failed".to_owned());
+                return Err(MacCensusError::CommandProbeFailed);
             }
             Ok(bytes)
         },
     )
     .await
-    .unwrap_or_else(|_| Err("command group census exceeded its observation bound".into()));
+    .map_err(MacCensusError::CommandProbeTimeout)
+    .and_then(|result| result);
     match observed {
         Ok(bytes) => Ok(bytes),
         Err(reason) => {
@@ -266,9 +364,11 @@ async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String>
             let reaped = timeout(Duration::from_millis(500), probe.wait()).await;
             match (killed, reaped) {
                 (Ok(()), Ok(Ok(_))) => Err(reason),
-                (killed, reaped) => Err(format!(
-                    "{reason}; census probe cleanup unconfirmed: kill={killed:?}, reap={reaped:?}"
-                )),
+                (killed, reaped) => Err(MacCensusError::ProbeCleanup {
+                    reason: Box::new(reason),
+                    killed,
+                    reaped,
+                }),
             }
         }
     }
@@ -276,12 +376,12 @@ async fn census_async(deadline: tokio::time::Instant) -> Result<Vec<u8>, String>
 
 #[cfg(test)]
 mod tests {
-    use super::{cleanup, parse};
+    use super::{cleanup, parse, MacCensusError};
     use nix::errno::Errno;
 
     #[test]
-    fn denied_group_cleanup_requires_a_complete_census_without_live_members() -> Result<(), String>
-    {
+    fn denied_group_cleanup_requires_a_complete_census_without_live_members(
+    ) -> Result<(), MacCensusError> {
         cleanup(10, |_| Err(Errno::EPERM), |_| parse(b"10 10 Z\n", 10))?;
         let mut snapshots = 0;
         let mut signals = 0;
@@ -305,7 +405,12 @@ mod tests {
             },
         )?;
         assert_eq!(signals, 2);
-        assert!(cleanup(10, |_| Err(Errno::EPERM), |_| Err("unreadable".into())).is_err());
+        assert!(cleanup(
+            10,
+            |_| Err(Errno::EPERM),
+            |_| Err(MacCensusError::MissingLeader)
+        )
+        .is_err());
         assert!(cleanup(
             10,
             |_| Err(Errno::EPERM),

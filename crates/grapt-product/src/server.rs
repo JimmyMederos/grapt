@@ -110,9 +110,19 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
         return Some(code);
     }
     if args == ["check-models"] {
+        use dogfood::first_use::ModelCheckError;
         let code = match dogfood::first_use::check_chatgpt_models(&mut io::stdin().lock()) {
             Ok(()) => 0,
-            Err(_) => refuse(
+            Err(
+                ModelCheckError::Read(_)
+                | ModelCheckError::InputBound
+                | ModelCheckError::Decode(_)
+                | ModelCheckError::EncodeSnapshot(_)
+                | ModelCheckError::SnapshotBound
+                | ModelCheckError::Inventory(_)
+                | ModelCheckError::ModelNotIssuable
+                | ModelCheckError::MissingContextLimit,
+            ) => refuse(
                 "the account model listing or public catalog is incompatible; nothing was created",
             ),
         };

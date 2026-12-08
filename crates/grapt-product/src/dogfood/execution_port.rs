@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use super::{
     backend_result::ExecutionFailure,
     execution_started::Started,
-    execution_types::{RunningWriteGrant, StopReason, TransientContext},
+    execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     native_notice_fence::ExternalNoticeFence,
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
@@ -48,7 +48,10 @@ pub(super) trait ExecutionPort: Send + Sync {
         -> BoxFuture<'a, Result<(), String>>;
     fn close_terminals(&self, session: &SessionId);
     fn cancel_processes(&self, session: &SessionId);
-    fn stop_terminals<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>>;
+    fn stop_terminals<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ProcessStopError>>;
     fn artifacts(&self) -> &FilesystemArtifactStore;
     fn session_target(&self, selected: Option<&Value>) -> Result<Option<ModelRef>, String>;
     fn cache_request_metadata(

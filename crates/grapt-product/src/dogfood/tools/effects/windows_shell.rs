@@ -3,6 +3,7 @@ use super::*;
 use crate::dogfood::tools::terminal::windows_diagnostics::{log_failure, Context};
 use crate::dogfood::tools::terminal::windows_job::ConfirmedJob;
 use std::os::windows::io::{AsHandle, OwnedHandle};
+use std::sync::Arc;
 use windows_spawn::{Command, CreationFlags, Stdio};
 
 #[cfg(test)]
@@ -59,9 +60,9 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
         Ok(child) => child,
         Err(failure) => {
             // A failed resume can leave a suspended root inside the job.
-            let terminated = job.terminate(1);
+            let terminated = job.terminate_observed(1);
             let confirmed = confirm(&job).await;
-            receipt.settled(terminated.and(confirmed));
+            receipt.settled(terminated.and(confirmed).map_err(Arc::new));
             return Err(log_failure(failure));
         }
     };
@@ -148,27 +149,32 @@ async fn wait(child: &mut windows_spawn::Child) -> std::io::Result<std::process:
 async fn stop(
     job: &ConfirmedJob,
     child: &mut windows_spawn::Child,
-) -> Result<std::process::ExitStatus, String> {
-    let terminated = job.terminate(1);
+) -> Result<std::process::ExitStatus, Arc<ShellCleanupError>> {
+    let terminated = job.terminate_observed(1);
     let reaped = match tokio::time::timeout(terminal::STOP_SETTLE_BOUND, wait(child)).await {
         Ok(Ok(status)) => Ok(status),
-        Ok(Err(error)) => Err(format!("shell root wait failed: {error}")),
-        Err(_) => Err("shell root exit was not confirmed".into()),
+        Ok(Err(error)) => Err(ShellCleanupError::RootWait(error)),
+        Err(error) => Err(ShellCleanupError::WindowsRootTimeout(error)),
     };
     let confirmed = confirm(job).await;
     terminated
         .and(reaped)
         .and_then(|status| confirmed.map(|()| status))
+        .map_err(Arc::new)
 }
 
-async fn confirm(job: &ConfirmedJob) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + terminal::stop::CONFIRM_BOUND;
+async fn confirm(job: &ConfirmedJob) -> Result<(), ShellCleanupError> {
+    let bound = terminal::stop::CONFIRM_BOUND;
+    let deadline = tokio::time::Instant::now() + bound;
     loop {
-        if job.exited()? {
+        if job.active_observed()? == 0 {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(terminal::windows_job::unconfirmed(job.active()?));
+            return Err(ShellCleanupError::JobMembersRemain {
+                active: job.active_observed()?,
+                bound,
+            });
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

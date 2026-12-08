@@ -50,7 +50,10 @@ impl ServiceDriver {
     ) -> Result<(), String> {
         tokio::pin!(stop);
         match self {
-            Self::Ready(driver) => driver.run_until_shutdown(stop).await,
+            Self::Ready(driver) => driver
+                .run_until_shutdown(stop)
+                .await
+                .map_err(|error| error.to_string()),
             Self::Pending(pending) => tokio::select! {
                 reason = &mut stop => { let _reason = reason; Ok(()) },
                 driver = &mut pending.driver => {
@@ -61,7 +64,7 @@ impl ServiceDriver {
                     if let Some(seat) = pending.seat.take() {
                         seat.send_replace(driver.seat_wake());
                     }
-                    driver.run_until_shutdown(stop).await
+                    driver.run_until_shutdown(stop).await.map_err(|error| error.to_string())
                 },
             },
         }
