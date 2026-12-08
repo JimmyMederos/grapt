@@ -1,5 +1,5 @@
 //! Cancellation-safe idle intake uses the channel's existing frame accumulator.
-use super::{ChannelError, McpChannel};
+use super::{ChannelError, DisconnectError, McpChannel};
 use crate::McpProtocolError;
 use std::{
     future::Future,
@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
     pub fn poll_idle(&mut self, cx: &mut Context<'_>) -> Result<(), ChannelError> {
         if self.write_in_progress {
-            return Err(ChannelError::Disconnected("interrupted frame write".into()));
+            return Err(DisconnectError::InterruptedWrite.into());
         }
         match self.poll_idle_reply(cx) {
             Poll::Pending => return Ok(()),
@@ -96,11 +96,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                 .transpose()
             {
                 Ok(changed) => changed.unwrap_or(false),
-                Err(error) => {
-                    return Poll::Ready(Err(ChannelError::Protocol(McpProtocolError::Malformed(
-                        error,
-                    ))))
-                }
+                Err(error) => return Poll::Ready(Err(ChannelError::RootsNotification(error))),
             };
             if changed {
                 let frame = serde_json::json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"}).to_string();
@@ -112,20 +108,18 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> McpChannel<R, W> {
                 match Pin::new(&mut self.writer).poll_write(cx, &frame[*offset..]) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Ok(0)) => {
-                        return Poll::Ready(Err(ChannelError::Disconnected(
-                            "idle reply write ended".into(),
-                        )))
+                        return Poll::Ready(Err(DisconnectError::IdleWriteEnded.into()))
                     }
                     Poll::Ready(Ok(written)) => *offset += written,
                     Poll::Ready(Err(error)) => {
-                        return Poll::Ready(Err(ChannelError::Disconnected(error.to_string())))
+                        return Poll::Ready(Err(DisconnectError::Io(error).into()))
                     }
                 }
             }
             match Pin::new(&mut self.writer).poll_flush(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
-                    return Poll::Ready(Err(ChannelError::Disconnected(error.to_string())))
+                    return Poll::Ready(Err(DisconnectError::Io(error).into()))
                 }
                 Poll::Ready(Ok(())) => self.idle_reply = None,
             }

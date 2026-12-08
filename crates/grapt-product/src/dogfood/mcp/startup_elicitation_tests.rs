@@ -20,7 +20,7 @@ impl ServerRequestHandler for Consent {
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
         dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
-    ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+    ) -> grapt_mcp::host::RequestFuture<'a> {
         Box::pin(async move {
             assert!(dispatch.is_none());
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -135,14 +135,14 @@ impl ServerRequestHandler for HumanReply {
         &'a mut self,
         request: &'a grapt_mcp::incoming::ServerRequest,
         dispatch: Option<&'a grapt_store::form::global::CallDispatch>,
-    ) -> grapt_runtime::BoxFuture<'a, Result<Value, String>> {
+    ) -> grapt_mcp::host::RequestFuture<'a> {
         Box::pin(async move {
             assert!(dispatch.is_none());
             let url = grapt_mcp::elicitation::UrlElicitation::parse(request.params())?;
             // A real human-scale delay, not a reduced startup or round
             // allowance. Virtual time keeps the author regression light.
             tokio::time::sleep(Duration::from_secs(60)).await;
-            url.response(&json!({"decision":"accept"}))
+            Ok(url.response(&json!({"decision":"accept"}))?)
         })
     }
 }

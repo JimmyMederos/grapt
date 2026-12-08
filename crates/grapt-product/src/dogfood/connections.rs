@@ -150,7 +150,8 @@ fn server_map<'c>(
             }
         }
         if let Some(fields) = config.get("timeout") {
-            *global = McpTimeouts::layer(*global, fields, "the global MCP")?;
+            *global = McpTimeouts::layer(*global, fields, "the global MCP")
+                .map_err(|error| error.to_string())?;
         }
     }
     let servers = if oracle_shape {
@@ -204,7 +205,8 @@ impl Admitted {
             return Ok(());
         }
         let declaration =
-            grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)?;
+            grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)
+                .map_err(|error| error.to_string())?;
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
         if !matches!(declaration, super::mcp::Declaration::Disabled)

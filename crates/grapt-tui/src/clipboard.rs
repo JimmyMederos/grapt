@@ -271,7 +271,8 @@ impl Platform {
                 .map(Some),
             Action::Paste => {
                 if let Some(bytes) = read::read_image().map_err(str::to_owned)? {
-                    let image = grapt_image::prepare(bytes, grapt_image::Detail::High)?;
+                    let image = grapt_image::prepare(bytes, grapt_image::Detail::High)
+                        .map_err(|error| error.to_string())?;
                     return crate::images::prepared("Clipboard image".into(), image)
                         .map(|image| Content::Image(image, None))
                         .map(Some);

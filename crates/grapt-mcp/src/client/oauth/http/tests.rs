@@ -81,7 +81,8 @@ async fn actual_tls_discovery_registration_and_token_exchange_use_no_resource_cr
             .windows("PRIVATE_FIXTURE".len())
             .any(|value| value == b"PRIVATE_FIXTURE"));
     }
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -119,7 +120,8 @@ async fn actual_tls_token_redirect_is_not_followed_and_provider_errors_are_not_r
         .await;
     assert!(matches!(result, Err(OAuthHttpError::TokenRejected)));
     assert!(!format!("{result:?}").contains("PRIVATE_PROVIDER_WORDS"));
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -143,7 +145,8 @@ async fn actual_tls_stalled_token_body_keeps_the_original_deadline() -> TestResu
         1,
         "deadline expired before the intended body witness executed"
     );
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -176,7 +179,8 @@ async fn discovery_does_not_substitute_a_different_issuer_or_call_its_token_endp
         .map_err(|_| "record lock")?
         .iter()
         .all(|request| request.method == "GET"));
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -207,7 +211,8 @@ async fn discovery_server_fault_is_not_relabelled_as_absent_metadata() -> TestRe
         .discover(&format!("{}/mcp", server.base), Duration::from_secs(10))
         .await;
     assert!(matches!(result, Err(OAuthHttpError::Status(503))));
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -248,7 +253,8 @@ async fn oversized_encoded_and_ambiguous_token_responses_are_refused_before_expo
             "invalid token response was accepted"
         );
     }
-    server.finish()
+    server.finish()?;
+    Ok(())
 }
 
 #[tokio::test]

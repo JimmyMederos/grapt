@@ -627,7 +627,10 @@ fn review_ids_images_ignore_foreign_results_and_keep_retry_ownership() -> Result
     let (other, _) = handoff.envelope(Command::Submit("unrelated prompt".into()));
     let mut images = crate::images::Images::default();
     let image = |name: &str| {
-        crate::images::prepared(name.into(), grapt_image::prepare_rgba(2, 2, vec![255; 16])?)
+        crate::images::prepared(
+            name.into(),
+            grapt_image::prepare_rgba(2, 2, vec![255; 16]).map_err(|error| error.to_string())?,
+        )
     };
     images.add(image("original.png")?)?;
     images.submission("image prompt".into())?;

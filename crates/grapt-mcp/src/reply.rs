@@ -1,5 +1,8 @@
 //! Reply correlation precedes payload handling; private error data survives decoding.
-use crate::{elicitation::UrlRequirements, McpBounds, McpProtocolError, RequestId};
+use crate::{
+    elicitation::{ElicitationError, UrlRequirements},
+    McpBounds, McpProtocolError, RequestId,
+};
 use serde_json::Value;
 
 /// Bounded by the incoming frame; never formatted into diagnostics or model results.
@@ -30,8 +33,7 @@ pub fn decode_reply(
             offered: frame.len(),
         });
     }
-    let value: Value = serde_json::from_slice(frame)
-        .map_err(|error| McpProtocolError::Malformed(error.to_string()))?;
+    let value: Value = serde_json::from_slice(frame).map_err(McpProtocolError::json_error)?;
     let object = value.as_object().ok_or(McpProtocolError::NotAnObject)?;
     match object.get("jsonrpc").and_then(Value::as_str) {
         Some("2.0") => {}
@@ -60,8 +62,9 @@ pub fn decode_reply(
                 // Never expose this error's message or URL material through Display.
                 let requirements = error
                     .get("data")
-                    .and_then(|data| UrlRequirements::parse(data).ok())
-                    .ok_or(McpProtocolError::InvalidUrlElicitationRequired)?;
+                    .ok_or(ElicitationError::MissingRequirements)
+                    .and_then(UrlRequirements::parse)
+                    .map_err(McpProtocolError::InvalidUrlElicitationRequired)?;
                 return Err(McpProtocolError::UrlElicitationRequired(requirements));
             }
             let message = error

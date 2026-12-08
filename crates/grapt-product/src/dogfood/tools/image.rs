@@ -94,7 +94,7 @@ pub(super) fn run(
         return Err("image target changed during reading".into());
     }
     let detail = args.detail.unwrap_or(Detail::High);
-    let prepared = prepare_image::prepare(bytes, detail)?;
+    let prepared = prepare_image::prepare(bytes, detail).map_err(|error| error.to_string())?;
     let receipt = serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),
         data: base64::engine::general_purpose::STANDARD.encode(prepared.bytes),
@@ -112,7 +112,7 @@ pub(super) fn run(
 
 /// Explicitly supplied user bytes reuse preparation and the immutable receipt format.
 pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let image = prepare_image::prepare(bytes, Detail::High)?;
+    let image = prepare_image::prepare(bytes, Detail::High).map_err(|error| error.to_string())?;
     serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),
         data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
@@ -147,7 +147,8 @@ pub(in crate::dogfood) fn replay(output: &str) -> Result<(CodexToolText, InputIm
     if pixels.len() > PREPARED_BYTES {
         return Err("image receipt pixels exceed their byte bound".into());
     }
-    prepare_image::validate_capture(&pixels, media, (receipt.width, receipt.height))?;
+    prepare_image::validate_capture(&pixels, media, (receipt.width, receipt.height))
+        .map_err(|error| error.to_string())?;
     let image = InputImage::try_new(
         media,
         receipt.data,

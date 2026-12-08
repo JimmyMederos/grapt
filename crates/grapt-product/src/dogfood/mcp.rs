@@ -172,17 +172,25 @@ async fn run_call_with<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     let outcome = match &replied {
         Ok(_) => CallOutcome::Completed,
         Err(ChannelError::TimedOut) => CallOutcome::TimedOut,
-        Err(ChannelError::Disconnected(_)) => CallOutcome::Disconnected,
-        Err(ChannelError::Protocol(_) | ChannelError::CredentialStorageUnavailable) => {
-            CallOutcome::Refused
+        Err(ChannelError::Disconnected(_) | ChannelError::CancelAtDeadline(_)) => {
+            CallOutcome::Disconnected
         }
+        Err(
+            ChannelError::Protocol(_)
+            | ChannelError::CancelNotification(_)
+            | ChannelError::RootsNotification(_)
+            | ChannelError::CredentialStorageUnavailable,
+        ) => CallOutcome::Refused,
     };
     let settled = lease.finish(outcome);
 
     let result = replied.map_err(|error| match error {
         ChannelError::TimedOut => McpCallRefusal::TimedOut,
-        ChannelError::Disconnected(detail) => McpCallRefusal::Disconnected(detail),
-        ChannelError::Protocol(error) => McpCallRefusal::Protocol(error.to_string()),
+        ChannelError::Disconnected(error) => McpCallRefusal::Disconnected(error.to_string()),
+        ChannelError::CancelAtDeadline(error) => McpCallRefusal::Disconnected(error.to_string()),
+        error @ (ChannelError::Protocol(_)
+        | ChannelError::CancelNotification(_)
+        | ChannelError::RootsNotification(_)) => McpCallRefusal::Protocol(error.to_string()),
         ChannelError::CredentialStorageUnavailable => McpCallRefusal::CredentialStorageUnavailable,
     })?;
     settled.map_err(|error| McpCallRefusal::Session(error.to_string()))?;

@@ -2,7 +2,7 @@
 //! Modified by Grapt: decode, pixel and encoded-output bounds; no shared cache.
 //! PNG/JPEG quality selection also.
 //! Copyright 2023-2026 SpaceXAI. Apache-2.0.
-use crate::{validation, Detail, ImageMedia, PREPARED_BYTES};
+use crate::{validation, Detail, ImageError, ImageMedia, PREPARED_BYTES};
 use ::image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
@@ -14,7 +14,7 @@ pub struct PreparedImage {
     pub height: u32,
 }
 
-pub fn prepare(bytes: Vec<u8>, detail: Detail) -> Result<PreparedImage, String> {
+pub fn prepare(bytes: Vec<u8>, detail: Detail) -> Result<PreparedImage, ImageError> {
     prepare_with_transparency(bytes, detail, false)
 }
 
@@ -22,23 +22,23 @@ pub(crate) fn prepare_with_transparency(
     bytes: Vec<u8>,
     detail: Detail,
     source_transparency: bool,
-) -> Result<PreparedImage, String> {
+) -> Result<PreparedImage, ImageError> {
     if bytes.len() > 16 * 1024 * 1024 {
-        return Err("image source exceeds 16 MiB".into());
+        return Err(ImageError::SourceBound);
     }
-    let format = ::image::guess_format(&bytes).map_err(|_| "invalid or unsupported image data")?;
+    let format = ::image::guess_format(&bytes).map_err(ImageError::UnknownFormat)?;
     let media = match format {
         ImageFormat::Png => ImageMedia::Png,
         ImageFormat::Jpeg => ImageMedia::Jpeg,
         ImageFormat::Gif => ImageMedia::Gif,
         ImageFormat::WebP => ImageMedia::Webp,
-        _ => return Err("supported image formats are PNG, JPEG, GIF and WebP".into()),
+        _ => return Err(ImageError::UnsupportedFormat),
     };
     let (mut decoded, orientation) = decode(&bytes, format, None)?;
     let (width, height) = decoded.dimensions();
     if matches!(detail, Detail::Original) && format != ImageFormat::Gif {
         if bytes.len() > PREPARED_BYTES || width > 4096 || height > 4096 {
-            return Err("original image exceeds 700 KiB or 4096 pixels; use high detail".into());
+            return Err(ImageError::OriginalBound);
         }
         return Ok(PreparedImage {
             bytes,
@@ -55,7 +55,7 @@ pub(crate) fn prepare_with_transparency(
     // Each encoding is independently bounded even for incompressible pixels.
     let original = matches!(detail, Detail::Original);
     if original && (width > 4096 || height > 4096) {
-        return Err("original image exceeds 4096 pixels; use high detail".into());
+        return Err(ImageError::OriginalTranscodeDimensions);
     }
     let longest = width.max(height);
     let mut previous = None;
@@ -77,7 +77,7 @@ pub(crate) fn prepare_with_transparency(
         let mut encoded = Cursor::new(Vec::new());
         resized
             .write_to(&mut encoded, ImageFormat::Png)
-            .map_err(|error| format!("image encode failed: {error}"))?;
+            .map_err(ImageError::EncodePng)?;
         if encoded.get_ref().len() <= PREPARED_BYTES {
             return Ok(PreparedImage {
                 bytes: encoded.into_inner(),
@@ -92,7 +92,7 @@ pub(crate) fn prepare_with_transparency(
                 let mut jpeg = Vec::new();
                 ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
                     .encode_image(&resized)
-                    .map_err(|error| format!("image JPEG encode failed: {error}"))?;
+                    .map_err(ImageError::EncodeJpeg)?;
                 if jpeg.len() <= PREPARED_BYTES {
                     return Ok(PreparedImage {
                         bytes: jpeg,
@@ -104,7 +104,7 @@ pub(crate) fn prepare_with_transparency(
             }
         }
     }
-    Err("prepared image exceeds the capture bound".into())
+    Err(ImageError::CaptureBound)
 }
 
 /// Inspect native alpha samples without allocating or rounding 16-bit values.
@@ -126,7 +126,7 @@ pub fn validate_capture(
     bytes: &[u8],
     media: ImageMedia,
     expected: (u32, u32),
-) -> Result<(), String> {
+) -> Result<(), ImageError> {
     let format = match media {
         ImageMedia::Png => ImageFormat::Png,
         ImageMedia::Jpeg => ImageFormat::Jpeg,
@@ -141,9 +141,9 @@ fn decode(
     bytes: &[u8],
     format: ImageFormat,
     expected: Option<(u32, u32)>,
-) -> Result<(DynamicImage, ::image::metadata::Orientation), String> {
+) -> Result<(DynamicImage, ::image::metadata::Orientation), ImageError> {
     if !validation::complete(format, bytes) {
-        return Err("image container is truncated or corrupt".into());
+        return Err(ImageError::InvalidContainer);
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = ::image::Limits::default();
@@ -151,20 +151,15 @@ fn decode(
     limits.max_image_height = Some(16384);
     limits.max_alloc = Some(192 * 1024 * 1024);
     reader.limits(limits);
-    let mut decoder = reader
-        .into_decoder()
-        .map_err(|error| format!("image decoder refused input: {error}"))?;
+    let mut decoder = reader.into_decoder().map_err(ImageError::Decoder)?;
     let (header_width, header_height) = decoder.dimensions();
     if u64::from(header_width) * u64::from(header_height) > 32_000_000 {
-        return Err("image exceeds the 32 megapixel decode bound".into());
+        return Err(ImageError::PixelBound);
     }
     if expected.is_some_and(|size| size != (header_width, header_height)) {
-        return Err("image pixels disagree with the captured dimensions".into());
+        return Err(ImageError::CaptureDimensions);
     }
-    let orientation = decoder
-        .orientation()
-        .map_err(|error| format!("image orientation: {error}"))?;
-    let decoded = DynamicImage::from_decoder(decoder)
-        .map_err(|error| format!("image decode failed: {error}"))?;
+    let orientation = decoder.orientation().map_err(ImageError::Orientation)?;
+    let decoded = DynamicImage::from_decoder(decoder).map_err(ImageError::Decode)?;
     Ok((decoded, orientation))
 }

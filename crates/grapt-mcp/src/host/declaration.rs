@@ -1,8 +1,70 @@
 //! Transport declarations and bounded validation, independent of configuration sources.
-use crate::host::timeouts::McpTimeouts;
+use crate::host::timeouts::{McpTimeouts, TimeoutError};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeclarationError {
+    #[error("MCP server {name} cwd must be a string")]
+    CwdNotString { name: String },
+    #[error("MCP server {name} cwd must not be empty")]
+    CwdEmpty { name: String },
+    #[error("MCP server {name} cwd exceeds its 4096-byte bound")]
+    CwdBound { name: String },
+    #[error("MCP server {name} environment must be an object")]
+    EnvironmentNotObject { name: String },
+    #[error("MCP server {name} environment declares more than 256 entries")]
+    EnvironmentCount { name: String },
+    #[error("MCP server {name} environment has an invalid variable name")]
+    EnvironmentName { name: String },
+    #[error("MCP server {name} environment variable {key} contains an invalid character")]
+    EnvironmentNameCharacter { name: String, key: String },
+    #[error("MCP server {name} environment variable {key} must be a string")]
+    EnvironmentNotString { name: String, key: String },
+    #[error("MCP server {name} environment variable {key} exceeds its 32768-byte bound")]
+    EnvironmentValueBound { name: String, key: String },
+    #[error("MCP server {name} environment variable {key} contains a NUL")]
+    EnvironmentValueNul { name: String, key: String },
+    #[error("MCP server {name} headers must be an object")]
+    HeadersNotObject { name: String },
+    #[error("MCP server {name} headers declares more than 256 entries")]
+    HeadersCount { name: String },
+    #[error("MCP server {name} headers name is invalid")]
+    HeaderName { name: String },
+    #[error("MCP server {name} headers value is invalid")]
+    HeaderValue { name: String },
+    #[error("MCP server name is invalid")]
+    ServerName,
+    #[error("MCP server config must be an object")]
+    ConfigNotObject,
+    #[error("MCP server config requires a type")]
+    MissingConfigType,
+    #[error("MCP server config requires a local or remote type")]
+    InvalidConfigType,
+    #[error("MCP server config contains unknown field {key}")]
+    UnknownField { key: String },
+    #[error("local MCP command is invalid")]
+    RuntimeCommand,
+    #[error("remote MCP URL is required")]
+    MissingUrl,
+    #[error("remote MCP URL must use HTTP(S)")]
+    UrlScheme,
+    #[error("runtime MCP OAuth registration is not composed")]
+    RuntimeOAuth,
+    #[error("local MCP command must be an array")]
+    CommandNotArray,
+    #[error("local MCP command is invalid or exceeds its argument bound")]
+    CommandBounds,
+    #[error("MCP OAuth setting must be boolean")]
+    OAuthNotBoolean,
+    #[error("MCP declaration requires a local or remote type")]
+    InvalidDeclarationType,
+    #[error("remote MCP URL is invalid")]
+    InvalidUrl(#[source] url::ParseError),
+    #[error("{0}")]
+    Timeout(#[from] TimeoutError),
+}
 
 /// One declared server, as configuration described it.
 #[derive(Clone, PartialEq, Eq)]
@@ -101,18 +163,28 @@ impl std::fmt::Debug for Declaration {
 /// depend on state outside the configuration -- two identical configs could
 /// then disagree, and a server could be retired by something moving on disk.
 /// `.` and `..` are folded textually and nothing else is.
-fn resolve_cwd(value: Option<&Value>, location: &str, name: &str) -> Result<String, String> {
+fn resolve_cwd(
+    value: Option<&Value>,
+    location: &str,
+    name: &str,
+) -> Result<String, DeclarationError> {
     let Some(value) = value else {
         return Ok(normalise_lexically(Path::new(location)));
     };
     let declared = value
         .as_str()
-        .ok_or_else(|| format!("MCP server {name} cwd must be a string"))?;
+        .ok_or_else(|| DeclarationError::CwdNotString {
+            name: name.to_owned(),
+        })?;
     if declared.is_empty() {
-        return Err(format!("MCP server {name} cwd must not be empty"));
+        return Err(DeclarationError::CwdEmpty {
+            name: name.to_owned(),
+        });
     }
     if declared.len() > 4096 {
-        return Err(format!("MCP server {name} cwd exceeds its 4096-byte bound"));
+        return Err(DeclarationError::CwdBound {
+            name: name.to_owned(),
+        });
     }
     // Relative against the workspace, as the frozen contract resolves it; an
     // absolute path is taken as given, which `join` already does.
@@ -192,65 +264,74 @@ fn normalise_lexically(path: &Path) -> String {
 fn server_environment(
     value: Option<&Value>,
     name: &str,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>, DeclarationError> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
     let object = value
         .as_object()
-        .ok_or_else(|| format!("MCP server {name} environment must be an object"))?;
+        .ok_or_else(|| DeclarationError::EnvironmentNotObject {
+            name: name.to_owned(),
+        })?;
     if object.len() > 256 {
-        return Err(format!(
-            "MCP server {name} environment declares more than 256 entries"
-        ));
+        return Err(DeclarationError::EnvironmentCount {
+            name: name.to_owned(),
+        });
     }
     let mut entries = BTreeMap::new();
     for (key, value) in object {
         if key.is_empty() || key.len() > 1024 {
-            return Err(format!(
-                "MCP server {name} environment has an invalid variable name"
-            ));
+            return Err(DeclarationError::EnvironmentName {
+                name: name.to_owned(),
+            });
         }
         // A NUL or `=` in a name is rejected by the OS at spawn with a message
         // that names neither the server nor the variable.
         if key.contains('\0') || key.contains('=') {
-            return Err(format!(
-                "MCP server {name} environment variable {key} contains an invalid character"
-            ));
+            return Err(DeclarationError::EnvironmentNameCharacter {
+                name: name.to_owned(),
+                key: key.to_owned(),
+            });
         }
-        let text = value.as_str().ok_or_else(|| {
-            format!("MCP server {name} environment variable {key} must be a string")
-        })?;
+        let text = value
+            .as_str()
+            .ok_or_else(|| DeclarationError::EnvironmentNotString {
+                name: name.to_owned(),
+                key: key.to_owned(),
+            })?;
         if text.len() > 32_768 {
-            return Err(format!(
-                "MCP server {name} environment variable {key} exceeds its 32768-byte bound"
-            ));
+            return Err(DeclarationError::EnvironmentValueBound {
+                name: name.to_owned(),
+                key: key.to_owned(),
+            });
         }
         if text.contains('\0') {
-            return Err(format!(
-                "MCP server {name} environment variable {key} contains a NUL"
-            ));
+            return Err(DeclarationError::EnvironmentValueNul {
+                name: name.to_owned(),
+                key: key.to_owned(),
+            });
         }
         entries.insert(key.clone(), text.to_owned());
     }
     Ok(entries)
 }
 
-fn string_map(
+fn server_headers(
     value: Option<&Value>,
     name: &str,
-    field: &str,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>, DeclarationError> {
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
     let object = value
         .as_object()
-        .ok_or_else(|| format!("MCP server {name} {field} must be an object"))?;
+        .ok_or_else(|| DeclarationError::HeadersNotObject {
+            name: name.to_owned(),
+        })?;
     if object.len() > 256 {
-        return Err(format!(
-            "MCP server {name} {field} declares more than 256 entries"
-        ));
+        return Err(DeclarationError::HeadersCount {
+            name: name.to_owned(),
+        });
     }
     object
         .iter()
@@ -261,7 +342,9 @@ fn string_map(
                     .chars()
                     .any(|character| matches!(character, '\0' | '\r' | '\n'))
             {
-                return Err(format!("MCP server {name} {field} name is invalid"));
+                return Err(DeclarationError::HeaderName {
+                    name: name.to_owned(),
+                });
             }
             let value = value.as_str().filter(|value| {
                 value.len() <= 32_768
@@ -271,7 +354,9 @@ fn string_map(
             });
             value
                 .map(|value| (key.clone(), value.to_owned()))
-                .ok_or_else(|| format!("MCP server {name} {field} value is invalid"))
+                .ok_or_else(|| DeclarationError::HeaderValue {
+                    name: name.to_owned(),
+                })
         })
         .collect()
 }
@@ -280,19 +365,28 @@ pub fn runtime_declaration(
     location: &str,
     name: &str,
     config: &Value,
-) -> Result<Declaration, String> {
+) -> Result<Declaration, DeclarationError> {
     if name.is_empty() || name.len() > 1_024 {
-        return Err("MCP server name is invalid".to_owned());
+        return Err(DeclarationError::ServerName);
     }
     let fields = config
         .as_object()
-        .ok_or_else(|| "MCP server config must be an object".to_owned())?;
+        .ok_or(DeclarationError::ConfigNotObject)?;
     let kind = fields
         .get("type")
         .and_then(Value::as_str)
-        .ok_or_else(|| "MCP server config requires a type".to_owned())?;
-    let allowed = match kind {
-        "local" => [
+        .ok_or(DeclarationError::MissingConfigType)?;
+    enum Transport {
+        Local,
+        Remote,
+    }
+    let transport = match kind {
+        "local" => Transport::Local,
+        "remote" => Transport::Remote,
+        _ => return Err(DeclarationError::InvalidConfigType),
+    };
+    let allowed = match transport {
+        Transport::Local => [
             "type",
             "command",
             "cwd",
@@ -302,14 +396,15 @@ pub fn runtime_declaration(
             "timeout",
         ]
         .as_slice(),
-        "remote" => [
+        Transport::Remote => [
             "type", "url", "headers", "oauth", "disabled", "codemode", "timeout",
         ]
         .as_slice(),
-        _ => return Err("MCP server config requires a local or remote type".to_owned()),
     };
     if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(format!("MCP server config contains unknown field {key}"));
+        return Err(DeclarationError::UnknownField {
+            key: key.to_owned(),
+        });
     }
     if fields.get("disabled").and_then(Value::as_bool) == Some(true) {
         return Ok(Declaration::Disabled);
@@ -319,8 +414,8 @@ pub fn runtime_declaration(
         .map(|value| McpTimeouts::layer(McpTimeouts::default(), value, "the runtime MCP"))
         .transpose()?
         .unwrap_or_default();
-    match kind {
-        "local" => {
+    match transport {
+        Transport::Local => {
             let command = fields
                 .get("command")
                 .and_then(Value::as_array)
@@ -333,7 +428,7 @@ pub fn runtime_declaration(
                                 .is_some_and(|text| text.len() <= 32_768 && !text.contains('\0'))
                         })
                 })
-                .ok_or_else(|| "local MCP command is invalid".to_owned())?;
+                .ok_or(DeclarationError::RuntimeCommand)?;
             Ok(Declaration::Local {
                 command: command
                     .iter()
@@ -345,30 +440,29 @@ pub fn runtime_declaration(
                 timeouts,
             })
         }
-        "remote" => {
+        Transport::Remote => {
             let raw = fields
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "remote MCP URL is required".to_owned())?;
-            let url = url::Url::parse(raw).map_err(|_| "remote MCP URL is invalid".to_owned())?;
+                .ok_or(DeclarationError::MissingUrl)?;
+            let url = url::Url::parse(raw).map_err(DeclarationError::InvalidUrl)?;
             if !matches!(url.scheme(), "http" | "https") {
-                return Err("remote MCP URL must use HTTP(S)".to_owned());
+                return Err(DeclarationError::UrlScheme);
             }
             let oauth = fields
                 .get("oauth")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if fields.get("oauth").is_some_and(|value| !value.is_boolean()) || oauth {
-                return Err("runtime MCP OAuth registration is not composed".to_owned());
+                return Err(DeclarationError::RuntimeOAuth);
             }
             Ok(Declaration::Remote {
                 url: url.to_string(),
-                headers: string_map(fields.get("headers"), name, "headers")?,
+                headers: server_headers(fields.get("headers"), name)?,
                 oauth,
                 timeouts,
             })
         }
-        _ => Err("MCP server config type changed during validation".to_owned()),
     }
 }
 
@@ -379,15 +473,15 @@ pub fn configured_declaration(
     name: &str,
     fields: &serde_json::Map<String, Value>,
     global: McpTimeouts,
-) -> Result<Declaration, String> {
+) -> Result<Declaration, DeclarationError> {
     Ok(match fields.get("type").and_then(Value::as_str) {
         Some("local") => {
             let command = fields
                 .get("command")
                 .and_then(Value::as_array)
-                .ok_or_else(|| "local MCP command must be an array".to_owned())?;
+                .ok_or(DeclarationError::CommandNotArray)?;
             if command.is_empty() || command.len() > 128 || !command.iter().all(Value::is_string) {
-                return Err("local MCP command is invalid or exceeds its argument bound".to_owned());
+                return Err(DeclarationError::CommandBounds);
             }
             // PER-SERVER OVERRIDES THE GLOBAL, which is what makes the
             // global a default rather than a ceiling.
@@ -410,18 +504,18 @@ pub fn configured_declaration(
             let raw = fields
                 .get("url")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "remote MCP URL is required".to_owned())?;
-            let url = url::Url::parse(raw).map_err(|_| "remote MCP URL is invalid".to_owned())?;
+                .ok_or(DeclarationError::MissingUrl)?;
+            let url = url::Url::parse(raw).map_err(DeclarationError::InvalidUrl)?;
             if !matches!(url.scheme(), "http" | "https") {
-                return Err("remote MCP URL must use HTTP(S)".to_owned());
+                return Err(DeclarationError::UrlScheme);
             }
             Declaration::Remote {
                 url: url.to_string(),
-                headers: string_map(fields.get("headers"), name, "headers")?,
+                headers: server_headers(fields.get("headers"), name)?,
                 oauth: match fields.get("oauth") {
                     None => false,
                     Some(Value::Bool(enabled)) => *enabled,
-                    _ => return Err("MCP OAuth setting must be boolean".to_owned()),
+                    _ => return Err(DeclarationError::OAuthNotBoolean),
                 },
                 timeouts: match fields.get("timeout") {
                     Some(value) => {
@@ -431,7 +525,7 @@ pub fn configured_declaration(
                 },
             }
         }
-        _ => return Err("MCP declaration requires a local or remote type".to_owned()),
+        _ => return Err(DeclarationError::InvalidDeclarationType),
     })
 }
 

@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 #[derive(Debug, thiserror::Error)]
 pub enum PermissionError {
     #[error(transparent)]
-    Store(#[from] WriteError),
+    Store(PermissionWriteError),
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("permission {id}: durable record corrupt: {reason}")]
@@ -42,6 +42,82 @@ pub enum PermissionError {
     InvalidAction { action: String },
     #[error("event version 1 must exist")]
     Version,
+}
+
+impl From<WriteError> for PermissionError {
+    fn from(error: WriteError) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PermissionWriteError {
+    #[error(transparent)]
+    Store(WriteError),
+    #[error("projector {name} failed: {source}")]
+    ProjectionRefused {
+        name: String,
+        source: rusqlite::Error,
+    },
+}
+
+impl From<WriteError> for PermissionWriteError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            // The store's projector seam uses this variant to carry the
+            // SQLite cause. Live permission projection failures have always
+            // been treated as refusals.
+            WriteError::ProjectorStorage { name, source } if name == PermissionProjector::NAME => {
+                Self::ProjectionRefused { name, source }
+            }
+            error => Self::Store(error),
+        }
+    }
+}
+
+impl PermissionWriteError {
+    /// Whether storage failed independently of a refused permission projection.
+    pub fn is_storage_failure(&self) -> bool {
+        match self {
+            Self::Store(error) => error.is_storage_failure(),
+            Self::ProjectionRefused { .. } => false,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PermissionProjectionError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Event(#[from] crate::PermissionEventError),
+    #[error("permission withdrawal names another session")]
+    WithdrawalSession,
+    #[error("permission {request}: transition affected {affected} rows (expected exactly 1; wrong session or unknown request)")]
+    TransitionRows {
+        request: PermissionId,
+        affected: usize,
+    },
+    #[error("permission {request}: saved resources exceed the replay bound")]
+    SavedResourceCount { request: PermissionId },
+    #[error("permission {request}: {source}")]
+    SavedRule {
+        request: PermissionId,
+        #[source]
+        source: SavedRuleBound,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SavedRuleBound {
+    #[error("saved permission project exceeds its byte bound")]
+    Project,
+    #[error("saved permission action exceeds its byte bound")]
+    Action,
+    #[error("saved permission resource exceeds its byte bound")]
+    Resource,
 }
 
 /// Durable status of a permission request row.
@@ -140,35 +216,32 @@ fn affect_one(
     sql: &str,
     params: impl rusqlite::Params,
     request: &PermissionId,
-) -> Result<(), String> {
-    let n = tx.execute(sql, params).map_err(|e| e.to_string())?;
-    if n != 1 {
-        return Err(format!(
-            "permission {request}: transition affected {n} rows (expected exactly 1; wrong session or unknown request)"
-        ));
+) -> Result<(), PermissionProjectionError> {
+    let affected = tx.execute(sql, params)?;
+    if affected != 1 {
+        return Err(PermissionProjectionError::TransitionRows {
+            request: request.clone(),
+            affected,
+        });
     }
     Ok(())
 }
 
-fn encode_projection_value(value: Option<&Value>) -> Result<Option<String>, String> {
-    value
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|error| error.to_string())
+fn encode_projection_value(value: Option<&Value>) -> serde_json::Result<Option<String>> {
+    value.map(serde_json::to_string).transpose()
 }
 
 fn project_http_asked(
     tx: &Transaction<'_>,
     id: &PermissionId,
     coordinates: &crate::event::PermissionAskedCoordinates,
-) -> Result<(), String> {
-    let resources = serde_json::to_string(&coordinates.resources).map_err(|e| e.to_string())?;
+) -> Result<(), PermissionProjectionError> {
+    let resources = serde_json::to_string(&coordinates.resources)?;
     let save = coordinates
         .save
         .as_ref()
         .map(serde_json::to_string)
-        .transpose()
-        .map_err(|e| e.to_string())?;
+        .transpose()?;
     let metadata = encode_projection_value(coordinates.metadata.as_ref())?;
     let source = encode_projection_value(coordinates.source.as_ref())?;
     tx.execute(
@@ -187,8 +260,7 @@ fn project_http_asked(
             coordinates.owner_subject,
             coordinates.owner_client.as_str()
         ],
-    )
-    .map_err(|e| e.to_string())?;
+    )?;
     Ok(())
 }
 
@@ -196,12 +268,12 @@ fn validate_rule_coordinates(
     project: &str,
     action: &str,
     source: ProjectionSource,
-) -> Result<(), &'static str> {
+) -> Result<(), SavedRuleBound> {
     if !(1..=MAX_RULE_PROJECT_BYTES).contains(&project.len()) {
-        return Err("saved permission project exceeds its byte bound");
+        return Err(SavedRuleBound::Project);
     }
     if !(1..=source.max_saved_action_bytes()).contains(&action.len()) {
-        return Err("saved permission action exceeds its byte bound");
+        return Err(SavedRuleBound::Action);
     }
     Ok(())
 }
@@ -211,13 +283,13 @@ fn validate_rule_save(
     action: &str,
     patterns: &[String],
     source: ProjectionSource,
-) -> Result<(), &'static str> {
+) -> Result<(), SavedRuleBound> {
     validate_rule_coordinates(project, action, source)?;
     if patterns
         .iter()
         .any(|pattern| pattern.len() > MAX_RULE_RESOURCE_BYTES)
     {
-        return Err("saved permission resource exceeds its byte bound");
+        return Err(SavedRuleBound::Resource);
     }
     Ok(())
 }
@@ -227,7 +299,7 @@ fn project_always_rule(
     request: &PermissionId,
     created_ms: i64,
     source: ProjectionSource,
-) -> Result<(), String> {
+) -> Result<(), PermissionProjectionError> {
     let row = tx
         .query_row(
             "SELECT h.project_id, p.action, h.save_json
@@ -243,20 +315,23 @@ fn project_always_rule(
                 ))
             },
         )
-        .optional()
-        .map_err(|e| e.to_string())?;
+        .optional()?;
     let Some((project, action, Some(raw_patterns))) = row else {
         return Ok(());
     };
-    let patterns: Vec<String> = serde_json::from_str(&raw_patterns).map_err(|e| e.to_string())?;
+    let patterns: Vec<String> = serde_json::from_str(&raw_patterns)?;
     if patterns.len() > crate::service::http::MAX_HTTP_PERMISSION_RESOURCES {
-        return Err(format!(
-            "permission {request}: saved resources exceed the replay bound"
-        ));
+        return Err(PermissionProjectionError::SavedResourceCount {
+            request: request.clone(),
+        });
     }
     if !patterns.is_empty() {
-        validate_rule_save(&project, &action, &patterns, source)
-            .map_err(|reason| format!("permission {request}: {reason}"))?;
+        validate_rule_save(&project, &action, &patterns, source).map_err(|source| {
+            PermissionProjectionError::SavedRule {
+                request: request.clone(),
+                source,
+            }
+        })?;
     }
     for pattern in patterns {
         tx.execute(
@@ -266,8 +341,7 @@ fn project_always_rule(
                  WHERE permission_id=?4 AND project_id=?1 AND action=?2 AND resource=?3)
              ON CONFLICT DO NOTHING",
             rusqlite::params![project, action, pattern, request.as_str()],
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         tx.execute(
             "INSERT INTO permission_http_rule (project_id, action, resource, time_created)
              SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
@@ -275,8 +349,7 @@ fn project_always_rule(
                  WHERE permission_id=?5 AND project_id=?1 AND action=?2 AND resource=?3)
              ON CONFLICT(project_id, action, resource) DO NOTHING",
             rusqlite::params![project, action, pattern, created_ms, request.as_str()],
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
     }
     Ok(())
 }
@@ -306,7 +379,7 @@ struct PermissionProjector;
 
 impl Projector for PermissionProjector {
     fn projection(&self) -> ProjectionId {
-        ProjectionId::new("permission")
+        ProjectionId::new(Self::NAME)
     }
 
     fn project(
@@ -314,26 +387,39 @@ impl Projector for PermissionProjector {
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
     ) -> Result<(), grapt_store::ProjectorError> {
-        Self::project_event(tx, event, ProjectionSource::Live)
+        Self::project_event(tx, event, ProjectionSource::Live).map_err(|error| match error {
+            PermissionProjectionError::Sqlite(source) => {
+                grapt_store::ProjectorError::Storage(source)
+            }
+            refusal @ (PermissionProjectionError::Json(_)
+            | PermissionProjectionError::Event(_)
+            | PermissionProjectionError::WithdrawalSession
+            | PermissionProjectionError::TransitionRows { .. }
+            | PermissionProjectionError::SavedResourceCount { .. }
+            | PermissionProjectionError::SavedRule { .. }) => {
+                grapt_store::ProjectorError::Refused(refusal.to_string())
+            }
+        })
     }
 }
 
 impl PermissionProjector {
+    const NAME: &'static str = "permission";
+
     fn project_event(
         tx: &Transaction<'_>,
         event: &grapt_store::DecodedEvent,
         source: ProjectionSource,
-    ) -> Result<(), grapt_store::ProjectorError> {
+    ) -> Result<(), PermissionProjectionError> {
         let decoded = crate::PermissionEvent::decode(
             event.kind.name(),
             event.kind.version().value(),
             &event.data,
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         match decoded {
             Some(crate::PermissionEvent::RuleRevoked(revocation)) => {
                 if event.aggregate_id != revocation.session {
-                    return Err("permission withdrawal names another session".into());
+                    return Err(PermissionProjectionError::WithdrawalSession);
                 }
                 http::revocation::project(tx, &revocation)?;
             }
@@ -348,8 +434,7 @@ impl PermissionProjector {
                      (id, session_id, action, status, suspended_reason, reply)
                      VALUES (?1, ?2, ?3, 'pending', NULL, NULL)",
                     rusqlite::params![id.as_str(), session.as_str(), action],
-                )
-                .map_err(|e| e.to_string())?;
+                )?;
                 if let Some(coordinates) = coordinates {
                     project_http_asked(tx, &id, &coordinates)?;
                 }
@@ -496,9 +581,15 @@ mod projector_guard {
             },
             &mut [&mut PermissionProjector],
         );
-        assert!(
-            matches!(result, Err(WriteError::Projector { .. })),
-            "the PROJECTOR must refuse a cross-session settlement, got {result:?}"
+        let Err(WriteError::Projector { message, .. }) = result else {
+            return Err(format!(
+                "the projector must refuse a cross-session settlement, got {result:?}"
+            )
+            .into());
+        };
+        assert_eq!(
+            message,
+            "permission per_guard: transition affected 0 rows (expected exactly 1; wrong session or unknown request)"
         );
         drop(tx);
         Ok(())

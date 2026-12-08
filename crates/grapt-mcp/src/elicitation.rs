@@ -4,7 +4,37 @@
 // without upstream session routing or browser actions. See notices/90-sections/mcp-url-elicitation.md.
 //! November 2025 URL requests. These values are private user-facing material,
 //! never tool results, browser instructions, or evidence of external completion.
+mod form_schema;
+
+pub use form_schema::{form_fields, FormSchemaError};
+
 use serde_json::{json, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ElicitationError {
+    #[error("expected URL elicitation without a form schema")]
+    WrongMode,
+    #[error("task-augmented elicitation is unavailable")]
+    TaskUnsupported,
+    #[error("elicitation {0} absent or beyond its bound")]
+    FieldBound(&'static str),
+    #[error("elicitation URL or ID contains unsafe display characters")]
+    UnsafeCharacters,
+    #[error("elicitation URL is invalid")]
+    InvalidUrl(#[source] url::ParseError),
+    #[error("elicitation URL must be HTTP(S), with a host and without userinfo")]
+    UrlPolicy,
+    #[error("elicitation URL host absent")]
+    HostAbsent,
+    #[error("URL elicitation answer is not explicit consent or decline")]
+    InvalidDecision,
+    #[error("URL-required error must carry one to eight elicitations")]
+    RequirementsCount,
+    #[error("URL-required error repeats an elicitation ID")]
+    DuplicateId,
+    #[error("URL-required error did not carry data")]
+    MissingRequirements,
+}
 
 /// Server identity, deliberately distinct from a locally minted form/elicitation ID.
 #[derive(Clone, PartialEq, Eq)]
@@ -37,18 +67,18 @@ impl std::fmt::Debug for UrlElicitation {
 }
 
 impl UrlElicitation {
-    pub fn parse(params: &Value) -> Result<Self, String> {
+    pub fn parse(params: &Value) -> Result<Self, ElicitationError> {
         if params["mode"] != "url" || params.get("requestedSchema").is_some() {
-            return Err("expected URL elicitation without a form schema".into());
+            return Err(ElicitationError::WrongMode);
         }
         if params.get("task").is_some() {
-            return Err("task-augmented elicitation is unavailable".into());
+            return Err(ElicitationError::TaskUnsupported);
         }
-        let text = |key: &str, limit: usize| {
+        let text = |key: &'static str, limit: usize| {
             params[key]
                 .as_str()
                 .filter(|text| !text.is_empty() && text.len() <= limit)
-                .ok_or_else(|| format!("elicitation {key} absent or beyond its bound"))
+                .ok_or(ElicitationError::FieldBound(key))
         };
         let id = text("elicitationId", 512)?;
         let message = text("message", 4096)?;
@@ -58,9 +88,9 @@ impl UrlElicitation {
                 .chars()
                 .any(|ch| display_control(ch) || ch.is_whitespace() || ch == '\\')
         {
-            return Err("elicitation URL or ID contains unsafe display characters".into());
+            return Err(ElicitationError::UnsafeCharacters);
         }
-        let url = url::Url::parse(raw).map_err(|_| "elicitation URL is invalid")?;
+        let url = url::Url::parse(raw).map_err(ElicitationError::InvalidUrl)?;
         let authority = raw
             .split_once("://")
             .filter(|(scheme, _)| scheme.eq_ignore_ascii_case(url.scheme()))
@@ -71,11 +101,11 @@ impl UrlElicitation {
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err("elicitation URL must be HTTP(S), with a host and without userinfo".into());
+            return Err(ElicitationError::UrlPolicy);
         }
         let host = url
             .host_str()
-            .ok_or("elicitation URL host absent")?
+            .ok_or(ElicitationError::HostAbsent)?
             .to_owned();
         Ok(Self {
             id: ServerElicitationId(id.to_owned()),
@@ -107,11 +137,11 @@ impl UrlElicitation {
                 {"value":"decline","label":"Decline"}]}])
     }
 
-    pub fn response(&self, answer: &Value) -> Result<Value, String> {
+    pub fn response(&self, answer: &Value) -> Result<Value, ElicitationError> {
         match answer["decision"].as_str() {
             Some("accept") => Ok(json!({"action":"accept"})),
             Some("decline") => Ok(json!({"action":"decline"})),
-            _ => Err("URL elicitation answer is not explicit consent or decline".into()),
+            _ => Err(ElicitationError::InvalidDecision),
         }
     }
 }
@@ -134,11 +164,11 @@ impl std::fmt::Debug for UrlRequirements {
 }
 
 impl UrlRequirements {
-    pub fn parse(data: &Value) -> Result<Self, String> {
+    pub fn parse(data: &Value) -> Result<Self, ElicitationError> {
         let rows = data["elicitations"]
             .as_array()
             .filter(|rows| !rows.is_empty() && rows.len() <= 8)
-            .ok_or("URL-required error must carry one to eight elicitations")?;
+            .ok_or(ElicitationError::RequirementsCount)?;
         let requests = rows
             .iter()
             .map(UrlElicitation::parse)
@@ -148,7 +178,7 @@ impl UrlRequirements {
             .enumerate()
             .any(|(index, request)| requests[..index].iter().any(|prior| prior.id == request.id))
         {
-            return Err("URL-required error repeats an elicitation ID".into());
+            return Err(ElicitationError::DuplicateId);
         }
         Ok(Self(requests))
     }
@@ -164,7 +194,7 @@ mod tests {
 
     #[test]
     fn url_input_requires_a_bounded_web_url_and_explicit_content_free_decision(
-    ) -> Result<(), String> {
+    ) -> Result<(), ElicitationError> {
         let params = json!({"mode":"url","message":"Connect manually","url":"https://example.test/connect?private=secret","elicitationId":"external-9"});
         let request = UrlElicitation::parse(&params)?;
         assert_eq!(request.id().as_str(), "external-9");

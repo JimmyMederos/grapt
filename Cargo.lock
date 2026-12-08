@@ -1695,6 +1695,7 @@ dependencies = [
  "crc32fast",
  "image",
  "libc",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

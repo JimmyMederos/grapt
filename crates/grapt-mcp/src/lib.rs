@@ -224,6 +224,33 @@ impl RequestSequence {
     }
 }
 
+/// A JSON codec error shared by copies of the protocol error.
+#[derive(Debug, Clone)]
+pub struct JsonFrameError(std::sync::Arc<serde_json::Error>);
+
+impl std::fmt::Display for JsonFrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for JsonFrameError {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for JsonFrameError {}
+
+// The source is the codec error itself, so callers can downcast it directly.
+impl std::ops::Deref for JsonFrameError {
+    type Target = serde_json::Error;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum McpProtocolError {
     #[error("this connection exhausted its request id space")]
@@ -232,6 +259,8 @@ pub enum McpProtocolError {
     FrameTooLarge { limit: usize, offered: usize },
     #[error("an MCP frame was not valid JSON: {0}")]
     Malformed(String),
+    #[error("an MCP frame was not valid JSON: {0}")]
+    Json(#[source] JsonFrameError),
     #[error("an MCP frame was not a JSON-RPC object")]
     NotAnObject,
     #[error("an MCP frame declared jsonrpc {0:?}; only \"2.0\" is spoken")]
@@ -253,7 +282,7 @@ pub enum McpProtocolError {
     #[error("the server requires an external interaction (code -32042); manual retry required")]
     UrlElicitationRequired(elicitation::UrlRequirements),
     #[error("the server requires an external interaction (code -32042) but supplied unusable instructions")]
-    InvalidUrlElicitationRequired,
+    InvalidUrlElicitationRequired(#[source] elicitation::ElicitationError),
     #[error("the server answered protocol version {offered:?}; this client speaks {supported:?}")]
     ProtocolVersionUnsupported {
         offered: String,
@@ -315,6 +344,12 @@ pub enum McpProtocolError {
     CallMetadataNotAnObject,
     #[error("tools/call with private metadata exceeds the frame bound")]
     PrivateCallFrameTooLarge,
+}
+
+impl McpProtocolError {
+    fn json_error(source: serde_json::Error) -> Self {
+        Self::Json(JsonFrameError(std::sync::Arc::new(source)))
+    }
 }
 
 /// One request this client is waiting on: the id and the bytes to send.

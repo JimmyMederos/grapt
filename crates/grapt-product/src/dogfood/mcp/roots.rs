@@ -6,6 +6,7 @@ mod authority;
 use crate::dogfood::catalog_config::{user_owned, CatalogSources};
 pub(super) use authority::Authority;
 pub(crate) use authority::{EditGuard, Revision};
+use grapt_mcp::host::RootsError;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -62,17 +63,17 @@ impl Config {
         })
     }
 
-    fn response(&self) -> Result<Value, String> {
+    fn response(&self) -> Result<Value, RootsError> {
         let mut seen = BTreeSet::new();
         let mut roots = Vec::new();
         for path in std::iter::once(&self.workspace).chain(&self.additional) {
             // These are validated declarations, not filesystem access grants.
             // Never block the protocol reader probing a disk or network share.
             let uri = url::Url::from_file_path(path)
-                .map_err(|_| "an MCP root cannot be represented by a file URI")?
+                .map_err(|_| RootsError::InvalidUri)?
                 .to_string();
             if uri.len() > 16_384 {
-                return Err("an MCP root URI exceeds its bound".into());
+                return Err(RootsError::UriBound);
             }
             if seen.insert(uri.clone()) {
                 roots.push(json!({"uri":uri}));
@@ -156,9 +157,9 @@ impl State {
         }
     }
 
-    pub(crate) fn response(&self) -> Result<Value, String> {
+    pub(crate) fn response(&self) -> Result<Value, RootsError> {
         let config = {
-            let mut state = self.0.lock().map_err(|_| "MCP roots custody unavailable")?;
+            let mut state = self.0.lock().map_err(|_| RootsError::CustodyUnavailable)?;
             state.asked = true;
             state.changed = false;
             state.config.clone()
@@ -166,8 +167,8 @@ impl State {
         config.map_or_else(|| Ok(json!({"roots":[]})), |config| config.response())
     }
 
-    pub(crate) fn take_changed(&self) -> Result<bool, String> {
-        let mut state = self.0.lock().map_err(|_| "MCP roots custody unavailable")?;
+    pub(crate) fn take_changed(&self) -> Result<bool, RootsError> {
+        let mut state = self.0.lock().map_err(|_| RootsError::CustodyUnavailable)?;
         Ok(std::mem::take(&mut state.changed))
     }
 }
@@ -251,10 +252,10 @@ pub(crate) struct Prepared {
 }
 
 impl grapt_mcp::host::WorkspaceRoots for State {
-    fn response(&self) -> Result<Value, String> {
+    fn response(&self) -> Result<Value, RootsError> {
         State::response(self)
     }
-    fn take_changed(&self) -> Result<bool, String> {
+    fn take_changed(&self) -> Result<bool, RootsError> {
         State::take_changed(self)
     }
 }

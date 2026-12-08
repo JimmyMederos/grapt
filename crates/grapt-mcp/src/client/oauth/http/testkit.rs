@@ -11,7 +11,70 @@ use std::{
     },
     thread,
 };
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+#[derive(Debug, thiserror::Error)]
+pub enum LoopbackPeerError {
+    #[error("TLS fixture connection count is outside 1..=32")]
+    Count,
+    #[error("TLS fixture peer spawn failed")]
+    PeerSpawn(#[source] std::io::Error),
+    #[error("TLS fixture peer panicked")]
+    PeerPanic,
+    #[error("TLS fixture worker missing")]
+    MissingWorker,
+    #[error("TLS fixture worker panicked")]
+    WorkerPanic,
+    #[error("TLS fixture request read failed")]
+    RequestRead(#[source] std::io::Error),
+    #[error("TLS fixture request incomplete or oversized")]
+    RequestBound,
+    #[error("TLS fixture headers UTF-8")]
+    HeaderUtf8(#[source] std::str::Utf8Error),
+    #[error("TLS fixture content length")]
+    ContentLength(#[source] std::num::ParseIntError),
+    #[error("TLS fixture request body exceeds bound")]
+    BodyBound,
+    #[error("TLS fixture body read failed")]
+    BodyRead(#[source] std::io::Error),
+    #[error("TLS fixture request body incomplete")]
+    BodyIncomplete,
+    #[error("TLS fixture request UTF-8")]
+    RequestUtf8(#[source] std::str::Utf8Error),
+    #[error("TLS fixture request line")]
+    RequestLine,
+    #[error("TLS fixture method")]
+    Method,
+    #[error("TLS fixture path")]
+    Path,
+    #[error("TLS fixture stopped before its expected request")]
+    Stopped,
+    #[error("TLS fixture accept failed")]
+    Accept(#[source] std::io::Error),
+    #[error("TLS fixture request deadline")]
+    Deadline,
+    #[error("TLS fixture blocking mode")]
+    BlockingMode(#[source] std::io::Error),
+    #[error("TLS fixture read timeout")]
+    ReadTimeout(#[source] std::io::Error),
+    #[error("TLS fixture write timeout")]
+    WriteTimeout(#[source] std::io::Error),
+    #[error("TLS fixture connection failed")]
+    Connection(#[source] rustls::Error),
+    #[error("TLS fixture reply exceeds its bounds")]
+    ReplyBound,
+    #[error("TLS fixture record lock")]
+    RecordLock,
+    #[error("TLS fixture header write failed")]
+    HeaderWrite(#[source] std::io::Error),
+    #[error("TLS fixture header flush failed")]
+    HeaderFlush(#[source] std::io::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Tls(#[from] rustls::Error),
+    #[error("{0}")]
+    Http(#[from] OAuthHttpError),
+}
+
 #[derive(Debug)]
 pub struct Recorded {
     pub method: String,
@@ -49,15 +112,15 @@ pub struct Server {
     pub base: String,
     pub seen: Arc<Mutex<Vec<Recorded>>>,
     stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<Result<(), String>>>,
+    thread: Option<thread::JoinHandle<Result<(), LoopbackPeerError>>>,
 }
 impl Server {
     pub fn new(
         count: usize,
         handler: impl Fn(&str, &Recorded) -> Reply + Send + Sync + 'static,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Result<Self, LoopbackPeerError> {
         if count == 0 || count > 32 {
-            return Err("TLS fixture connection count is outside 1..=32".into());
+            return Err(LoopbackPeerError::Count);
         }
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -92,16 +155,16 @@ impl Server {
                         let peer = thread::Builder::new()
                             .name("mcp-oauth-tls-peer".to_owned())
                             .spawn(move || serve_tls_peer(stream, tls, &*handler, &base, &seen))
-                            .map_err(|_| "TLS fixture peer spawn failed")?;
+                            .map_err(LoopbackPeerError::PeerSpawn)?;
                         workers.push(peer);
                     }
-                    Ok::<(), String>(())
+                    Ok::<(), LoopbackPeerError>(())
                 })();
                 let mut result = accepted;
                 for worker in workers {
                     let joined = worker
                         .join()
-                        .map_err(|_| "TLS fixture peer panicked".to_owned())
+                        .map_err(|_| LoopbackPeerError::PeerPanic)
                         .and_then(|value| value);
                     match joined {
                         Err(error) if result.is_ok() => result = Err(error),
@@ -117,12 +180,12 @@ impl Server {
             thread: Some(thread),
         })
     }
-    pub fn finish(mut self) -> TestResult {
+    pub fn finish(mut self) -> Result<(), LoopbackPeerError> {
         self.thread
             .take()
-            .ok_or("TLS fixture worker missing")?
+            .ok_or(LoopbackPeerError::MissingWorker)?
             .join()
-            .map_err(|_| "TLS fixture worker panicked")??;
+            .map_err(|_| LoopbackPeerError::WorkerPanic)??;
         Ok(())
     }
 }
@@ -134,30 +197,29 @@ impl Drop for Server {
         }
     }
 }
-fn read_request(stream: &mut impl Read) -> Result<Recorded, String> {
+fn read_request(stream: &mut impl Read) -> Result<Recorded, LoopbackPeerError> {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 1024];
     let (end, length) = loop {
         let n = stream
             .read(&mut chunk)
-            .map_err(|_| "TLS fixture request read failed")?;
+            .map_err(LoopbackPeerError::RequestRead)?;
         if n == 0 || bytes.len().saturating_add(n) > 80 * 1024 {
-            return Err("TLS fixture request incomplete or oversized".into());
+            return Err(LoopbackPeerError::RequestBound);
         }
         bytes.extend_from_slice(&chunk[..n]);
         if let Some(end) = bytes.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-            let head =
-                std::str::from_utf8(&bytes[..end]).map_err(|_| "TLS fixture headers UTF-8")?;
+            let head = std::str::from_utf8(&bytes[..end]).map_err(LoopbackPeerError::HeaderUtf8)?;
             let length = head
                 .split("\r\n")
                 .filter_map(|line| line.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
                 .map(|(_, value)| value.trim().parse::<usize>())
                 .transpose()
-                .map_err(|_| "TLS fixture content length")?
+                .map_err(LoopbackPeerError::ContentLength)?
                 .unwrap_or(0);
             if length > 65536 {
-                return Err("TLS fixture request body exceeds bound".into());
+                return Err(LoopbackPeerError::BodyBound);
             }
             break (end + 4, length);
         }
@@ -165,20 +227,20 @@ fn read_request(stream: &mut impl Read) -> Result<Recorded, String> {
     while bytes.len() < end + length {
         let n = stream
             .read(&mut chunk)
-            .map_err(|_| "TLS fixture body read failed")?;
+            .map_err(LoopbackPeerError::BodyRead)?;
         if n == 0 || bytes.len() + n > 80 * 1024 {
-            return Err("TLS fixture request body incomplete".into());
+            return Err(LoopbackPeerError::BodyIncomplete);
         }
         bytes.extend_from_slice(&chunk[..n]);
     }
-    let head = std::str::from_utf8(&bytes[..end]).map_err(|_| "TLS fixture request UTF-8")?;
+    let head = std::str::from_utf8(&bytes[..end]).map_err(LoopbackPeerError::RequestUtf8)?;
     let mut lines = head.split("\r\n");
     let mut line = lines
         .next()
-        .ok_or("TLS fixture request line")?
+        .ok_or(LoopbackPeerError::RequestLine)?
         .split_whitespace();
-    let method = line.next().ok_or("TLS fixture method")?.to_owned();
-    let path = line.next().ok_or("TLS fixture path")?.to_owned();
+    let method = line.next().ok_or(LoopbackPeerError::Method)?.to_owned();
+    let path = line.next().ok_or(LoopbackPeerError::Path)?.to_owned();
     let fields: Vec<_> = lines.filter_map(|line| line.split_once(':')).collect();
     Ok(Recorded {
         method,
@@ -192,7 +254,7 @@ fn read_request(stream: &mut impl Read) -> Result<Recorded, String> {
         body: Secret::new(bytes[end..end + length].to_vec()),
     })
 }
-pub fn client() -> Result<MetadataHttp, Box<dyn std::error::Error>> {
+pub fn client() -> Result<MetadataHttp, LoopbackPeerError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(
         include_bytes!("fixtures/root.der").to_vec(),
@@ -209,20 +271,20 @@ pub fn client() -> Result<MetadataHttp, Box<dyn std::error::Error>> {
 fn accept_fixture_stream(
     listener: &TcpListener,
     stop: &AtomicBool,
-) -> Result<std::net::TcpStream, String> {
+) -> Result<std::net::TcpStream, LoopbackPeerError> {
     for _ in 0..2000 {
         if stop.load(Ordering::Acquire) {
-            return Err("TLS fixture stopped before its expected request".to_owned());
+            return Err(LoopbackPeerError::Stopped);
         }
         match listener.accept() {
             Ok((stream, _)) => return Ok(stream),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(5));
             }
-            Err(_) => return Err("TLS fixture accept failed".to_owned()),
+            Err(error) => return Err(LoopbackPeerError::Accept(error)),
         }
     }
-    Err("TLS fixture request deadline".to_owned())
+    Err(LoopbackPeerError::Deadline)
 }
 
 fn serve_tls_peer(
@@ -231,20 +293,19 @@ fn serve_tls_peer(
     handler: &(dyn Fn(&str, &Recorded) -> Reply + Send + Sync),
     base: &str,
     seen: &Mutex<Vec<Recorded>>,
-) -> Result<(), String> {
+) -> Result<(), LoopbackPeerError> {
     // Windows accepts inherit the listener's nonblocking mode;
     // the synchronous TLS reader needs bounded blocking I/O.
     stream
         .set_nonblocking(false)
-        .map_err(|_| "TLS fixture blocking mode")?;
+        .map_err(LoopbackPeerError::BlockingMode)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|_| "TLS fixture read timeout")?;
+        .map_err(LoopbackPeerError::ReadTimeout)?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
-        .map_err(|_| "TLS fixture write timeout")?;
-    let connection =
-        rustls::ServerConnection::new(tls).map_err(|_| "TLS fixture connection failed")?;
+        .map_err(LoopbackPeerError::WriteTimeout)?;
+    let connection = rustls::ServerConnection::new(tls).map_err(LoopbackPeerError::Connection)?;
     let mut stream = rustls::StreamOwned::new(connection, stream);
     let request = read_request(&mut stream)?;
     let reply = handler(base, &request);
@@ -258,10 +319,10 @@ fn serve_tls_peer(
         || reply.headers.len() > 128
         || header_bytes > 65536
     {
-        return Err("TLS fixture reply exceeds its bounds".to_owned());
+        return Err(LoopbackPeerError::ReplyBound);
     }
     seen.lock()
-        .map_err(|_| "TLS fixture record lock")?
+        .map_err(|_| LoopbackPeerError::RecordLock)?
         .push(request);
     let mut head = format!(
         "HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -274,10 +335,8 @@ fn serve_tls_peer(
     head.push_str("\r\n");
     stream
         .write_all(head.as_bytes())
-        .map_err(|_| "TLS fixture header write failed")?;
-    stream
-        .flush()
-        .map_err(|_| "TLS fixture header flush failed")?;
+        .map_err(LoopbackPeerError::HeaderWrite)?;
+    stream.flush().map_err(LoopbackPeerError::HeaderFlush)?;
     if !reply.delay.is_zero() {
         thread::sleep(reply.delay);
     }

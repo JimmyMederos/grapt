@@ -9,6 +9,7 @@ description = "Bounded image preparation shared by explicit user attachments and
 base64 = { workspace = true }
 crc32fast = { workspace = true }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
+thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

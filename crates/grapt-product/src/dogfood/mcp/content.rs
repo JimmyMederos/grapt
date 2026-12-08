@@ -224,8 +224,12 @@ impl ContentServer {
     fn failure(&self, error: ChannelError) -> String {
         let reason = match &error {
             ChannelError::TimedOut => "MCP read exceeded its deadline".into(),
-            ChannelError::Disconnected(_) => "MCP server disconnected during the read".into(),
-            ChannelError::Protocol(error) => error.to_string(),
+            ChannelError::Disconnected(_) | ChannelError::CancelAtDeadline(_) => {
+                "MCP server disconnected during the read".into()
+            }
+            ChannelError::Protocol(_)
+            | ChannelError::CancelNotification(_)
+            | ChannelError::RootsNotification(_) => error.to_string(),
             ChannelError::CredentialStorageUnavailable => {
                 grapt_mcp::client::HttpError::CredentialStorageUnavailable.to_string()
             }

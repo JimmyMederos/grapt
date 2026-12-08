@@ -6,13 +6,13 @@
 //! across an await.
 
 use super::{
-    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjector,
-    ProjectionSource, Status,
+    validate_rule_coordinates, validate_rule_save, PermissionError, PermissionProjectionError,
+    PermissionProjector, ProjectionSource, Status,
 };
 use crate::event::{
     reply_as_str, PermissionReplySource, MAX_RULE_PROJECT_BYTES, MAX_RULE_RESOURCE_BYTES,
 };
-use grapt_store::{AggregateId, AppendInput, EventLog, EventStore};
+use grapt_store::{log::LogError, AggregateId, AppendInput, EventLog, EventStore};
 use grapt_types::{
     AgentId, AuthenticatedClientId, CapabilityId, CasOutcome, DecisionNonce, EventId, EventVersion,
     PermissionId, PermissionReply, PermissionSuspensionReason, ProjectId, RequestId, SessionId,
@@ -152,7 +152,7 @@ pub enum PermissionHttpError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
-    Store(#[from] grapt_store::WriteError),
+    Store(super::PermissionWriteError),
     #[error("permission {0} was not found")]
     NotFound(PermissionId),
     #[error("permission {0} belongs to another authority principal")]
@@ -176,10 +176,20 @@ pub enum PermissionHttpError {
     Corruption { id: PermissionId, reason: String },
     #[error("permission event replay refused: {0}")]
     Replay(String),
+    #[error("permission event replay refused: {0}")]
+    ReplayLog(#[source] LogError),
+    #[error("permission event replay refused: {0}")]
+    Projection(#[source] PermissionProjectionError),
     #[error(transparent)]
     ToolAuthority(#[from] crate::tool_authority::ToolAuthorizationError),
     #[error("{action} is denied by the {layer} permission policy")]
     Denied { action: String, layer: &'static str },
+}
+
+impl From<grapt_store::WriteError> for PermissionHttpError {
+    fn from(error: grapt_store::WriteError) -> Self {
+        Self::Store(error.into())
+    }
 }
 
 impl PermissionHttpState {
@@ -314,9 +324,9 @@ impl PermissionHttpState {
                     }
                 }
             })
-            .map_err(|error| PermissionHttpError::Replay(error.to_string()))?;
+            .map_err(PermissionHttpError::ReplayLog)?;
         if let Some(error) = projection_failure {
-            return Err(PermissionHttpError::Replay(error.to_string()));
+            return Err(PermissionHttpError::Projection(error));
         }
         tx.commit()?.discard();
         Ok(events)
@@ -860,7 +870,7 @@ fn validate_http_rule_save(
     patterns: &[String],
 ) -> Result<(), PermissionHttpError> {
     validate_rule_save(project.as_str(), action, patterns, ProjectionSource::Live)
-        .map_err(invalid_rule_save)?;
+        .map_err(|error| invalid_rule_save(&error.to_string()))?;
     if patterns
         .iter()
         .any(|entry| entry.is_empty() || entry.contains('\0'))

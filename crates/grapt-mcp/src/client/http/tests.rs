@@ -533,25 +533,64 @@ async fn bridge_keeps_serving_after_a_post_or_sse_body_times_out() -> TestResult
 
 #[tokio::test]
 async fn remote_json_rpc_keeps_a_url_required_code_without_usable_data() -> TestResult {
+    use crate::elicitation::ElicitationError;
     use crate::host::channel::{ChannelError, McpChannel};
-    use crate::{tools_list_request, McpBounds};
-    let (url, server) = fixture(vec![response(
-        "200 OK",
-        "Content-Type: application/json\r\n",
-        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32042,"message":"sensitive server text","data":{}}}"#,
-    )]).await?;
-    let connection = crate::client::connect(HttpClient::new(&url, 4096)?, budgets())?;
-    let bounds = McpBounds::conservative()?;
-    let mut channel = McpChannel::new(connection.reader, connection.writer, bounds);
-    let request = tools_list_request(channel.sequence(), bounds)?;
-    let Err(ChannelError::Protocol(error)) = channel.exchange(request, BUDGET).await else {
-        return Err("expected correlated remote error".into());
-    };
-    assert!(error.to_string().contains("-32042"));
-    assert!(!error.to_string().contains("sensitive"));
-    tokio::time::timeout(BUDGET, server)
-        .await??
-        .map_err(|error| error as Box<dyn Error>)?;
+    use crate::{tools_list_request, McpBounds, McpProtocolError};
+
+    for (data, expected) in [
+        (serde_json::json!({}), ElicitationError::RequirementsCount),
+        (
+            serde_json::json!({"elicitations":[{"mode":"url","message":"Connect",
+                "url":"https://[invalid]/?private=secret","elicitationId":"fixture-id"}]}),
+            ElicitationError::InvalidUrl(url::ParseError::InvalidIpv6Address),
+        ),
+    ] {
+        let body = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{
+            "code":-32042,"message":"sensitive server text","data":data
+        }});
+        let body = body.to_string();
+        let reply = if matches!(expected, ElicitationError::InvalidUrl(_)) {
+            let event = format!("data: {body}\n\n");
+            format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\
+                 Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n0\r\n\r\n",
+                event.len()
+            )
+        } else {
+            response("200 OK", "Content-Type: application/json\r\n", &body)
+        };
+        let (url, server) = fixture(vec![reply]).await?;
+        let connection = crate::client::connect(HttpClient::new(&url, 4096)?, budgets())?;
+        let bounds = McpBounds::conservative()?;
+        let mut channel = McpChannel::new(connection.reader, connection.writer, bounds);
+        let request = tools_list_request(channel.sequence(), bounds)?;
+        let Err(ChannelError::Protocol(error @ McpProtocolError::InvalidUrlElicitationRequired(_))) =
+            channel.exchange(request, BUDGET).await
+        else {
+            return Err("expected a correlated URL-required error".into());
+        };
+        assert_eq!(
+            error.to_string(),
+            "the server requires an external interaction (code -32042) but supplied unusable instructions"
+        );
+        assert!(!format!("{error:?}").contains("secret"));
+        let cause = error
+            .source()
+            .and_then(|source| source.downcast_ref::<ElicitationError>())
+            .ok_or("missing elicitation source")?;
+        assert_eq!(cause, &expected);
+        if let ElicitationError::InvalidUrl(expected) = expected {
+            assert_eq!(
+                cause
+                    .source()
+                    .and_then(|source| source.downcast_ref::<url::ParseError>()),
+                Some(&expected)
+            );
+        }
+        tokio::time::timeout(BUDGET, server)
+            .await??
+            .map_err(|error| error as Box<dyn Error>)?;
+    }
     Ok(())
 }
 
