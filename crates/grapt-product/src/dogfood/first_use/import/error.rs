@@ -125,7 +125,7 @@ pub(super) enum ImportError {
     #[error("account configuration must be an object")]
     AccountType,
     #[error("account configuration must be UTF-8")]
-    ConfigEncoding(#[from] std::string::FromUtf8Error),
+    ConfigEncoding(#[from] std::str::Utf8Error),
     #[error("configuration span is invalid")]
     ConfigSpan,
     #[error("profile configuration exceeds its byte bound")]

@@ -350,7 +350,7 @@ fn bootstrap(
         let at = parsed.span().start() + 1;
         (at, at, format!("\"product\":{{\"build\":{encoded}}},"))
     };
-    let mut text = String::from_utf8(raw.to_vec())?;
+    let mut text = std::str::from_utf8(raw)?.to_owned();
     if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return Err(ImportError::ConfigSpan);
     }

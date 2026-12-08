@@ -11,6 +11,7 @@
 pub mod answer;
 pub mod catalog;
 pub mod date;
+pub mod elicitation;
 pub mod event;
 pub mod global;
 pub mod global_catalog;

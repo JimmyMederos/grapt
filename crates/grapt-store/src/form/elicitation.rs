@@ -1,4 +1,4 @@
-//! MCP form schemas projected into the store's form vocabulary.
+//! MCP form schemas projected into the existing form vocabulary.
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -9,8 +9,6 @@ pub enum FormSchemaError {
     MissingSchema,
     #[error("elicitation schema must be an object")]
     SchemaType,
-    #[error("unsupported elicitation schema keyword: {name}")]
-    UnsupportedSchemaKeyword { name: String },
     #[error("elicitation properties absent")]
     MissingProperties,
     #[error("elicitation field bound exceeded")]
@@ -25,8 +23,6 @@ pub enum FormSchemaError {
     FieldIdentity,
     #[error("unsupported elicitation field type")]
     UnsupportedFieldType,
-    #[error("unsupported elicitation field keyword: {name}")]
-    UnsupportedFieldKeyword { name: String },
     #[error("elicitation array items")]
     ArrayItems,
     #[error("unsupported elicitation array item semantics")]
@@ -57,10 +53,14 @@ pub enum FormSchemaError {
     SelectionValue,
     #[error("elicitation selection label")]
     SelectionLabel,
+    #[error("unsupported elicitation schema keyword: {name}")]
+    UnsupportedSchemaKeyword { name: String },
+    #[error("unsupported elicitation field keyword: {name}")]
+    UnsupportedFieldKeyword { name: String },
 }
 
-/// Project a bounded MCP form request schema into the store's form fields.
-pub fn form_fields(params: &Value) -> Result<Value, FormSchemaError> {
+/// Accept bounded primitive fields, refusing unsupported schema semantics.
+pub fn fields(params: &Value) -> Result<Value, FormSchemaError> {
     if params.get("mode").is_some_and(|mode| mode != "form") {
         return Err(FormSchemaError::UnsupportedMode);
     }
@@ -82,39 +82,36 @@ pub fn form_fields(params: &Value) -> Result<Value, FormSchemaError> {
     if properties.len() > 64 {
         return Err(FormSchemaError::FieldBound);
     }
-    let required = required_fields(schema.get("required"), properties)?;
-    // Projected keys are unique and nonempty. Only the schema keywords below
-    // become field attributes, so no store field conditions can be introduced.
-    let fields = properties
-        .iter()
-        .map(|(key, property)| project_field(key, property, required.contains(&key.as_str())))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::Array(fields))
-}
-
-fn required_fields<'a>(
-    required: Option<&'a Value>,
-    properties: &Map<String, Value>,
-) -> Result<Vec<&'a str>, FormSchemaError> {
-    let Some(required) = required else {
-        return Ok(Vec::new());
-    };
-    let rows = required
-        .as_array()
-        .filter(|rows| rows.len() <= 64)
-        .ok_or(FormSchemaError::RequiredFields)?;
-    let mut keys = Vec::with_capacity(rows.len());
-    for row in rows {
-        let key = row
-            .as_str()
-            .filter(|key| properties.contains_key(*key))
-            .ok_or(FormSchemaError::UnknownRequiredField)?;
-        if keys.contains(&key) {
-            return Err(FormSchemaError::RepeatedRequiredField);
+    let required = match schema.get("required") {
+        None => Vec::new(),
+        Some(value) => {
+            let rows = value
+                .as_array()
+                .filter(|rows| rows.len() <= 64)
+                .ok_or(FormSchemaError::RequiredFields)?;
+            let mut keys = Vec::new();
+            for row in rows {
+                let key = row
+                    .as_str()
+                    .filter(|key| properties.contains_key(*key))
+                    .ok_or(FormSchemaError::UnknownRequiredField)?;
+                if keys.contains(&key) {
+                    return Err(FormSchemaError::RepeatedRequiredField);
+                }
+                keys.push(key);
+            }
+            keys
         }
-        keys.push(key);
+    };
+    let mut fields = Vec::with_capacity(properties.len());
+    for (key, property) in properties {
+        fields.push(project_field(
+            key,
+            property,
+            required.contains(&key.as_str()),
+        )?);
     }
-    Ok(keys)
+    Ok(Value::Array(fields))
 }
 
 fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, FormSchemaError> {
@@ -133,17 +130,44 @@ fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, F
     if required {
         field["required"] = json!(true);
     }
+    for name in [
+        "title",
+        "description",
+        "default",
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "format",
+        "minItems",
+        "maxItems",
+    ] {
+        if let Some(value) = property.get(name) {
+            field[name] = value.clone();
+        }
+    }
     // Unknown validation keywords cannot silently become weaker validation.
-    for (name, value) in property {
-        match name.as_str() {
-            "type" | "enum" | "enumNames" | "oneOf" | "items" => {}
-            "title" | "description" | "default" | "minimum" | "maximum" | "minLength"
-            | "maxLength" | "format" | "minItems" | "maxItems" => {
-                field[name] = value.clone();
-            }
-            _ => {
-                return Err(FormSchemaError::UnsupportedFieldKeyword { name: name.clone() });
-            }
+    for name in property.keys() {
+        if ![
+            "type",
+            "title",
+            "description",
+            "default",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "format",
+            "enum",
+            "enumNames",
+            "oneOf",
+            "items",
+            "minItems",
+            "maxItems",
+        ]
+        .contains(&name.as_str())
+        {
+            return Err(FormSchemaError::UnsupportedFieldKeyword { name: name.clone() });
         }
     }
     if kind == "array" {
@@ -173,7 +197,8 @@ fn project_field(key: &str, property: &Value, required: bool) -> Result<Value, F
         if kind != "string" {
             return Err(FormSchemaError::EnumType);
         }
-        field["options"] = Value::Array(named_enum_options(property, options)?);
+        let mapped = named_enum_options(property, options)?;
+        field["options"] = json!(mapped);
         field["custom"] = json!(false);
     } else if property.contains_key("enumNames") {
         return Err(FormSchemaError::LabelsWithoutEnum);
@@ -246,5 +271,5 @@ fn selection_options(
         };
         options.push(json!({"value":value,"label":label}));
     }
-    Ok(Value::Array(options))
+    Ok(json!(options))
 }
