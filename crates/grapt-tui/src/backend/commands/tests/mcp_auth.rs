@@ -135,8 +135,15 @@ fn an_expired_login_can_restart_while_other_refusals_keep_its_identity() -> Test
         grapt_client::BasicCredential::new("operator", "fixture")?,
         Bounds::PRODUCTION,
     ));
+    let mut submissions = crate::backend::first_prompt::Submissions::default();
     for expected in ["503", unrelated, "start again"] {
-        let refusal = run(&mut client, "/mcp login docs/server")?;
+        submissions.submit(
+            &mut client,
+            "/mcp login docs/server".into(),
+            false,
+            CommandId::TEST,
+        );
+        let refusal = settle_operator(&mut client, &mut submissions)?;
         assert!(!refusal.consume);
         assert!(refusal.notice.contains(expected), "{}", refusal.notice);
     }
@@ -183,16 +190,27 @@ fn a_pending_browser_setup_allows_interrupts_and_finishes_on_a_later_pump() -> T
         .calls
         .contains(&Operation::SessionInterrupt));
     release.send(())?;
-    for _ in 0..1000 {
-        if submissions.advance(&mut client).is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let (_, done) = submissions.command.ok_or("operator completion missing")?;
+    let done = settle_operator(&mut client, &mut submissions)?;
     assert!(done.consume && matches!(done.view, Some(View::Text(_))));
     server.join().map_err(|_| "operator fixture panicked")??;
     Ok(())
+}
+
+fn settle_operator(
+    client: &mut Client<Peer>,
+    submissions: &mut crate::backend::first_prompt::Submissions,
+) -> TestResult<Completion> {
+    for _ in 0..1000 {
+        if submissions.advance(client).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    submissions
+        .command
+        .take()
+        .map(|(_, done)| done)
+        .ok_or_else(|| "operator completion missing".into())
 }
 
 pub(super) fn configuration_response(
