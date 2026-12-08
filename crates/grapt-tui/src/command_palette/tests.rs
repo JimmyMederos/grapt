@@ -24,11 +24,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> R
         "a disabled command cannot replace the draft"
     );
     assert_eq!(crate::keys::draft(&ui), "keep this draft");
-    crate::keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
         &mut ui,

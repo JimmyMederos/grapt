@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     backend::commands::{Completion, View},
     keys,
+    test_support::esc,
     ui::{ActiveModal, Ui},
 };
 use crossterm::event::{KeyEvent, KeyModifiers};
@@ -50,9 +51,9 @@ fn drawn(ui: &mut Ui, width: u16, height: u16) -> crate::test_support::Result<St
     Ok(crate::test_support::screen(&terminal))
 }
 
-/// The Esc key event that closes an open overlay.
-fn esc() -> KeyEvent {
-    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+/// The character key event a test types.
+fn typed(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
 }
 
 /// The open command palette modal.
@@ -131,11 +132,7 @@ fn pane_scrolls_resizes_reaches_tail_and_keeps_editor_keys_and_paste_out() -> Te
     assert_eq!(keys::draft(&ui), "KEEP 中 draft");
     assert_eq!(ui.composer.cursor(), cursor);
     assert!(rx.try_recv().is_err());
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(ui.modal.is_none());
     assert!(keys::paste(" visible", &mut ui));
     Ok(())
@@ -186,11 +183,7 @@ fn a_selected_session_outside_the_picker_drives_interrupt_and_clears_old_results
     assert!(ui.modal.is_none());
     assert_eq!(keys::draft(&ui), "KEEP pending edit");
     assert_eq!(ui.pending.as_deref(), Some("/diff"));
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(matches!(
         rx.try_recv()?,
         crate::backend::Command::InterruptAndResume(_)
@@ -224,11 +217,7 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     let mut ui = Ui::new(false);
     ui.modal = Some(palette());
     for ch in "dif".chars() {
-        crate::command_palette::key(
-            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
-            None,
-            &mut ui,
-        );
+        crate::command_palette::key(typed(ch), None, &mut ui);
     }
     // A delayed roster, a status-only notice and a held read all land late.
     ui.roster_update(Vec::new());
@@ -357,12 +346,83 @@ fn a_deferred_receipt_never_paints_over_connect_or_a_focused_question() -> TestR
     assert!(!ui.connect.visible());
     ui.forms.focused = true;
     assert!(!ui.settle_deferred_receipt());
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    keys::handle_key(typed('x'), &mut ui, &backend)?;
     assert!(ui.modal.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_safety_receipt_waits_behind_the_palette_and_warnings_never_retire_it() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(palette());
+    // The production shape of a readback warning: a confirmed effect
+    // whose result is already safety details.
+    let mut receipt = completion(
+        "/permissions bypass confirm",
+        true,
+        None,
+        Some(View::NoticeText {
+            notice: "Permission preset selected; not read back: HTTP 503".into(),
+            rows: vec!["Run /permissions to read it.".into()],
+        }),
+    );
+    receipt.effect = crate::backend::commands::Effect::Applied;
+    ui.command_update(receipt);
+    assert!(
+        matches!(ui.modal, Some(ActiveModal::Palette(_))),
+        "the confirmed receipt clobbered the palette"
+    );
+    crate::command_palette::key(esc(), None, &mut ui);
+    assert!(ui.modal.is_none());
+    // A 503 status warning and an unconfirmed warning detail land late:
+    // neither is a confirmed effect, so neither retires the unseen
+    // receipt waiting behind the palette.
+    ui.command_update(completion(
+        "/mcp",
+        false,
+        None,
+        Some(View::Notice("MCP resource 503".into())),
+    ));
+    ui.command_update(completion(
+        "/sandbox",
+        false,
+        None,
+        Some(View::NoticeText {
+            notice: "Sandbox file creation not confirmed; draft kept.".into(),
+            rows: vec!["SANDBOX WORKTREE CONFIG — request not confirmed".into()],
+        }),
+    ));
+    ui.modal = None;
+    assert!(ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 120, 30)?;
+    assert!(text.contains("Run /permissions to read it."), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_second_confirmed_write_behind_connect_keeps_the_first_receipt_waiting() -> TestResult {
+    let (backend, _received, _ready) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.modal = Some(palette());
+    ui.command_update(applied_receipt("/preset one", "FIRST receipt", None));
+    // The user leaves the palette and opens Connect before either
+    // receipt surfaces.
+    crate::actions::run(crate::actions::Action::Connect, &mut ui, &backend)?;
+    assert!(ui.connect.visible());
+    // A second confirmed write completes behind Connect: it must not
+    // paint there, and must not retire the first receipt the user has
+    // not yet seen.
+    ui.command_update(applied_receipt("/preset two", "SECOND receipt", None));
+    assert!(
+        ui.modal.is_none(),
+        "the second receipt painted behind Connect"
+    );
+    keys::handle_key(esc(), &mut ui, &backend)?;
+    assert!(!ui.connect.visible());
+    // The unseen first receipt still surfaces.
+    assert!(ui.settle_deferred_receipt());
+    let text = drawn(&mut ui, 100, 30)?;
+    assert!(text.contains("FIRST receipt"), "{text}");
     Ok(())
 }
 

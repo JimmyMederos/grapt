@@ -8,6 +8,7 @@ pub(crate) mod hyper_peer;
 
 use crate::bridge::Bridge;
 use crate::config::Config;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use grapt_client::{wire::session_id, Bounds, Connection, FramePoll, TransportError};
 use std::{
@@ -74,6 +75,11 @@ pub(crate) fn command(rows: Vec<String>) -> crate::ui::ActiveModal {
         pane: crate::command_pane::Pane::new(rows),
         mcp: None,
     }
+}
+
+/// The Esc key event that closes an open overlay.
+pub(crate) fn esc() -> KeyEvent {
+    KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
 }
 
 /// The painted screen as one string of cell symbols, for text assertions.

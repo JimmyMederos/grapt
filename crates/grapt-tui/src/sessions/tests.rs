@@ -152,11 +152,7 @@ fn typing_and_pasting_filter_sessions_without_editing_the_message(
     let mut ui = Ui::new(false);
     ui.agents = agents()?;
     ui.composer.insert_str("keep this draft");
-    handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     handle_key(
         KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE),
         &mut ui,

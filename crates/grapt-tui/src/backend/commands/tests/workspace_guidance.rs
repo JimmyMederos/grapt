@@ -66,11 +66,7 @@ fn workspace_preview_guidance_returns_to_an_editable_task_before_enter_sends() -
         Some(crate::ui::ActiveModal::Command { .. })
     ));
     assert!(client.peer_mut().prompts.is_empty());
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert!(ui.modal.is_none());
     assert!(received.try_recv().is_err());
 
@@ -84,11 +80,7 @@ fn workspace_preview_guidance_returns_to_an_editable_task_before_enter_sends() -
     assert!(client.peer_mut().prompts.is_empty());
     assert_eq!(client.peer_mut().inner.session_count(), count);
 
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert!(ui.modal.is_none());
     assert_eq!(keys::draft(&ui), "Read first then second");
     keys::handle_key(

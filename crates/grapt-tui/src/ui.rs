@@ -401,9 +401,19 @@ impl Ui {
                 &mut self.composer,
             );
         }
-        // A result shown rather than deferred — no palette or settings
-        // owns the screen — reaches the user in some form.
-        let shown = !self.user_working() && done.view.is_some();
+        // Whether a user or an external flow owns the screen: the palette
+        // or settings the user is working in, Connect, a permission ask, a
+        // focused question, or the recall search. A late result landing
+        // there is never seen and must not clobber: it drops, unless a
+        // confirmed effect's receipt waits as safety details. Panes an
+        // earlier result opened are not ownership — a newer result takes
+        // their slot as usual, and having been seen, retires what is queued.
+        let screen_owned = self.user_working()
+            || self.connect.visible()
+            || self.permission.is_some()
+            || self.forms.focused
+            || self.recall.searching();
+        let had_view = done.view.is_some();
         match done.view {
             // A status-only notice is a footer line, never a modal: it
             // retires just the panes a result replaces, keeping the palette
@@ -416,17 +426,14 @@ impl Ui {
                 }
                 self.command_notice = Some(message);
             }
-            // Safety details are never dropped behind an overlay; they take
-            // the slot as any result pane does.
-            Some(View::NoticeText { notice, rows }) => {
-                self.show_notice_text(notice, rows);
-            }
-            // The palette and settings are the user's while open: a result
-            // view arriving late is dropped rather than clobbering their
-            // filter or choices. A confirmed effect is the exception: its
-            // receipt waits as safety details until the screen frees, so a
-            // write the service confirmed is never lost behind the palette.
-            Some(_) if self.user_working() => {
+            // The palette and settings are the user's while open, and
+            // Connect, a permission ask, a focused question or the recall
+            // search own the screen: a late result is dropped rather than
+            // clobbering what the user is doing. A confirmed effect is the
+            // exception: its receipt waits as safety details — in whatever
+            // view shape it arrives — until the screen frees, so a write
+            // the service confirmed is never lost behind an overlay.
+            Some(_) if screen_owned => {
                 if done.keep_as_safety() {
                     if let Some(View::NoticeText { notice, rows }) = done.view {
                         self.receipt_seq += 1;
@@ -441,6 +448,11 @@ impl Ui {
                         }
                     }
                 }
+            }
+            // Safety details are never dropped behind an overlay; they take
+            // the slot as any result pane does.
+            Some(View::NoticeText { notice, rows }) => {
+                self.show_notice_text(notice, rows);
             }
             Some(View::Grants(snapshot)) => {
                 self.modal = Some(ActiveModal::Grants(crate::grants::Pane::new(snapshot)))
@@ -470,7 +482,7 @@ impl Ui {
             }
             None => {}
         }
-        if shown && done.effect != crate::backend::commands::Effect::None {
+        if !screen_owned && had_view && done.effect != crate::backend::commands::Effect::None {
             // The user has seen a newer confirmed effect: every queued
             // receipt at or below it is stale and never resurfaces.
             self.receipts_seen = self.receipt_seq;

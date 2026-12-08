@@ -474,9 +474,9 @@ mod tests {
         assert!(matches!(&ui.modal, Some(ActiveModal::Agents(picker)) if picker.rows.is_empty()));
 
         assert!(!keys::handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            crate::test_support::esc(),
             &mut ui,
-            &backend,
+            &backend
         )?);
         assert!(ui.modal.is_none());
         assert!(matches!(

@@ -168,11 +168,7 @@ fn selected_activity_derivation_routes_escape_without_touching_a_hidden_session_
         "absent idle falls back to running execution"
     );
     ui.session_update(client.selected().cloned(), selected_running(&client));
-    crate::keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert!(matches!(
         received.try_recv()?,
         Command::InterruptAndResume(_)
@@ -221,7 +217,7 @@ fn assert_activity_routing(
         assert_eq!(selected_activity(client), Some(!idle));
         ui.session_update(client.selected().cloned(), selected_running(client));
         ui.modal = None;
-        crate::keys::handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), ui, backend)?;
+        crate::keys::handle_key(crate::test_support::esc(), ui, backend)?;
         if idle {
             assert!(
                 matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))),
