@@ -28,7 +28,7 @@ mod linux;
 mod native;
 mod seatbelt;
 #[cfg(target_os = "linux")]
-pub use linux::{Bwrap, LinuxInterrupts, PipedCommand};
+pub use linux::{Bwrap, LinuxInterrupts, PipedCommand, TargetEntry};
 pub use seatbelt::Seatbelt;
 
 /// A native Windows command line, or POSIX shell source on Linux and macOS.

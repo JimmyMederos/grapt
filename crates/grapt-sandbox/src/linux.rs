@@ -15,6 +15,7 @@ pub use piped::PipedCommand;
 mod seccomp;
 mod spawn;
 mod targets;
+pub use targets::TargetEntry;
 
 const READY: &[u8] = b"GRAPT_BWRAP_READY\n";
 pub const INNER_ARGUMENT: &str = "--grapt-linux-sandbox-exec";
@@ -57,10 +58,11 @@ impl Bwrap {
         targets::cleanup(protected_paths)
     }
 
-    /// Recognize only this adapter's still-empty, inode-owned mount targets.
+    /// Recognize only this adapter's still-empty, inode-owned mount targets,
+    /// never a half-created or half-removed one as a real entry.
     /// This is metadata provenance, not filesystem access authority.
-    pub fn synthetic_directory(path: &Path) -> Result<bool, SandboxError> {
-        targets::synthetic_directory(path)
+    pub fn target_entry(path: &Path) -> Result<TargetEntry, SandboxError> {
+        targets::entry(path)
     }
 
     /// Called only in the single-threaded child after bubblewrap has installed

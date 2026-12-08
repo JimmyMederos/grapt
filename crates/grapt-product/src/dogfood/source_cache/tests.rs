@@ -31,7 +31,7 @@ fn unchanged_files_skip_content_reads_and_current_bounds_still_apply(
     let first = cache.load(&path, bound(64)?)?.ok_or("source")?;
     let same = cache
         .load_with(&path, bound(64)?, |_, _| {
-            Err("cache hit read the file again".into())
+            Err(SourceError::Read(SourceIoError::NotAFile))
         })?
         .ok_or("source")?;
     assert!(Arc::ptr_eq(&first, &same));
@@ -52,9 +52,11 @@ fn changes_deletion_unreadable_replacement_and_recovery_do_not_resurrect_stale_b
     cache.load(&path, bound(64)?)?;
     std::fs::write(&path, "longer")?;
     assert!(cache
-        .load_with(&path, bound(64)?, |_, _| Err(
-            "injected unreadable source".into()
-        ))
+        .load_with(&path, bound(64)?, |_, _| Err(SourceError::Read(
+            SourceIoError::Unreadable {
+                kind: std::io::ErrorKind::PermissionDenied
+            }
+        )))
         .is_err());
     assert!(cache.entries.is_empty());
     assert_eq!(&*cache.load(&path, bound(64)?)?.ok_or("source")?, b"longer");
@@ -76,7 +78,7 @@ fn an_in_read_change_is_refused_and_the_next_load_recovers(
     let mut cache = Cache::default();
     assert!(cache
         .load_with(&path, bound(64)?, |_, _| {
-            std::fs::write(&path, "replacement").map_err(|error| error.to_string())?;
+            std::fs::write(&path, "replacement").map_err(SourceError::Unreadable)?;
             Ok(b"old".to_vec())
         })
         .is_err());
@@ -164,4 +166,65 @@ fn byte_pressure_evicts_old_sources_before_the_file_count_limit(
     assert_eq!(cache.entries.len(), MAX_BYTES / bytes.len());
     assert!(!cache.entries.contains_key(&root.0.join("0")));
     Ok(())
+}
+#[cfg(unix)]
+#[test]
+fn real_directories_fifos_and_directory_links_are_still_refused(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = Scratch::new()?;
+    let path = root.0.join("grapt.jsonc");
+    let refused = |path: &Path| match Stamp::read(path, 64) {
+        Err(SourceError::NotRegular) => Ok(SourceError::NotRegular.to_string()),
+        Err(other) => Err(format!("unexpected refusal: {other}")),
+        Ok(Some(_)) => Err("a non-file was snapshotted".to_owned()),
+        Ok(None) => Err("a non-file was reported absent".to_owned()),
+    };
+    std::fs::create_dir(&path)?;
+    assert_eq!(refused(&path)?, "source is not a bounded regular file");
+    std::fs::remove_dir(&path)?;
+    nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU)?;
+    assert_eq!(refused(&path)?, "source is not a bounded regular file");
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(root.0.join("elsewhere"))?;
+    std::os::unix::fs::symlink(root.0.join("elsewhere"), &path)?;
+    assert_eq!(refused(&path)?, "source is not a bounded regular file");
+    Ok(())
+}
+#[test]
+fn refusals_keep_their_diagnostics_and_underlying_causes() {
+    use std::error::Error as _;
+    let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let error = SourceError::Metadata(denied());
+    assert!(error
+        .to_string()
+        .starts_with("source metadata is unreadable: "));
+    assert!(error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+        .is_some_and(|cause| cause.kind() == std::io::ErrorKind::PermissionDenied));
+    #[cfg(target_os = "linux")]
+    {
+        let sandbox =
+            grapt_sandbox::SandboxError::Preparation("sandbox target setup is busy".into());
+        let error = SourceError::Sandbox(sandbox.clone());
+        assert_eq!(error.to_string(), "sandbox target setup is busy");
+        assert_eq!(
+            error
+                .source()
+                .and_then(|cause| cause.downcast_ref::<grapt_sandbox::SandboxError>()),
+            Some(&sandbox)
+        );
+    }
+    assert_eq!(
+        SourceError::Oversized.to_string(),
+        "source is not a bounded regular file: exceeds its file bound"
+    );
+    assert_eq!(
+        SourceError::Changed.to_string(),
+        "source changed while being read"
+    );
+    assert_eq!(
+        SourceError::Poisoned.to_string(),
+        "source cache lock poisoned"
+    );
 }

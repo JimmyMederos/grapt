@@ -604,7 +604,7 @@ fn read_document(
         if std::fs::metadata(source.as_path()).is_ok_and(|metadata| !metadata.is_file()) {
             "catalog configuration is not a regular file".to_owned()
         } else {
-            reason
+            reason.to_string()
         }
     })?;
     if value

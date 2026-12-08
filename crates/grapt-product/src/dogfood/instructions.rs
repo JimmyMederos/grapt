@@ -533,16 +533,38 @@ fn read_instruction_file(
     directory: &Path,
     scope: Option<&Path>,
 ) -> (PathBuf, Result<Option<String>, String>) {
+    let read = |path: &Path| {
+        read_file(path, scope).and_then(|content| {
+            let source = content
+                .ok_or_else(|| "instruction source is present but cannot be resolved".to_owned())?;
+            imports::expand(source).map(Some)
+        })
+    };
     for name in INSTRUCTION_FILES {
         let path = directory.join(name);
         match std::fs::symlink_metadata(&path) {
+            // A running sandboxed command holds a missing protected name
+            // with an empty placeholder directory; it is not a source.
+            #[cfg(target_os = "linux")]
+            Ok(metadata) if metadata.is_dir() => match grapt_sandbox::Bwrap::target_entry(&path) {
+                Ok(
+                    grapt_sandbox::TargetEntry::Absent | grapt_sandbox::TargetEntry::Placeholder,
+                ) => {}
+                Ok(grapt_sandbox::TargetEntry::Present) => {
+                    let content = read(&path);
+                    return (path, content);
+                }
+                Err(error) => {
+                    return (
+                        path,
+                        Err(format!(
+                            "instruction source metadata is unreadable: {error}"
+                        )),
+                    );
+                }
+            },
             Ok(_) => {
-                let content = read_file(&path, scope).and_then(|content| {
-                    let source = content.ok_or_else(|| {
-                        "instruction source is present but cannot be resolved".to_owned()
-                    })?;
-                    imports::expand(source).map(Some)
-                });
+                let content = read(&path);
                 return (path, content);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

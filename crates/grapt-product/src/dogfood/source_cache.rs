@@ -2,8 +2,8 @@
 //! Apache-2.0): retain validated.
 //! snapshots, invalidate before refresh, and never keep a lock across async I/O.
 use grapt_config::{
-    ConfigBounds, ConfigSourcePath, ConfigValue, MaxDocumentBytes, MaxPathBytes, SourceReader,
-    StdSourceReader,
+    BoundRefusal, ConfigBounds, ConfigSourcePath, ConfigValue, JsoncError, MaxDocumentBytes,
+    MaxPathBytes, PathRefusal, SourceIoError, SourceReader, StdSourceReader,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,39 @@ use std::time::SystemTime;
 const MAX_FILES: usize = 256;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+
+/// Why a source could not be snapshotted. Each Display is the diagnostic
+/// callers have always shown; the underlying failure stays as its source.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SourceError {
+    #[error("source metadata is unreadable: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    Sandbox(#[source] grapt_sandbox::SandboxError),
+    #[error("source is not a bounded regular file")]
+    NotRegular,
+    #[error("source is not a bounded regular file: exceeds its file bound")]
+    Oversized,
+    #[error("{0}")]
+    Canonical(#[source] std::io::Error),
+    #[error("{0}")]
+    Modified(#[source] std::io::Error),
+    #[error("source is unreadable: {0}")]
+    Unreadable(#[source] std::io::Error),
+    #[error("{0}")]
+    PathBound(#[source] BoundRefusal),
+    #[error("{0}")]
+    Path(#[source] PathRefusal),
+    #[error("{0}")]
+    Read(#[source] SourceIoError),
+    #[error("source changed while being read")]
+    Changed,
+    #[error("source cache lock poisoned")]
+    Poisoned,
+    #[error("{0}")]
+    Decode(#[source] JsoncError),
+}
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -26,27 +59,38 @@ struct Stamp {
     created: u64,
 }
 impl Stamp {
-    fn read(path: &Path, bound: usize) -> Result<Option<Self>, String> {
+    fn read(path: &Path, bound: usize) -> Result<Option<Self>, SourceError> {
         let metadata = match std::fs::metadata(path) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("source metadata is unreadable: {error}")),
+            Err(error) => return Err(SourceError::Metadata(error)),
         };
+        // A running sandboxed command holds a missing protected name with an
+        // empty placeholder directory, created and removed under its lock.
         #[cfg(target_os = "linux")]
-        if metadata.is_dir()
-            && grapt_sandbox::Bwrap::synthetic_directory(path).map_err(|error| error.to_string())?
-        {
-            return Ok(None);
-        }
+        let metadata = if metadata.is_dir() {
+            match grapt_sandbox::Bwrap::target_entry(path).map_err(SourceError::Sandbox)? {
+                grapt_sandbox::TargetEntry::Absent | grapt_sandbox::TargetEntry::Placeholder => {
+                    return Ok(None)
+                }
+                grapt_sandbox::TargetEntry::Present => match std::fs::metadata(path) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(SourceError::Metadata(error)),
+                },
+            }
+        } else {
+            metadata
+        };
         if !metadata.is_file() {
-            return Err("source is not a bounded regular file".into());
+            return Err(SourceError::NotRegular);
         }
         if metadata.len() > bound as u64 {
-            return Err("source is not a bounded regular file: exceeds its file bound".into());
+            return Err(SourceError::Oversized);
         }
         Ok(Some(Self {
-            target: std::fs::canonicalize(path).map_err(|error| error.to_string())?,
-            modified: metadata.modified().map_err(|error| error.to_string())?,
+            target: std::fs::canonicalize(path).map_err(SourceError::Canonical)?,
+            modified: metadata.modified().map_err(SourceError::Modified)?,
             len: metadata.len(),
             readonly: metadata.permissions().readonly(),
             #[cfg(unix)]
@@ -83,19 +127,23 @@ impl Cache {
         }
         self.order.retain(|held| held != path);
     }
-    fn load(&mut self, path: &Path, bound: MaxDocumentBytes) -> Result<Option<Arc<[u8]>>, String> {
+    fn load(
+        &mut self,
+        path: &Path,
+        bound: MaxDocumentBytes,
+    ) -> Result<Option<Arc<[u8]>>, SourceError> {
         self.load_with(path, bound, |source, bound| {
             StdSourceReader
                 .read_bounded(source, bound)
-                .map_err(|error| error.to_string())
+                .map_err(SourceError::Read)
         })
     }
     fn load_with(
         &mut self,
         path: &Path,
         bound: MaxDocumentBytes,
-        read: impl FnOnce(&ConfigSourcePath, MaxDocumentBytes) -> Result<Vec<u8>, String>,
-    ) -> Result<Option<Arc<[u8]>>, String> {
+        read: impl FnOnce(&ConfigSourcePath, MaxDocumentBytes) -> Result<Vec<u8>, SourceError>,
+    ) -> Result<Option<Arc<[u8]>>, SourceError> {
         let stamp = match Stamp::read(path, bound.value()) {
             Ok(Some(stamp)) => stamp,
             other => {
@@ -112,22 +160,22 @@ impl Cache {
             // access on a hit without rereading or parsing the document.
             if let Err(error) = std::fs::File::open(path) {
                 self.remove(path);
-                return Err(format!("source is unreadable: {error}"));
+                return Err(SourceError::Unreadable(error));
             }
             return Ok(self.entries.get(path).map(|entry| Arc::clone(&entry.bytes)));
         }
         self.remove(path);
         let source = ConfigSourcePath::new(
             path,
-            MaxPathBytes::try_new(4096).map_err(|error| error.to_string())?,
+            MaxPathBytes::try_new(4096).map_err(SourceError::PathBound)?,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(SourceError::Path)?;
         let bytes: Arc<[u8]> = read(&source, bound)?.into();
         if bytes.len() > bound.value() {
-            return Err("source is not a bounded regular file: exceeds its file bound".into());
+            return Err(SourceError::Oversized);
         }
         if Stamp::read(path, bound.value())?.as_ref() != Some(&stamp) {
-            return Err("source changed while being read".into());
+            return Err(SourceError::Changed);
         }
         if bytes.len() <= MAX_BYTES {
             while self.entries.len() >= MAX_FILES || self.bytes + bytes.len() > MAX_BYTES {
@@ -155,11 +203,11 @@ impl Cache {
 pub(super) fn document(
     path: &Path,
     bounds: ConfigBounds,
-) -> Result<Option<(usize, ConfigValue)>, String> {
+) -> Result<Option<(usize, ConfigValue)>, SourceError> {
     let mut cache = CACHE
         .get_or_init(Mutex::default)
         .lock()
-        .map_err(|_| "source cache lock poisoned")?;
+        .map_err(|_| SourceError::Poisoned)?;
     let Some(bytes) = cache.load(path, bounds.document_bytes())? else {
         return Ok(None);
     };
@@ -172,7 +220,7 @@ pub(super) fn document(
         return Ok(Some((bytes.len(), value.clone())));
     }
     let value = grapt_config::decode(&bytes, bounds)
-        .map_err(|error| error.to_string())?
+        .map_err(SourceError::Decode)?
         .into_value();
     if let Some(entry) = cache.entries.get_mut(path) {
         entry.parsed = Some((bounds, value.clone()));
