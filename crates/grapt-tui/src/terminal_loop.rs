@@ -316,6 +316,7 @@ impl TerminalLoop<'_> {
     }
 
     fn refresh_after_input(&mut self) {
+        self.dirty |= self.ui.settle_deferred_receipt();
         self.dirty |= crate::ui_ops::clipboard::poll(
             &mut self.clipboard,
             &mut self.ui,
@@ -535,9 +536,9 @@ impl TerminalLoop<'_> {
     fn idle_timer(&self, now: std::time::Duration) -> Option<std::time::Duration> {
         let search = self
             .ui
-            .picker
+            .modal
             .as_ref()
-            .and_then(|picker| picker.search_wait(now));
+            .and_then(|modal| modal.search_wait(now));
         [
             self.ui.mail_recovery.wait(now),
             self.ui.chords.wait(now, &self.ui.bindings),

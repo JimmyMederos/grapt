@@ -7,12 +7,13 @@ use ratatui::{
     widgets::{Block, Paragraph},
     Frame,
 };
+use std::collections::VecDeque;
 
 pub struct Ui {
     pub bindings: crate::keybindings::Bindings,
     pub chords: crate::keybindings::Matcher,
-    pub command_palette: Option<crate::command_palette::Picker>,
-    pub settings: Option<crate::settings::Picker>,
+    /// The one key-owning overlay open at a time; see [`ActiveModal`].
+    pub modal: Option<ActiveModal>,
     pub preferences: crate::settings::Preferences,
     pub connect: crate::connect::Connect,
     pub images: crate::images::Images,
@@ -60,17 +61,17 @@ pub struct Ui {
     pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
     failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
-    pub usage_pane: Option<crate::usage::Pane>,
-    pub command_pane: Option<crate::command_pane::Pane>,
-    mcp_verbose: Option<bool>,
     deferred_safety: Option<(String, Vec<String>)>,
-    pub grants_pane: Option<crate::grants::Pane>,
+    /// Safety details waiting for the screen to free up, oldest first.
+    deferred_receipts: VecDeque<DeferredReceipt>,
+    /// Arrival stamp of the newest deferred receipt.
+    receipt_seq: u64,
+    /// The newest confirmed-effect receipt the user has seen; queued
+    /// receipts at or below it are stale and never resurface behind it.
+    receipts_seen: u64,
     pub title: String,
     pub palette: Palette,
-    pub picker: Option<crate::sessions::Picker>,
-    pub agent_picker: Option<crate::agents::Picker>,
     pub model: Option<grapt_client::wire::ModelRow>,
-    pub models: Option<crate::models::Picker>,
     pub pending: Option<String>,
     pub prompt_ready: bool,
     live_running: Option<bool>,
@@ -94,6 +95,23 @@ pub struct HistoryStatus {
     /// The last published gap, used to age the notice between backend updates.
     pub stream_gap: bool,
     pub browsing: bool,
+}
+
+/// How many deferred receipts may wait at once; beyond the bound the oldest
+/// is dropped, so a screen that never frees cannot grow the queue unbounded.
+const DEFERRED_RECEIPT_BOUND: usize = 8;
+
+struct DeferredReceipt {
+    confirmation: Option<ReceiptConfirmation>,
+    notice: String,
+    rows: Vec<String>,
+}
+
+/// A receipt for a confirmed effect in the active session is retired by
+/// leaving that session or viewing a newer confirmed effect.
+struct ReceiptConfirmation {
+    session: Option<grapt_client::wire::SessionWireId>,
+    seq: u64,
 }
 
 impl Ui {
@@ -145,8 +163,7 @@ impl Ui {
         Self {
             bindings: Default::default(),
             chords: Default::default(),
-            command_palette: None,
-            settings: None,
+            modal: None,
             preferences: Default::default(),
             connect: Default::default(),
             images: Default::default(),
@@ -188,17 +205,13 @@ impl Ui {
             failed_execution: None,
             failed_draft: crate::recovery::FailedDraft::default(),
             usage: grapt_client::view::status::Snapshot::default(),
-            usage_pane: None,
-            command_pane: None,
-            mcp_verbose: None,
             deferred_safety: None,
-            grants_pane: None,
+            deferred_receipts: VecDeque::new(),
+            receipt_seq: 0,
+            receipts_seen: 0,
             title: "Grapt".into(),
             palette: Palette::new(light),
-            picker: None,
-            agent_picker: None,
             model: None,
-            models: None,
             pending: None,
             prompt_ready: false,
             live_running: None,
@@ -216,43 +229,15 @@ impl Ui {
         }
     }
 
-    /// The open overlay that takes keys, in the order `keys` routes them.
-    /// Only this one is drawn, so no overlay paints over another that is
-    /// still taking its keys.
-    pub fn overlay(&self) -> Option<Overlay> {
-        [
-            (self.command_palette.is_some(), Overlay::Palette),
-            (self.settings.is_some(), Overlay::Settings),
-            (self.grants_pane.is_some(), Overlay::Grants),
-            (self.usage_pane.is_some(), Overlay::Usage),
-            (self.command_pane.is_some(), Overlay::Command),
-            (self.agent_picker.is_some(), Overlay::Agents),
-            (self.models.is_some(), Overlay::Models),
-            (self.picker.is_some(), Overlay::Sessions),
-            (self.forms.focused, Overlay::Questions),
-        ]
-        .into_iter()
-        .find_map(|(open, overlay)| open.then_some(overlay))
-    }
-
     /// Whether anything above the conversation owns input: a permission ask,
-    /// the connect screen, an overlay or the recall search.
+    /// the connect screen, an open modal, a focused question or the recall
+    /// search.
     pub fn input_owned(&self) -> bool {
         self.connect.visible()
             || self.permission.is_some()
-            || self.overlay().is_some()
+            || self.modal.is_some()
+            || self.forms.focused
             || self.recall.searching()
-    }
-
-    /// Close every pane and picker before another opens in their place.
-    fn dismiss_panes(&mut self) {
-        self.mcp_verbose = None;
-        self.usage_pane = None;
-        self.command_pane = None;
-        self.grants_pane = None;
-        self.agent_picker = None;
-        self.picker = None;
-        self.models = None;
     }
 
     pub fn mentions_enabled(&self) -> bool {
@@ -291,18 +276,16 @@ impl Ui {
     ) -> bool {
         let changed = self.model != model || rows.is_some() || result.is_some();
         self.model = model;
-        if rows.is_some() && self.agent_picker.is_some() {
-            self.agent_picker = None;
-            self.models = Some(crate::models::Picker::default());
+        if rows.is_some() && matches!(self.modal, Some(ActiveModal::Agents(_))) {
+            self.modal = Some(ActiveModal::Models(crate::models::Picker::default()));
         }
-        if let Some(picker) = &mut self.models {
+        if let Some(ActiveModal::Models(picker)) = &mut self.modal {
             if let Some(rows) = rows {
-                self.agent_picker = None;
                 picker.loaded(rows, self.model.as_ref());
             }
             if let Some(accepted) = result {
                 if accepted {
-                    self.models = None;
+                    self.modal = None;
                 } else {
                     picker.pending = false;
                 }
@@ -362,19 +345,80 @@ impl Ui {
         }
         if let Some((notice, rows)) = self.deferred_safety.take() {
             // Do not settle or replace the new view's pending human draft.
-            self.show_notice_text(notice, rows);
-            changed = true;
+            if self.screen_owned() {
+                self.queue_receipt(notice, rows, None);
+            } else {
+                self.show_notice_text(notice, rows);
+                changed = true;
+            }
         }
         changed
     }
 
     fn show_notice_text(&mut self, notice: String, rows: Vec<String>) {
-        self.dismiss_panes();
         self.command_notice = Some(notice);
-        self.command_pane = Some(crate::command_pane::Pane::safety(rows));
+        self.modal = Some(ActiveModal::Command {
+            pane: crate::command_pane::Pane::safety(rows),
+            mcp: None,
+        });
     }
 
-    pub fn command_update(&mut self, done: crate::backend::commands::Completion) {
+    fn queue_receipt(
+        &mut self,
+        notice: String,
+        rows: Vec<String>,
+        confirmation: Option<ReceiptConfirmation>,
+    ) {
+        if self.deferred_receipts.len() == DEFERRED_RECEIPT_BOUND {
+            self.deferred_receipts.pop_front();
+        }
+        self.deferred_receipts.push_back(DeferredReceipt {
+            confirmation,
+            notice,
+            rows,
+        });
+    }
+
+    /// Surface the next queued safety detail once nothing owns input.
+    pub fn settle_deferred_receipt(&mut self) -> bool {
+        let active = self.recall.selected();
+        self.deferred_receipts.retain(|receipt| {
+            receipt.confirmation.as_ref().is_none_or(|confirmation| {
+                confirmation.session.as_ref() == active && confirmation.seq > self.receipts_seen
+            })
+        });
+        if self.input_owned() {
+            return false;
+        }
+        let Some(receipt) = self.deferred_receipts.pop_front() else {
+            return false;
+        };
+        if let Some(confirmation) = receipt.confirmation {
+            self.receipts_seen = confirmation.seq;
+        }
+        self.show_notice_text(receipt.notice, receipt.rows);
+        true
+    }
+
+    /// Whether the open modal is one the user is working in — the palette
+    /// search or the settings picker. A late backend result never displaces
+    /// it; the panes a result opens replace one another instead.
+    fn user_working(&self) -> bool {
+        matches!(
+            self.modal,
+            Some(ActiveModal::Palette(_) | ActiveModal::Settings(_))
+        )
+    }
+
+    fn screen_owned(&self) -> bool {
+        self.user_working()
+            || self.connect.visible()
+            || self.permission.is_some()
+            || self.forms.focused
+            || self.recall.searching()
+    }
+
+    pub fn command_update(&mut self, mut done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
         self.pending = None;
         if done.consume || done.replacement.is_some() {
@@ -386,37 +430,96 @@ impl Ui {
                 &mut self.composer,
             );
         }
-
-        if done.view.is_some() {
-            self.dismiss_panes();
-        }
+        let screen_owned = self.screen_owned();
+        let had_view = done.view.is_some();
         match done.view {
-            Some(View::Grants(snapshot)) => {
-                self.grants_pane = Some(crate::grants::Pane::new(snapshot))
+            // A status-only notice is a footer line, never a modal: it
+            // retires just the panes a result replaces, keeping the palette
+            // or settings the user is working in. An error detail, like an
+            // MCP 503, stays immediately visible instead of waiting behind
+            // an open help pane.
+            Some(View::Notice(message)) => {
+                if !self.user_working() {
+                    self.modal = None;
+                }
+                self.command_notice = Some(message);
             }
-            Some(View::Status) => self.usage_pane = Some(crate::usage::Pane::default()),
-            Some(View::Models) => self.models = Some(crate::models::Picker::default()),
-            Some(View::Sessions) => self.picker = Some(crate::sessions::Picker::new(&self.agents)),
-            Some(View::Notice(message)) => self.command_notice = Some(message),
+            // Safety details and confirmed effects wait for the screen to
+            // free up. Other late views leave the user's overlay alone.
+            Some(_) if screen_owned => {
+                let confirmed = done.keep_as_safety();
+                if let Some(View::NoticeText { notice, rows }) = done.view {
+                    let confirmation = confirmed.then(|| {
+                        self.receipt_seq += 1;
+                        ReceiptConfirmation {
+                            session: done.session,
+                            seq: self.receipt_seq,
+                        }
+                    });
+                    self.queue_receipt(notice, rows, confirmation);
+                }
+            }
             Some(View::NoticeText { notice, rows }) => {
                 self.show_notice_text(notice, rows);
             }
+            Some(View::Grants(snapshot)) => {
+                self.modal = Some(ActiveModal::Grants(crate::grants::Pane::new(snapshot)))
+            }
+            Some(View::Status) => {
+                self.modal = Some(ActiveModal::Usage(crate::usage::Pane::default()))
+            }
+            Some(View::Models) => {
+                self.modal = Some(ActiveModal::Models(crate::models::Picker::default()))
+            }
+            Some(View::Sessions) => {
+                self.modal = Some(ActiveModal::Sessions(crate::sessions::Picker::new(
+                    &self.agents,
+                )))
+            }
             Some(View::Mcp { rows, verbose }) => {
-                self.mcp_verbose = Some(verbose);
-                self.command_pane = Some(crate::command_pane::Pane::new(rows));
+                self.modal = Some(ActiveModal::Command {
+                    pane: crate::command_pane::Pane::new(rows),
+                    mcp: Some(verbose),
+                });
             }
             Some(View::Text(rows)) => {
-                self.command_pane = Some(crate::command_pane::Pane::new(rows))
+                self.modal = Some(ActiveModal::Command {
+                    pane: crate::command_pane::Pane::new(rows),
+                    mcp: None,
+                })
             }
             None => {}
+        }
+        if !screen_owned && had_view && done.effect != crate::backend::commands::Effect::None {
+            // The user has seen a newer confirmed effect: every queued
+            // receipt at or below it is stale and never resurfaces.
+            self.receipts_seen = self.receipt_seq;
+        }
+    }
+
+    /// A roster refresh opens the picker only when no other modal owns the
+    /// slot, and refreshes one already open in place. A delayed or
+    /// background roster — startup, a catalog refresh — never displaces a
+    /// modal the user opened.
+    pub fn roster_update(&mut self, roster: Vec<grapt_client::wire::AgentRow>) -> bool {
+        match self.modal {
+            None | Some(ActiveModal::Agents(_)) => {
+                self.modal = Some(ActiveModal::Agents(crate::agents::Picker::new(roster)));
+                true
+            }
+            Some(_) => false,
         }
     }
 
     pub fn mcp_update(&mut self, summary: Vec<String>, detail: Vec<String>) -> bool {
-        let (Some(verbose), Some(pane)) = (self.mcp_verbose, &mut self.command_pane) else {
+        let Some(ActiveModal::Command {
+            pane,
+            mcp: Some(verbose),
+        }) = &mut self.modal
+        else {
             return false;
         };
-        pane.replace(if verbose { detail } else { summary })
+        pane.replace(if *verbose { detail } else { summary })
     }
 
     pub fn workspace_update(&mut self, directory: Option<&str>) -> bool {
@@ -435,8 +538,14 @@ impl Ui {
         let initialized = self.live_running.is_some();
         let activity_changed = self.live_running != Some(running);
         self.live_running = Some(running);
-        let changed = self.recall.session(selected, &mut self.composer);
+        let changed = self.recall.session(selected.clone(), &mut self.composer);
         if changed {
+            self.deferred_receipts.retain(|receipt| {
+                receipt
+                    .confirmation
+                    .as_ref()
+                    .is_none_or(|confirmation| confirmation.session == selected)
+            });
             self.chords.cancel();
             self.mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();
@@ -444,13 +553,16 @@ impl Ui {
             crate::mouse::cancel(self);
             self.selection.clear();
             self.clipboard.reset();
-            self.agent_picker = None;
+            if matches!(
+                self.modal,
+                Some(ActiveModal::Agents(_) | ActiveModal::Command { .. } | ActiveModal::Grants(_))
+            ) {
+                self.modal = None;
+            }
             self.navigation.reset();
             self.command_notice = None;
-            self.command_pane = None;
-            self.grants_pane = None;
-            if initialized {
-                self.models = None;
+            if initialized && matches!(self.modal, Some(ActiveModal::Models(_))) {
+                self.modal = None;
             }
         }
         changed || activity_changed
@@ -804,54 +916,38 @@ impl Ui {
         if !self.forms.input_band() {
             self.slash.draw(frame, self.composer_area, p);
         }
-        match self.overlay() {
-            Some(Overlay::Palette) => {
-                crate::command_palette::draw(self, frame, center(area, 94, 85));
-            }
-            Some(Overlay::Settings) => {
-                if let Some(picker) = &self.settings {
-                    let mut values = self.preferences.values;
-                    values.light = self.palette.light;
-                    picker.draw(frame, center(area, 80, 65), values, p);
-                }
-            }
-            Some(Overlay::Grants) => {
-                if let Some(pane) = &mut self.grants_pane {
-                    pane.draw(frame, center(area, 94, 90), p);
-                }
-            }
-            Some(Overlay::Usage) => {
-                if let Some(pane) = &mut self.usage_pane {
-                    let policy = self.policy.as_deref();
-                    pane.draw(frame, center(area, 94, 90), &self.usage, policy, p);
-                }
-            }
-            Some(Overlay::Command) => {
-                if let Some(pane) = &mut self.command_pane {
-                    pane.draw(frame, center(area, 94, 90), p);
-                }
-            }
-            Some(Overlay::Agents) => {
-                if let Some(picker) = &mut self.agent_picker {
-                    picker.draw(frame, center(area, 80, 80), p);
-                }
-            }
-            Some(Overlay::Models) => {
-                if let Some(picker) = &mut self.models {
-                    picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
-                }
-            }
-            Some(Overlay::Sessions) => {
-                if let Some(picker) = &mut self.picker {
-                    let (agents, pins) = (&self.agents, &self.session_pins);
-                    picker.draw(frame, center(area, 80, 80), agents, pins, self.catalog, p);
-                }
-            }
-            Some(Overlay::Questions) if self.forms.input_band() => {
+        // At most one modal is open, so exactly this one paints; the keys
+        // routed to it are the keys its variant handles below.
+        if matches!(self.modal, Some(ActiveModal::Palette(_))) {
+            crate::command_palette::draw(self, frame, center(area, 94, 85));
+        } else if let Some(ActiveModal::Settings(picker)) = &self.modal {
+            let mut values = self.preferences.values;
+            values.light = self.palette.light;
+            picker.draw(frame, center(area, 80, 65), values, p);
+        } else if let Some(ActiveModal::Grants(pane)) = &mut self.modal {
+            pane.draw(frame, center(area, 94, 90), p);
+        } else if let Some(ActiveModal::Usage(pane)) = &mut self.modal {
+            let policy = self.policy.as_deref();
+            pane.draw(frame, center(area, 94, 90), &self.usage, policy, p);
+        } else if let Some(ActiveModal::Command { pane, .. }) = &mut self.modal {
+            pane.draw(frame, center(area, 94, 90), p);
+        } else if let Some(ActiveModal::Agents(picker)) = &mut self.modal {
+            picker.draw(frame, center(area, 80, 80), p);
+        } else if let Some(ActiveModal::Models(picker)) = &mut self.modal {
+            picker.draw(frame, center(area, 90, 80), self.model.as_ref(), p);
+        } else if let Some(ActiveModal::Sessions(picker)) = &mut self.modal {
+            let (agents, pins) = (&self.agents, &self.session_pins);
+            picker.draw(frame, center(area, 80, 80), agents, pins, self.catalog, p);
+        }
+        // A focused question paints only while no modal takes the screen;
+        // a modal open over it hides the form, exactly as the old priority
+        // order hid it.
+        if self.forms.focused && self.modal.is_none() {
+            if self.forms.input_band() {
                 self.forms.draw_ask(frame, self.composer_area, p);
+            } else {
+                self.forms.draw(frame, center(area, 94, 90), p);
             }
-            Some(Overlay::Questions) => self.forms.draw(frame, center(area, 94, 90), p),
-            None => {}
         }
         self.connect.draw(frame, center(area, 90, 85), p);
         crate::chrome::draw_bypass(self, frame, self.footer_area);
@@ -874,18 +970,39 @@ fn short_elapsed(elapsed: std::time::Duration) -> String {
     }
 }
 
-/// An overlay that takes keys while it is open; see [`Ui::overlay`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Overlay {
-    Palette,
-    Settings,
-    Grants,
-    Usage,
-    Command,
-    Agents,
-    Models,
-    Sessions,
-    Questions,
+/// The one key-owning overlay open at a time, carrying its own state. A
+/// single [`Ui::modal`] slot makes two overlapping modals impossible by
+/// construction: opening a modal replaces any earlier one, and only the
+/// open variant paints or takes keys.
+pub enum ActiveModal {
+    Palette(crate::command_palette::Picker),
+    Settings(crate::settings::Picker),
+    Grants(crate::grants::Pane),
+    Usage(crate::usage::Pane),
+    Command {
+        pane: crate::command_pane::Pane,
+        /// `Some(verbose)` marks the rows as following MCP updates.
+        mcp: Option<bool>,
+    },
+    Agents(crate::agents::Picker),
+    Models(crate::models::Picker),
+    Sessions(crate::sessions::Picker),
+}
+
+impl ActiveModal {
+    /// The nearest session-search debounce deadline, if this is that picker.
+    pub(crate) fn search_wait(&self, now: std::time::Duration) -> Option<std::time::Duration> {
+        match self {
+            Self::Sessions(picker) => picker.search_wait(now),
+            Self::Palette(_)
+            | Self::Settings(_)
+            | Self::Grants(_)
+            | Self::Usage(_)
+            | Self::Command { .. }
+            | Self::Agents(_)
+            | Self::Models(_) => None,
+        }
+    }
 }
 
 fn center(area: Rect, width: u16, height: u16) -> Rect {

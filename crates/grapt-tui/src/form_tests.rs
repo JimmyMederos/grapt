@@ -1,11 +1,7 @@
 //! Form cases that drive the TUI: its draw, backend, keys and command pane.
 //! Draft and board cases live with the forms module.
 use crate::forms::{Board, Decision};
-use crate::{
-    backend::{Backend, Command},
-    keys,
-    ui::Ui,
-};
+use crate::{backend::Command, keys, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::wire::{
     decode_session_forms, form_id, project_id, session_id, FormField, FormLocation, FormOwner,
@@ -13,7 +9,6 @@ use grapt_client::wire::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::mpsc;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 // Fixture builders, duplicated from the board's unit tests.
@@ -74,14 +69,7 @@ fn field_drafts_paste_booleans_and_explicit_submit_preserve_the_prompt() -> Resu
     let mut ui = Ui::new(false);
     ui.composer.insert_str("UNSENT PROMPT");
     ui.forms = board()?;
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     keys::paste("main\nsecond", &mut ui);
     keys::handle_key(key(KeyCode::Tab), &mut ui, &backend)?;
     keys::handle_key(key(KeyCode::Char(' ')), &mut ui, &backend)?;
@@ -116,13 +104,7 @@ fn focused_overlay_survives_stream_frames_resize_and_literal_controls() -> Resul
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(text.contains("Question"));
         assert!(!text.contains('\x1b'));
         assert!(text.contains("Ctrl+S") || width < 40);
@@ -134,14 +116,7 @@ fn focused_overlay_survives_stream_frames_resize_and_literal_controls() -> Resul
 fn a_live_approval_keeps_key_and_paste_priority_over_the_form() -> Result {
     let mut ui = Ui::new(false);
     ui.forms = board()?;
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     ui.permission = Some(grapt_client::PermissionAsk {
         session_id: session_id("ses_forms")?,
         request_id: grapt_client::wire::permission_id("per_forms")?,
@@ -175,26 +150,13 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
     ui.composer.insert_str("UNSENT prompt");
     ui.forms = board()?;
     ui.forms.paste("saved answer");
-    ui.command_pane = Some(crate::command_pane::Pane::new(vec![
-        "COMMAND SNAPSHOT".into()
-    ]));
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    ui.modal = Some(crate::test_support::command(
+        vec!["COMMAND SNAPSHOT".into()],
+    ));
+    let (backend, received, _ready) = crate::test_support::backend();
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24))?;
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|c| c.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("COMMAND SNAPSHOT") && !shown.contains("Choose branch"));
     assert!(!keys::paste("hidden edit", &mut ui));
     keys::handle_key(key(KeyCode::Char('x')), &mut ui, &backend)?;
@@ -205,15 +167,9 @@ fn a_command_snapshot_holds_focus_and_restores_the_pending_question_after_close(
         Some(&FormValue::Text("saved answer".into()))
     );
     keys::handle_key(key(KeyCode::Esc), &mut ui, &backend)?;
-    assert!(ui.command_pane.is_none() && ui.forms.focused);
+    assert!(ui.modal.is_none() && ui.forms.focused);
     terminal.draw(|frame| ui.draw(frame))?;
-    let shown: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|c| c.symbol())
-        .collect();
+    let shown = crate::test_support::screen(&terminal);
     assert!(shown.contains("Choose branch"));
     assert_eq!(keys::draft(&ui), "UNSENT prompt");
     assert!(received.try_recv().is_err());
@@ -239,13 +195,7 @@ fn hidden_branches_and_custom_entry_keep_composer_and_editor_visible_at_short_si
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let screen = crate::test_support::screen(&terminal);
         assert!(screen.contains("CUSTOM EDITOR"));
         assert!(screen.contains("Enter chooses"));
         assert!(!screen.contains("HIDDEN VALUE"));
@@ -270,13 +220,7 @@ fn short_location_questions_keep_the_answer_editor_visible() -> Result {
         ui.forms.paste("ink7");
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let text = crate::test_support::screen(&terminal);
         assert!(
             text.matches("ink7").count() >= 2,
             "height {height}: answer summary is present but the editable answer is hidden"

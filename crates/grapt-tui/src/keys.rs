@@ -68,7 +68,7 @@ pub(super) fn handle_at(
     }
     ui.launch.cancel();
     // Scrolling a result is not acknowledgment of its paired safety notice.
-    if ui.command_pane.is_none() {
+    if !matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. })) {
         ui.command_notice = None;
     }
     if ui.permission.is_none() && ui.connect.visible() {
@@ -180,7 +180,7 @@ fn modal_key(
     backend: &Backend,
     now: std::time::Duration,
 ) -> Result<Option<bool>, String> {
-    if ui.command_palette.is_some() {
+    if matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))) {
         ui.clipboard.reset();
         if let Some(target) = crate::command_palette::key(key, action, ui) {
             match target {
@@ -195,7 +195,7 @@ fn modal_key(
         }
         return Ok(Some(false));
     }
-    if ui.settings.is_some() {
+    if matches!(ui.modal, Some(crate::ui::ActiveModal::Settings(_))) {
         crate::ui_ops::settings::key(key, ui);
         return Ok(Some(false));
     }
@@ -209,9 +209,9 @@ fn modal_key(
             return Ok(Some(crate::actions::activate(action, ui, backend)));
         }
     }
-    if let Some(pane) = &mut ui.grants_pane {
+    if let Some(crate::ui::ActiveModal::Grants(pane)) = &mut ui.modal {
         if key.code == KeyCode::Esc {
-            ui.grants_pane = None;
+            ui.modal = None;
         } else if let Some(request) = pane.key(key.code) {
             if let Err(error) = send(backend, Command::RevokeGrant(request)) {
                 pane.retry();
@@ -220,15 +220,15 @@ fn modal_key(
         }
         return Ok(Some(false));
     }
-    if let Some(pane) = &mut ui.usage_pane {
+    if let Some(crate::ui::ActiveModal::Usage(pane)) = &mut ui.modal {
         if pane.key(key.code) {
-            ui.usage_pane = None;
+            ui.modal = None;
         }
         return Ok(Some(false));
     }
-    if let Some(pane) = &mut ui.command_pane {
+    if let Some(crate::ui::ActiveModal::Command { pane, .. }) = &mut ui.modal {
         if pane.key(key.code) {
-            ui.command_pane = None;
+            ui.modal = None;
         }
         return Ok(Some(false));
     }
@@ -255,10 +255,10 @@ fn picker_key(
     backend: &Backend,
     now: std::time::Duration,
 ) -> Result<Option<bool>, String> {
-    if let Some(picker) = &mut ui.agent_picker {
+    if let Some(crate::ui::ActiveModal::Agents(picker)) = &mut ui.modal {
         if !picker.pending {
             match key.code {
-                KeyCode::Esc => ui.agent_picker = None,
+                KeyCode::Esc => ui.modal = None,
                 KeyCode::Enter => {
                     if let Some(agent) = picker.selected().cloned() {
                         match send(backend, Command::ChooseAgent(agent)) {
@@ -272,12 +272,12 @@ fn picker_key(
         }
         return Ok(Some(false));
     }
-    if let Some(picker) = &mut ui.models {
+    if let Some(crate::ui::ActiveModal::Models(picker)) = &mut ui.modal {
         if picker.pending {
             return Ok(Some(false));
         }
         match key.code {
-            KeyCode::Esc => ui.models = None,
+            KeyCode::Esc => ui.modal = None,
             KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => picker.clear_filter(),
             KeyCode::Enter => {
                 if let Some(model) = picker.selected().cloned() {
@@ -304,7 +304,7 @@ fn picker_key(
         }
         return Ok(Some(false));
     }
-    if ui.picker.is_some() {
+    if matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))) {
         return crate::ui_ops::sessions::handle(key, ui, backend, now).map(Some);
     }
     Ok(None)
@@ -430,7 +430,11 @@ fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Res
                 ui.status = error;
             }
         }
-        KeyCode::Esc => ui.picker = Some(crate::sessions::Picker::new(&ui.agents)),
+        KeyCode::Esc => {
+            ui.modal = Some(crate::ui::ActiveModal::Sessions(
+                crate::sessions::Picker::new(&ui.agents),
+            ))
+        }
         KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
             return send_or_run_draft(ui, backend);
         }

@@ -2,12 +2,12 @@ use crate::ui::{draft, Ui};
 
 pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
     if ui.permission.is_none() && !ui.connect.visible() {
-        if let Some(picker) = &mut ui.settings {
+        if let Some(crate::ui::ActiveModal::Settings(picker)) = &mut ui.modal {
             picker.paste(text);
             return false;
         }
     }
-    if let Some(picker) = &mut ui.command_palette {
+    if let Some(crate::ui::ActiveModal::Palette(picker)) = &mut ui.modal {
         picker.paste(text);
         return false;
     }
@@ -19,20 +19,25 @@ pub(crate) fn paste(text: &str, ui: &mut Ui) -> bool {
     ui.launch.cancel();
     ui.command_notice = None;
     if ui.permission.is_some()
-        || ui.usage_pane.is_some()
-        || ui.command_pane.is_some()
-        || ui.grants_pane.is_some()
-        || ui.agent_picker.is_some()
+        || matches!(
+            ui.modal,
+            Some(
+                crate::ui::ActiveModal::Usage(_)
+                    | crate::ui::ActiveModal::Command { .. }
+                    | crate::ui::ActiveModal::Grants(_)
+                    | crate::ui::ActiveModal::Agents(_)
+            )
+        )
     {
         return false;
     }
-    if let Some(picker) = &mut ui.models {
+    if let Some(crate::ui::ActiveModal::Models(picker)) = &mut ui.modal {
         if !picker.pending && !picker.insert(text) {
             ui.status = "Model search is too long".into();
         }
         return false;
     }
-    if let Some(picker) = &mut ui.picker {
+    if let Some(crate::ui::ActiveModal::Sessions(picker)) = &mut ui.modal {
         if !picker.insert(text, &ui.agents, &ui.session_pins) {
             ui.status = "Session search is too long".into();
         }

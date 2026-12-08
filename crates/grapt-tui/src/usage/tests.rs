@@ -273,7 +273,7 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
         assert!(commands.try_recv().is_err());
         assert_eq!(keys::draft(&ui), "KEEP 中 draft");
         key(&mut ui, &backend, KeyCode::Esc)?;
-        assert!(ui.usage_pane.is_none());
+        assert!(ui.modal.is_none());
         let closed = paint(&mut terminal, &mut ui)?;
         assert!(closed.contains("KEEP") && closed.contains("draft"));
     }
@@ -283,7 +283,7 @@ fn narrow_usage_pane_reaches_all_fields_preserves_draft_and_never_submits() -> R
         ui.usage = measured()?;
         ui.policy =
             Some("Preset: default | effective: maintainer | applies from the next turn".into());
-        ui.usage_pane = Some(Pane::default());
+        ui.modal = Some(crate::ui::ActiveModal::Usage(Pane::default()));
         paint(&mut terminal, &mut ui)?;
     }
     Ok(())

@@ -52,7 +52,7 @@ fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_s
         ),
         Some(false)
     );
-    assert!(ui.settings.is_none());
+    assert!(ui.modal.is_none());
     assert_eq!(crate::keys::draft(&ui), "keep this draft");
     let args = || {
         vec![

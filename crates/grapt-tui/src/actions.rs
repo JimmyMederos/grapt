@@ -97,19 +97,31 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, Strin
     match action {
         Action::Palette => {
             ui.clipboard.reset();
-            ui.command_palette = Some(crate::command_palette::Picker::default());
+            ui.modal = Some(ui::ActiveModal::Palette(
+                crate::command_palette::Picker::default(),
+            ));
             if let Err(error) = send(backend, Command::Commands) {
                 ui.status = error;
             }
         }
         Action::Connect => {
             ui.chords.cancel();
-            ui.command_palette = None;
+            // The connect screen replaces the palette search, but an
+            // informational pane stays open underneath it, as before.
+            if matches!(ui.modal, Some(ui::ActiveModal::Palette(_))) {
+                ui.modal = None;
+            }
             ui.clipboard.reset();
             ui.connect.open(ui.directory.as_deref());
         }
-        Action::Sessions => ui.picker = Some(crate::sessions::Picker::new(&ui.agents)),
-        Action::Settings => ui.settings = Some(crate::settings::Picker::default()),
+        Action::Sessions => {
+            ui.modal = Some(ui::ActiveModal::Sessions(crate::sessions::Picker::new(
+                &ui.agents,
+            )))
+        }
+        Action::Settings => {
+            ui.modal = Some(ui::ActiveModal::Settings(crate::settings::Picker::default()))
+        }
         Action::SessionSlot(slot) => {
             if let Some(id) = ui.session_pins.slot(slot).cloned() {
                 crate::ui_ops::views::select_view(ui, backend, id)?;
@@ -117,10 +129,10 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, Strin
         }
         Action::Models => {
             send(backend, Command::Models)?;
-            ui.models = Some(crate::models::Picker::default());
+            ui.modal = Some(ui::ActiveModal::Models(crate::models::Picker::default()));
         }
         Action::Agents => send(backend, Command::Roster)?,
-        Action::Usage => ui.usage_pane = Some(crate::usage::Pane::default()),
+        Action::Usage => ui.modal = Some(ui::ActiveModal::Usage(crate::usage::Pane::default())),
         Action::Theme => ui.palette = crate::transcript::palette::Palette::new(!ui.palette.light),
         Action::Questions => {
             let focused = !ui.forms.focused;
@@ -128,22 +140,19 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, Strin
             ui.forms.focused = focused;
         }
         Action::Help => {
-            ui.command_pane = Some(crate::command_pane::Pane::new(
-                crate::backend::commands::help_lines_for(&ui.bindings),
-            ))
+            ui.modal = Some(ui::ActiveModal::Command {
+                pane: crate::command_pane::Pane::new(crate::backend::commands::help_lines_for(
+                    &ui.bindings,
+                )),
+                mcp: None,
+            })
         }
         Action::Quit => return Ok(true),
     }
     Ok(false)
 }
 pub fn dismiss_views(ui: &mut Ui) {
-    ui.settings = None;
-    ui.picker = None;
-    ui.agent_picker = None;
-    ui.models = None;
-    ui.usage_pane = None;
-    ui.command_pane = None;
-    ui.grants_pane = None;
+    ui.modal = None;
     ui.forms.focused = false;
 }
 pub fn stage(command: &str, ui: &mut Ui) {

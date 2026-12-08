@@ -649,7 +649,7 @@ fn assert_stale_worktree_notice_keeps_draft(
         ui.publish_command_result(published.take());
     }
     assert!(!current && published.is_none() && ui.views.loading());
-    assert!(!ui.running() && ui.command_pane.is_none() && ui.command_notice.is_none());
+    assert!(!ui.running() && ui.modal.is_none() && ui.command_notice.is_none());
     assert_eq!(crate::keys::draft(&ui), draft);
     assert_eq!(ui.pending.as_deref(), Some(draft));
     let mut acknowledged_command = None;
@@ -657,16 +657,17 @@ fn assert_stale_worktree_notice_keeps_draft(
         Some(selection),
         std::slice::from_mut(&mut acknowledged_command),
     ));
-    ui.usage_pane = Some(crate::usage::Pane::default());
+    ui.modal = Some(crate::ui::ActiveModal::Usage(crate::usage::Pane::default()));
     ui.session_update(Some(next_session), false);
     assert!(ui.publish_command_result(acknowledged_command));
     ui.status = "Connected".into(); // Same ordering as the backend update loop.
+                                    // The one slot now holds the failure pane; the usage pane it replaced
+                                    // cannot survive beside it.
     assert!(
-        ui.command_pane.is_some(),
+        matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. })),
         "failure details must use the wrapped/scrollable pane"
     );
     assert!(ui.command_notice.is_some());
-    assert!(ui.usage_pane.is_none());
     assert!(!crate::recovery::rows(&ui, 40).is_empty());
     assert_eq!(crate::keys::draft(&ui), draft);
     assert_eq!(ui.pending.as_deref(), Some(draft));
@@ -681,7 +682,9 @@ fn assert_stale_worktree_notice_keeps_draft(
         )?;
     }
     assert!(
-        ui.command_pane.is_some() && ui.command_notice.is_some() && received.try_recv().is_err()
+        matches!(ui.modal, Some(crate::ui::ActiveModal::Command { .. }))
+            && ui.command_notice.is_some()
+            && received.try_recv().is_err()
     );
     assert_eq!(crate::keys::draft(&ui), draft);
     Ok(())

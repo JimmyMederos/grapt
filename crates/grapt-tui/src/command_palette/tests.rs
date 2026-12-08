@@ -1,17 +1,9 @@
 use super::*;
-use crate::backend::{Backend, Command};
-use std::sync::mpsc;
+use crate::{backend::Command, ui::ActiveModal};
 
 #[test]
 fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> Result<(), String> {
-    let (sender, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: sender,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("keep this draft");
     crate::keys::handle_key(
@@ -19,8 +11,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> R
         &mut ui,
         &backend,
     )?;
-    assert!(ui.command_palette.is_some());
-    assert!(ui.picker.is_none());
+    assert!(matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))));
     assert!(matches!(commands.try_recv(), Ok(Command::Commands)));
     assert!(!crate::keys::paste("rename", &mut ui));
     crate::keys::handle_key(
@@ -29,21 +20,17 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> R
         &backend,
     )?;
     assert!(
-        ui.command_palette.is_some(),
+        matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))),
         "a disabled command cannot replace the draft"
     );
     assert_eq!(crate::keys::draft(&ui), "keep this draft");
-    crate::keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    crate::keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     crate::keys::handle_key(
         KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
         &mut ui,
         &backend,
     )?;
-    assert!(ui.command_pane.is_some());
+    assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
     assert!(
         commands.try_recv().is_err(),
         "UI help does not submit model work"
@@ -85,14 +72,7 @@ fn aliases_are_searchable_and_colliding_custom_commands_keep_an_explicit_name() 
 
 #[test]
 fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Result<(), String> {
-    let (sender, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: sender,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = crate::test_support::backend();
     crate::burst(&backend)?;
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     for command in ["/model", "/models", "/agents"] {
@@ -123,11 +103,11 @@ fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Resul
             }],
         );
         ui.forms.focused = false;
-        match overlay {
-            0 => ui.command_pane = Some(crate::command_pane::Pane::new(vec!["help".into()])),
-            1 => ui.picker = Some(crate::sessions::Picker::new(&[])),
-            _ => ui.models = Some(crate::models::Picker::default()),
-        }
+        ui.modal = Some(match overlay {
+            0 => crate::test_support::command(vec!["help".into()]),
+            1 => ActiveModal::Sessions(crate::sessions::Picker::new(&[])),
+            _ => ActiveModal::Models(crate::models::Picker::default()),
+        });
         crate::keys::handle_key(
             KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
             &mut ui,
@@ -137,7 +117,7 @@ fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Resul
         crate::keys::paste("Answer pending questions", &mut ui);
         assert!(!crate::keys::handle_key(enter, &mut ui, &backend)?);
         assert!(ui.forms.focused);
-        assert!(ui.command_pane.is_none() && ui.picker.is_none() && ui.models.is_none());
+        assert!(ui.modal.is_none());
         assert_eq!(crate::keys::draft(&ui), "keep draft");
         crate::keys::handle_key(
             KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE),

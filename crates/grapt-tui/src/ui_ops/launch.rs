@@ -12,10 +12,15 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
         return false;
     };
     if ui.permission.is_some()
-        || ui.picker.is_some()
-        || ui.models.is_some()
-        || ui.usage_pane.is_some()
-        || ui.command_pane.is_some()
+        || matches!(
+            ui.modal,
+            Some(
+                crate::ui::ActiveModal::Sessions(_)
+                    | crate::ui::ActiveModal::Models(_)
+                    | crate::ui::ActiveModal::Usage(_)
+                    | crate::ui::ActiveModal::Command { .. }
+            )
+        )
         || ui.recall.searching()
         || ui.pending.is_some()
         || ui.history.browsing

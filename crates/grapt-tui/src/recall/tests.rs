@@ -68,14 +68,10 @@ fn cancel_and_session_changes_restore_the_editor_and_cursor(
         &mut ui,
         &backend,
     )?;
-    handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert_eq!(crate::draft(&ui), "draft 中👩‍💻");
     assert_eq!(ui.composer.cursor(), cursor);
-    assert!(ui.picker.is_none());
+    assert!(ui.modal.is_none());
     handle_key(
         KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
         &mut ui,
@@ -154,11 +150,7 @@ fn a_submission_acknowledged_during_search_cannot_restore_a_sent_draft(
         } else {
             assert_eq!(crate::draft(&ui), "");
         }
-        handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-            &mut ui,
-            &backend,
-        )?;
+        handle_key(crate::test_support::esc(), &mut ui, &backend)?;
         assert_eq!(crate::draft(&ui), "");
         assert!(commands.try_recv().is_err());
     }
@@ -213,13 +205,7 @@ fn long_search_queries_keep_the_cancel_and_edit_hints_visible(
         crate::keys::paste(&"q".repeat(200), &mut ui);
         let mut terminal = Terminal::new(TestBackend::new(width, height))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         for text in [
             "Loaded history no match",
             "Enter edit",
@@ -351,11 +337,7 @@ fn refused_init_expands_the_original_draft_while_search_preview_stays_visible(
         effect: crate::backend::commands::Effect::None,
     });
     assert_eq!(crate::draft(&ui), "older alpha");
-    handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
+    handle_key(crate::test_support::esc(), &mut ui, &backend)?;
     assert_eq!(crate::draft(&ui), "Expanded guidance task");
     assert!(commands.try_recv().is_err());
     Ok(())

@@ -81,7 +81,7 @@ impl TerminalLoop<'_> {
             .workspace(update.form_location.as_ref().map(|l| l.directory.as_str()));
         self.dirty |= self.ui.slash.catalog(std::mem::take(&mut update.slash));
         if let Some(roster) = update.roster.take() {
-            self.ui.agent_picker = Some(crate::agents::Picker::new(roster));
+            self.dirty |= self.ui.roster_update(roster);
         }
         self.dirty |= self
             .ui

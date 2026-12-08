@@ -97,7 +97,7 @@ fn clicking_the_track_pages_and_modal_views_keep_mouse_ownership() -> Result<(),
     ui.navigation.advance(&mut ui.transcript);
     assert!(ui.transcript.scroll > 0, "track click did not page history");
     let position = (ui.transcript.from_top, ui.transcript.scroll);
-    ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+    ui.modal = Some(crate::test_support::agents(Vec::new()));
     handle(
         event(MouseEventKind::Down(MouseButton::Left), x, y),
         &mut ui,
@@ -239,7 +239,7 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
     );
     ui.navigation.advance(&mut ui.transcript);
     assert_eq!(ui.transcript.scroll, 1, "bottom end must step down");
-    ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+    ui.modal = Some(crate::test_support::agents(Vec::new()));
     assert!(!tick(&mut ui, std::time::Duration::from_secs(2)));
     assert!(!ticking(&ui), "modal must cancel held end");
     Ok(())

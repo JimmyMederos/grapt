@@ -43,8 +43,12 @@ pub fn select_view(ui: &mut Ui, backend: &Backend, id: SessionWireId) -> Result<
     ui.feedback = None;
     ui.failed_execution = None;
     ui.model = None;
-    ui.models = None;
-    ui.picker = None;
+    if matches!(
+        ui.modal,
+        Some(crate::ui::ActiveModal::Models(_)) | Some(crate::ui::ActiveModal::Sessions(_))
+    ) {
+        ui.modal = None;
+    }
     ui.pending = None;
     ui.prompt_ready = false;
     ui.history.browsing = false;

@@ -1,5 +1,5 @@
 use crate::transcript::view::*;
-use crate::{backend::Backend, input_bytes::Parser, keys, mouse, ui::Ui};
+use crate::{input_bytes::Parser, keys, mouse, ui::Ui};
 use crossterm::event::{Event, KeyModifiers};
 use crossterm::event::{KeyCode, KeyEvent};
 use grapt_client::{projection::ToolPhase, Slice, SliceKind};
@@ -7,7 +7,7 @@ use ratatui::{backend::TestBackend, Terminal};
 use std::{sync::mpsc, time::Duration};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-use crate::test_support::backend;
+use crate::test_support::{backend, screen};
 
 #[test]
 fn a_single_call_has_one_disclosure_and_keeps_its_intent_when_the_group_grows() -> Result {
@@ -65,18 +65,6 @@ fn user(ordinal: usize) -> Result<Slice> {
     row.tool_summary = None;
     row.text = format!("PROMPT_{ordinal}");
     Ok(row)
-}
-fn screen(terminal: &Terminal<TestBackend>) -> String {
-    let buffer = terminal.backend().buffer();
-    (0..buffer.area.height)
-        .map(|y| {
-            let mut line: String = (0..buffer.area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect();
-            line.push('\n');
-            line
-        })
-        .collect()
 }
 fn marker(terminal: &Terminal<TestBackend>, expanded: bool) -> Result<(u16, u16)> {
     let buffer = terminal.backend().buffer();
@@ -222,12 +210,8 @@ fn keyboard_focus_is_explicit_and_f8_never_discloses_a_tool() -> Result {
         &backend,
     )?;
     assert!(ui.transcript.cell_expanded(index));
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
-    assert!(!ui.transcript.tools_focused() && ui.picker.is_none());
+    keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+    assert!(!ui.transcript.tools_focused() && ui.modal.is_none());
     assert_eq!(ui.composer.lines(), ["DO_NOT_SUBMIT"]);
     Ok(())
 }
@@ -253,29 +237,22 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
     ] {
         assert!(text.contains(hint), "missing help hint: {hint}");
     }
-    let (tx, commands) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands: tx,
-        updates,
-        wake,
-    };
+    let (backend, commands, _ready) = backend();
     let mut ui = Ui::new(false);
     ui.launch.update(crate::launch::Readiness::Manual);
     ui.composer.insert_str("KEEP_DRAFT");
     ui.composer.move_cursor(ratatui_textarea::CursorMove::Back);
     let cursor = ui.composer.cursor();
     ui.transcript.update(true, 0, vec![tool(0)?, tool(1)?]);
-    ui.command_pane = Some(crate::command_pane::Pane::new(rows));
+    ui.modal = Some(crate::test_support::command(rows));
     let mut terminal = Terminal::new(TestBackend::new(100, 28))?;
     terminal.draw(|f| ui.draw(f))?;
     assert!(!keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        crate::test_support::esc(),
         &mut ui,
-        &backend,
+        &backend
     )?);
-    assert!(ui.command_pane.is_none());
+    assert!(ui.modal.is_none());
     terminal.draw(|f| ui.draw(f))?;
     for (code, modifiers) in [
         (KeyCode::BackTab, KeyModifiers::SHIFT),
@@ -292,7 +269,7 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
         terminal.draw(|f| ui.draw(f))?;
         assert_eq!(keys::draft(&ui), "KEEP_DRAFT");
         assert_eq!(ui.composer.cursor(), cursor);
-        assert!(ui.pending.is_none() && ui.picker.is_none());
+        assert!(ui.pending.is_none() && ui.modal.is_none());
         assert!(matches!(
             commands.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -301,11 +278,14 @@ fn help_advertised_tool_and_overlay_keys_keep_the_draft_and_submit_nothing() -> 
     // With tool focus cleared, Esc opens the session picker; the next closes it.
     for open in [true, false] {
         assert!(!keys::handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            crate::test_support::esc(),
             &mut ui,
-            &backend,
+            &backend
         )?);
-        assert_eq!(ui.picker.is_some(), open);
+        assert_eq!(
+            matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))),
+            open
+        );
         terminal.draw(|f| ui.draw(f))?;
         assert_eq!(keys::draft(&ui), "KEEP_DRAFT");
         assert_eq!(ui.composer.cursor(), cursor);

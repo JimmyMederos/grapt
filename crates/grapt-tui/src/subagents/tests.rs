@@ -1,6 +1,5 @@
 use super::*;
 use crate::{backend::Command, ui_ops::subagents::key};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::{wire::session_id, SessionSummary};
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -178,11 +177,7 @@ fn escape_from_a_child_without_switcher_focus_only_returns_to_main(
         agent.current = agent.row.parent.is_some();
     }
     let (backend, received, _) = crate::test_support::backend();
-    assert!(key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend
-    ));
+    assert!(key(crate::test_support::esc(), &mut ui, &backend));
     assert!(
         matches!(received.try_recv()?, Command::Select(request) if request.id == session_id("ses_main")?)
     );
@@ -199,11 +194,7 @@ fn escape_from_a_child_without_switcher_focus_only_returns_to_main(
     let now = tokio::time::Instant::now();
     ui.switcher.observe(&ui.agents, now);
     assert_eq!(ui.switcher.height(&ui.agents, 40), 0);
-    assert!(key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend
-    ));
+    assert!(key(crate::test_support::esc(), &mut ui, &backend));
     assert!(
         matches!(received.try_recv()?, Command::Select(request) if request.id == session_id("ses_main")?)
     );

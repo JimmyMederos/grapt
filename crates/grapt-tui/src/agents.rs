@@ -277,7 +277,7 @@ mod tests {
     use crate::{
         backend::{Backend, Command},
         keys,
-        ui::Ui,
+        ui::{ActiveModal, Ui},
     };
     use crossterm::event::{KeyEvent, KeyModifiers};
     use grapt_client::{
@@ -338,13 +338,7 @@ mod tests {
         let mut picker = Picker::new(rows);
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         terminal.draw(|frame| picker.draw(frame, frame.area(), Palette::new(false)))?;
-        let shown: String = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
+        let shown = crate::test_support::screen(&terminal);
         assert!(shown.contains("Reviewer"));
         assert!(shown.contains("[claude-user]"));
         assert!(shown.contains("dropped unknown tools: Bash, Grep"));
@@ -356,13 +350,7 @@ mod tests {
         terminal
             .draw(|frame| picker.draw(frame, frame.area(), Palette::new(false)))
             .unwrap_or_else(|error| panic!("picker draw failed: {error}"));
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        crate::test_support::screen(terminal)
     }
 
     #[test]
@@ -479,21 +467,18 @@ mod tests {
         ui.composer.insert_str("unsent draft");
         ui.composer.move_cursor(ratatui_textarea::CursorMove::Back);
         let cursor = ui.composer.cursor();
-        ui.agent_picker = Some(Picker::new(client.agents().to_vec()));
+        ui.modal = Some(ActiveModal::Agents(Picker::new(client.agents().to_vec())));
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         terminal.draw(|frame| ui.draw(frame))?;
-        assert!(ui
-            .agent_picker
-            .as_ref()
-            .is_some_and(|picker| picker.rows.is_empty()));
+        assert!(matches!(&ui.modal, Some(ActiveModal::Agents(picker)) if picker.rows.is_empty()));
 
         assert!(!keys::handle_key(
-            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            crate::test_support::esc(),
             &mut ui,
-            &backend,
+            &backend
         )?);
-        assert!(ui.agent_picker.is_none());
+        assert!(ui.modal.is_none());
         assert!(matches!(
             commands.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -513,14 +498,13 @@ mod tests {
         ));
         // Backend's Roster command reads the cached Client roster; it does not
         // retry startup or issue another wire read. Apply its picker snapshot.
-        ui.agent_picker = Some(Picker::new(client.agents().to_vec()));
+        ui.modal = Some(ActiveModal::Agents(Picker::new(client.agents().to_vec())));
         terminal.draw(|frame| ui.draw(frame))?;
-        assert!(ui
-            .agent_picker
-            .as_ref()
-            .ok_or("reopened picker")?
-            .selected()
-            .is_none());
+        let reopened = match &ui.modal {
+            Some(ActiveModal::Agents(picker)) => picker,
+            _ => return Err("reopened picker".into()),
+        };
+        assert!(reopened.selected().is_none());
         assert_eq!(client.peer_mut().reads, 1);
         assert_eq!(client.selected(), Some(&session));
         assert_eq!(client.agent(), agent.as_ref());
@@ -592,7 +576,7 @@ mod tests {
             hidden: false,
             source: None,
         };
-        ui.agent_picker = Some(Picker::new(vec![agent.clone()]));
+        ui.modal = Some(ActiveModal::Agents(Picker::new(vec![agent.clone()])));
         assert!(!keys::paste("hidden edit", &mut ui));
         keys::handle_key(
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -607,7 +591,7 @@ mod tests {
         )?;
         assert!(commands.try_recv().is_err());
         ui.model_update(None, Some(Vec::new()), None);
-        assert!(ui.agent_picker.is_none() && ui.models.is_some());
+        assert!(matches!(ui.modal, Some(ActiveModal::Models(_))));
         assert_eq!(keys::draft(&ui), "unsent draft");
         Ok(())
     }

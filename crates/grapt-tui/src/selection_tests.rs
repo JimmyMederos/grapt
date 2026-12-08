@@ -29,10 +29,10 @@ fn transcript_drag_copies_unicode_and_right_click_respects_modal_ownership() -> 
     assert_eq!(ui.composer.lines(), ["kept draft"]);
     report(b"\x1b[<2;3;8M", &mut ui)?;
     assert!(matches!(ui.clipboard.take_request(), Some(Action::Paste)));
-    ui.agent_picker = Some(crate::agents::Picker::new(Vec::new()));
+    ui.modal = Some(crate::test_support::agents(Vec::new()));
     report(b"\x1b[<2;3;8M", &mut ui)?;
     assert!(ui.clipboard.take_request().is_none());
-    ui.agent_picker = None;
+    ui.modal = None;
     let Some(Event::Mouse(mut event)) = mouse::decode(b"\x1b[<0;3;4M")? else {
         return Err("Expected left press".into());
     };

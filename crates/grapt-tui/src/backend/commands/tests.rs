@@ -314,7 +314,10 @@ fn a_confirmed_sandbox_creation_is_kept_for_a_view_not_shown() -> TestResult {
         ui.publish_command_result(None),
         "the creation result is shown"
     );
-    assert!(ui.command_pane.is_some());
+    assert!(matches!(
+        ui.modal,
+        Some(crate::ui::ActiveModal::Command { .. })
+    ));
     Ok(())
 }
 
@@ -696,10 +699,7 @@ fn rename_and_rewind_use_saved_session_routes_and_reopen_without_sending() -> Te
     ui.composer.insert_str("/rewind");
     ui.command_update(done);
     assert_eq!(crate::keys::draft(&ui), "original prompt to reopen");
-    assert!(
-        ui.command_pane.is_none(),
-        "confirmation must not block editing"
-    );
+    assert!(ui.modal.is_none(), "confirmation must not block editing");
     // Stream resubscription changes service status after a successful rewind.
     for status in ["Service reconnecting; draft kept", "Connected"] {
         ui.status = status.into();
@@ -1080,10 +1080,11 @@ fn a_reopened_prompt_reaches_a_ui_waiting_on_another_session() -> TestResult {
         .is_some_and(|notice| notice.contains("reopened prompt is below")));
     // The pane already holds exactly the reopened prompt.
     let rows = vec!["prompt only the rewind still holds".to_owned()];
-    assert_eq!(
-        ui.command_pane.as_mut().map(|pane| pane.replace(rows)),
-        Some(false)
-    );
+    let replaced = match &mut ui.modal {
+        Some(crate::ui::ActiveModal::Command { pane, .. }) => Some(pane.replace(rows)),
+        _ => None,
+    };
+    assert_eq!(replaced, Some(false));
     Ok(())
 }
 
@@ -1140,7 +1141,9 @@ fn a_long_reopened_prompt_reaches_a_ui_waiting_on_another_session_whole() -> Tes
     // The pane holds every line, not the form a line count would cut.
     let mut cut: Vec<String> = lines.iter().take(8_192).cloned().collect();
     cut.push("[Result truncated in this view]".into());
-    let pane = ui.command_pane.as_mut().ok_or("safety pane")?;
+    let Some(crate::ui::ActiveModal::Command { pane, .. }) = &mut ui.modal else {
+        return Err("safety pane".into());
+    };
     assert!(!pane.replace(lines), "the pane holds the whole prompt");
     assert!(pane.replace(cut), "the pane held a cut prompt");
     Ok(())
@@ -1164,7 +1167,9 @@ fn a_reopened_prompt_of_control_characters_reaches_the_safety_pane_whole() -> Te
     };
     crate::deliver(&mut ui, vec![settled], false);
     assert!(ui.publish_command_result(None));
-    let pane = ui.command_pane.as_mut().ok_or("safety pane")?;
+    let Some(crate::ui::ActiveModal::Command { pane, .. }) = &mut ui.modal else {
+        return Err("safety pane".into());
+    };
     assert!(
         !pane.replace(lines.clone()),
         "the pane holds the whole prompt"

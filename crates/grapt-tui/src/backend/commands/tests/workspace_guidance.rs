@@ -7,7 +7,6 @@ use crate::{
     ui::Ui,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::sync::mpsc;
 
 fn enter(
     ui: &mut Ui,
@@ -55,43 +54,34 @@ fn workspace_preview_guidance_returns_to_an_editable_task_before_enter_sends() -
     let agent = client.agent().cloned();
     let model = client.model().cloned();
     let count = client.peer_mut().inner.session_count();
-    let (commands, received) = crate::command_channel();
-    let updates = crate::backend::Handoff::default();
-    let (wake, _ready) = mpsc::sync_channel(1);
-    let backend = Backend {
-        commands,
-        updates,
-        wake,
-    };
+    let (backend, received, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.session_update(session.clone(), false);
     ui.model_update(model.clone(), None, None);
 
     assert!(keys::paste("/commands", &mut ui));
     enter(&mut ui, &backend, &received, &mut client)?;
-    assert!(ui.command_pane.is_some());
+    assert!(matches!(
+        ui.modal,
+        Some(crate::ui::ActiveModal::Command { .. })
+    ));
     assert!(client.peer_mut().prompts.is_empty());
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
-    assert!(ui.command_pane.is_none());
+    keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+    assert!(ui.modal.is_none());
     assert!(received.try_recv().is_err());
 
     assert!(keys::paste("/focus first second", &mut ui));
     enter(&mut ui, &backend, &received, &mut client)?;
-    assert!(ui.command_pane.is_some());
+    assert!(matches!(
+        ui.modal,
+        Some(crate::ui::ActiveModal::Command { .. })
+    ));
     assert_eq!(keys::draft(&ui), "Read first then second");
     assert!(client.peer_mut().prompts.is_empty());
     assert_eq!(client.peer_mut().inner.session_count(), count);
 
-    keys::handle_key(
-        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
-        &mut ui,
-        &backend,
-    )?;
-    assert!(ui.command_pane.is_none());
+    keys::handle_key(crate::test_support::esc(), &mut ui, &backend)?;
+    assert!(ui.modal.is_none());
     assert_eq!(keys::draft(&ui), "Read first then second");
     keys::handle_key(
         KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE),
