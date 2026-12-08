@@ -543,7 +543,7 @@ mod tests {
             "configured account credential was rejected; repair the named credential file"
         );
         assert!(
-            std::iter::successors(invalid.source(), |error| error.source()).any(|cause| {
+            std::iter::successors(invalid.source(), |&error| error.source()).any(|cause| {
                 matches!(
                     cause.downcast_ref::<grapt_platform::PlatformRefusal>(),
                     Some(grapt_platform::PlatformRefusal::Credential(
