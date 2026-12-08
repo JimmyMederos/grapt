@@ -2,10 +2,12 @@
 use grapt_types::{ExecutionId, MessageId, SessionId};
 use serde_json::json;
 
-use super::history::IndexedRow;
-
 mod interrupted_turn;
 mod provider_error_detail;
+
+pub(super) trait NoticeRow {
+    fn rendered(seq: u64, id: String, raw: String) -> Self;
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum HistoryNoticeError {
@@ -243,19 +245,19 @@ fn notice_message(
     }))
 }
 
-fn append_execution_notices(
+fn append_execution_notices<R: NoticeRow>(
     trimmed: Vec<grapt_session::notice::ContextTrimNotice>,
     failed: Vec<grapt_session::notice::StepFailureNotice>,
-    rows: &mut Vec<IndexedRow>,
+    rows: &mut Vec<R>,
 ) -> Result<(), HistoryNoticeError> {
     for notice in trimmed {
         let (seq, id, raw) =
             super::context_trim_notice::row(notice).map_err(HistoryNoticeError::ContextTrimRow)?;
-        rows.push(IndexedRow::rendered(seq, id, raw));
+        rows.push(R::rendered(seq, id, raw));
     }
     for notice in failed {
         let (seq, id, raw) = step_failure_row(notice)?;
-        rows.push(IndexedRow::rendered(seq, id, raw));
+        rows.push(R::rendered(seq, id, raw));
     }
     Ok(())
 }
@@ -285,9 +287,9 @@ fn message_id(
     Ok(format!("msg_{suffix}"))
 }
 
-fn sandbox_worktree_config_row(
+fn sandbox_worktree_config_row<R: NoticeRow>(
     notice: grapt_session::notice::SandboxWorktreeConfigNotice,
-) -> Result<IndexedRow, HistoryNoticeError> {
+) -> Result<R, HistoryNoticeError> {
     let id = message_id(&notice.position, HistoryNoticeError::MissingSandboxPrefix)?;
     let raw = system_row(json!({
         "type": "system", "id": id,
@@ -295,12 +297,12 @@ fn sandbox_worktree_config_row(
         "time": {"created": notice.position.created_ms},
         "text": notice.text,
     }))?;
-    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+    Ok(R::rendered(notice.position.seq, id, raw))
 }
 
-fn tool_excluded_row(
+fn tool_excluded_row<R: NoticeRow>(
     notice: &grapt_session::notice::ToolExcludedNotice,
-) -> Result<IndexedRow, HistoryNoticeError> {
+) -> Result<R, HistoryNoticeError> {
     let id = message_id(
         &notice.position,
         HistoryNoticeError::MissingToolExclusionPrefix,
@@ -311,7 +313,7 @@ fn tool_excluded_row(
         "time": {"created": notice.position.created_ms},
         "text": tool_excluded_text(notice).trim_end(),
     }))?;
-    Ok(IndexedRow::rendered(notice.position.seq, id, raw))
+    Ok(R::rendered(notice.position.seq, id, raw))
 }
 
 /// One line per excluded definition, then a bounded summary: a reader must be
@@ -340,10 +342,10 @@ fn tool_excluded_text(notice: &grapt_session::notice::ToolExcludedNotice) -> Str
 }
 
 /// Append the existing notice rows while the caller retains its Inbox guard.
-pub(super) fn append(
+pub(super) fn append<R: NoticeRow>(
     session: &SessionId,
     notices: grapt_session::notice::NoticeRead,
-    rows: &mut Vec<IndexedRow>,
+    rows: &mut Vec<R>,
 ) -> Result<(), HistoryNoticeError> {
     let grapt_session::notice::NoticeRead {
         mcp: notices,
@@ -367,7 +369,7 @@ pub(super) fn append(
     for notice in lifecycle_hook {
         let (seq, id, raw) =
             super::hooks::notice_row(notice).map_err(HistoryNoticeError::LifecycleHookRow)?;
-        rows.push(IndexedRow::rendered(seq, id, raw));
+        rows.push(R::rendered(seq, id, raw));
     }
     provider_error_detail::append(rows, provider_error_detail)?;
     // A later build's notice kind is skipped, never silently: one
@@ -394,28 +396,28 @@ pub(super) fn append(
             &notice.message,
             &notice.reason,
         )?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(R::rendered(notice.position.seq, id, raw));
     }
     for notice in context_repeated {
         let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = context_repeated_message(&id, notice.position.created_ms, &notice.execution)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(R::rendered(notice.position.seq, id, raw));
     }
     for notice in compaction_failed {
         let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = compaction_failed_message(&id, notice.position.created_ms, &notice.execution)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(R::rendered(notice.position.seq, id, raw));
     }
     for notice in config_ignored {
         let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw =
             config_ignored_message(&id, notice.position.created_ms, &notice.key, &notice.reason)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(R::rendered(notice.position.seq, id, raw));
     }
     for notice in notices {
         let id = message_id(&notice.position, HistoryNoticeError::MissingEventPrefix)?;
         let raw = notice_message(&id, notice.position.created_ms, &notice.unavailable)?;
-        rows.push(IndexedRow::rendered(notice.position.seq, id, raw));
+        rows.push(R::rendered(notice.position.seq, id, raw));
     }
     Ok(())
 }

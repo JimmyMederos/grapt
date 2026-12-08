@@ -5,11 +5,11 @@
 //! a legacy size exception that may not grow.
 use serde_json::json;
 
-use super::{message_id, system_row, HistoryNoticeError, IndexedRow};
+use super::{message_id, system_row, HistoryNoticeError, NoticeRow};
 
 /// Append the interrupted-turn rows, oldest first.
-pub(super) fn append(
-    rows: &mut Vec<IndexedRow>,
+pub(super) fn append<R: NoticeRow>(
+    rows: &mut Vec<R>,
     turns: Vec<grapt_session::interrupted_turn::InterruptedTurn>,
 ) -> Result<(), HistoryNoticeError> {
     for turn in turns {
@@ -18,7 +18,7 @@ pub(super) fn append(
             HistoryNoticeError::MissingInterruptedTurnPrefix,
         )?;
         let raw = message(&id, turn.position.created_ms, &turn)?;
-        rows.push(IndexedRow::rendered(turn.position.seq, id, raw));
+        rows.push(R::rendered(turn.position.seq, id, raw));
     }
     Ok(())
 }
