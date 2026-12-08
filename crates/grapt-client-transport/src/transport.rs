@@ -211,6 +211,34 @@ pub enum FramePoll {
     Closed,
 }
 
+/// The largest response HEAD this client will read, in bytes.
+///
+/// Mirrors the API host's own `max_request_head_bytes` of 16 KiB. A client that
+/// accepted an unbounded head would be exhaustible by a peer that never sent
+/// the terminating blank line, which is the cheapest denial there is.
+pub(crate) const MAX_HEAD_BYTES: usize = 16 * 1024;
+
+/// Why the real transport failed.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum HttpError {
+    #[error("endpoint `{value}` is not an `http://host:port` address this client can reach")]
+    Endpoint { value: String },
+    #[error("a Basic username may not contain `:`, and neither field may contain control bytes")]
+    Credential,
+    #[error("the response head exceeded {MAX_HEAD_BYTES} bytes with no terminator")]
+    HeadTooLarge,
+    #[error("the response head was malformed: {reason}")]
+    HeadMalformed { reason: String },
+    #[error("an active startup allowance of zero would refuse every startup form")]
+    InvalidStartupAllowance,
+}
+
+impl HttpError {
+    pub(crate) fn into_transport(self) -> TransportError {
+        TransportError::Http(self)
+    }
+}
+
 /// Every way egress can fail.
 ///
 /// Note what is NOT here: there is no variant for "the stream ended". A stream
@@ -230,11 +258,15 @@ pub enum TransportError {
     NotConnected,
     #[error("transport failed: {reason}")]
     Io { reason: String },
+    #[error("transport failed: {0}")]
+    Http(#[source] HttpError),
     /// The request was WRITTEN, then no complete reply arrived: the server may
     /// have acted on it. Unlike [`Self::Io`], this cannot be read as "nothing
     /// happened" (a dry run: an admitted prompt looked refused).
     #[error("no reply after the request was sent: {reason}")]
     AfterSend { reason: String },
+    #[error("no reply after the request was sent: {0}")]
+    AfterSendHttp(#[source] HttpError),
     #[error("no reply after the request was sent: {0}")]
     AfterSendFraming(#[from] ResponseFramingError),
     #[error("transport temporarily unavailable: {0}")]
@@ -256,20 +288,38 @@ pub enum TransportError {
 
 impl TransportError {
     pub fn is_transient(&self) -> bool {
-        matches!(
-            self,
-            Self::Unavailable { .. } | Self::UnavailableFraming(_) | Self::NotConnected
-        ) || matches!(
-            self,
-            Self::Status {
-                status: 408 | 429 | 500 | 502 | 503 | 504
-            }
-        )
+        match self {
+            Self::Unavailable { .. } | Self::UnavailableFraming(_) | Self::NotConnected => true,
+            Self::Status { status } => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            Self::Contract(_)
+            | Self::Io { .. }
+            | Self::Http(_)
+            | Self::AfterSend { .. }
+            | Self::AfterSendHttp(_)
+            | Self::AfterSendFraming(_)
+            | Self::ResponseTooLarge { .. }
+            | Self::FrameTooLarge { .. }
+            | Self::NotUtf8 { .. }
+            | Self::ServerTooOld { .. } => false,
+        }
     }
 
     /// The request was sent, but no complete reply arrived.
     pub fn is_after_send(&self) -> bool {
-        matches!(self, Self::AfterSend { .. } | Self::AfterSendFraming(_))
+        match self {
+            Self::AfterSend { .. } | Self::AfterSendHttp(_) | Self::AfterSendFraming(_) => true,
+            Self::Unavailable { .. }
+            | Self::UnavailableFraming(_)
+            | Self::Status { .. }
+            | Self::Contract(_)
+            | Self::NotConnected
+            | Self::Io { .. }
+            | Self::Http(_)
+            | Self::ResponseTooLarge { .. }
+            | Self::FrameTooLarge { .. }
+            | Self::NotUtf8 { .. }
+            | Self::ServerTooOld { .. } => false,
+        }
     }
 
     pub(crate) fn from_io(phase: &str, error: std::io::Error) -> Self {

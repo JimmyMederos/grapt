@@ -10,6 +10,7 @@
 //! every in-crate test while being incompatible with the admitted surface.
 
 use super::*;
+use grapt_api::u3a::DtoCodecError;
 
 #[test]
 fn mixed_files_keep_order_without_inlining_bytes_or_paths() -> Result<(), Box<dyn std::error::Error>>
@@ -130,7 +131,7 @@ fn mutant_the_invented_session_shape_is_refused_by_the_real_decoder() {
     // decodes, the client has drifted back to a parallel vocabulary.
     let invented = br#"{"sessions":[{"id":"ses_000000000001","title":"first"}]}"#;
     match decode_sessions(invented) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("the invented session shape must be refused, got {other:?}"),
     }
 }
@@ -140,7 +141,7 @@ fn mutant_a_page_missing_its_required_cursor_is_refused() {
     // `cursor` is REQUIRED. A shape carrying only `data` is the halfway
     // mutation between the invention and the contract, and must also fail.
     match decode_sessions(br#"{"data":[]}"#) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("a page without its required cursor must be refused, got {other:?}"),
     }
 }
@@ -166,7 +167,7 @@ fn mutant_a_bare_session_object_is_refused() {
     // The previous revision returned `{"id": ..., "title": ...}` directly from
     // session-create. The contract wraps it as `{"data": {...}}`.
     match decode_session(br#"{"id":"ses_000000000001","title":"solo"}"#) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("a bare session object must be refused, got {other:?}"),
     }
 }
@@ -188,7 +189,7 @@ fn a_prompt_request_is_validated_against_the_real_dto_before_it_leaves() {
 #[test]
 fn mutant_a_prompt_without_its_required_text_is_refused() {
     match decode_prompt(br#"{}"#) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("`text` is required and its absence must be refused, got {other:?}"),
     }
 }
@@ -199,7 +200,7 @@ fn mutant_a_prompt_using_the_wrong_key_is_refused_at_the_client() {
     // before the bytes leave, so this is caught here rather than as a 400 from
     // a server the client would then have to interpret.
     match decode_prompt(br#"{"prompt":"hello"}"#) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("a wrong-key prompt must be refused, got {other:?}"),
     }
 }
@@ -374,7 +375,7 @@ fn mutant_the_invented_message_shape_is_refused_by_the_real_decoder() {
     // block and all. The real decoder must refuse it.
     let invented = br#"{"messages":[{"type":"session.text.started","durable":{"aggregateID":"ses_000000000001","seq":1,"version":1},"data":{}}]}"#;
     match decode_messages(invented) {
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         other => panic!("the invented message shape must be refused, got {other:?}"),
     }
 }
@@ -523,7 +524,7 @@ fn an_unsupported_union_member_keeps_its_identity_and_is_counted() {
         // If the frozen union spells this member differently, refusing is also
         // acceptable - what is NOT acceptable is silently returning an empty,
         // complete-looking page.
-        Err(WireError::Codec { .. }) => {}
+        Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
         Err(other) => panic!("unexpected refusal shape: {other}"),
     }
 }
@@ -595,7 +596,7 @@ fn mutant_a_form_state_whose_tag_is_not_first_is_refused_by_the_real_decoder() {
         br#"{"data":{"reason":"shutdown","status":"suspended"}}"#.as_slice(),
     ] {
         match decode_form_state(sorted) {
-            Err(WireError::Codec { .. }) => {}
+            Err(WireError::DtoCodec(DtoCodecError::Decode(_))) => {}
             other => panic!("a tag-last state must be refused, got {other:?}"),
         }
     }

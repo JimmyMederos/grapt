@@ -304,6 +304,7 @@ fn definitely_unsent(error: &ClientError) -> bool {
                 | TransportError::Unavailable { .. }
                 | TransportError::UnavailableFraming(_)
                 | TransportError::Io { .. }
+                | TransportError::Http(_)
                 | TransportError::Contract(_)
         )
     )

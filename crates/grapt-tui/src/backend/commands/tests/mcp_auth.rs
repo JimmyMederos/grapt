@@ -140,12 +140,61 @@ fn an_expired_login_can_restart_while_transient_failures_keep_its_identity() -> 
 }
 
 #[test]
+fn only_the_exact_legacy_status_refusal_restarts_mcp_sign_in_over_http() -> TestResult {
+    use std::net::TcpListener;
+
+    for (message, follow_up) in [
+        ("MCP policy refused: unknown sign-in attempt", "status"),
+        (
+            "MCP authentication failed: unknown sign-in attempt",
+            "login",
+        ),
+    ] {
+        let mut client = prepared(true)?;
+        assert!(run(&mut client, "/mcp login docs/server")?.consume);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || {
+            let body = grapt_client::wire::encode_invalid_request(message)
+                .map_err(|error| error.to_string())?;
+            serve_auth_response(listener, "400 Bad Request", &body, || Ok(()))
+        });
+        client.peer_mut().auth_socket = Some(grapt_client::HttpConnection::attach(
+            address,
+            grapt_client::BasicCredential::new("operator", "fixture")?,
+            Bounds::PRODUCTION,
+        ));
+        let refusal = run(&mut client, "/mcp login docs/server")?;
+        server.join().map_err(|_| "operator fixture panicked")??;
+        assert!(!refusal.consume);
+        let expected = if follow_up == "login" {
+            "start again"
+        } else {
+            message
+        };
+        assert!(refusal.notice.contains(expected), "{}", refusal.notice);
+
+        client.peer_mut().auth_socket = None;
+        assert!(run(&mut client, "/mcp login docs/server")?.consume);
+        let request = client.peer_mut().auth.last().ok_or("MCP follow-up")?;
+        assert_eq!(request["action"], follow_up);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_pending_browser_setup_allows_interrupts_and_finishes_on_a_later_pump() -> TestResult {
     use std::{net::TcpListener, sync::mpsc, time::Duration};
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let (release, wait) = mpsc::sync_channel(1);
-    let server = std::thread::spawn(move || serve_browser_setup(listener, wait));
+    let server = std::thread::spawn(move || {
+        let body = br#"{"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize"}"#;
+        serve_auth_response(listener, "200 OK", body, || {
+            wait.recv_timeout(Duration::from_secs(5))
+                .map_err(|error| error.to_string())
+        })
+    });
     let mut client = prepared(true)?;
     client.peer_mut().auth_socket = Some(grapt_client::HttpConnection::attach(
         address,
@@ -203,9 +252,11 @@ pub(super) fn configuration_response(
     })
 }
 
-fn serve_browser_setup(
+fn serve_auth_response(
     listener: std::net::TcpListener,
-    wait: std::sync::mpsc::Receiver<()>,
+    status: &str,
+    body: &[u8],
+    before_reply: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     use std::{
         io::{Read, Write},
@@ -279,12 +330,10 @@ fn serve_browser_setup(
     if request.len() < header_end + length {
         return Err("operator request body incomplete".into());
     }
-    wait.recv_timeout(Duration::from_secs(5))
-        .map_err(|e| e.to_string())?;
-    let body = br#"{"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize"}"#;
+    before_reply()?;
     write!(
         socket,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )
     .map_err(|e| e.to_string())?;

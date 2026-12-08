@@ -259,12 +259,14 @@ impl<C: Connection> Client<C> {
             let response = response.ok_or_else(|| Self::mcp_body_error("missing response"))?;
             self.accept_response(flight.request.operation(), response)
         });
+        // The server sends a generic InvalidRequestError without a kind for a
+        // lost attempt. Require its complete message on a status reply.
         let bytes = match result {
             Err(ClientError::Refused {
                 status: 400,
                 ref message,
                 ..
-            }) if checking && message.ends_with("unknown sign-in attempt") => {
+            }) if checking && message == "MCP authentication failed: unknown sign-in attempt" => {
                 self.mcp_login = None;
                 return Err(ClientError::Mcp(format!(
                     "Sign-in attempt expired or the service restarted. Run /mcp login {} to start again.",

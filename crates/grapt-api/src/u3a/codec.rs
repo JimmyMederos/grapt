@@ -17,7 +17,7 @@ use super::limits::{
     MAX_METADATA_KEY_BYTES, MAX_METADATA_NODES, MAX_METADATA_SCALAR_BYTES, MAX_PROMPT_TEXT_BYTES,
 };
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum DtoCodecError {
     #[error("request DTO decoding failed: {0}")]
     Decode(#[from] grapt_schema::DecodeError),

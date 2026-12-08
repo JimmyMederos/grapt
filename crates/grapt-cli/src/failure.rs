@@ -50,7 +50,7 @@ pub enum ApiClientError {
     #[error("request body encoding failed")]
     Encode,
     #[error("request transport failed before a complete response: {0}")]
-    Transport(TransportFailure),
+    Transport(#[source] TransportFailure),
     /// The service in this process gave no complete answer.
     #[error("the in-process service gave no complete answer: {0}")]
     Local(grapt_api::LocalError),

@@ -77,7 +77,30 @@ impl ClientError {
         match self {
             Self::Transport(error) => error.is_transient(),
             Self::Status { status, .. } => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
-            _ => false,
+            Self::RewindUnconfirmed
+            | Self::UndoUnconfirmed
+            | Self::Projection(_)
+            | Self::FormInvalidAnswer { .. }
+            | Self::Refused { .. }
+            | Self::Body { .. }
+            | Self::GrantRevokeBody(_)
+            | Self::NoSelection
+            | Self::Preset(_)
+            | Self::NoProject
+            | Self::Mcp(_)
+            | Self::InvalidInput(_)
+            | Self::Worktree(_)
+            | Self::NotOffered { .. }
+            | Self::ReasoningEffort(_)
+            | Self::NotEnabled
+            | Self::SelectionIncomplete
+            | Self::Unconfirmed
+            | Self::UnconfirmedEdit
+            | Self::EarlierSubmitted
+            | Self::NoUnconfirmedPrompt
+            | Self::InputIdentityUnavailable
+            | Self::UnconfirmedElsewhere { .. }
+            | Self::Wire(_) => false,
         }
     }
 }
