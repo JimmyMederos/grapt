@@ -3,6 +3,7 @@
 //! Apache-2.0); bounded private.
 //! policy handoff replaces command-line policy and retains Grapt receipts.
 use super::*;
+use crate::dogfood::process_control::SandboxSettleError;
 use grapt_sandbox::{Bwrap, ContainedShellSpawner, ShellRequest};
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -376,29 +377,19 @@ pub(in crate::dogfood::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> 
     receipt.to_string()
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum SettleError {
-    #[error("sandbox target cleanup task: {0}")]
-    Join(#[source] tokio::task::JoinError),
-    #[error("sandbox target cleanup did not finish within the settle bound")]
-    Timeout(#[source] tokio::time::error::Elapsed),
-    #[error("{0}")]
-    Targets(#[source] grapt_sandbox::SandboxError),
-}
-
-pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), SettleError> {
+pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), SandboxSettleError> {
     let deadline = tokio::time::Instant::now() + super::super::terminal::STOP_SETTLE_BOUND;
     let paths = std::sync::Arc::new(plan.protected.clone());
     loop {
         let protected = std::sync::Arc::clone(&paths);
         let mut task = tokio::task::spawn_blocking(move || {
-            Bwrap::cleanup_targets(&protected).map_err(SettleError::Targets)
+            Bwrap::cleanup_targets(&protected).map_err(SandboxSettleError::Targets)
         });
         let result = match tokio::time::timeout_at(deadline, &mut task).await {
-            Ok(joined) => joined.map_err(SettleError::Join)?,
+            Ok(joined) => joined.map_err(SandboxSettleError::Join)?,
             Err(error) => {
                 task.abort();
-                return Err(SettleError::Timeout(error));
+                return Err(SandboxSettleError::Timeout(error));
             }
         };
         match result {

@@ -4,15 +4,6 @@
 //! The owning service names shutdown; provider cancellation never invents it.
 pub(crate) use super::execution_types::StopReason;
 use grapt_types::{ClockAuthority, IdAuthority};
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum SpawnCloseError {
-    #[error("{0}")]
-    Join(#[source] tokio::task::JoinError),
-    #[error("{0}")]
-    Settlement(String),
-}
-
 pub(super) fn attach_notice(
     driver: &mut super::prompt_driver::PromptDriver,
     application: &super::ServerApplication,

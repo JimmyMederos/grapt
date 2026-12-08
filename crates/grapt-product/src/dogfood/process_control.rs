@@ -1,5 +1,7 @@
 //! Shared process cancellation, ownership and cleanup receipts.
 mod control;
+#[cfg(target_os = "linux")]
+pub(super) use control::SandboxSettleError;
 pub(super) use control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(target_os = "linux")]
 pub(super) mod linux;

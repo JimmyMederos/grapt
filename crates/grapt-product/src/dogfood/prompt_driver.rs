@@ -44,7 +44,7 @@ pub(crate) enum PromptDriverError {
     #[error("prompt execution shutdown exceeded its drain allowance")]
     DrainTimeout(#[source] tokio::time::error::Elapsed),
     #[error("{0}")]
-    SpawnClose(#[source] super::lifecycle::SpawnCloseError),
+    SpawnClose(#[source] super::execution_types::SpawnCloseError),
     #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
     McpClose(#[source] tokio::time::error::Elapsed),
     #[error("{0}")]

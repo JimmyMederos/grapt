@@ -11,6 +11,17 @@ pub(in crate::dogfood) struct ShellControl {
     pub(in crate::dogfood) cleanup: ShellCleanup,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SandboxSettleError {
+    #[error("sandbox target cleanup task: {0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("sandbox target cleanup did not finish within the settle bound")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Targets(#[source] grapt_sandbox::SandboxError),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum ShellCleanupError {
     #[error("shell cleanup has not settled")]
@@ -67,7 +78,7 @@ pub(in crate::dogfood) enum ShellCleanupError {
     WindowsRootTimeout(#[source] tokio::time::error::Elapsed),
     #[cfg(target_os = "linux")]
     #[error("{0}")]
-    SandboxSettle(#[source] crate::dogfood::tools::sandbox::posix::SettleError),
+    SandboxSettle(#[source] SandboxSettleError),
     #[cfg(target_os = "linux")]
     #[error("{0}")]
     LinuxCensus(#[source] super::linux::LinuxCensusError),

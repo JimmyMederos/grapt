@@ -72,6 +72,14 @@ impl StopReason {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnCloseError {
+    #[error("{0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Settlement(String),
+}
+
 /// A single registry observation; never retained as a second activity map.
 #[derive(Clone)]
 pub(in crate::dogfood) struct StatusInputs {

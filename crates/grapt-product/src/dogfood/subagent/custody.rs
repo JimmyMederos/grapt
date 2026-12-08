@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 
 use super::{ChildOptions, ServerApplication};
 
-use crate::dogfood::lifecycle::SpawnCloseError;
+use crate::dogfood::execution_types::SpawnCloseError;
 
 /// Bounds unsettled spawns and joins them after shutdown has drained the
 /// prompt tasks that hold their tool-side handles.
