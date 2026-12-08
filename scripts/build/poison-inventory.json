@@ -1212,7 +1212,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/credentials.rs",
-   "line": 133,
+   "line": 139,
    "function": "drop",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -1229,7 +1229,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/credentials.rs",
-   "line": 151,
+   "line": 157,
    "function": "acquire_state",
    "guard": "self.state",
    "kind": "std-lock",

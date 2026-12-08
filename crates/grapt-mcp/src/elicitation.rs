@@ -4,9 +4,7 @@
 // without upstream session routing or browser actions. See notices/90-sections/mcp-url-elicitation.md.
 //! November 2025 URL requests. These values are private user-facing material,
 //! never tool results, browser instructions, or evidence of external completion.
-mod form_schema;
-
-pub use form_schema::{form_fields, FormSchemaError};
+pub use grapt_store::form::elicitation::{fields as form_fields, FormSchemaError};
 
 use serde_json::{json, Value};
 

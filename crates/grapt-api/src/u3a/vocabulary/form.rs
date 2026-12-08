@@ -2,6 +2,7 @@
 
 use super::catalog::LocationInfoDto;
 use super::prelude::*;
+use crate::u3a::dto::CatalogRows;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(transparent)]
@@ -171,12 +172,12 @@ closed_object! { pub struct QuestionListResponseDto => "inline:legacy-question-l
 } }
 
 closed_object! { pub struct FormListResponseDto => "inline:form-list-response" {
-    required data: BoundedVec<FormInfoDto, MAX_CATALOG_ROWS> => "data",
+    required data: CatalogRows<FormInfoDto> => "data",
     required location: LocationInfoDto => "location",
 } }
 
 closed_object! { pub struct SessionFormListResponseDto => "inline:session-form-list-response" {
-    required data: BoundedVec<FormInfoDto, MAX_CATALOG_ROWS> => "data",
+    required data: CatalogRows<FormInfoDto> => "data",
 } }
 
 /// One answer value. The frozen `Form.Value` union is string, number, boolean

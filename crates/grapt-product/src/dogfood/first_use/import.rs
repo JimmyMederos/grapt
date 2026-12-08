@@ -12,8 +12,11 @@ use grapt_config::{
 };
 use grapt_types::IdAuthority;
 
+mod error;
 mod sign_in;
 mod staging;
+
+use error::{ImportError, ProfileImportError};
 
 // Existing clients consume this schema identifier in the initializer receipt.
 const INIT_PROFILE_SCHEMA: &str = "secode.init-profile.v1";
@@ -23,37 +26,31 @@ const INVENTORY_BYTES: usize = 16 * 1_024 * 1_024;
 
 /// Publish only service authentication and empty connection metadata. No
 /// provider credential or target exists until a successful connect.
-pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
+pub(crate) fn initialize_empty(requested: &Path) -> Result<String, ProfileImportError> {
     if !requested.is_absolute() {
-        return Err("profile initialization requires an absolute new service path".into());
+        return Err(ImportError::RelativeEmptyProfile.into());
     }
     let _protection = grapt_login::profile_security::ProtectionBatch::begin()
-        .map_err(|error| format!("profile protection could not start: {:?}", error.kind()))?;
-    let root = staging::initialize(requested, |root| {
+        .map_err(ImportError::ProtectionBatch)?;
+    let root = staging::initialize(requested, |root| -> Result<(), ImportError> {
         let build = super::executable_build()?;
         // This is the same first contact as explicit import, scoped to this
         // initializer's unpublished private directory. No target is needed.
-        drop(
-            grapt_platform::PlatformFirstContact::inspect(root)
-                .open(&build)
-                .map_err(|error| error.to_string())?,
-        );
+        drop(grapt_platform::PlatformFirstContact::inspect(root).open(&build)?);
         let config = serde_json::json!({
             "product":{"build":build},
         });
         super::write_new(
             &root.join("grapt.jsonc"),
-            &serde_json::to_vec_pretty(&config)
-                .map_err(|_| "profile configuration encoding failed")?,
+            &serde_json::to_vec_pretty(&config).map_err(ImportError::EncodeEmptyConfig)?,
         )?;
         super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-        let ids = grapt_store::OsRandomIds::seed()
-            .map_err(|_| "profile authentication identity unavailable")?;
+        let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
         super::write_new(
             &root.join("model-catalog.json"),
-            &grapt_connections::catalog::bundled().map_err(|error| error.to_string())?,
+            &grapt_connections::catalog::bundled()?,
         )?;
         grapt_connections::store::Store::open(root)
             .and_then(|mut store| {
@@ -62,7 +59,7 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
                     default_model: None,
                 })
             })
-            .map_err(|error| format!("empty connection metadata refused: {:?}", error.kind()))?;
+            .map_err(ImportError::EmptyConnections)?;
         Ok(())
     })?;
     Ok(
@@ -72,14 +69,14 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, String> {
     )
 }
 
-pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, String> {
+pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, ProfileImportError> {
     if !requested.is_absolute() || !source.is_absolute() {
-        return Err("setup needs absolute profile and account directory paths".into());
+        return Err(ImportError::RelativeImport.into());
     }
     let _protection = grapt_login::profile_security::ProtectionBatch::begin()
-        .map_err(|error| format!("profile protection could not start: {:?}", error.kind()))?;
+        .map_err(ImportError::ProtectionBatch)?;
     let source_identity =
-        same_file::Handle::from_path(source).map_err(|_| "account directory cannot be retained")?;
+        same_file::Handle::from_path(source).map_err(ImportError::RetainSource)?;
     // A profile from before the rename is imported from its legacy file; the
     // NEW profile is always written under the current name.
     let source_spelling = super::super::legacy_names::config_spelling(source);
@@ -87,87 +84,81 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Stri
     let original = capture(&source_config, CONFIG_BYTES)?;
     let parsed = decode(&original)?;
     let mut managed = grapt_connections::store::ProfileImport::capture(source)
-        .map_err(|error| format!("account connections cannot be imported: {error}; finish or repair the source connection operation before setup"))?;
+        .map_err(ImportError::CaptureConnections)?;
     let (captured, sign_in) = if managed.is_some() {
         (capture_model_catalog(source)?, None)
     } else {
         capture_legacy(source, &parsed)?
     };
-    let build = super::executable_build()?;
+    let build = super::executable_build().map_err(ImportError::from)?;
     let initial = bootstrap(&original, &parsed, &build)?;
-    let root = staging::initialize(requested, |root| {
+    let root = staging::initialize(requested, |root| -> Result<(), ImportError> {
         #[cfg(test)]
-        tests::fresh_crash::cut(requested, "directory")?;
+        tests::fresh_crash::cut(requested, "directory").map_err(ImportError::CrashFixture)?;
         super::write_new(&root.join("grapt.jsonc"), &initial)?;
         #[cfg(test)]
-        tests::fresh_crash::cut(requested, "config")?;
+        tests::fresh_crash::cut(requested, "config").map_err(ImportError::CrashFixture)?;
         for (name, bytes) in &captured {
             super::write_new(&root.join(name), bytes)?;
         }
         if let Some(tokens) = &sign_in {
-            grapt_login::chatgpt::save(root, tokens)
-                .map_err(|error| format!("new profile sign-in could not be stored: {error}"))?;
+            grapt_login::chatgpt::save(root, tokens).map_err(ImportError::SaveSignIn)?;
         }
         super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-        let ids = grapt_store::OsRandomIds::seed()
-            .map_err(|_| "profile authentication identity unavailable")?;
+        let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
         if let Some(managed) = &mut managed {
             managed
                 .install(root, ids.mint().as_str())
-                .map_err(|error| {
-                    format!("new profile connection import refused: {error}; repair the source connection inputs and rerun setup")
-                })?;
+                .map_err(ImportError::InstallConnections)?;
         }
         #[cfg(test)]
-        tests::fresh_crash::cut(requested, "inputs")?;
+        tests::fresh_crash::cut(requested, "inputs").map_err(ImportError::CrashFixture)?;
         drop(
             grapt_platform::PlatformOwner::prepare(root)
-                .map_err(feedback)?
+                .map_err(ImportError::PrepareProfile)?
                 .settle(),
         );
         #[cfg(test)]
-        tests::fresh_crash::cut(requested, "store")?;
+        tests::fresh_crash::cut(requested, "store").map_err(ImportError::CrashFixture)?;
         #[cfg(test)]
-        tests::fresh_crash::cut(requested, "final-config")?;
+        tests::fresh_crash::cut(requested, "final-config").map_err(ImportError::CrashFixture)?;
         // First run and explicit import publish the managed connection generation
         // within the same unpublished profile; no extra live-profile write path.
-        grapt_platform::PublishedConfig::load(root)
-            .map_err(|error| error.to_string())?
-            .ensure_connection_store()
-            .map_err(|error| error.to_string())?;
+        grapt_platform::PublishedConfig::load(root)?.ensure_connection_store()?;
         if let Some(managed) = &managed {
-            managed
-                .check()
-                .map_err(|_| "account changed during profile import")?;
+            managed.check().map_err(ImportError::ManagedSourceChanged)?;
         } else {
             let (current_files, current_sign_in) = capture_legacy(source, &parsed)?;
             if current_files != captured || current_sign_in != sign_in {
-                return Err("account inputs changed during profile import; retry with a stable account directory".into());
+                return Err(ImportError::InputsChanged);
             }
             grapt_connections::store::ProfileImport::require_absent(source)
-                .map_err(|_| "account connections changed during profile import; retry with a stable account directory")?;
+                .map_err(ImportError::ConnectionsChanged)?;
         }
-        if same_file::Handle::from_path(source)
-            .map_err(|_| "account directory changed during profile import")?
+        if same_file::Handle::from_path(source).map_err(ImportError::SourceChanged)?
             != source_identity
             || super::super::legacy_names::config_resolution(source).spelling != source_spelling
             || capture(&source_config, CONFIG_BYTES)? != original
-            || managed.is_some()
-                && captured.iter().any(|(name, bytes)| {
-                    capture(&source.join(name), INVENTORY_BYTES).as_ref() != Ok(bytes)
-                })
-            || managed.is_some()
-                && captured.is_empty()
-                && std::fs::symlink_metadata(source.join("model-catalog.json"))
-                    .err()
-                    .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound)
         {
-            return Err(
-                "account inputs changed during profile import; retry with a stable account directory"
-                    .into(),
-            );
+            return Err(ImportError::InputsChanged);
+        }
+        if managed.is_some() {
+            for (name, bytes) in &captured {
+                let current = capture(&source.join(name), INVENTORY_BYTES)
+                    .map_err(|error| ImportError::CapturedInputChanged(Box::new(error)))?;
+                if current != *bytes {
+                    return Err(ImportError::InputsChanged);
+                }
+            }
+            if captured.is_empty() {
+                match std::fs::symlink_metadata(source.join("model-catalog.json")) {
+                    Ok(_) => return Err(ImportError::InputsChanged),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(ImportError::CatalogChanged(error)),
+                }
+            }
         }
         Ok(())
     })?;
@@ -176,34 +167,34 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Stri
 
 /// A managed account carries its model catalog when it has one; an absent
 /// catalog is an empty capture, never a substitute.
-fn capture_model_catalog(source: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn capture_model_catalog(source: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
     match std::fs::symlink_metadata(source.join("model-catalog.json")) {
         Ok(_) => Ok(vec![(
             "model-catalog.json".to_owned(),
             capture(&source.join("model-catalog.json"), INVENTORY_BYTES)?,
         )]),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!(
-            "account model catalog is unreadable: {:?}",
-            error.kind()
-        )),
+        Err(error) => Err(ImportError::ModelCatalogMetadata(error)),
     }
 }
 
 type CapturedLegacy = (Vec<(String, Vec<u8>)>, Option<grapt_login::chatgpt::Tokens>);
 
-fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<CapturedLegacy, String> {
+fn capture_legacy(
+    source: &Path,
+    parsed: &Spanned<ConfigValue>,
+) -> Result<CapturedLegacy, ImportError> {
     let provider = parsed
         .value()
         .get("provider")
-        .ok_or("account configuration must declare provider")?;
+        .ok_or(ImportError::MissingProvider)?;
     let provider_id = provider
         .value()
         .get("id")
         .and_then(|value| value.value().as_str())
-        .ok_or("account configuration must declare a string provider.id")?;
+        .ok_or(ImportError::MissingProviderId)?;
     if provider_id == "deterministic" {
-        return Err(grapt_platform::ConfigPublicationError::LocalModeRemoved.to_string());
+        return Err(grapt_platform::ConfigPublicationError::LocalModeRemoved.into());
     }
     let inventory = parsed
         .value()
@@ -238,12 +229,7 @@ fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<Captur
                 files.insert(("model-catalog.json".to_owned(), INVENTORY_BYTES));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "account input model-catalog.json is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
+            Err(error) => return Err(ImportError::LegacyCatalogMetadata(error)),
         }
     }
     if inventory || provider_listing {
@@ -253,9 +239,9 @@ fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<Captur
         let accounts = accounts
             .value()
             .as_array()
-            .ok_or("provider.accounts must be an array")?;
+            .ok_or(ImportError::AccountsType)?;
         if accounts.len() > 7 {
-            return Err("provider.accounts exceeds its supported bound".into());
+            return Err(ImportError::AccountsBound);
         }
         for account in accounts {
             for (field, suffix, maximum) in [
@@ -266,7 +252,7 @@ fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<Captur
                     .value()
                     .get(field)
                     .and_then(|value| value.value().as_str())
-                    .ok_or("each account must name its credential and discovery inputs")?;
+                    .ok_or(ImportError::MissingAccountInputs)?;
                 if name.len() > 64
                     || name.starts_with('.')
                     || name.contains("..")
@@ -275,7 +261,7 @@ fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<Captur
                         byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
                     })
                 {
-                    return Err("account input must be a supported plain file name".into());
+                    return Err(ImportError::AccountInputName);
                 }
                 if field == "credential" || inventory || provider_listing {
                     files.insert((name.to_owned(), maximum));
@@ -293,21 +279,7 @@ fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<Captur
     Ok((captured, sign_in))
 }
 
-fn feedback(error: grapt_platform::PlatformRefusal) -> String {
-    use grapt_platform::{ConfigPublicationError, CredentialRefusal, PlatformRefusal};
-    match error {
-        PlatformRefusal::Config(ConfigPublicationError::Missing { path }) => format!("account configuration is missing {path}; repair the source configuration"),
-        PlatformRefusal::Config(ConfigPublicationError::WrongType { path, expected }) => format!("account configuration field {path} must be {expected}"),
-        PlatformRefusal::Credential(CredentialRefusal::Absent) => "configured account credential is missing; supply the named credential file".into(),
-        PlatformRefusal::Credential(CredentialRefusal::Read(_) | CredentialRefusal::Metadata(_)) => "configured account credential is unreadable; repair its access".into(),
-        PlatformRefusal::Credential(_) => "configured account credential was rejected; repair the named credential file".into(),
-        PlatformRefusal::Config(_) => "account/model configuration was rejected; repair the source configuration and model inventory".into(),
-        PlatformRefusal::Store(_) => "new profile store could not be prepared; check storage access and rerun setup".into(),
-        PlatformRefusal::HandoverBuildChanged => "product changed during setup; extract a consistent installation".into(),
-    }
-}
-
-fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
+fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, ImportError> {
     let credential = path
         .extension()
         .is_some_and(|extension| extension == "credential");
@@ -316,54 +288,53 @@ fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
     } else {
         maximum
     };
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => format!(
-            "account input {} is missing; supply the explicitly named file",
-            path.display()
-        ),
-        kind => format!("account input {} is unreadable: {kind:?}", path.display()),
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| {
+        let path = path.to_path_buf();
+        if source.kind() == std::io::ErrorKind::NotFound {
+            ImportError::MissingInput { path, source }
+        } else {
+            ImportError::InputMetadata { path, source }
+        }
     })?;
     if !metadata.is_file() || metadata.len() > stored_maximum as u64 {
-        return Err("account input must be a regular file within its supported size bound".into());
+        return Err(ImportError::InputMetadataBound);
     }
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(stored_maximum as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|error| format!("account input cannot be read: {:?}", error.kind()))?;
+        .map_err(ImportError::ReadInput)?;
     if bytes.len() > stored_maximum {
-        return Err("account input exceeds its capture bound".into());
+        return Err(ImportError::InputReadBound);
     }
     if credential {
-        bytes = grapt_login::profile_security::open(&bytes, maximum).map_err(|error| {
-            format!(
-                "account credential protection failed: {}",
-                grapt_login::profile_security::failure_diagnostic(&error)
-            )
-        })?;
+        bytes = grapt_login::profile_security::open(&bytes, maximum)
+            .map_err(ImportError::OpenCredential)?;
     }
     Ok(bytes)
 }
 
-fn decode(raw: &[u8]) -> Result<Spanned<ConfigValue>, String> {
-    let invalid = |_| "configuration decoding bounds are invalid".to_owned();
+fn decode(raw: &[u8]) -> Result<Spanned<ConfigValue>, ImportError> {
     let bounds = ConfigBounds::new(
-        MaxDocumentBytes::try_new(CONFIG_BYTES).map_err(invalid)?,
-        MaxAncestorDepth::try_new(1).map_err(invalid)?,
-        MaxDocuments::try_new(1).map_err(invalid)?,
-        MaxValueDepth::try_new(16).map_err(invalid)?,
-        MaxDocumentNodes::try_new(4_096).map_err(invalid)?,
+        MaxDocumentBytes::try_new(CONFIG_BYTES)?,
+        MaxAncestorDepth::try_new(1)?,
+        MaxDocuments::try_new(1)?,
+        MaxValueDepth::try_new(16)?,
+        MaxDocumentNodes::try_new(4_096)?,
     );
-    grapt_config::decode(raw, bounds)
-        .map_err(|_| "account configuration is invalid JSONC; repair grapt.jsonc".into())
+    Ok(grapt_config::decode(raw, bounds)?)
 }
 
 /// Replace only this new profile's executable attribution; provider
 /// selection and every other configuration byte keep their meaning.
-fn bootstrap(raw: &[u8], parsed: &Spanned<ConfigValue>, build: &str) -> Result<Vec<u8>, String> {
-    let encoded = serde_json::to_string(build).map_err(|_| "bootstrap input encoding failed")?;
+fn bootstrap(
+    raw: &[u8],
+    parsed: &Spanned<ConfigValue>,
+    build: &str,
+) -> Result<Vec<u8>, ImportError> {
+    let encoded = serde_json::to_string(build).map_err(ImportError::EncodeBuild)?;
     let (start, end, replacement) = if let Some(product) = parsed.value().get("product") {
         if product.value().as_object().is_none() {
-            return Err("product configuration must be an object".into());
+            return Err(ImportError::ProductType);
         }
         match product.value().get("build") {
             Some(old) => (old.span().start(), old.span().end(), encoded),
@@ -374,15 +345,14 @@ fn bootstrap(raw: &[u8], parsed: &Spanned<ConfigValue>, build: &str) -> Result<V
         }
     } else {
         if parsed.value().as_object().is_none() {
-            return Err("account configuration must be an object".into());
+            return Err(ImportError::AccountType);
         }
         let at = parsed.span().start() + 1;
         (at, at, format!("\"product\":{{\"build\":{encoded}}},"))
     };
-    let mut text =
-        String::from_utf8(raw.to_vec()).map_err(|_| "account configuration must be UTF-8")?;
-    if !text.is_char_boundary(start) || !text.is_char_boundary(end) || end > text.len() {
-        return Err("configuration span is invalid".into());
+    let mut text = std::str::from_utf8(raw)?.to_owned();
+    if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return Err(ImportError::ConfigSpan);
     }
     if text
         .len()
@@ -390,7 +360,7 @@ fn bootstrap(raw: &[u8], parsed: &Spanned<ConfigValue>, build: &str) -> Result<V
         .saturating_add(replacement.len())
         > CONFIG_BYTES
     {
-        return Err("profile configuration exceeds its byte bound".into());
+        return Err(ImportError::ConfigWriteBound);
     }
     text.replace_range(start..end, &replacement);
     Ok(text.into_bytes())
@@ -399,6 +369,7 @@ fn bootstrap(raw: &[u8], parsed: &Spanned<ConfigValue>, build: &str) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error;
     pub(super) mod fresh_crash;
     mod local_inventory;
     mod sign_in;
@@ -485,8 +456,8 @@ mod tests {
             .err()
             .ok_or("setup overwrote an existing profile")?;
         assert!(
-            already_configured.contains("already published")
-                && already_configured.contains("use it"),
+            already_configured.to_string().contains("already published")
+                && already_configured.to_string().contains("use it"),
             "a verified complete own profile must be named as published: {already_configured}"
         );
         Ok(())
@@ -518,7 +489,7 @@ mod tests {
         let missing = initialize(&target, &source)
             .err()
             .ok_or("missing public catalog accepted")?;
-        assert!(missing.contains("model-catalog.json"));
+        assert!(missing.to_string().contains("model-catalog.json"));
         assert!(!target.exists());
         super::super::write_new(&source.join("model-catalog.json"), &catalog)?;
         initialize(&target, &source)?;
@@ -544,7 +515,21 @@ mod tests {
         let missing = initialize(&target, &source)
             .err()
             .ok_or("missing credential was accepted")?;
-        assert!(missing.contains("missing"));
+        assert_eq!(
+            missing.to_string(),
+            format!(
+                "account input {} is missing; supply the explicitly named file",
+                source.join("provider.credential").display()
+            )
+        );
+        assert_eq!(
+            missing
+                .source()
+                .and_then(Error::source)
+                .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
         assert!(
             !target.exists(),
             "missing input must fail before profile creation"
@@ -553,7 +538,20 @@ mod tests {
         let invalid = initialize(&target, &source)
             .err()
             .ok_or("invalid credential was accepted")?;
-        assert!(invalid.contains("credential was rejected"));
+        assert_eq!(
+            invalid.to_string(),
+            "configured account credential was rejected; repair the named credential file"
+        );
+        assert!(
+            std::iter::successors(invalid.source(), |&error| error.source()).any(|cause| {
+                matches!(
+                    cause.downcast_ref::<grapt_platform::PlatformRefusal>(),
+                    Some(grapt_platform::PlatformRefusal::Credential(
+                        grapt_platform::CredentialRefusal::Encoding
+                    ))
+                )
+            })
+        );
         assert!(
             !target.exists(),
             "a refused staged profile must never be published"
@@ -575,8 +573,15 @@ mod tests {
         let error = initialize(&target, &source)
             .err()
             .ok_or("invalid config was accepted")?;
-        assert!(error.contains("invalid JSONC"));
-        assert!(!error.contains("FRC_SECRET_SENTINEL"));
+        assert_eq!(
+            error.to_string(),
+            "account configuration is invalid JSONC; repair grapt.jsonc"
+        );
+        assert!(error
+            .source()
+            .and_then(Error::source)
+            .is_some_and(|cause| cause.is::<grapt_config::JsoncError>()));
+        assert!(!error.to_string().contains("FRC_SECRET_SENTINEL"));
         assert!(!target.exists());
         Ok(())
     }

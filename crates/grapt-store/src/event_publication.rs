@@ -150,20 +150,17 @@ pub fn assistant_opening(
 
     // Match SQLite's JSON5/JSONB input support. Surface malformed rows in
     // sequence order while leaving the payload transfer subject to its bound.
-    let mut statement = store.connection().prepare(
+    // SQLite also uses the literal CASE expression as the column error label.
+    let mut statement = store.connection().prepare(&format!(
         "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 256 THEN id END,
-            created, seq, CASE WHEN length(CAST(data AS BLOB)) <= ?3 THEN data END, type,
-            json_valid(data, 10), coalesce(length(CAST(data AS BLOB)) > ?3, 0)
+            created, seq, CASE WHEN length(CAST(data AS BLOB)) <= {TRANSFER_LIMIT_BYTES} THEN data END, type,
+            json_valid(data, 10), coalesce(length(CAST(data AS BLOB)) > {TRANSFER_LIMIT_BYTES}, 0)
          FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
            AND type IN ('session.assistant-message.opened.1', 'session.assistant-message.opened.2')
            AND CASE WHEN json_valid(data, 10) THEN json_extract(data, '$.step') = ?2 ELSE 1 END
          ORDER BY seq LIMIT 2",
-    )?;
-    let mut rows = statement.query((
-        session.as_str(),
-        i64::from(step.value()),
-        TRANSFER_LIMIT_BYTES,
     ))?;
+    let mut rows = statement.query((session.as_str(), i64::from(step.value())))?;
     let row = rows
         .next()?
         .ok_or(PublicationReadError::MissingAssistantOpening)?;

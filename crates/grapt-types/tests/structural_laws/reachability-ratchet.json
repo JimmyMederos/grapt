@@ -30,7 +30,6 @@
       "const FROZEN_OPENAPI_SHA256": 1,
       "const FROZEN_SCHEMA_BYTES": 1,
       "const FROZEN_SCHEMA_COUNT": 1,
-      "type CatalogRows": 1,
       "type GenericItems": 1,
       "type MessageRows": 1,
       "type PromptAgents": 1,

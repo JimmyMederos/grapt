@@ -16,7 +16,7 @@ pub(super) fn initialize_if_absent(root: &Path) -> Result<(), ProductRefusal> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             crate::dogfood::first_use::initialize_empty_profile(root)
                 .map(|_| ())
-                .map_err(ProductRefusal::Input)
+                .map_err(|error| ProductRefusal::Input(error.into()))
         }
         Err(error) => Err(ProductRefusal::Input(format!(
             "profile is unreadable: {:?}",

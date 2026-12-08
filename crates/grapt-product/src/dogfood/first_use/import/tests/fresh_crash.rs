@@ -301,7 +301,8 @@ fn ir_exclusion_is_held_through_directory_publication() -> Result<(), String> {
     let mut child = paused_child(&target, &source, &scratch.0.join("cut"), "publish")?;
     let refusal = initialize(&target, &source)
         .err()
-        .ok_or("IR second initializer escaped publish exclusion")?;
+        .ok_or("IR second initializer escaped publish exclusion")?
+        .to_string();
     assert!(
         refusal.contains("being initialized"),
         "IR contender must refuse on exclusion: {refusal}"
@@ -341,7 +342,8 @@ fn ir_rename_complete_crash_before_receipt_says_already_published() -> Result<()
     ));
     let refusal = initialize(&target, &source)
         .err()
-        .ok_or("IR a published target must refuse re-setup")?;
+        .ok_or("IR a published target must refuse re-setup")?
+        .to_string();
     assert!(
         refusal.contains("already published") && refusal.contains("use it"),
         "IR published retry must name the published profile: {refusal}"
@@ -362,7 +364,8 @@ fn ir_existing_target_non_file_config_refuses_without_publishing() -> Result<(),
     std::fs::create_dir(target.join("grapt.jsonc")).map_err(|error| error.to_string())?;
     let refusal = initialize(&target, &source)
         .err()
-        .ok_or("IR a non-file existing configuration was admitted")?;
+        .ok_or("IR a non-file existing configuration was admitted")?
+        .to_string();
     assert!(
         refusal.contains("already exists"),
         "IR a non-file configuration must keep the generic existing refusal: {refusal}"

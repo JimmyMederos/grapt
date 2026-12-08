@@ -70,7 +70,67 @@ impl From<WriteError> for PermissionWriteError {
             WriteError::ProjectorStorage { name, source } if name == PermissionProjector::NAME => {
                 Self::ProjectionRefused { name, source }
             }
-            error => Self::Store(error),
+            error @ (WriteError::Sqlite(_)
+            | WriteError::Election(_)
+            | WriteError::ProjectorStorage { .. }
+            | WriteError::Decode(_)
+            | WriteError::Epoch(_)
+            | WriteError::AggregateClaimed { .. }
+            | WriteError::InstanceSeed(_)
+            | WriteError::ForeignKeysUnavailable { .. }
+            | WriteError::PermissionRevocationShape { .. }
+            | WriteError::JournalUnavailable { .. }
+            | WriteError::MigrationQuarantined { .. }
+            | WriteError::Quarantine(_)
+            | WriteError::IndexShapeMismatch { .. }
+            | WriteError::NotElected { .. }
+            | WriteError::Divergence { .. }
+            | WriteError::CorruptSequence { .. }
+            | WriteError::SequenceExhausted { .. }
+            | WriteError::Projector { .. }
+            | WriteError::ProjectorFact { .. }
+            | WriteError::UnnamedProjection
+            | WriteError::WatermarkNotMonotonic { .. }
+            | WriteError::CorruptWatermark { .. }
+            | WriteError::WatermarkLeads { .. }
+            | WriteError::ReceiptQuarantineConflict { .. }
+            | WriteError::MailboxWrongRecipient { .. }
+            | WriteError::MailboxConflict { .. }
+            | WriteError::MailboxUndecodable { .. }
+            | WriteError::MailboxNotAdmitted { .. }
+            | WriteError::MailboxSupersedesMissing { .. }
+            | WriteError::MailboxSupersedesCrossRecipient { .. }
+            | WriteError::MailboxCorruptSequence { .. }
+            | WriteError::MailboxSequenceExhausted { .. }
+            | WriteError::MailboxPageLimitZero
+            | WriteError::RemoteMailProgressBudget
+            | WriteError::RemoteMailbox { .. }
+            | WriteError::RemoteMailboxRecord(_)
+            | WriteError::OperationMail { .. }
+            | WriteError::RemoteMailPresentation(_)
+            | WriteError::RemoteMailProgressFact(_)
+            | WriteError::OperationMailCapture(_)
+            | WriteError::OperationMailSource(_)
+            | WriteError::OperationMailJson(_)
+            | WriteError::ReceiptUndecodable { .. }
+            | WriteError::ReceiptRecordMismatch { .. }
+            | WriteError::ReceiptMarkerOrder { .. }
+            | WriteError::ReceiptConflict { .. }
+            | WriteError::ReceiptNotReserved { .. }
+            | WriteError::ReceiptStaleEpoch { .. }
+            | WriteError::ReceiptUnsettledDelete { .. }
+            | WriteError::ReceiptTerminalUnproven { .. }
+            | WriteError::ReceiptRecordTooLarge { .. }
+            | WriteError::StepFailedPayloadRefused(_)
+            | WriteError::PluginCompatibilityInput { .. }
+            | WriteError::PluginCompatibilityConflict { .. }
+            | WriteError::PluginCompatibilityCorrupt { .. }
+            | WriteError::McpCredentialInput
+            | WriteError::McpCredentialConflict
+            | WriteError::McpCredentialCorrupt
+            | WriteError::McpCredentialExhausted
+            | WriteError::ElectionWitness(_)
+            | WriteError::ElectionOutcomeUnknown) => Self::Store(error),
         }
     }
 }
