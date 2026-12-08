@@ -1195,7 +1195,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/chain.rs",
-   "line": 166,
+   "line": 168,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",
@@ -1212,7 +1212,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/credentials.rs",
-   "line": 139,
+   "line": 168,
    "function": "drop",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -1229,7 +1229,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/credentials.rs",
-   "line": 157,
+   "line": 186,
    "function": "acquire_state",
    "guard": "self.state",
    "kind": "std-lock",
@@ -1382,7 +1382,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 38,
+   "line": 46,
    "function": "refuse",
    "guard": "self.refusals",
    "kind": "std-lock",
@@ -1399,7 +1399,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 47,
+   "line": 55,
    "function": "take",
    "guard": "self.refusals",
    "kind": "std-lock",
@@ -1416,7 +1416,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 358,
+   "line": 369,
    "function": "set",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1433,7 +1433,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 368,
+   "line": 379,
    "function": "get",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1450,7 +1450,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 379,
+   "line": 390,
    "function": "clear",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2471,7 +2471,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat.rs",
-   "line": 253,
+   "line": 261,
    "function": "pause",
    "guard": "self.pause",
    "kind": "std-lock",
@@ -2488,7 +2488,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/stateengine_seat/wake/custody.rs",
-   "line": 42,
+   "line": 44,
    "function": "state",
    "guard": "self.state",
    "kind": "std-lock",
