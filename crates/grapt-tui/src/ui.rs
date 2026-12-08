@@ -62,8 +62,7 @@ pub struct Ui {
     failed_draft: crate::failed_draft::FailedDraft,
     pub usage: grapt_client::view::status::Snapshot,
     deferred_safety: Option<(String, Vec<String>)>,
-    /// Confirmed-effect receipts waiting for the screen to free up, oldest
-    /// first, each scoped to the session it originated from.
+    /// Safety details waiting for the screen to free up, oldest first.
     deferred_receipts: VecDeque<DeferredReceipt>,
     /// Arrival stamp of the newest deferred receipt.
     receipt_seq: u64,
@@ -102,15 +101,17 @@ pub struct HistoryStatus {
 /// is dropped, so a screen that never frees cannot grow the queue unbounded.
 const DEFERRED_RECEIPT_BOUND: usize = 8;
 
-/// One confirmed effect's receipt, waiting for the screen to free up.
-/// Tagged with the session it originated from, so a session switch never
-/// shows it elsewhere, and stamped with its arrival order, so a newer
-/// confirmed effect the user has seen retires it.
 struct DeferredReceipt {
-    session: Option<grapt_client::wire::SessionWireId>,
-    seq: u64,
+    confirmation: Option<ReceiptConfirmation>,
     notice: String,
     rows: Vec<String>,
+}
+
+/// A receipt for a confirmed effect in the active session is retired by
+/// leaving that session or viewing a newer confirmed effect.
+struct ReceiptConfirmation {
+    session: Option<grapt_client::wire::SessionWireId>,
+    seq: u64,
 }
 
 impl Ui {
@@ -344,8 +345,12 @@ impl Ui {
         }
         if let Some((notice, rows)) = self.deferred_safety.take() {
             // Do not settle or replace the new view's pending human draft.
-            self.show_notice_text(notice, rows);
-            changed = true;
+            if self.screen_owned() {
+                self.queue_receipt(notice, rows, None);
+            } else {
+                self.show_notice_text(notice, rows);
+                changed = true;
+            }
         }
         changed
     }
@@ -358,15 +363,29 @@ impl Ui {
         });
     }
 
-    /// A confirmed effect's receipt deferred behind the user's screen
-    /// surfaces once nothing owns input: no modal, no Connect overlay, no
-    /// focused question. The frame loop settles it every pass, and whatever
-    /// owns input keeps it waiting. Receipts of a session the user left, and
-    /// ones a newer confirmed effect has retired, never resurface.
+    fn queue_receipt(
+        &mut self,
+        notice: String,
+        rows: Vec<String>,
+        confirmation: Option<ReceiptConfirmation>,
+    ) {
+        if self.deferred_receipts.len() == DEFERRED_RECEIPT_BOUND {
+            self.deferred_receipts.pop_front();
+        }
+        self.deferred_receipts.push_back(DeferredReceipt {
+            confirmation,
+            notice,
+            rows,
+        });
+    }
+
+    /// Surface the next queued safety detail once nothing owns input.
     pub fn settle_deferred_receipt(&mut self) -> bool {
         let active = self.recall.selected();
         self.deferred_receipts.retain(|receipt| {
-            receipt.session.as_ref() == active && receipt.seq > self.receipts_seen
+            receipt.confirmation.as_ref().is_none_or(|confirmation| {
+                confirmation.session.as_ref() == active && confirmation.seq > self.receipts_seen
+            })
         });
         if self.input_owned() {
             return false;
@@ -374,7 +393,9 @@ impl Ui {
         let Some(receipt) = self.deferred_receipts.pop_front() else {
             return false;
         };
-        self.receipts_seen = receipt.seq;
+        if let Some(confirmation) = receipt.confirmation {
+            self.receipts_seen = confirmation.seq;
+        }
         self.show_notice_text(receipt.notice, receipt.rows);
         true
     }
@@ -389,6 +410,14 @@ impl Ui {
         )
     }
 
+    fn screen_owned(&self) -> bool {
+        self.user_working()
+            || self.connect.visible()
+            || self.permission.is_some()
+            || self.forms.focused
+            || self.recall.searching()
+    }
+
     pub fn command_update(&mut self, mut done: crate::backend::commands::Completion) {
         use crate::backend::commands::View;
         self.pending = None;
@@ -401,18 +430,7 @@ impl Ui {
                 &mut self.composer,
             );
         }
-        // Whether a user or an external flow owns the screen: the palette
-        // or settings the user is working in, Connect, a permission ask, a
-        // focused question, or the recall search. A late result landing
-        // there is never seen and must not clobber: it drops, unless a
-        // confirmed effect's receipt waits as safety details. Panes an
-        // earlier result opened are not ownership — a newer result takes
-        // their slot as usual, and having been seen, retires what is queued.
-        let screen_owned = self.user_working()
-            || self.connect.visible()
-            || self.permission.is_some()
-            || self.forms.focused
-            || self.recall.searching();
+        let screen_owned = self.screen_owned();
         let had_view = done.view.is_some();
         match done.view {
             // A status-only notice is a footer line, never a modal: it
@@ -426,31 +444,21 @@ impl Ui {
                 }
                 self.command_notice = Some(message);
             }
-            // The palette and settings are the user's while open, and
-            // Connect, a permission ask, a focused question or the recall
-            // search own the screen: a late result is dropped rather than
-            // clobbering what the user is doing. A confirmed effect is the
-            // exception: its receipt waits as safety details — in whatever
-            // view shape it arrives — until the screen frees, so a write
-            // the service confirmed is never lost behind an overlay.
+            // Safety details and confirmed effects wait for the screen to
+            // free up. Other late views leave the user's overlay alone.
             Some(_) if screen_owned => {
-                if done.keep_as_safety() {
-                    if let Some(View::NoticeText { notice, rows }) = done.view {
+                let confirmed = done.keep_as_safety();
+                if let Some(View::NoticeText { notice, rows }) = done.view {
+                    let confirmation = confirmed.then(|| {
                         self.receipt_seq += 1;
-                        self.deferred_receipts.push_back(DeferredReceipt {
-                            session: done.session.clone(),
+                        ReceiptConfirmation {
+                            session: done.session,
                             seq: self.receipt_seq,
-                            notice,
-                            rows,
-                        });
-                        while self.deferred_receipts.len() > DEFERRED_RECEIPT_BOUND {
-                            self.deferred_receipts.pop_front();
                         }
-                    }
+                    });
+                    self.queue_receipt(notice, rows, confirmation);
                 }
             }
-            // Safety details are never dropped behind an overlay; they take
-            // the slot as any result pane does.
             Some(View::NoticeText { notice, rows }) => {
                 self.show_notice_text(notice, rows);
             }
@@ -532,10 +540,12 @@ impl Ui {
         self.live_running = Some(running);
         let changed = self.recall.session(selected.clone(), &mut self.composer);
         if changed {
-            // The session the user left retires its deferred receipts:
-            // they surface in no other session.
-            self.deferred_receipts
-                .retain(|receipt| receipt.session == selected);
+            self.deferred_receipts.retain(|receipt| {
+                receipt
+                    .confirmation
+                    .as_ref()
+                    .is_none_or(|confirmation| confirmation.session == selected)
+            });
             self.chords.cancel();
             self.mail_recovery = crate::mail_status::Recovery::default();
             self.activity = crate::activity::Activity::default();

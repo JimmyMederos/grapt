@@ -291,6 +291,26 @@ fn a_session_switch_retires_the_former_sessions_deferred_receipt() -> TestResult
 }
 
 #[test]
+fn prior_session_safety_waits_for_the_filtered_palette_to_close() -> TestResult {
+    let (backend, _, _) = crate::test_support::backend();
+    let mut ui = Ui::new(false);
+    ui.session_update(Some(grapt_client::wire::session_id("ses_origin")?), false);
+    ui.modal = Some(palette());
+    for ch in "dif".chars() {
+        keys::handle_key(typed(ch), &mut ui, &backend)?;
+    }
+    ui.defer_safety(sandbox_warning());
+    ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
+    assert!(!ui.publish_command_result(None));
+    assert!(!ui.settle_deferred_receipt());
+    assert!(drawn(&mut ui, 100, 30)?.contains("Search: dif"));
+    keys::handle_key(esc(), &mut ui, &backend)?;
+    assert!(ui.settle_deferred_receipt());
+    assert!(drawn(&mut ui, 100, 30)?.contains("A sent request may have created the file"));
+    Ok(())
+}
+
+#[test]
 fn two_consecutive_confirmed_receipts_settle_in_arrival_order() -> TestResult {
     let mut ui = Ui::new(false);
     ui.modal = Some(palette());
@@ -372,31 +392,34 @@ fn a_safety_receipt_waits_behind_the_palette_and_warnings_never_retire_it() -> T
         matches!(ui.modal, Some(ActiveModal::Palette(_))),
         "the confirmed receipt clobbered the palette"
     );
-    crate::command_palette::key(esc(), None, &mut ui);
-    assert!(ui.modal.is_none());
-    // A 503 status warning and an unconfirmed warning detail land late:
-    // neither is a confirmed effect, so neither retires the unseen
-    // receipt waiting behind the palette.
+    // Both warnings land while the palette is open.
     ui.command_update(completion(
         "/mcp",
         false,
         None,
         Some(View::Notice("MCP resource 503".into())),
     ));
-    ui.command_update(completion(
+    ui.command_update(sandbox_warning());
+    assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
+    crate::command_palette::key(esc(), None, &mut ui);
+    assert!(ui.settle_deferred_receipt());
+    assert!(drawn(&mut ui, 120, 30)?.contains("Run /permissions to read it."));
+    ui.modal = None;
+    assert!(ui.settle_deferred_receipt());
+    assert!(drawn(&mut ui, 120, 30)?.contains("A sent request may have created the file"));
+    Ok(())
+}
+
+fn sandbox_warning() -> Completion {
+    completion(
         "/sandbox",
         false,
         None,
         Some(View::NoticeText {
             notice: "Sandbox file creation not confirmed; draft kept.".into(),
-            rows: vec!["SANDBOX WORKTREE CONFIG — request not confirmed".into()],
+            rows: vec!["No automatic retry. A sent request may have created the file.".into()],
         }),
-    ));
-    ui.modal = None;
-    assert!(ui.settle_deferred_receipt());
-    let text = drawn(&mut ui, 120, 30)?;
-    assert!(text.contains("Run /permissions to read it."), "{text}");
-    Ok(())
+    )
 }
 
 #[test]
@@ -413,16 +436,23 @@ fn a_second_confirmed_write_behind_connect_keeps_the_first_receipt_waiting() -> 
     // paint there, and must not retire the first receipt the user has
     // not yet seen.
     ui.command_update(applied_receipt("/preset two", "SECOND receipt", None));
+    ui.command_update(sandbox_warning());
     assert!(
         ui.modal.is_none(),
         "the second receipt painted behind Connect"
     );
     keys::handle_key(esc(), &mut ui, &backend)?;
     assert!(!ui.connect.visible());
-    // The unseen first receipt still surfaces.
-    assert!(ui.settle_deferred_receipt());
-    let text = drawn(&mut ui, 100, 30)?;
-    assert!(text.contains("FIRST receipt"), "{text}");
+    for detail in [
+        "FIRST receipt",
+        "SECOND receipt",
+        "A sent request may have created the file",
+    ] {
+        assert!(ui.settle_deferred_receipt(), "{detail}");
+        let text = drawn(&mut ui, 100, 30)?;
+        assert!(text.contains(detail), "{text}");
+        keys::handle_key(esc(), &mut ui, &backend)?;
+    }
     Ok(())
 }
 
