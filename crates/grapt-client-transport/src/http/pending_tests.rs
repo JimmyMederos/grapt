@@ -171,7 +171,7 @@ fn malformed_dto_preserves_its_source_and_diagnostic_through_tcp() -> Result<(),
     };
     assert_eq!(
         error.to_string(),
-        r#"codec refused the payload: Decode(DecodeError { kind: Data, path: "$" })"#
+        r#"codec refused the payload: Decode(DecodeError { kind: Data, path: "$._tag" })"#
     );
     assert!(matches!(
         error.source().and_then(|source| source.downcast_ref()),

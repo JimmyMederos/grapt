@@ -49,17 +49,6 @@ pub(super) fn response(
             .find(|(name, _)| name == "session")
             .map(|(_, value)| value.clone()),
     );
-    if let Some(status) = peer.next_auth_status.take() {
-        let body = if status == 400 {
-            grapt_client::wire::encode_invalid_request(
-                "MCP authentication failed: unknown sign-in attempt",
-            )
-            .map_err(|_| TransportError::NotConnected)?
-        } else {
-            Vec::new()
-        };
-        return Ok(WireResponse { status, body });
-    }
     let response = match body["action"].as_str() {
         Some("login") => {
             serde_json::json!({"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize?state=browser-only"})
@@ -120,65 +109,43 @@ fn sign_in_uses_the_current_session_config_and_does_not_reuse_another_sessions_a
 }
 
 #[test]
-fn an_expired_login_can_restart_while_transient_failures_keep_its_identity() -> TestResult {
-    let mut client = prepared(true)?;
-    assert!(run(&mut client, "/mcp login docs/server")?.consume);
-    client.peer_mut().next_auth_status = Some(503);
-    assert!(!run(&mut client, "/mcp login docs/server")?.consume);
-    client.peer_mut().next_auth_status = Some(400);
-    let expired = run(&mut client, "/mcp login docs/server")?;
-    assert!(!expired.consume && expired.notice.contains("start again"));
-    assert!(run(&mut client, "/mcp login docs/server")?.consume);
-    let actions: Vec<_> = client
-        .peer_mut()
-        .auth
-        .iter()
-        .filter_map(|body| body["action"].as_str())
-        .collect();
-    assert_eq!(actions, ["login", "status", "status", "login"]);
-    Ok(())
-}
-
-#[test]
-fn only_the_exact_legacy_status_refusal_restarts_mcp_sign_in_over_http() -> TestResult {
+fn an_expired_login_can_restart_while_other_refusals_keep_its_identity() -> TestResult {
     use std::net::TcpListener;
 
-    for (message, follow_up) in [
-        ("MCP policy refused: unknown sign-in attempt", "status"),
-        (
-            "MCP authentication failed: unknown sign-in attempt",
-            "login",
-        ),
-    ] {
-        let mut client = prepared(true)?;
-        assert!(run(&mut client, "/mcp login docs/server")?.consume);
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let server = std::thread::spawn(move || {
+    let mut client = prepared(true)?;
+    assert!(run(&mut client, "/mcp login docs/server")?.consume);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let unrelated = "MCP policy refused: unknown sign-in attempt";
+    let expired = "MCP authentication failed: unknown sign-in attempt";
+    let server = std::thread::spawn(move || -> Result<(), String> {
+        for (status, message) in [(503, ""), (400, unrelated), (400, expired)] {
             let body = grapt_client::wire::encode_invalid_request(message)
                 .map_err(|error| error.to_string())?;
-            serve_auth_response(listener, "400 Bad Request", &body, || Ok(()))
-        });
-        client.peer_mut().auth_socket = Some(grapt_client::HttpConnection::attach(
-            address,
-            grapt_client::BasicCredential::new("operator", "fixture")?,
-            Bounds::PRODUCTION,
-        ));
+            let request = serve_auth_response(&listener, status, &body, || Ok(()))?;
+            let request: serde_json::Value =
+                serde_json::from_slice(&request).map_err(|error| error.to_string())?;
+            assert_eq!(request["action"], "status");
+            assert_eq!(request["login_id"], "mcl_browser");
+        }
+        Ok(())
+    });
+    client.peer_mut().auth_socket = Some(grapt_client::HttpConnection::attach(
+        address,
+        grapt_client::BasicCredential::new("operator", "fixture")?,
+        Bounds::PRODUCTION,
+    ));
+    for expected in ["503", unrelated, "start again"] {
         let refusal = run(&mut client, "/mcp login docs/server")?;
-        server.join().map_err(|_| "operator fixture panicked")??;
         assert!(!refusal.consume);
-        let expected = if follow_up == "login" {
-            "start again"
-        } else {
-            message
-        };
         assert!(refusal.notice.contains(expected), "{}", refusal.notice);
-
-        client.peer_mut().auth_socket = None;
-        assert!(run(&mut client, "/mcp login docs/server")?.consume);
-        let request = client.peer_mut().auth.last().ok_or("MCP follow-up")?;
-        assert_eq!(request["action"], follow_up);
     }
+    server.join().map_err(|_| "operator fixture panicked")??;
+    client.peer_mut().auth_socket = None;
+    assert!(run(&mut client, "/mcp login docs/server")?.consume);
+    let requests = &client.peer_mut().auth;
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request["action"] == "login"));
     Ok(())
 }
 
@@ -190,7 +157,7 @@ fn a_pending_browser_setup_allows_interrupts_and_finishes_on_a_later_pump() -> T
     let (release, wait) = mpsc::sync_channel(1);
     let server = std::thread::spawn(move || {
         let body = br#"{"state":"awaiting_browser","login_id":"mcl_browser","authorization_url":"https://example.invalid/authorize"}"#;
-        serve_auth_response(listener, "200 OK", body, || {
+        serve_auth_response(&listener, 200, body, || {
             wait.recv_timeout(Duration::from_secs(5))
                 .map_err(|error| error.to_string())
         })
@@ -253,13 +220,13 @@ pub(super) fn configuration_response(
 }
 
 fn serve_auth_response(
-    listener: std::net::TcpListener,
-    status: &str,
+    listener: &std::net::TcpListener,
+    status: u16,
     body: &[u8],
     before_reply: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     use std::{
-        io::{Read, Write},
+        io::{BufRead, BufReader, Read, Write},
         time::Duration,
     };
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -284,61 +251,37 @@ fn serve_auth_response(
     socket
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    let mut request = Vec::new();
-    for _ in 0..32 {
-        let mut bytes = [0; 1024];
-        let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
-        if read == 0 {
-            return Err("operator request closed".into());
+    let mut reader = BufReader::new((&mut socket).take(32 * 1024));
+    let mut line = String::new();
+    let mut length = 0;
+    loop {
+        if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("operator request head incomplete".into());
         }
-        request.extend_from_slice(&bytes[..read]);
-        if request.windows(4).any(|part| part == b"\r\n\r\n") {
+        if line == "\r\n" {
             break;
         }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse::<usize>().map_err(|e| e.to_string())?;
+            }
+        }
+        line.clear();
     }
-    if !request.windows(4).any(|part| part == b"\r\n\r\n") {
-        return Err("request header bound".into());
-    }
-    let header_end = request
-        .windows(4)
-        .position(|part| part == b"\r\n\r\n")
-        .ok_or("missing header")?
-        + 4;
-    let header = std::str::from_utf8(&request[..header_end]).map_err(|e| e.to_string())?;
-    let length = header
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map(|(_, value)| value.trim().parse::<usize>())
-        .transpose()
-        .map_err(|e| e.to_string())?
-        .unwrap_or(0);
     if length > 4096 {
         return Err("operator request body bound".into());
     }
-    for _ in 0..8 {
-        if request.len() >= header_end + length {
-            break;
-        }
-        let mut bytes = [0; 1024];
-        let read = socket.read(&mut bytes).map_err(|e| e.to_string())?;
-        if read == 0 {
-            return Err("operator request body closed".into());
-        }
-        request.extend_from_slice(&bytes[..read]);
-    }
-    if request.len() < header_end + length {
-        return Err("operator request body incomplete".into());
-    }
+    let mut request = vec![0; length];
+    reader.read_exact(&mut request).map_err(|e| e.to_string())?;
     before_reply()?;
     write!(
         socket,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\n\r\n",
         body.len()
     )
     .map_err(|e| e.to_string())?;
     socket.write_all(body).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(request)
 }
 
 #[test]
