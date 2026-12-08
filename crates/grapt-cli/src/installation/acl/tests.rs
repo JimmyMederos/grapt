@@ -136,10 +136,7 @@ fn u9_a_label_below_medium_or_without_no_write_up_is_refused() {
     ));
     assert!(message.contains("/setintegritylevel medium"), "{message}");
     let medium = format!("{PREFIX_ACL}S:(ML;OICI;NW;;;ME)");
-    assert_eq!(
-        judge(&installation(), SHOWN, &read(&medium, PREFIX_OWNER)),
-        Ok(())
-    );
+    assert!(judge(&installation(), SHOWN, &read(&medium, PREFIX_OWNER)).is_ok());
     let without_no_write_up = format!("{PREFIX_ACL}S:(ML;OICI;NR;;;ME)");
     unsafe_message(judge(
         &installation(),
@@ -148,10 +145,7 @@ fn u9_a_label_below_medium_or_without_no_write_up_is_refused() {
     ));
     // An empty label part, as icacls writes for powershell.exe, is the default.
     let empty = format!("{PREFIX_ACL}S:");
-    assert_eq!(
-        judge(&installation(), SHOWN, &read(&empty, PREFIX_OWNER)),
-        Ok(())
-    );
+    assert!(judge(&installation(), SHOWN, &read(&empty, PREFIX_OWNER)).is_ok());
 }
 
 #[test]
@@ -174,20 +168,14 @@ fn u10_unrecognised_entries_refuse_rather_than_pass() {
 
 #[test]
 fn u11_creator_owner_inherit_only_is_a_placeholder_not_an_account() {
-    assert_eq!(
-        judge(&installation(), SHOWN, &with("(A;OICIIO;GA;;;CO)")),
-        Ok(())
-    );
+    assert!(judge(&installation(), SHOWN, &with("(A;OICIIO;GA;;;CO)")).is_ok());
     unsafe_message(judge(&installation(), SHOWN, &with("(A;OICI;GA;;;CO)")));
 }
 
 #[test]
 fn u12_audit_entries_grant_nothing() {
     let audited = format!("{PREFIX_ACL}S:(AU;SA;FA;;;WD)");
-    assert_eq!(
-        judge(&installation(), SHOWN, &read(&audited, PREFIX_OWNER)),
-        Ok(())
-    );
+    assert!(judge(&installation(), SHOWN, &read(&audited, PREFIX_OWNER)).is_ok());
 }
 
 #[test]
@@ -196,18 +184,13 @@ fn u13_windows_ships_system32_and_powershell_inside_the_system_rule() {
         Ok(descriptor) => descriptor,
         Err(reason) => panic!("System32 parses: {reason}"),
     };
-    assert_eq!(
-        judge(&Rule::System, r"C:\WINDOWS\System32", &system32),
-        Ok(())
-    );
-    assert_eq!(
-        judge(
-            &Rule::System,
-            r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
-            &read(POWERSHELL_ACL, SYSTEM32)
-        ),
-        Ok(())
-    );
+    assert!(judge(&Rule::System, r"C:\WINDOWS\System32", &system32).is_ok());
+    assert!(judge(
+        &Rule::System,
+        r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
+        &read(POWERSHELL_ACL, SYSTEM32)
+    )
+    .is_ok());
     // The installation rule would refuse it: TrustedInstaller is not the user.
     assert!(judge(&installation(), "x", &system32).is_err());
 }
@@ -273,20 +256,17 @@ fn native_icacls_lines_of_all_four_objects_judge_as_windows_ships_them() {
             NATIVE_POWERSHELL,
         ),
     ] {
-        assert_eq!(
-            judge(&Rule::System, shown, &read(line, SYSTEM32)),
-            Ok(()),
+        assert!(
+            judge(&Rule::System, shown, &read(line, SYSTEM32)).is_ok(),
             "{shown}"
         );
     }
-    assert_eq!(
-        judge(
-            &installation(),
-            r"C:\Users\example\AppData\Local",
-            &read(NATIVE_LOCALAPPDATA, PREFIX_OWNER)
-        ),
-        Ok(())
-    );
+    assert!(judge(
+        &installation(),
+        r"C:\Users\example\AppData\Local",
+        &read(NATIVE_LOCALAPPDATA, PREFIX_OWNER)
+    )
+    .is_ok());
 }
 
 #[test]
@@ -301,9 +281,8 @@ fn a_null_sacl_in_any_flag_form_carries_no_label() {
         "",
     ] {
         let line = format!("{PREFIX_ACL}{sacl}");
-        assert_eq!(
-            judge(&installation(), SHOWN, &read(&line, PREFIX_OWNER)),
-            Ok(()),
+        assert!(
+            judge(&installation(), SHOWN, &read(&line, PREFIX_OWNER)).is_ok(),
             "{sacl}"
         );
     }
