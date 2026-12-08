@@ -3,6 +3,9 @@
 //! configuration fingerprint. Profile selection never grants process consent.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/.
 //! Modified by Grapt.
+mod error;
+use error::ProfileTrustError;
+
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -30,18 +33,13 @@ const LEGACY_CONFIGURATION: &[&str] = &[
 
 /// The document names a profile is fingerprinted under: the legacy names only
 /// when neither current configuration file is present and a legacy one is.
-fn configuration(profile: &Path) -> Result<&'static [&'static str], String> {
-    let present = |spelling: Spelling| -> Result<bool, String> {
+fn configuration(profile: &Path) -> Result<&'static [&'static str], ProfileTrustError> {
+    let present = |spelling: Spelling| -> Result<bool, ProfileTrustError> {
         for name in [spelling.config_json(), spelling.config_jsonc()] {
             match std::fs::symlink_metadata(profile.join(name)) {
                 Ok(_) => return Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "profile configuration is unreadable: {:?}",
-                        error.kind()
-                    ))
-                }
+                Err(error) => return Err(ProfileTrustError::ProfileConfigurationUnreadable(error)),
             }
         }
         Ok(false)
@@ -73,29 +71,24 @@ fn linked(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
+fn read(path: &Path) -> Result<Option<Vec<u8>>, ProfileTrustError> {
     read_input(
         path,
         path.file_name() == Some(std::ffi::OsStr::new("connections.json")),
     )
 }
 
-fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, String> {
+fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrustError> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "profile trust input is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(ProfileTrustError::InspectTrustInput(error)),
     };
     if !metadata.is_file() || linked(&metadata) || metadata.len() > DOCUMENT_BYTES {
-        return Err("profile trust requires bounded, regular, unlinked configuration files".into());
+        return Err(ProfileTrustError::ProfileTrustRequiresBoundedRegular);
     }
     #[cfg(windows)]
-    let before_identity = same_file::Handle::from_path(path).map_err(|error| error.to_string())?;
+    let before_identity = same_file::Handle::from_path(path).map_err(ProfileTrustError::Failure)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -110,23 +103,23 @@ fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, String> {
     }
     let file = options
         .open(path)
-        .map_err(|error| format!("profile trust input cannot open: {:?}", error.kind()))?;
-    let opened = file.metadata().map_err(|error| error.to_string())?;
+        .map_err(ProfileTrustError::OpenTrustInput)?;
+    let opened = file.metadata().map_err(ProfileTrustError::Failure)?;
     if !opened.is_file() || linked(&opened) {
-        return Err("profile trust input changed type".into());
+        return Err(ProfileTrustError::TrustInputTypeChanged);
     }
     #[cfg(windows)]
     if before_identity
-        != same_file::Handle::from_file(file.try_clone().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?
+        != same_file::Handle::from_file(file.try_clone().map_err(ProfileTrustError::Failure)?)
+            .map_err(ProfileTrustError::Failure)?
     {
-        return Err("profile trust input changed identity".into());
+        return Err(ProfileTrustError::TrustInputIdentityChanged);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if metadata.dev() != opened.dev() || metadata.ino() != opened.ino() {
-            return Err("profile trust input changed identity".into());
+            return Err(ProfileTrustError::TrustInputIdentityChanged);
         }
     }
     if private {
@@ -135,35 +128,28 @@ fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, String> {
         } else {
             grapt_login::profile_security::verify_private_file(path, &file)
         };
-        verified.map_err(|error| {
-            format!(
-                "profile trust record authority is invalid: {:?}",
-                error.kind()
-            )
-        })?;
+        verified.map_err(ProfileTrustError::ProfileTrustRecordAuthorityInvalid)?;
     }
     let mut bytes = Vec::new();
     file.take(DOCUMENT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("profile trust input cannot read: {:?}", error.kind()))?;
+        .map_err(ProfileTrustError::ReadTrustInput)?;
     if bytes.len() as u64 > DOCUMENT_BYTES {
-        return Err("profile trust input exceeds its byte bound".into());
+        return Err(ProfileTrustError::TrustInputTooLarge);
     }
     Ok(Some(bytes))
 }
 
 impl ProfileSnapshot {
-    fn location(profile: &Path) -> Result<PathBuf, String> {
-        std::fs::canonicalize(profile)
-            .map_err(|error| format!("profile trust path cannot be resolved: {:?}", error.kind()))
+    fn location(profile: &Path) -> Result<PathBuf, ProfileTrustError> {
+        std::fs::canonicalize(profile).map_err(ProfileTrustError::ProfileTrustPathResolved)
     }
 
-    fn capture(profile: &Path) -> Result<Self, String> {
-        let metadata = std::fs::symlink_metadata(profile).map_err(|error| {
-            format!("profile trust directory is unreadable: {:?}", error.kind())
-        })?;
+    fn capture(profile: &Path) -> Result<Self, ProfileTrustError> {
+        let metadata = std::fs::symlink_metadata(profile)
+            .map_err(ProfileTrustError::InspectProfileDirectory)?;
         if !metadata.is_dir() || linked(&metadata) {
-            return Err("profile trust requires a real profile directory".into());
+            return Err(ProfileTrustError::InvalidProfileDirectory);
         }
         let canonical = Self::location(profile)?;
         let mut hash = Sha256::new();
@@ -185,38 +171,34 @@ impl ProfileSnapshot {
         })
     }
 
-    fn record(&self, root: &Path) -> Result<PathBuf, String> {
+    fn record(&self, root: &Path) -> Result<PathBuf, ProfileTrustError> {
         Self::record_path(&self.canonical, root)
     }
 
-    fn record_path(canonical: &Path, root: &Path) -> Result<PathBuf, String> {
+    fn record_path(canonical: &Path, root: &Path) -> Result<PathBuf, ProfileTrustError> {
         let path = canonical
             .to_str()
-            .ok_or("profile trust requires a UTF-8 path")?;
+            .ok_or(ProfileTrustError::ProfileTrustRequiresUtfPath)?;
         Ok(root.join(format!("{:x}.json", Sha256::digest(path.as_bytes()))))
     }
 
-    fn trusted(&self, root: &Path) -> Result<bool, String> {
+    fn trusted(&self, root: &Path) -> Result<bool, ProfileTrustError> {
         let Some(bytes) = read_input(&self.record(root)?, true)? else {
             return Ok(false);
         };
-        let previous: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| "profile trust record is malformed; revoke it explicitly".to_owned())?;
+        let previous: Self =
+            serde_json::from_slice(&bytes).map_err(ProfileTrustError::MalformedTrustRecord)?;
         Ok(previous == *self)
     }
 
-    fn remember(&self, root: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        let metadata = std::fs::symlink_metadata(root).map_err(|error| error.to_string())?;
+    fn remember(&self, root: &Path) -> Result<(), ProfileTrustError> {
+        std::fs::create_dir_all(root).map_err(ProfileTrustError::Failure)?;
+        let metadata = std::fs::symlink_metadata(root).map_err(ProfileTrustError::Failure)?;
         if !metadata.is_dir() || linked(&metadata) {
-            return Err("profile trust storage must be a real user-owned directory".into());
+            return Err(ProfileTrustError::InvalidTrustDirectory);
         }
-        grapt_login::profile_security::protect_directory(root).map_err(|error| {
-            format!(
-                "profile trust storage protection failed: {:?}",
-                error.kind()
-            )
-        })?;
+        grapt_login::profile_security::protect_directory(root)
+            .map_err(ProfileTrustError::ProfileTrustStorageProtection)?;
         let target = self.record(root)?;
         let temporary = target.with_extension(format!("{}.new", std::process::id()));
         let mut options = std::fs::OpenOptions::new();
@@ -225,21 +207,20 @@ impl ProfileSnapshot {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options
             .open(&temporary)
-            .map_err(|error| error.to_string())?;
+            .map_err(ProfileTrustError::Failure)?;
         let result = (|| {
-            grapt_login::profile_security::protect_new_private_file(&temporary, &file).map_err(
-                |error| format!("new trust record protection failed: {:?}", error.kind()),
-            )?;
-            let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+            grapt_login::profile_security::protect_new_private_file(&temporary, &file)
+                .map_err(ProfileTrustError::NewTrustRecordProtection)?;
+            let bytes = serde_json::to_vec(self).map_err(ProfileTrustError::FailureSource)?;
             file.write_all(&bytes)
                 .and_then(|()| file.sync_all())
-                .map_err(|error| error.to_string())?;
+                .map_err(ProfileTrustError::Failure)?;
             drop(file);
             if Self::capture(&self.canonical)? != *self {
-                return Err("profile configuration changed while trust was being recorded".into());
+                return Err(ProfileTrustError::ConfigurationChangedDuringApproval);
             }
-            std::fs::rename(&temporary, &target).map_err(|error| error.to_string())?;
-            crate::installation::sync_directory(root)
+            std::fs::rename(&temporary, &target).map_err(ProfileTrustError::Failure)?;
+            crate::installation::sync_directory(root).map_err(ProfileTrustError::Publish)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
@@ -248,9 +229,12 @@ impl ProfileSnapshot {
     }
 }
 
-fn storage(command: &TerminalCommand, repository: &Path) -> Result<PathBuf, String> {
-    let root = command.user_profile.as_deref().and_then(Path::parent)
-        .ok_or("repository profile trust needs a user configuration directory; use --profile for this launch only")?;
+fn storage(command: &TerminalCommand, repository: &Path) -> Result<PathBuf, ProfileTrustError> {
+    let root = command
+        .user_profile
+        .as_deref()
+        .and_then(Path::parent)
+        .ok_or(ProfileTrustError::RepositoryProfileTrustNeedsUser)?;
     // Existing parents are resolved before appending missing components. Trust
     // must never be read from a repository-supplied registry or an alias of it.
     let mut ancestor = root;
@@ -259,35 +243,37 @@ fn storage(command: &TerminalCommand, repository: &Path) -> Result<PathBuf, Stri
         match std::fs::symlink_metadata(ancestor) {
             Ok(_) => break,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                tail.push(ancestor.file_name().ok_or("invalid trust storage path")?);
-                ancestor = ancestor.parent().ok_or("invalid trust storage path")?;
+                tail.push(
+                    ancestor
+                        .file_name()
+                        .ok_or(ProfileTrustError::InvalidTrustStoragePath)?,
+                );
+                ancestor = ancestor
+                    .parent()
+                    .ok_or(ProfileTrustError::InvalidTrustStoragePath)?;
                 if tail.len() > 64 {
-                    return Err("trust storage path exceeds ancestor bound".into());
+                    return Err(ProfileTrustError::TrustStorageAncestorLimit);
                 }
             }
-            Err(error) => return Err(format!("trust storage is unreadable: {:?}", error.kind())),
+            Err(error) => return Err(ProfileTrustError::TrustStorageUnreadable(error)),
         }
     }
-    let mut resolved = std::fs::canonicalize(ancestor).map_err(|error| error.to_string())?;
+    let mut resolved = std::fs::canonicalize(ancestor).map_err(ProfileTrustError::Failure)?;
     for part in tail.into_iter().rev() {
         resolved.push(part);
     }
     if resolved.starts_with(repository) {
-        return Err("profile trust must be stored outside the opened repository".into());
+        return Err(ProfileTrustError::TrustStorageInsideRepository);
     }
     let root = resolved.join("profile-trust");
     match std::fs::symlink_metadata(&root) {
         Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {
-            grapt_login::profile_security::verify_directory(&root).map_err(|error| {
-                format!(
-                    "profile trust storage protection is invalid: {:?}",
-                    error.kind()
-                )
-            })?;
+            grapt_login::profile_security::verify_directory(&root)
+                .map_err(ProfileTrustError::UntrustedStoragePermissions)?;
         }
-        Ok(_) => return Err("profile trust storage must be a real user-owned directory".into()),
+        Ok(_) => return Err(ProfileTrustError::InvalidTrustDirectory),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("trust storage is unreadable: {:?}", error.kind())),
+        Err(error) => return Err(ProfileTrustError::TrustStorageUnreadable(error)),
     }
     Ok(root)
 }
@@ -295,25 +281,17 @@ fn storage(command: &TerminalCommand, repository: &Path) -> Result<PathBuf, Stri
 fn revoke_record(
     root: &Path,
     record: &Path,
-    publish: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+    publish: impl FnOnce(&Path) -> Result<(), crate::installation::InstallationError>,
+) -> Result<(), ProfileTrustError> {
     match std::fs::remove_file(record) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "profile trust revocation failed: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(ProfileTrustError::RevokeTrustRecord(error)),
     }
     match std::fs::symlink_metadata(root) {
-        Ok(_) => publish(root),
+        Ok(_) => publish(root).map_err(ProfileTrustError::Publish),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "profile trust publication failed: {:?}",
-            error.kind()
-        )),
+        Err(error) => Err(ProfileTrustError::PublishTrustRecord(error)),
     }
 }
 
@@ -324,17 +302,17 @@ pub(super) enum Authorization {
 }
 
 impl ProfileSnapshot {
-    fn launch(&self) -> Result<Authorization, String> {
+    fn launch(&self) -> Result<Authorization, ProfileTrustError> {
         serde_json::to_string(self)
             .map(|encoded| Authorization::Launch(Some(encoded)))
-            .map_err(|_| "profile approval cannot be encoded".into())
+            .map_err(ProfileTrustError::EncodeApproval)
     }
 }
 
 pub(super) fn authorize(
     command: &TerminalCommand,
     repository: &Path,
-) -> Result<Authorization, String> {
+) -> Result<Authorization, ProfileTrustError> {
     authorize_inner(command, repository, super::first_run::interactive())
 }
 
@@ -342,7 +320,7 @@ fn authorize_inner(
     command: &TerminalCommand,
     repository: &Path,
     interactive: bool,
-) -> Result<Authorization, String> {
+) -> Result<Authorization, ProfileTrustError> {
     let decision = command.profile_trust;
     if decision == ProfileTrustDecision::Check
         && command.profile_source != ProfileSource::RepositoryDefault
@@ -368,19 +346,19 @@ fn authorize_inner(
         return snapshot.launch();
     }
     if !interactive {
-        return Err("repository profile is not trusted for its current path and configuration; select it explicitly with --profile, or review it in an interactive terminal".into());
+        return Err(ProfileTrustError::TrustRequired);
     }
     let mut out = std::io::stderr().lock();
-    writeln!(out, "Repository profile {} can select providers and executable configuration. Trust this exact configuration? [y/N]", snapshot.canonical.display()).map_err(|error| error.to_string())?;
-    out.flush().map_err(|error| error.to_string())?;
+    writeln!(out, "Repository profile {} can select providers and executable configuration. Trust this exact configuration? [y/N]", snapshot.canonical.display()).map_err(ProfileTrustError::Failure)?;
+    out.flush().map_err(ProfileTrustError::Failure)?;
     let mut answer = String::new();
     std::io::stdin()
         .lock()
         .take(16)
         .read_line(&mut answer)
-        .map_err(|error| error.to_string())?;
+        .map_err(ProfileTrustError::Failure)?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
-        return Err("repository profile trust declined; nothing was started".into());
+        return Err(ProfileTrustError::ApprovalDeclined);
     }
     snapshot.remember(&root)?;
     snapshot.launch()

@@ -1,43 +1,40 @@
 //! Source settings are read locally; only the existing product owns config writes.
 use super::{files, home, ImportCommand, Path};
-use crate::{ApiClient, CliLimits, ExitClass, ServiceDiscovery};
+use crate::migration::{ImportError, MigrationError};
+use crate::{ApiClient, CliLimits, ServiceDiscovery};
 use grapt_api::u3a::HookImportRequestDto;
 use serde_json::{Map, Value};
 
 pub(super) async fn run(
     command: ImportCommand,
     limits: CliLimits,
-) -> Result<Vec<String>, (ExitClass, String)> {
+) -> Result<Vec<String>, ImportError> {
     let source = command.clone();
     let (hooks, directory) = tokio::task::spawn_blocking(move || read(&source))
         .await
-        .map_err(|_| (ExitClass::Output, "hook reader could not finish".into()))?
-        .map_err(|reason| (ExitClass::Usage, reason))?;
+        .map_err(ImportError::HookReader)?
+        .map_err(ImportError::Files)?;
     if hooks.is_empty() {
         return Ok(vec!["No enabled Claude command hooks found.".into()]);
     }
     let root = command
         .service_root
         .or_else(|| crate::command::terminal::user_profile(|name| std::env::var_os(name)))
-        .ok_or_else(|| (ExitClass::Usage, "hooks requires --service".into()))?;
-    let discovered = ServiceDiscovery::try_new(root, env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?
+        .ok_or(ImportError::HooksService)?;
+    let discovered = ServiceDiscovery::try_new(root, env!("CARGO_PKG_VERSION"))?
         .discover()
-        .await
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
-    let client = ApiClient::from_discovered(&discovered, limits)
-        .map_err(|error| (ExitClass::Protocol, error.to_string()))?;
-    let encoded = serde_json::to_string(&hooks)
-        .map_err(|_| (ExitClass::Usage, "hook source cannot be encoded".into()))?;
+        .await?;
+    let client = ApiClient::from_discovered(&discovered, limits).map_err(ImportError::Client)?;
+    let encoded = serde_json::to_string(&hooks).map_err(ImportError::HooksEncode)?;
     let request = HookImportRequestDto {
         hooks: grapt_api::u3a::BoundedString::try_new(encoded)
-            .map_err(|_| (ExitClass::Usage, "hooks exceed 64 KiB".into()))?,
+            .map_err(|_| ImportError::HooksBound)?,
         apply: command.apply,
     };
     let result = client
         .import_hooks(&directory, &request)
         .await
-        .map_err(|error| (error.exit_class(), format!("hook import refused: {error}")))?;
+        .map_err(ImportError::HooksRequest)?;
     let mut rows = vec![format!(
         "import hooks from claude ({})",
         if command.apply {
@@ -67,16 +64,16 @@ pub(super) async fn run(
     Ok(rows)
 }
 
-fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), String> {
+fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), MigrationError> {
     let directory = command
         .directory
         .as_ref()
         .map(std::path::PathBuf::from)
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
-        .map_err(|_| "import working directory unavailable")?;
-    let directory = std::fs::canonicalize(directory)
-        .map_err(|_| "hook working directory cannot be resolved")?;
+        .map_err(MigrationError::ImportWorkingDirectoryUnavailableSource)?;
+    let directory =
+        std::fs::canonicalize(directory).map_err(MigrationError::HookWorkingDirectoryResolved)?;
     let mut merged = Map::new();
     let mut disabled = false;
     for path in [
@@ -87,28 +84,32 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), String>
         let Some(bytes) = files::read(&path)? else {
             continue;
         };
-        let settings: Value =
-            serde_json::from_slice(&bytes).map_err(|_| "Claude settings contain invalid JSON")?;
+        let settings: Value = serde_json::from_slice(&bytes)
+            .map_err(MigrationError::ClaudeSettingsContainInvalidJson)?;
         let object = settings
             .as_object()
-            .ok_or("Claude settings must be a JSON object")?;
+            .ok_or(MigrationError::ClaudeSettingsJsonObject)?;
         if let Some(value) = object.get("disableAllHooks") {
-            disabled = value.as_bool().ok_or("disableAllHooks must be boolean")?;
+            disabled = value
+                .as_bool()
+                .ok_or(MigrationError::DisableAllHooksBoolean)?;
         }
         let Some(hooks) = object.get("hooks") else {
             continue;
         };
-        for (event, groups) in hooks.as_object().ok_or("hooks must be an event object")? {
-            let groups = groups.as_array().ok_or("hook event must contain groups")?;
+        for (event, groups) in hooks.as_object().ok_or(MigrationError::HooksEventObject)? {
+            let groups = groups
+                .as_array()
+                .ok_or(MigrationError::HookEventContainGroups)?;
             let previous = merged
                 .entry(event.clone())
                 .or_insert_with(|| Value::Array(Vec::new()));
             let previous = previous
                 .as_array_mut()
-                .ok_or("hook event group is malformed")?;
+                .ok_or(MigrationError::HookEventGroupMalformed)?;
             previous.extend(groups.iter().cloned());
             if merged.len() > 32 {
-                return Err("source exceeds 32 hook events".into());
+                return Err(MigrationError::SourceExceedsHookEvents);
             }
         }
     }
@@ -118,7 +119,7 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), String>
     for groups in merged.values_mut() {
         for group in groups
             .as_array_mut()
-            .ok_or("hook groups must be an array")?
+            .ok_or(MigrationError::HookGroupsArray)?
         {
             if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
                 for hook in hooks {

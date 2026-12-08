@@ -112,7 +112,7 @@ fn capability_input_accepts_one_line_and_never_reports_secret_bytes() -> Result<
         let error = stdin_capability(bytes)
             .err()
             .ok_or("invalid input accepted")?;
-        assert!(!error.contains("private"));
+        assert!(!error.to_string().contains("private"));
     }
     Ok(())
 }
@@ -139,5 +139,8 @@ async fn capability_reader_rejects_trailing_bytes_after_a_maximum_crlf_line() ->
 async fn capability_reader_times_out_an_open_stdin_without_creating_a_session() {
     let (_writer, reader) = tokio::io::duplex(1);
     let error = read_capability(reader).await.err();
-    assert_eq!(error.as_deref(), Some("capability stdin timed out"));
+    assert_eq!(
+        error.map(|error| error.to_string()).as_deref(),
+        Some("capability stdin timed out")
+    );
 }

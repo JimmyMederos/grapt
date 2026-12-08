@@ -1,4 +1,7 @@
 //! Publish only owned command aliases; shell configuration remains the user's.
+use crate::installation::InstallationError;
+#[cfg(target_os = "linux")]
+use crate::installation::LauncherError;
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
@@ -24,7 +27,7 @@ struct Aliases {
 }
 
 #[cfg(target_os = "linux")]
-fn home(prefix: &Path) -> Result<PathBuf, String> {
+fn home(prefix: &Path) -> Result<PathBuf, InstallationError> {
     #[cfg(test)]
     {
         Ok(prefix.join("test-home"))
@@ -35,36 +38,31 @@ fn home(prefix: &Path) -> Result<PathBuf, String> {
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .ok_or_else(|| {
-                "HOME must name an absolute user directory for command installation".into()
-            })
+            .ok_or(InstallationError::Launcher(
+                LauncherError::MissingAbsoluteHome,
+            ))
     }
 }
 
 #[cfg(target_os = "linux")]
-fn read_aliases(prefix: &Path, home: &Path, owner: Owner) -> Result<Aliases, String> {
+fn read_aliases(prefix: &Path, home: &Path, owner: Owner) -> Result<Aliases, InstallationError> {
     let path = prefix.join("launchers.json");
     let record = match std::fs::symlink_metadata(&path) {
         Ok(_) => serde_json::from_slice::<Aliases>(&io::read(&path, 16 * 1024)?)
-            .map_err(|_| "installed command ownership record is malformed")?,
+            .map_err(LauncherError::InstalledCommandOwnershipRecordMalformed)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Aliases {
             schema: "secode.install.aliases.v1".into(),
             home: home.into(),
             owned: Vec::new(),
         },
-        Err(error) => {
-            return Err(format!(
-                "command ownership is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::CommandOwnershipUnreadable(error).into()),
     };
     if record.schema != "secode.install.aliases.v1"
         || record.home != home
         || record.owned.len() > 2
         || record.owned.iter().any(|name| !license(owner, name))
     {
-        return Err("installed command ownership does not match this user".into());
+        return Err(LauncherError::InstalledCommandOwnershipMatchUser.into());
     }
     Ok(record)
 }
@@ -95,33 +93,30 @@ fn license(owner: Owner, name: &str) -> bool {
 
 /// The current installation's own record. Strict: only this build's names.
 #[cfg(target_os = "linux")]
-fn aliases(prefix: &Path, home: &Path) -> Result<Aliases, String> {
+fn aliases(prefix: &Path, home: &Path) -> Result<Aliases, InstallationError> {
     read_aliases(prefix, home, Owner::Current)
 }
 
 /// The pre-rename installation's record, which may name `secode`.
 #[cfg(target_os = "linux")]
-fn pre_rename_aliases(prefix: &Path, home: &Path) -> Result<Aliases, String> {
+fn pre_rename_aliases(prefix: &Path, home: &Path) -> Result<Aliases, InstallationError> {
     read_aliases(prefix, home, Owner::PreRename)
 }
 
 #[cfg(target_os = "linux")]
-fn link_matches(path: &Path, target: &Path) -> Result<bool, String> {
+fn link_matches(path: &Path, target: &Path) -> Result<bool, InstallationError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => std::fs::read_link(path)
             .map(|actual| actual == target)
-            .map_err(|error| format!("command alias cannot be read: {:?}", error.kind())),
+            .map_err(|error| InstallationError::Launcher(LauncherError::CommandAliasRead(error))),
         Ok(_) => Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "command alias cannot be inspected: {:?}",
-            error.kind()
-        )),
+        Err(error) => Err(LauncherError::CommandAliasInspected(error).into()),
     }
 }
 
 #[cfg(target_os = "linux")]
-fn safe_bin(home: &Path) -> Result<(), String> {
+fn safe_bin(home: &Path) -> Result<(), InstallationError> {
     use std::os::unix::fs::PermissionsExt;
     for directory in [
         home.to_path_buf(),
@@ -129,9 +124,9 @@ fn safe_bin(home: &Path) -> Result<(), String> {
         home.join(".local/bin"),
     ] {
         io::directory(&directory)?;
-        let metadata = std::fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
+        let metadata = std::fs::symlink_metadata(&directory).map_err(LauncherError::Failure)?;
         if metadata.permissions().mode() & 0o022 != 0 {
-            return Err("command directory or its user ancestors are writable by other users; remove group/other write access before installing commands".into());
+            return Err(LauncherError::CommandDirectoryUserAncestorsWritable.into());
         }
     }
     Ok(())
@@ -162,7 +157,7 @@ pub(super) fn legacy_prefix(prefix: &Path) -> Option<std::path::PathBuf> {
 /// Whether `path` is this installation's link for `name` under either
 /// inventory's CLI name.
 #[cfg(target_os = "linux")]
-fn installation_link(prefix: &Path, path: &Path, name: &str) -> Result<bool, String> {
+fn installation_link(prefix: &Path, path: &Path, name: &str) -> Result<bool, InstallationError> {
     for inventory in [Inventory::Current, Inventory::Legacy] {
         if link_matches(path, &target_for(prefix, name, inventory.cli()))? {
             return Ok(true);
@@ -175,7 +170,7 @@ fn installation_link(prefix: &Path, path: &Path, name: &str) -> Result<bool, Str
 pub(super) fn prepare_bundled(
     prefix: &Path,
     package: &super::package::Package,
-) -> Result<(), String> {
+) -> Result<(), InstallationError> {
     // Verify existing ownership before any automatic refresh. Linux can replace
     // an inactive executable atomically; the prefix guard excludes live users.
     let prepared = fixed::prepare_update_named(prefix, package, false, "se", "se-bootstrap.json")?;
@@ -188,7 +183,7 @@ pub(super) fn prepare_bundled(
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, String> {
+pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, InstallationError> {
     let home = home(prefix)?;
     let bin = home.join(".local/bin");
     super::commands::prefix_directory(&bin)?;
@@ -213,13 +208,18 @@ pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, String> {
             _ => false,
         };
         match std::fs::symlink_metadata(&path) {
-            Ok(_) if installation_link(prefix, &path, name)? => {},
+            Ok(_) if installation_link(prefix, &path, name)? => {}
             // The old installation owns its link; publishing over it would take
             // over its command, and another prefix cannot fix a global name.
-            Ok(_) if old => {},
-            Ok(_) => return Err(format!("{} already exists and is not this installation's command; choose another prefix or resolve the conflict", path.display())),
+            Ok(_) if old => {}
+            Ok(_) => {
+                return Err(LauncherError::AlreadyExistsSCommand {
+                    path: path.to_path_buf(),
+                }
+                .into())
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(*name),
-            Err(error) => return Err(format!("command alias is unreadable: {:?}", error.kind())),
+            Err(error) => return Err(LauncherError::CommandAliasUnreadable(error).into()),
         }
     }
     for name in &missing {
@@ -230,11 +230,11 @@ pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, String> {
     // Journal intent before publication; interrupted creation can be retried.
     io::replace(
         &prefix.join("launchers.json"),
-        &serde_json::to_vec(&record).map_err(|_| "command ownership cannot be encoded")?,
+        &serde_json::to_vec(&record).map_err(LauncherError::CommandOwnershipEncoded)?,
     )?;
     for name in missing {
         std::os::unix::fs::symlink(target(prefix, name), bin.join(name))
-            .map_err(|error| format!("command alias cannot be published: {:?}", error.kind()))?;
+            .map_err(LauncherError::CommandAliasPublished)?;
     }
     io::sync_directory(&bin)?;
     let on_path = std::env::var_os("PATH")
@@ -251,7 +251,7 @@ pub(super) fn install(prefix: &Path, bundled: bool) -> Result<String, String> {
 /// activation. An owned link this installation no longer recognises (a
 /// user replacement) is left alone.
 #[cfg(target_os = "linux")]
-pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), String> {
+pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), InstallationError> {
     let home = home(prefix)?;
     let record = aliases(prefix, &home)?;
     let bin = home.join(".local/bin");
@@ -266,28 +266,21 @@ pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), String> {
         let temporary = bin.join(format!(".{name}.grapt-link.new"));
         match std::fs::symlink_metadata(&temporary) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                std::fs::remove_file(&temporary).map_err(|error| {
-                    format!("command link partial cannot be removed: {:?}", error.kind())
-                })?;
+                std::fs::remove_file(&temporary)
+                    .map_err(LauncherError::CommandLinkPartialRemoved)?;
             }
             Ok(_) => {
-                return Err(format!(
-                    "{} is not a command link partial; remove it and retry",
-                    temporary.display()
-                ))
+                return Err(LauncherError::CommandLinkPartial {
+                    path: temporary.to_path_buf(),
+                }
+                .into())
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "command link partial is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
+            Err(error) => return Err(LauncherError::CommandLinkPartialUnreadable(error).into()),
         }
         std::os::unix::fs::symlink(&wanted, &temporary)
-            .map_err(|error| format!("command link cannot be prepared: {:?}", error.kind()))?;
-        std::fs::rename(&temporary, &path)
-            .map_err(|error| format!("command link cannot be replaced: {:?}", error.kind()))?;
+            .map_err(LauncherError::CommandLinkPrepared)?;
+        std::fs::rename(&temporary, &path).map_err(LauncherError::CommandLinkReplaced)?;
         changed = true;
     }
     if changed {
@@ -297,7 +290,7 @@ pub(super) fn refresh(prefix: &Path, cli: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn uninstall(prefix: &Path) -> Result<String, String> {
+pub(super) fn uninstall(prefix: &Path) -> Result<String, InstallationError> {
     let home = home(prefix)?;
     let record = aliases(prefix, &home)?;
     let bin = home.join(".local/bin");
@@ -306,8 +299,7 @@ pub(super) fn uninstall(prefix: &Path) -> Result<String, String> {
     for name in &record.owned {
         let path = bin.join(name);
         if installation_link(prefix, &path, name)? {
-            std::fs::remove_file(&path)
-                .map_err(|error| format!("owned command cannot be removed: {:?}", error.kind()))?;
+            std::fs::remove_file(&path).map_err(LauncherError::OwnedCommandRemoved)?;
         }
     }
     io::sync_directory(&bin)?;
@@ -317,17 +309,17 @@ pub(super) fn uninstall(prefix: &Path) -> Result<String, String> {
             owned: Vec::new(),
             ..record
         })
-        .map_err(|_| "command ownership cannot be encoded")?,
+        .map_err(LauncherError::CommandOwnershipEncoded)?,
     )?;
     Ok("Removed owned command launchers. Versions and profiles were retained; ~/.local/bin remains on PATH.".into())
 }
 
 #[cfg(windows)]
-pub(super) async fn install(prefix: &Path, _bundled: bool) -> Result<String, String> {
+pub(super) async fn install(prefix: &Path, _bundled: bool) -> Result<String, InstallationError> {
     super::user_path::install(prefix).await
 }
 #[cfg(windows)]
-pub(super) async fn uninstall(prefix: &Path) -> Result<String, String> {
+pub(super) async fn uninstall(prefix: &Path) -> Result<String, InstallationError> {
     super::user_path::uninstall(prefix).await
 }
 
@@ -570,7 +562,7 @@ mod permission_tests {
 pub(super) fn interrupt_bundled_refresh(
     prefix: &Path,
     package: &super::package::Package,
-) -> Result<(), String> {
+) -> Result<(), InstallationError> {
     fixed::prepare_update_named(prefix, package, true, "se", "se-bootstrap.json")?
         .interrupt_after_launcher()
 }

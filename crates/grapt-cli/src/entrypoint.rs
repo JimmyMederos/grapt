@@ -320,7 +320,10 @@ async fn terminal(arguments: &[String], host: &Host) -> u8 {
     let user_profile = crate::command::terminal::user_profile(|name| std::env::var_os(name));
     let result = match TerminalCommand::parse(arguments, current, user_profile) {
         Ok(command) => crate::client::terminal::run(command, host).await,
-        Err(error) => Err(error.into()),
+        Err(error) => Err(crate::CommandFailure::caused_by(
+            crate::ExitClass::Usage,
+            error,
+        )),
     };
     match result {
         Ok(code) => code,

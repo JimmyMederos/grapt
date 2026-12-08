@@ -21,7 +21,7 @@ mod connections;
 mod ephemeral;
 mod images;
 pub(crate) mod import;
-mod import_source;
+pub(crate) mod import_source;
 mod login;
 mod lossy_stderr;
 mod mcp;
@@ -309,7 +309,7 @@ async fn run_foreground(
     if let Some(owner) = ephemeral_owner {
         if let Err(cleanup) = ephemeral::close(&owner).await {
             let message = match &result {
-                Ok(_) => cleanup,
+                Ok(_) => cleanup.to_string(),
                 Err(error) => format!("{error}; {cleanup}"),
             };
             return match sink.as_mut() {
@@ -456,7 +456,7 @@ pub(crate) async fn command_service(
 ) -> Result<ApiClient, (ExitClass, String)> {
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
-        .map_err(|error| (ExitClass::Discovery, error))?;
+        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
     let purpose = StartPurpose::Command;
     let hosted = host
         .start_service(service_root.clone(), product.clone(), purpose)
@@ -500,7 +500,7 @@ async fn embedded_client_mode(
         std::process::Stdio::piped()
     };
     let server = crate::installation::server_launch(&product_binary)
-        .map_err(|error| (ExitClass::Child, error))?;
+        .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     let mut child = launch
@@ -639,7 +639,11 @@ fn kill_note(kill_error: Option<&std::io::Error>) -> String {
 
 /// Names a child the bounded cleanup could not reap: pid, what the bound
 /// observed, and the kill's own refusal if any.
-fn residue_message(pid: Option<u32>, detail: &str, kill_error: Option<&std::io::Error>) -> String {
+fn residue_message(
+    pid: Option<u32>,
+    detail: &(impl std::fmt::Display + ?Sized),
+    kill_error: Option<&std::io::Error>,
+) -> String {
     let child = match pid {
         Some(pid) => format!("the exact child (pid {pid})"),
         None => "the exact child".to_owned(),
@@ -652,24 +656,41 @@ fn residue_message(pid: Option<u32>, detail: &str, kill_error: Option<&std::io::
 #[cfg(windows)]
 const REAP_POLL: Duration = Duration::from_millis(50);
 
+#[derive(Debug, thiserror::Error)]
+enum ReapFailure {
+    #[error("it was not reaped: {0}")]
+    Wait(#[source] io::Error),
+    #[error("it was not reaped within its {}-second cleanup bound", CLEANUP_REAP_BOUND.as_secs())]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{}", residue_message(*.pid, .failure, .kill_error.as_ref()))]
+struct ChildResidue {
+    pid: Option<u32>,
+    #[source]
+    failure: ReapFailure,
+    kill_error: Option<io::Error>,
+}
+
 /// Wait for an already-killed child's reap, cut at [`CLEANUP_REAP_BOUND`].
 /// The wait is driven by the runtime (pidfd/SIGCHLD on unix), so a timed-out
 /// wait leaves no thread behind for runtime shutdown to join.
 async fn bound_reap(
+    pid: Option<u32>,
     kill_error: Option<io::Error>,
     wait: impl Future<Output = io::Result<std::process::ExitStatus>>,
-) -> Result<std::process::ExitStatus, (String, Option<io::Error>)> {
-    let bound_text = || {
-        format!(
-            "it was not reaped within its {}-second cleanup bound",
-            CLEANUP_REAP_BOUND.as_secs()
-        )
+) -> Result<std::process::ExitStatus, ChildResidue> {
+    let failure = match tokio::time::timeout(CLEANUP_REAP_BOUND, wait).await {
+        Ok(Ok(status)) => return Ok(status),
+        Ok(Err(error)) => ReapFailure::Wait(error),
+        Err(error) => ReapFailure::TimedOut(error),
     };
-    match tokio::time::timeout(CLEANUP_REAP_BOUND, wait).await {
-        Ok(Ok(status)) => Ok(status),
-        Ok(Err(error)) => Err((format!("it was not reaped: {error}"), kill_error)),
-        Err(_) => Err((bound_text(), kill_error)),
-    }
+    Err(ChildResidue {
+        pid,
+        failure,
+        kill_error,
+    })
 }
 
 /// The listed child's reap wait: `try_wait` every [`REAP_POLL`].
@@ -702,12 +723,9 @@ async fn reap_failed_launch(core: String, child: ServiceOwner) -> String {
 async fn reap_embedded_failure(core: String, mut child: tokio::process::Child) -> String {
     let pid = child.id();
     let kill_error = child.start_kill().err();
-    match bound_reap(kill_error, child.wait()).await {
+    match bound_reap(pid, kill_error, child.wait()).await {
         Ok(_) => core,
-        Err((detail, kill_error)) => format!(
-            "{core}; the spawned child's bounded cleanup failed: {}",
-            residue_message(pid, &detail, kill_error.as_ref())
-        ),
+        Err(residue) => format!("{core}; the spawned child's bounded cleanup failed: {residue}"),
     }
 }
 
@@ -744,10 +762,10 @@ async fn start_service_inner(
 ) -> Result<crate::DiscoveredService, (ExitClass, String)> {
     crate::client::chatgpt::renew_before_start(&service_root)
         .await
-        .map_err(|error| (ExitClass::Discovery, error))?;
+        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
     // Held until the child is ready, and so holds its own shared guard.
     let server = crate::installation::server_launch(&product_binary)
-        .map_err(|error| (ExitClass::Child, error))?;
+        .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let mut child = spawn_service_owner(server.binary(), &service_root)
         .map_err(|error| (ExitClass::Child, error.to_string()))?;
     let child_pid = child
@@ -824,28 +842,18 @@ impl ServiceOwner {
     /// Kill and reap this owner's exact child within [`CLEANUP_REAP_BOUND`],
     /// by its own handle only (no pid scan or process group). A child that
     /// outlives the bound is reported by name.
-    async fn reap(self) -> Result<std::process::ExitStatus, String> {
+    async fn reap(self) -> Result<std::process::ExitStatus, ChildResidue> {
         let pid = self.id();
         match self {
             #[cfg(windows)]
             Self::Listed(mut child) => {
                 let kill_error = child.kill().err();
-                match bound_reap(kill_error, listed_child_wait(&mut child)).await {
-                    Ok(status) => Ok(status),
-                    Err((detail, kill_error)) => {
-                        Err(residue_message(pid, &detail, kill_error.as_ref()))
-                    }
-                }
+                bound_reap(pid, kill_error, listed_child_wait(&mut child)).await
             }
             #[cfg(not(windows))]
             Self::Std(mut child) => {
                 let kill_error = child.start_kill().err();
-                match bound_reap(kill_error, child.wait()).await {
-                    Ok(status) => Ok(status),
-                    Err((detail, kill_error)) => {
-                        Err(residue_message(pid, &detail, kill_error.as_ref()))
-                    }
-                }
+                bound_reap(pid, kill_error, child.wait()).await
             }
         }
     }
@@ -1017,11 +1025,21 @@ fn output_sink(mode: OutputMode, limits: CliLimits) -> BoundedOutput<io::Stdout,
 /// One bounded text line to the operator. An unconsumed output pipe cannot
 /// block signal handling or hold the command forever; the binary exits
 /// without joining a refused blocking writer.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CommandOutputError {
+    #[error("command output could not be written")]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("command output could not be written")]
+    WriterStopped(#[source] tokio::task::JoinError),
+    #[error("command output could not be written")]
+    Write(#[source] OutputError),
+}
+
 pub(super) async fn emit(
     message: String,
     diagnostic: bool,
     limits: CliLimits,
-) -> Result<(), String> {
+) -> Result<(), CommandOutputError> {
     let writer = tokio::task::spawn_blocking(move || {
         let mut output = output_sink(OutputMode::Text, limits);
         if diagnostic {
@@ -1032,7 +1050,9 @@ pub(super) async fn emit(
     });
     match tokio::time::timeout(Duration::from_secs(5), writer).await {
         Ok(Ok(Ok(()))) => Ok(()),
-        _ => Err("command output could not be written".to_owned()),
+        Ok(Ok(Err(error))) => Err(CommandOutputError::Write(error)),
+        Ok(Err(error)) => Err(CommandOutputError::WriterStopped(error)),
+        Err(error) => Err(CommandOutputError::TimedOut(error)),
     }
 }
 
@@ -1078,24 +1098,36 @@ fn emit_service<O: Write, E: Write>(
     }
 }
 
-async fn read_stdin(limits: CliLimits) -> Result<String, String> {
-    let bytes = read_stdin_bytes(limits).await?;
-    String::from_utf8(bytes).map_err(|_| "stdin is not UTF-8".to_owned())
+#[derive(Debug, thiserror::Error)]
+enum StdinError {
+    #[error("stdin is not UTF-8")]
+    NotUtf8(#[source] std::str::Utf8Error),
+    #[error("stdin bound does not fit the platform")]
+    UnrepresentableBound(#[source] std::num::TryFromIntError),
+    #[error("stdin read failed: {0}")]
+    Read(#[source] io::Error),
+    #[error("stdin exceeded its {0}-byte bound")]
+    TooLarge(usize),
 }
 
-async fn read_stdin_bytes(limits: CliLimits) -> Result<Vec<u8>, String> {
+async fn read_stdin(limits: CliLimits) -> Result<String, StdinError> {
+    let bytes = read_stdin_bytes(limits).await?;
+    String::from_utf8(bytes).map_err(|error| StdinError::NotUtf8(error.utf8_error()))
+}
+
+async fn read_stdin_bytes(limits: CliLimits) -> Result<Vec<u8>, StdinError> {
     let maximum = limits.values().stdin_bytes;
     let take = u64::try_from(maximum)
-        .map_err(|_| "stdin bound does not fit the platform".to_owned())?
+        .map_err(StdinError::UnrepresentableBound)?
         .saturating_add(1);
     let mut bytes = Vec::new();
     tokio::io::stdin()
         .take(take)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|error| format!("stdin read failed: {error}"))?;
+        .map_err(StdinError::Read)?;
     if bytes.len() > maximum {
-        return Err(format!("stdin exceeded its {maximum}-byte bound"));
+        return Err(StdinError::TooLarge(maximum));
     }
     Ok(bytes)
 }
@@ -1110,7 +1142,7 @@ mod residue_tests {
         assert_eq!(
             residue_message(
                 Some(4242),
-                "it was not reaped within its 10-second cleanup bound",
+                &"it was not reaped within its 10-second cleanup bound",
                 Some(&kill_error)
             ),
             "the exact child (pid 4242) - it was not reaped within its 10-second cleanup bound; the kill itself was refused: access denied"
@@ -1128,7 +1160,7 @@ mod residue_tests {
         assert_eq!(
             residue_message(
                 Some(31337),
-                "it was not reaped within its 10-second cleanup bound",
+                &"it was not reaped within its 10-second cleanup bound",
                 Some(&raw_errno)
             ),
             "the exact child (pid 31337) - it was not reaped within its 10-second cleanup bound; the kill itself was refused: No such process (os error 38)"

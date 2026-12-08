@@ -7,6 +7,9 @@
 //! source, never an absent one. Entries carry the writer payload inside the
 //! read result and nowhere else: no reader output carries an environment
 //! value, a header value or a full URL.
+mod error;
+pub use error::McpImportError;
+
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -39,7 +42,7 @@ pub(super) struct ReadResult {
     pub(super) entries: Vec<Imported>,
     /// (name, static reason) for definitions the import cannot represent.
     /// Reasons are fixed strings; the name is escaped at the render site.
-    pub(super) refused: Vec<(String, String)>,
+    pub(super) refused: Vec<(String, McpImportError)>,
 }
 
 fn home_directory() -> Option<PathBuf> {
@@ -51,14 +54,14 @@ fn home_directory() -> Option<PathBuf> {
 pub(super) fn read_source(
     source: ImportSource,
     project: Option<&str>,
-) -> Result<ReadResult, String> {
+) -> Result<ReadResult, McpImportError> {
     match source {
         ImportSource::Claude => read_claude(project),
         ImportSource::Codex => read_codex(),
     }
 }
 
-fn read_claude(project: Option<&str>) -> Result<ReadResult, String> {
+fn read_claude(project: Option<&str>) -> Result<ReadResult, McpImportError> {
     let mut user = ReadResult::default();
     if let Some(home) = home_directory() {
         if let Some(value) = read_json_object(home.join(".claude.json"))? {
@@ -79,7 +82,7 @@ fn claude_servers(
     servers: Option<&serde_json::Value>,
     scope: &'static str,
     read: &mut ReadResult,
-) -> Result<(), String> {
+) -> Result<(), McpImportError> {
     let Some(servers) = servers else {
         return Ok(());
     };
@@ -87,13 +90,13 @@ fn claude_servers(
     // empty one: "No MCP servers found" would call a broken file clean.
     let servers = servers
         .as_object()
-        .ok_or_else(|| "mcpServers must be an object".to_owned())?;
+        .ok_or(McpImportError::McpServersObject)?;
     for (name, value) in servers {
         if read.entries.len() + read.refused.len() >= MAX_SOURCE_SERVERS {
-            return Err("the source declares more than 256 MCP servers".to_owned());
+            return Err(McpImportError::SourceServerLimit);
         }
         let entry = match value.as_object() {
-            None => Err("entry must be an object".to_owned()),
+            None => Err(McpImportError::EntryNotObject),
             Some(object) => match object.get("type") {
                 // Inference is for an absent `type` alone: a present value
                 // that is not a usable string is a broken definition,
@@ -102,8 +105,8 @@ fn claude_servers(
                 Some(value) => match value.as_str() {
                     Some("stdio") => stdio_entry(name, object, scope),
                     Some("http") | Some("sse") => remote_entry(name, object, scope),
-                    Some(_) => Err("transport is not supported".to_owned()),
-                    None => Err("type must be a string".to_owned()),
+                    Some(_) => Err(McpImportError::TransportSupported),
+                    None => Err(McpImportError::NonStringTransport),
                 },
             },
         };
@@ -123,24 +126,24 @@ fn inferred_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
     scope: &'static str,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     let command = object.get("command").filter(|value| !value.is_null());
     let url = object.get("url").filter(|value| !value.is_null());
     match (command, url) {
-        (Some(_), Some(_)) => Err("entry has both command and url".to_owned()),
+        (Some(_), Some(_)) => Err(McpImportError::AmbiguousTransport),
         (Some(command), None) => {
             if command.as_str().is_none() {
-                return Err("stdio entry requires a command".to_owned());
+                return Err(McpImportError::StdioEntryRequiresCommand);
             }
             stdio_entry(name, object, scope)
         }
         (None, Some(url)) => {
             if url.as_str().is_none() {
-                return Err("remote entry requires a url".to_owned());
+                return Err(McpImportError::RemoteEntryRequiresUrl);
             }
             remote_entry(name, object, scope)
         }
-        (None, None) => Err("entry requires a type".to_owned()),
+        (None, None) => Err(McpImportError::EntryRequiresType),
     }
 }
 
@@ -148,7 +151,7 @@ fn inferred_entry(
 /// in the project file imports from the project file alone. A valid project
 /// entry replaces the user's definition; a refused project entry takes the
 /// name off the table instead of leaving the user's copy importable.
-fn merge_scopes(user: ReadResult, project: ReadResult) -> Result<ReadResult, String> {
+fn merge_scopes(user: ReadResult, project: ReadResult) -> Result<ReadResult, McpImportError> {
     let mut merged = ReadResult {
         entries: project.entries,
         refused: project.refused,
@@ -174,7 +177,7 @@ fn merge_scopes(user: ReadResult, project: ReadResult) -> Result<ReadResult, Str
         merged.refused.push((name, reason));
     }
     if merged.entries.len() + merged.refused.len() > MAX_SOURCE_SERVERS {
-        return Err("the sources declare more than 256 MCP servers".to_owned());
+        return Err(McpImportError::CombinedServerLimit);
     }
     Ok(merged)
 }
@@ -183,22 +186,22 @@ fn stdio_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
     scope: &'static str,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
-        return Err("server name is invalid".to_owned());
+        return Err(McpImportError::ServerNameInvalid);
     }
     let command = object
         .get("command")
         .and_then(serde_json::Value::as_str)
         .filter(|command| !command.is_empty())
-        .ok_or_else(|| "stdio entry requires a command".to_owned())?;
+        .ok_or(McpImportError::StdioEntryRequiresCommand)?;
     let args = object
         .get("args")
         .map(|value| string_list(value, "args"))
         .transpose()?
         .unwrap_or_default();
     if 1 + args.len() > MAX_COMMAND_ARGS {
-        return Err("command exceeds its argument bound".to_owned());
+        return Err(McpImportError::CommandExceedsArgumentBound);
     }
     let environment = object
         .get("env")
@@ -226,17 +229,17 @@ pub(super) fn remote_entry(
     name: &str,
     object: &serde_json::Map<String, serde_json::Value>,
     scope: &'static str,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
-        return Err("server name is invalid".to_owned());
+        return Err(McpImportError::ServerNameInvalid);
     }
     let raw = object
         .get("url")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "remote entry requires a url".to_owned())?;
-    let url = url::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
+        .ok_or(McpImportError::RemoteEntryRequiresUrl)?;
+    let url = url::Url::parse(raw).map_err(McpImportError::InvalidRemoteUrl)?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("remote url must use HTTP(S)".to_owned());
+        return Err(McpImportError::RemoteUrlUseHttpS);
     }
     let headers = object
         .get("headers")
@@ -260,7 +263,7 @@ pub(super) fn remote_entry(
     })
 }
 
-fn read_codex() -> Result<ReadResult, String> {
+fn read_codex() -> Result<ReadResult, McpImportError> {
     let mut read = ReadResult::default();
     let Some(home) = home_directory() else {
         return Ok(read);
@@ -268,24 +271,24 @@ fn read_codex() -> Result<ReadResult, String> {
     let Some(bytes) = read_bounded(home.join(".codex/config.toml"))? else {
         return Ok(read);
     };
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| "~/.codex/config.toml is not UTF-8 text".to_owned())?;
-    let value: toml::Value =
-        toml::from_str(text).map_err(|_| "~/.codex/config.toml is not valid TOML".to_owned())?;
+    let text = std::str::from_utf8(&bytes).map_err(McpImportError::NonUtf8CodexToml)?;
+    let value: toml::Value = toml::from_str(text).map_err(|mut source: toml::de::Error| {
+        // Retain the parser failure without retaining the configuration text.
+        source.set_input(None);
+        McpImportError::InvalidCodexToml(source)
+    })?;
     let Some(servers) = value.get("mcp_servers") else {
         return Ok(read);
     };
     // A present container with the wrong type is a broken source, not an
     // empty one: "No MCP servers found" would call a broken file clean.
-    let servers = servers
-        .as_table()
-        .ok_or_else(|| "mcp_servers must be a table".to_owned())?;
+    let servers = servers.as_table().ok_or(McpImportError::McpServersTable)?;
     for (name, value) in servers {
         if read.entries.len() + read.refused.len() >= MAX_SOURCE_SERVERS {
-            return Err("the source declares more than 256 MCP servers".to_owned());
+            return Err(McpImportError::SourceServerLimit);
         }
         let entry = match value.as_table() {
-            None => Err("entry must be a table".to_owned()),
+            None => Err(McpImportError::EntryNotTable),
             Some(object) => codex_entry(name, object),
         };
         match entry {
@@ -313,40 +316,35 @@ const CODEX_TRANSLATED: &[&str] = &[
 fn codex_entry(
     name: &str,
     object: &toml::map::Map<String, toml::Value>,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     for key in object.keys() {
         if !CODEX_TRANSLATED.contains(&key.as_str()) {
-            return Err(format!(
-                "codex entry declares {}, which the import does not support",
-                key.escape_debug()
+            return Err(McpImportError::CodexEntryDeclaresWhichImport(
+                key.escape_debug().to_string(),
             ));
         }
     }
     match (object.get("command"), object.get("url")) {
-        (Some(_), Some(_)) => Err("entry has both command and url".to_owned()),
+        (Some(_), Some(_)) => Err(McpImportError::AmbiguousTransport),
         (Some(command), None) => {
             let command = command
                 .as_str()
-                .ok_or_else(|| "stdio entry requires a command".to_owned())?;
+                .ok_or(McpImportError::StdioEntryRequiresCommand)?;
             codex_stdio(name, command, object)
         }
         (None, Some(url)) => {
-            let url = url
-                .as_str()
-                .ok_or_else(|| "remote entry requires a url".to_owned())?;
+            let url = url.as_str().ok_or(McpImportError::RemoteEntryRequiresUrl)?;
             codex_remote(name, url, object)
         }
-        (None, None) => Err("entry has neither command nor url".to_owned()),
+        (None, None) => Err(McpImportError::EntryNeitherCommandNorUrl),
     }
 }
 
 /// Codex declares `enabled` (absent means enabled). A value with the wrong
 /// type is a malformed known field, so it is refused rather than defaulted.
-fn codex_enabled(object: &toml::map::Map<String, toml::Value>) -> Result<bool, String> {
+fn codex_enabled(object: &toml::map::Map<String, toml::Value>) -> Result<bool, McpImportError> {
     match object.get("enabled") {
-        Some(value) => Ok(!value
-            .as_bool()
-            .ok_or_else(|| "enabled must be a boolean".to_owned())?),
+        Some(value) => Ok(!value.as_bool().ok_or(McpImportError::EnabledBoolean)?),
         None => Ok(false),
     }
 }
@@ -354,15 +352,15 @@ fn codex_enabled(object: &toml::map::Map<String, toml::Value>) -> Result<bool, S
 /// The child's working directory. The writer resolves it against the
 /// location exactly like any other local declaration, so the value is
 /// carried through unchanged once it is a usable string.
-fn codex_cwd(object: &toml::map::Map<String, toml::Value>) -> Result<Option<String>, String> {
+fn codex_cwd(
+    object: &toml::map::Map<String, toml::Value>,
+) -> Result<Option<String>, McpImportError> {
     match object.get("cwd") {
         None => Ok(None),
         Some(value) => {
-            let cwd = value
-                .as_str()
-                .ok_or_else(|| "cwd must be a string".to_owned())?;
+            let cwd = value.as_str().ok_or(McpImportError::CwdString)?;
             if cwd.is_empty() {
-                return Err("cwd must not be empty".to_owned());
+                return Err(McpImportError::CwdEmpty);
             }
             Ok(Some(cwd.to_owned()))
         }
@@ -373,12 +371,12 @@ fn codex_stdio(
     name: &str,
     command: &str,
     object: &toml::map::Map<String, toml::Value>,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
-        return Err("server name is invalid".to_owned());
+        return Err(McpImportError::ServerNameInvalid);
     }
     if command.is_empty() {
-        return Err("stdio entry requires a command".to_owned());
+        return Err(McpImportError::StdioEntryRequiresCommand);
     }
     let args = object
         .get("args")
@@ -386,7 +384,7 @@ fn codex_stdio(
         .transpose()?
         .unwrap_or_default();
     if 1 + args.len() > MAX_COMMAND_ARGS {
-        return Err("command exceeds its argument bound".to_owned());
+        return Err(McpImportError::CommandExceedsArgumentBound);
     }
     let environment = object
         .get("env")
@@ -418,16 +416,16 @@ fn codex_remote(
     name: &str,
     raw: &str,
     object: &toml::map::Map<String, toml::Value>,
-) -> Result<Imported, String> {
+) -> Result<Imported, McpImportError> {
     if !valid_name(name) {
-        return Err("server name is invalid".to_owned());
+        return Err(McpImportError::ServerNameInvalid);
     }
     if object.contains_key("cwd") {
-        return Err("cwd is not supported on a remote entry".to_owned());
+        return Err(McpImportError::CwdSupportedRemoteEntry);
     }
-    let url = url::Url::parse(raw).map_err(|_| "remote url is invalid".to_owned())?;
+    let url = url::Url::parse(raw).map_err(McpImportError::InvalidRemoteUrl)?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("remote url must use HTTP(S)".to_owned());
+        return Err(McpImportError::RemoteUrlUseHttpS);
     }
     let headers = object
         .get("http_headers")
@@ -451,23 +449,28 @@ fn codex_remote(
     })
 }
 
-fn read_json_object(path: PathBuf) -> Result<Option<serde_json::Value>, String> {
+fn read_json_object(path: PathBuf) -> Result<Option<serde_json::Value>, McpImportError> {
     let Some(bytes) = read_bounded(path)? else {
         return Ok(None);
     };
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "the source is not valid JSON".to_owned())?;
+        serde_json::from_slice(&bytes).map_err(McpImportError::InvalidJsonSource)?;
     if !value.is_object() {
-        return Err("the source is not a JSON object".to_owned());
+        return Err(McpImportError::SourceJsonObject);
     }
     Ok(Some(value))
 }
 
-fn read_bounded(path: PathBuf) -> Result<Option<Vec<u8>>, String> {
+fn read_bounded(path: PathBuf) -> Result<Option<Vec<u8>>, McpImportError> {
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {}", path.display(), error.kind())),
+        Err(error) => {
+            return Err(McpImportError::Failure {
+                path: path.to_path_buf(),
+                source: error,
+            })
+        }
     };
     if !metadata.is_file() {
         return Ok(None);
@@ -485,7 +488,10 @@ fn read_bounded(path: PathBuf) -> Result<Option<Vec<u8>>, String> {
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let file = options
         .open(&path)
-        .map_err(|error| format!("{}: {}", path.display(), error.kind()))?;
+        .map_err(|error| McpImportError::Failure {
+            path: path.to_path_buf(),
+            source: error,
+        })?;
     read_handle(file, &path, MAX_SOURCE_BYTES).map(Some)
 }
 
@@ -493,12 +499,19 @@ fn read_bounded(path: PathBuf) -> Result<Option<Vec<u8>>, String> {
 /// metadata is authoritative for what was opened, and the read stops one
 /// byte past the limit, so growth between the check and the read overflows
 /// into a refusal instead of a silent over-read.
-fn read_handle(mut file: std::fs::File, path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| format!("{}: {}", path.display(), error.kind()))?;
+fn read_handle(
+    mut file: std::fs::File,
+    path: &Path,
+    limit: u64,
+) -> Result<Vec<u8>, McpImportError> {
+    let metadata = file.metadata().map_err(|error| McpImportError::Failure {
+        path: path.to_path_buf(),
+        source: error,
+    })?;
     if !metadata.is_file() {
-        return Err(format!("{} is not a regular file", path.display()));
+        return Err(McpImportError::RegularFile {
+            path: path.to_path_buf(),
+        });
     }
     if metadata.len() > limit {
         return Err(bound_error(path, limit));
@@ -506,15 +519,21 @@ fn read_handle(mut file: std::fs::File, path: &Path, limit: u64) -> Result<Vec<u
     let mut bytes = Vec::new();
     std::io::Read::take(&mut file, limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("{}: {}", path.display(), error.kind()))?;
+        .map_err(|error| McpImportError::Failure {
+            path: path.to_path_buf(),
+            source: error,
+        })?;
     if (bytes.len() as u64) > limit {
         return Err(bound_error(path, limit));
     }
     Ok(bytes)
 }
 
-fn bound_error(path: &Path, limit: u64) -> String {
-    format!("{} exceeds the {limit}-byte import bound", path.display())
+fn bound_error(path: &Path, limit: u64) -> McpImportError {
+    McpImportError::SourceTooLarge {
+        path: path.to_path_buf(),
+        limit,
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -524,50 +543,50 @@ fn valid_name(name: &str) -> bool {
         && !matches!(name, "." | "..")
 }
 
-fn disabled_flag(object: &serde_json::Map<String, serde_json::Value>) -> Result<bool, String> {
-    let flag = |key: &str| -> Result<Option<bool>, String> {
+fn disabled_flag(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<bool, McpImportError> {
+    let flag = |key: &str| -> Result<Option<bool>, McpImportError> {
         object
             .get(key)
             .map(|value| {
                 value
                     .as_bool()
-                    .ok_or_else(|| format!("{key} must be a boolean"))
+                    .ok_or_else(|| McpImportError::Boolean(key.to_string()))
             })
             .transpose()
     };
     Ok(flag("disabled")?.unwrap_or(false) || flag("enabled")? == Some(false))
 }
 
-fn string_list(value: &serde_json::Value, field: &str) -> Result<Vec<String>, String> {
+fn string_list(value: &serde_json::Value, field: &str) -> Result<Vec<String>, McpImportError> {
     let items = value
         .as_array()
-        .ok_or_else(|| format!("{field} must be an array of strings"))?;
+        .ok_or_else(|| McpImportError::ArrayStrings(field.to_string()))?;
     if items.len() > MAX_COMMAND_ARGS {
-        return Err(format!("{field} exceeds its argument bound"));
+        return Err(McpImportError::ExceedsArgumentBound(field.to_string()));
     }
     items
         .iter()
         .map(|item| {
             item.as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| format!("{field} must be an array of strings"))
+                .ok_or_else(|| McpImportError::ArrayStrings(field.to_string()))
         })
         .collect()
 }
 
-fn toml_string_list(value: &toml::Value) -> Result<Vec<String>, String> {
-    let items = value
-        .as_array()
-        .ok_or_else(|| "args must be an array of strings".to_owned())?;
+fn toml_string_list(value: &toml::Value) -> Result<Vec<String>, McpImportError> {
+    let items = value.as_array().ok_or(McpImportError::ArgsArrayStrings)?;
     if items.len() > MAX_COMMAND_ARGS {
-        return Err("args exceeds its argument bound".to_owned());
+        return Err(McpImportError::ArgsExceedsArgumentBound);
     }
     items
         .iter()
         .map(|item| {
             item.as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| "args must be an array of strings".to_owned())
+                .ok_or(McpImportError::ArgsArrayStrings)
         })
         .collect()
 }
@@ -575,14 +594,15 @@ fn toml_string_list(value: &toml::Value) -> Result<Vec<String>, String> {
 fn string_map(
     value: &serde_json::Value,
     field: &str,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<serde_json::Map<String, serde_json::Value>, McpImportError> {
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{field} must be an object of strings"))?;
+        .ok_or_else(|| McpImportError::ObjectStrings(field.to_string()))?;
     if object.len() > MAX_ENV_ENTRIES {
-        return Err(format!(
-            "{field} declares more than {MAX_ENV_ENTRIES} entries"
-        ));
+        return Err(McpImportError::DeclaresMoreThanEntries {
+            field: field.to_string(),
+            limit: MAX_ENV_ENTRIES,
+        });
     }
     let mut entries = serde_json::Map::new();
     for (key, value) in object {
@@ -592,17 +612,17 @@ fn string_map(
                 .chars()
                 .any(|character| matches!(character, '\0' | '\r' | '\n' | '='))
         {
-            return Err(format!("{field} has an invalid name"));
+            return Err(McpImportError::InvalidName(field.to_string()));
         }
         let text = value
             .as_str()
-            .ok_or_else(|| format!("{field} values must be strings"))?;
+            .ok_or_else(|| McpImportError::ValuesStrings(field.to_string()))?;
         if text.len() > MAX_ENV_VALUE_BYTES
             || text
                 .chars()
                 .any(|character| matches!(character, '\0' | '\r' | '\n'))
         {
-            return Err(format!("{field} value is invalid"));
+            return Err(McpImportError::ValueInvalid(field.to_string()));
         }
         entries.insert(key.clone(), serde_json::Value::String(text.to_owned()));
     }
@@ -611,13 +631,13 @@ fn string_map(
 
 fn toml_string_map(
     value: &toml::Value,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+) -> Result<serde_json::Map<String, serde_json::Value>, McpImportError> {
     let object = value
         .as_table()
-        .ok_or_else(|| "environment values must be a table of strings".to_owned())?;
+        .ok_or(McpImportError::EnvironmentValuesTableStrings)?;
     if object.len() > MAX_ENV_ENTRIES {
-        return Err(format!(
-            "environment declares more than {MAX_ENV_ENTRIES} entries"
+        return Err(McpImportError::EnvironmentDeclaresMoreThanEntries(
+            MAX_ENV_ENTRIES,
         ));
     }
     let mut entries = serde_json::Map::new();
@@ -628,17 +648,17 @@ fn toml_string_map(
                 .chars()
                 .any(|character| matches!(character, '\0' | '\r' | '\n' | '='))
         {
-            return Err("environment has an invalid name".to_owned());
+            return Err(McpImportError::EnvironmentInvalidName);
         }
         let text = value
             .as_str()
-            .ok_or_else(|| "environment values must be strings".to_owned())?;
+            .ok_or(McpImportError::EnvironmentValuesStrings)?;
         if text.len() > MAX_ENV_VALUE_BYTES
             || text
                 .chars()
                 .any(|character| matches!(character, '\0' | '\r' | '\n'))
         {
-            return Err("environment value is invalid".to_owned());
+            return Err(McpImportError::EnvironmentValueInvalid);
         }
         entries.insert(key.clone(), serde_json::Value::String(text.to_owned()));
     }
@@ -679,7 +699,7 @@ mod tests {
             entries: vec![fixture_entry("shared", "project")],
             // A refused project entry takes `blocked` off the table even
             // though the user scope carries an importable copy of it.
-            refused: vec![("blocked".to_owned(), "entry requires a type".to_owned())],
+            refused: vec![("blocked".to_owned(), McpImportError::EntryRequiresType)],
         };
         let merged = merge_scopes(user, project)?;
         let mut entries = merged
@@ -698,7 +718,7 @@ mod tests {
         let mut refused = merged
             .refused
             .iter()
-            .map(|(name, reason)| (name.clone(), reason.clone()))
+            .map(|(name, reason)| (name.clone(), reason.to_string()))
             .collect::<Vec<_>>();
         refused.sort();
         assert_eq!(
@@ -723,7 +743,9 @@ mod tests {
             refused: Vec::new(),
         };
         assert_eq!(
-            merge_scopes(user, project).err(),
+            merge_scopes(user, project)
+                .err()
+                .map(|error| error.to_string()),
             Some("the sources declare more than 256 MCP servers".to_owned())
         );
     }
@@ -758,7 +780,7 @@ mod tests {
         let mut refused = read
             .refused
             .iter()
-            .map(|(name, reason)| (name.clone(), reason.clone()))
+            .map(|(name, reason)| (name.clone(), reason.to_string()))
             .collect::<Vec<_>>();
         refused.sort();
         assert_eq!(
@@ -781,7 +803,10 @@ mod tests {
             "user",
             &mut ReadResult::default(),
         );
-        assert_eq!(malformed, Err("mcpServers must be an object".to_owned()));
+        assert_eq!(
+            malformed.map_err(|error| error.to_string()),
+            Err("mcpServers must be an object".to_owned())
+        );
         // An object container with a broken entry refuses that entry alone.
         let mut broken_entry = ReadResult::default();
         claude_servers(
@@ -791,7 +816,11 @@ mod tests {
         )?;
         assert!(broken_entry.entries.is_empty());
         assert_eq!(
-            broken_entry.refused,
+            broken_entry
+                .refused
+                .into_iter()
+                .map(|(name, reason)| (name, reason.to_string()))
+                .collect::<Vec<_>>(),
             vec![("docs".to_owned(), "entry must be an object".to_owned())]
         );
         assert!(claude_servers(None, "user", &mut ReadResult::default()).is_ok());
@@ -818,7 +847,7 @@ mod tests {
         let mut refused = read
             .refused
             .iter()
-            .map(|(name, reason)| (name.clone(), reason.clone()))
+            .map(|(name, reason)| (name.clone(), reason.to_string()))
             .collect::<Vec<_>>();
         refused.sort();
         assert_eq!(
@@ -867,7 +896,7 @@ cwd = "tools"
                 .get(name)
                 .and_then(toml::Value::as_table)
                 .ok_or_else(|| format!("the fixture must carry {name}"))?;
-            codex_entry(name, object)
+            codex_entry(name, object).map_err(|error| error.to_string())
         };
         assert_eq!(
             entry("audit").err(),
@@ -910,7 +939,9 @@ cwd = "tools"
             panic!("growth past the bound must be refused");
         };
         assert!(
-            reason.contains("exceeds the 9-byte import bound"),
+            reason
+                .to_string()
+                .contains("exceeds the 9-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;
@@ -931,7 +962,9 @@ cwd = "tools"
             panic!("an oversize source must be refused");
         };
         assert!(
-            reason.contains("exceeds the 16777216-byte import bound"),
+            reason
+                .to_string()
+                .contains("exceeds the 16777216-byte import bound"),
             "{reason}"
         );
         std::fs::remove_dir_all(&directory)?;
@@ -957,7 +990,10 @@ cwd = "tools"
         let Err(reason) = refused else {
             panic!("a FIFO handle must be refused");
         };
-        assert!(reason.contains("is not a regular file"), "{reason}");
+        assert!(
+            reason.to_string().contains("is not a regular file"),
+            "{reason}"
+        );
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }

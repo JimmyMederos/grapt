@@ -1,5 +1,6 @@
 //! The fixed Windows bootstrap reads one version identity, never a path.
 
+use crate::installation::{error::LauncherError, InstallationError};
 use std::path::Path;
 
 #[cfg(target_os = "linux")]
@@ -13,28 +14,23 @@ use grapt_types::installation::{
 
 // The transition owner validates the selected version directories and state.
 // This adapter only reads/publishes the bounded Windows pointer format.
-pub(super) fn read(prefix: &Path) -> Result<Option<String>, String> {
+pub(super) fn read(prefix: &Path) -> Result<Option<String>, InstallationError> {
     io::directory(prefix)?;
     let path = prefix.join("current");
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => return Err("installation current must be a regular pointer file".into()),
+        Ok(_) => return Err(LauncherError::CurrentRegularPointerFile.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "installation current is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::CurrentUnreadable(error).into()),
     }
     let bytes = io::read(&path, POINTER_BYTES as u64)?;
     decode(&bytes)
         .map(|identity| Some(identity.to_string()))
-        .map_err(str::to_owned)
+        .map_err(|reason| LauncherError::DecodePointer(reason).into())
 }
 
-pub(super) fn publish(prefix: &Path, identity: &str) -> Result<(), String> {
-    let bytes = encode(identity).map_err(str::to_owned)?;
+pub(super) fn publish(prefix: &Path, identity: &str) -> Result<(), InstallationError> {
+    let bytes = encode(identity).map_err(LauncherError::EncodePointer)?;
     io::replace(&prefix.join("current"), &bytes)
 }
 

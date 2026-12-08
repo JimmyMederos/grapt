@@ -28,6 +28,30 @@ pub struct ProvisionCommand {
     config_path: Option<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum SeatInputError {
+    #[error("seat selection is invalid")]
+    Selection(#[source] serde_json::Error),
+    #[error("Session config selector is not Unicode")]
+    ConfigNotUnicode,
+    #[error("Session config selector must be a bounded absolute path")]
+    ConfigPath,
+    #[error("capability stdin timed out")]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("capability stdin is unreadable")]
+    Read(#[source] std::io::Error),
+    #[error("capability stdin must be UTF-8")]
+    NotUtf8(#[source] std::str::Utf8Error),
+    #[error("capability stdin must contain one bounded capability")]
+    InvalidCapability,
+}
+
+impl From<SeatInputError> for CommandFailure {
+    fn from(source: SeatInputError) -> Self {
+        Self::caused_by(crate::ExitClass::Usage, source)
+    }
+}
+
 impl ProvisionCommand {
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, CommandError> {
         if arguments.first().map(String::as_str) != Some("provision") || arguments.len() != 15 {
@@ -122,13 +146,13 @@ impl ProvisionCommand {
         Ok((identity_entry, packet_entry))
     }
 
-    fn create(&self) -> Result<SessionCreateRequestDto, String> {
+    fn create(&self) -> Result<SessionCreateRequestDto, SeatInputError> {
         serde_json::from_value(
             json!({"id":self.session.as_str(),"agent":self.agent.as_str(),
             "model":{"providerID":self.provider.as_str(),"id":self.model.as_str()},
             "location":{"directory":self.location}}),
         )
-        .map_err(|_| "seat selection is invalid".into())
+        .map_err(SeatInputError::Selection)
     }
 
     /// Never retries a write or deletes a partly provisioned Session. A new
@@ -200,7 +224,7 @@ pub(crate) async fn execute(mut command: ProvisionCommand) -> u8 {
     }
 }
 
-fn config_selector() -> Result<Option<String>, String> {
+fn config_selector() -> Result<Option<String>, SeatInputError> {
     selected_path(
         std::env::var_os("GRAPT_CONFIG")
             .or_else(|| std::env::var_os(crate::branding_compat::PRE_RENAME_CONFIG_ENV)),
@@ -211,13 +235,13 @@ fn config_selector() -> Result<Option<String>, String> {
 fn selected_path(
     modern: Option<std::ffi::OsString>,
     legacy: Option<std::ffi::OsString>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, SeatInputError> {
     let selected = modern.or(legacy);
     selected
         .map(|raw| {
             let value = raw
                 .into_string()
-                .map_err(|_| "Session config selector is not Unicode")?;
+                .map_err(|_| SeatInputError::ConfigNotUnicode)?;
             if value.is_empty()
                 || value.len() > 4096
                 || value.chars().any(char::is_control)
@@ -225,7 +249,7 @@ fn selected_path(
                     .into_iter()
                     .any(|platform| grapt_types::LocationRef::on(platform, &value, None).is_ok())
             {
-                return Err("Session config selector must be a bounded absolute path".to_owned());
+                return Err(SeatInputError::ConfigPath);
             }
             Ok(value)
         })
@@ -234,7 +258,7 @@ fn selected_path(
 
 async fn read_capability(
     input: impl tokio::io::AsyncRead + Unpin,
-) -> Result<Secret<String>, String> {
+) -> Result<Secret<String>, SeatInputError> {
     let mut raw = Vec::new();
     // One overflow byte beyond the longest valid line (capability + CRLF)
     // prevents a valid prefix from concealing trailing input at the bound.
@@ -245,20 +269,28 @@ async fn read_capability(
             .read_to_end(&mut raw),
     )
     .await
-    .map_err(|_| "capability stdin timed out")?
-    .map_err(|_| "capability stdin is unreadable")?;
+    .map_err(SeatInputError::TimedOut)?
+    .map_err(SeatInputError::Read)?;
     stdin_capability(raw)
 }
 
-fn stdin_capability(raw: Vec<u8>) -> Result<Secret<String>, String> {
-    let raw = String::from_utf8(raw).map_err(|_| "capability stdin must be UTF-8")?;
+fn stdin_capability(raw: Vec<u8>) -> Result<Secret<String>, SeatInputError> {
+    let raw =
+        String::from_utf8(raw).map_err(|error| SeatInputError::NotUtf8(error.utf8_error()))?;
     let value = raw.strip_suffix('\n').unwrap_or(&raw);
     let value = value.strip_suffix('\r').unwrap_or(value);
     if value.is_empty() || value.len() > MAX_CAPABILITY || value.chars().any(char::is_control) {
-        return Err("capability stdin must contain one bounded capability".to_owned());
+        return Err(SeatInputError::InvalidCapability);
     }
     Ok(Secret::new(value.to_owned()))
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl From<SeatInputError> for String {
+    fn from(error: SeatInputError) -> Self {
+        error.to_string()
+    }
+}

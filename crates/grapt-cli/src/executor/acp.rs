@@ -5,7 +5,7 @@ use std::io::{self, IsTerminal};
 use crate::command::ConnectionChoice;
 use crate::{serve_acp, CliLimits, ExitClass, OutputMode};
 
-use super::{bound_reap, connect_with, diagnostic_exit, output_sink, residue_message};
+use super::{bound_reap, connect_with, diagnostic_exit, output_sink, ChildResidue};
 use crate::host::Host;
 
 pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, host: &Host) -> u8 {
@@ -45,26 +45,33 @@ pub(super) async fn execute(connection: ConnectionChoice, limits: CliLimits, hos
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CloseChildError {
+    #[error("embedded product exited during cleanup: {0}")]
+    Exited(std::process::ExitStatus),
+    #[error("embedded product required forced cleanup: {0}")]
+    Forced(#[source] ChildResidue),
+    #[error("{initial}; {reap}")]
+    Unreaped {
+        initial: ChildResidue,
+        #[source]
+        reap: ChildResidue,
+    },
+}
+
 /// EOF asks the existing product lifetime owner to drain normally. If it
 /// cannot finish within the cleanup bound, kill and reap this exact child.
-pub(super) async fn close_child(mut child: tokio::process::Child) -> Result<(), String> {
+pub(super) async fn close_child(mut child: tokio::process::Child) -> Result<(), CloseChildError> {
     let pid = child.id();
     drop(child.stdin.take());
-    match bound_reap(None, child.wait()).await {
+    match bound_reap(pid, None, child.wait()).await {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("embedded product exited during cleanup: {status}")),
-        Err((detail, _)) => {
+        Ok(status) => Err(CloseChildError::Exited(status)),
+        Err(initial) => {
             let kill_error = child.start_kill().err();
-            match bound_reap(kill_error, child.wait()).await {
-                Ok(_) => Err(format!(
-                    "embedded product required forced cleanup: {}",
-                    residue_message(pid, &detail, None)
-                )),
-                Err((reap_detail, kill_error)) => Err(format!(
-                    "{}; {}",
-                    residue_message(pid, &detail, None),
-                    residue_message(pid, &reap_detail, kill_error.as_ref())
-                )),
+            match bound_reap(pid, kill_error, child.wait()).await {
+                Ok(_) => Err(CloseChildError::Forced(initial)),
+                Err(reap) => Err(CloseChildError::Unreaped { initial, reap }),
             }
         }
     }
@@ -95,10 +102,11 @@ mod tests {
                 .map_err(|error| error.to_string())?;
             let result = close_child(child).await;
             if code == 0 {
-                result?;
+                result.map_err(|error| error.to_string())?;
             } else {
                 let error = result
                     .err()
+                    .map(|error| error.to_string())
                     .ok_or("a failed product exit was reported as clean")?;
                 assert!(
                     error.contains("embedded product exited during cleanup"),
@@ -127,7 +135,8 @@ mod tests {
             .map_err(|_| "a child ignoring EOF exceeded both cleanup bounds")?;
         let error = result
             .err()
-            .ok_or("forced child cleanup was reported as graceful")?;
+            .ok_or("forced child cleanup was reported as graceful")?
+            .to_string();
         assert!(error.contains("required forced cleanup"), "{error}");
         assert!(error.contains("10-second cleanup bound"), "{error}");
         Ok(())

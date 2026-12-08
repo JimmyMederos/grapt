@@ -1,5 +1,6 @@
 //! Bounded execution of Windows security readers shipped by the operating system.
 
+use crate::installation::{error::AclError, InstallationError};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -128,7 +129,7 @@ pub(super) fn run_at(
     for _ in 0..POLLS {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => {
-                return io::read(&output, OUTPUT_BYTES).map_err(Refusal::Unverifiable);
+                return io::read(&output, OUTPUT_BYTES).map_err(Refusal::read);
             }
             Ok(Some(status)) => {
                 return Err(Refusal::Unverifiable(format!(
@@ -154,13 +155,13 @@ pub(super) fn run_at(
     )))
 }
 
-pub(super) fn powershell(script: &str, input_path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn powershell(script: &str, input_path: &Path) -> Result<Vec<u8>, InstallationError> {
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
-        .ok_or("SystemRoot is not an absolute path")?;
+        .ok_or(AclError::SystemRootAbsolutePath)?;
     let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let scratch = Scratch::new().map_err(|error| error.message())?;
+    let scratch = Scratch::new().map_err(InstallationError::Permissions)?;
     let encoded = acl::encoded_command(script);
     let arguments = [
         "-NoProfile",
@@ -179,5 +180,5 @@ pub(super) fn powershell(script: &str, input_path: &Path) -> Result<Vec<u8>, Str
         None,
         Some(input_path),
     )
-    .map_err(|error| error.message())
+    .map_err(InstallationError::Permissions)
 }

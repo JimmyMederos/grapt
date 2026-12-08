@@ -1,59 +1,63 @@
 //! Match one bounded icacls /save /T result to the complete inspected tree.
 use super::acl::{self, Descriptor};
+use crate::installation::{error::AclError, InstallationError};
 use std::collections::BTreeMap;
 
-fn key(name: &str) -> Result<String, String> {
+fn key(name: &str) -> Result<String, InstallationError> {
     if name.is_empty() || name.len() > 4096 || name.contains([':', '\0', '\r', '\n']) {
-        return Err("icacls saved an unsafe relative name".into());
+        return Err(AclError::IcaclsSavedUnsafeRelativeName.into());
     }
     let name = name.replace('/', "\\");
     if name
         .split('\\')
         .any(|part| part.is_empty() || part == "." || part == "..")
     {
-        return Err("icacls saved a noncanonical relative name".into());
+        return Err(AclError::IcaclsSavedNoncanonicalRelativeName.into());
     }
     Ok(name.to_lowercase())
 }
 
-pub(super) fn parse(bytes: &[u8], expected: &[String]) -> Result<Vec<Descriptor>, String> {
+pub(super) fn parse(
+    bytes: &[u8],
+    expected: &[String],
+) -> Result<Vec<Descriptor>, InstallationError> {
     if bytes.len() > 16 * 1024 * 1024
         || !bytes.len().is_multiple_of(2)
         || expected.is_empty()
         || expected.len() > super::bounds::TREE_ENTRIES
     {
-        return Err("icacls saved inventory exceeds its byte or entry bound".into());
+        return Err(AclError::IcaclsSavedInventoryExceedsByte.into());
     }
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     let units = units.strip_prefix(&[0xfeff]).unwrap_or(&units);
-    let text = String::from_utf16(units).map_err(|_| "icacls saved invalid UTF-16")?;
+    let text = String::from_utf16(units).map_err(AclError::IcaclsSavedInvalidUtf)?;
     let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
     if lines.len() != expected.len() * 2 {
-        return Err("icacls saved an incomplete or additional inventory".into());
+        return Err(AclError::IcaclsSavedIncompleteAdditionalInventory.into());
     }
     let mut found = BTreeMap::new();
     for pair in lines.chunks_exact(2) {
         if !pair[1].starts_with("D:") {
-            return Err("icacls saved an unexpected security descriptor".into());
+            return Err(AclError::IcaclsSavedUnexpectedSecurityDescriptor.into());
         }
         let descriptor = acl::parse(pair[1])?;
         if found.insert(key(pair[0])?, descriptor).is_some() {
-            return Err("icacls saved duplicate names".into());
+            return Err(AclError::IcaclsSavedDuplicateNames.into());
         }
     }
     let descriptors = expected
         .iter()
         .map(|name| {
-            found
-                .remove(&key(name)?)
-                .ok_or_else(|| "icacls did not save every inspected object".into())
+            found.remove(&key(name)?).ok_or(InstallationError::Acl(
+                AclError::IcaclsDidSaveEveryInspected,
+            ))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, InstallationError>>()?;
     if !found.is_empty() {
-        return Err("icacls saved objects outside the inspected tree".into());
+        return Err(AclError::IcaclsSavedObjectsOutsideInspected.into());
     }
     Ok(descriptors)
 }

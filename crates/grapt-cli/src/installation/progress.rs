@@ -71,7 +71,7 @@ impl Reporter {
         phase: String,
         interval: Duration,
         mut emit: impl FnMut(&str) + Send + 'static,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, super::ActivationError> {
         let state = Arc::new(Mutex::new(FileProgress::default()));
         // Redirected Windows handles may be decoded through an OEM codepage.
         let phase = format!("{phase}{}", if terminal { "…" } else { "..." });
@@ -97,7 +97,7 @@ impl Reporter {
                         .row(&phase);
                     emit(&terminal_row(&row, true));
                 })
-                .map_err(|error| format!("installer progress cannot start: {:?}", error.kind()))?;
+                .map_err(super::ActivationError::InstallerProgressStart)?;
             (Some(stop), Some(worker))
         } else {
             (None, None)
@@ -147,8 +147,8 @@ impl Drop for Reporter {
 pub(super) fn during<T>(
     enabled: bool,
     text: impl Into<String>,
-    work: impl FnOnce(&Reporter) -> Result<T, String>,
-) -> Result<T, String> {
+    work: impl FnOnce(&Reporter) -> Result<T, super::InstallationError>,
+) -> Result<T, super::InstallationError> {
     let reporter = Reporter::start(
         enabled,
         std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),
@@ -349,8 +349,11 @@ mod tests {
     fn progress_preserves_disk_refusal() {
         assert_eq!(
             during(false, VERIFY_PACKAGE, |_| Err::<(), _>(
-                "disk refusal".into()
-            )),
+                crate::installation::InstallationError::Interrupted(std::io::Error::other(
+                    "disk refusal"
+                ))
+            ))
+            .map_err(|error| error.to_string()),
             Err("disk refusal".into())
         );
     }

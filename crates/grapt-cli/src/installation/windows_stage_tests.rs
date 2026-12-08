@@ -187,7 +187,9 @@ fn interrupted_transition_recovers_with_both_verified_versions_held() -> Result 
         transition::activate_verified(&prefix, &a)?;
         let stopped = transition::activate_with(&prefix, B, |seen| {
             if std::mem::discriminant(&seen) == std::mem::discriminant(&boundary) {
-                Err("named transition interruption".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("named transition interruption"),
+                ))
             } else {
                 Ok(())
             }
@@ -452,10 +454,12 @@ fn held_launcher_refuses_refresh_without_changing_receipt_or_selection() -> Resu
     let lease = io::regular(&launcher)?;
     let refresh = super::windows_bootstrap::prepare_update(&prefix, &b, true)?;
     let refusal = refresh.finish();
-    assert!(refusal.is_err_and(
-        |message| message.contains("fixed launcher cannot be refreshed")
-            && message.contains("extracted package's grapt.exe")
-    ));
+    assert!(refusal.is_err_and(|message| message
+        .to_string()
+        .contains("fixed launcher cannot be refreshed")
+        && message
+            .to_string()
+            .contains("extracted package's grapt.exe")));
     assert_eq!(std::fs::read(&launcher)?, before);
     assert_eq!(std::fs::read(prefix.join("bootstrap.json"))?, receipt);
     assert_eq!(

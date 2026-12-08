@@ -48,10 +48,12 @@ fn seat02_native_launch_uses_the_same_explicit_bypass_selection() -> Result<(), 
         &["--profile", "profile", "--dangerously-bypass-permissions"].map(str::to_owned),
         current.clone(),
         None,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(command.preset, Some("bypass"));
     let default =
-        TerminalCommand::parse(&["--profile", "profile"].map(str::to_owned), current, None)?;
+        TerminalCommand::parse(&["--profile", "profile"].map(str::to_owned), current, None)
+            .map_err(|error| error.to_string())?;
     assert_eq!(default.preset, None);
     assert!(grapt_cli::command::terminal::HELP.contains("disables ALL permission checks"));
     Ok(())

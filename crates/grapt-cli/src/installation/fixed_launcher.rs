@@ -1,5 +1,6 @@
 //! Prepare the stable launcher before activation, under the staging writer.
 
+use crate::installation::{error::LauncherError, InstallationError};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -28,12 +29,12 @@ pub(in super::super) struct Prepared {
 }
 
 impl Prepared {
-    pub(in super::super) fn recheck(&self) -> Result<(), String> {
+    pub(in super::super) fn recheck(&self) -> Result<(), InstallationError> {
         self.stamp.recheck(&self.path)
     }
 }
 
-fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, String> {
+fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, InstallationError> {
     let (sha, bytes, _executable, stamp) = package::fingerprint(path, BYTES)?;
     #[cfg(unix)]
     {
@@ -41,13 +42,11 @@ fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, String> {
         let mode = stamp
             .file
             .metadata()
-            .map_err(|error| error.to_string())?
+            .map_err(LauncherError::Failure)?
             .permissions()
             .mode();
         if !_executable || mode & 0o022 != 0 {
-            return Err(
-                "fixed bundled launcher is not executable or is writable by other users".into(),
-            );
+            return Err(LauncherError::FixedBundledLauncherExecutableWritable.into());
         }
     }
     if receipt.schema != SCHEMA
@@ -56,7 +55,7 @@ fn verify(path: &Path, receipt: &Receipt) -> Result<Stamp, String> {
         || receipt.bytes != bytes
         || receipt.sha256 != sha
     {
-        return Err("fixed installation launcher differs from its receipt".into());
+        return Err(LauncherError::FixedLauncherDiffersReceipt.into());
     }
     Ok(stamp)
 }
@@ -66,7 +65,7 @@ fn prepare_named(
     package: &package::Package,
     name: &str,
     record: &str,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, InstallationError> {
     let bin = prefix.join("bin");
     stage::directory(&bin)?;
     let path = bin.join(name);
@@ -75,19 +74,14 @@ fn prepare_named(
     let receipt = match std::fs::symlink_metadata(&receipt_path) {
         Ok(_) => Some(
             serde_json::from_slice::<Receipt>(&io::read(&receipt_path, RECORD_BYTES)?)
-                .map_err(|_| "installation bootstrap receipt is malformed")?,
+                .map_err(LauncherError::BootstrapReceiptMalformed)?,
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(format!(
-                "installation bootstrap is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::BootstrapUnreadable(error).into()),
     };
     match std::fs::symlink_metadata(&path) {
         Ok(_) => {
-            let receipt = receipt.ok_or("fixed installation launcher has no receipt")?;
+            let receipt = receipt.ok_or(LauncherError::FixedLauncherReceipt)?;
             return verify_existing_launcher(
                 package,
                 name,
@@ -98,15 +92,10 @@ fn prepare_named(
             );
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "fixed installation launcher is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::FixedLauncherUnreadable(error).into()),
     }
     if name == "grapt.exe" && transition::pointer(prefix)?.is_some() {
-        return Err("active installation is missing its fixed launcher; activation refused".into());
+        return Err(LauncherError::ActiveMissingFixedLauncher.into());
     }
     let receipt = match receipt {
         Some(receipt) => receipt,
@@ -116,20 +105,15 @@ fn prepare_named(
             match std::fs::symlink_metadata(&temporary) {
                 Ok(_) => {
                     drop(io::regular(&temporary)?);
-                    std::fs::remove_file(&temporary).map_err(|error| {
-                        format!("launcher partial cannot be removed: {:?}", error.kind())
-                    })?;
+                    std::fs::remove_file(&temporary)
+                        .map_err(LauncherError::LauncherPartialRemoved)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "launcher partial is unreadable: {:?}",
-                        error.kind()
-                    ))
-                }
+                Err(error) => return Err(LauncherError::LauncherPartialUnreadable(error).into()),
             }
             package.recheck(&package.root)?;
-            let input = launcher_input(package, name)?.ok_or(PRE_RENAME)?;
+            let input =
+                launcher_input(package, name)?.ok_or(LauncherError::PreRename(PRE_RENAME))?;
             stage::copy(&package.root.join(&input.relative), &temporary, input)?;
             io::sync_directory(&bin)?;
             let receipt = Receipt {
@@ -141,8 +125,7 @@ fn prepare_named(
             verify(&temporary, &receipt)?;
             io::replace(
                 &receipt_path,
-                &serde_json::to_vec(&receipt)
-                    .map_err(|_| "installation bootstrap receipt cannot be encoded")?,
+                &serde_json::to_vec(&receipt).map_err(LauncherError::EncodeBootstrapReceipt)?,
             )?;
             receipt
         }
@@ -153,12 +136,7 @@ fn prepare_named(
     let differs = launcher_input(package, name)?
         .is_some_and(|input| receipt.sha256 != input.sha256 || receipt.bytes != input.bytes)
         .then(|| receipt.source_commit.clone());
-    std::fs::rename(&temporary, &path).map_err(|error| {
-        format!(
-            "fixed installation launcher cannot be published: {:?}",
-            error.kind()
-        )
-    })?;
+    std::fs::rename(&temporary, &path).map_err(LauncherError::FixedLauncherPublished)?;
     io::sync_directory(&bin)?;
     #[cfg(target_os = "linux")]
     let stamp = stamp.after_rename(&path)?;
@@ -179,7 +157,7 @@ fn prepare_named(
 fn launcher_input<'a>(
     package: &'a package::Package,
     name: &str,
-) -> Result<Option<&'a package::Input>, String> {
+) -> Result<Option<&'a package::Input>, InstallationError> {
     if name == Inventory::Current.cli() && !package.inventory.has_current_cli() {
         return Ok(None);
     }
@@ -189,7 +167,9 @@ fn launcher_input<'a>(
         .iter()
         .find(|input| input.relative == Path::new(cli))
         .map(Some)
-        .ok_or_else(|| "verified package has no CLI launcher".into())
+        .ok_or(InstallationError::Launcher(
+            LauncherError::MissingVerifiedCliLauncher,
+        ))
 }
 
 pub(in super::super) enum Update {
@@ -209,7 +189,7 @@ pub(in super::super) struct Refresh {
 impl Update {
     /// Publish or recheck the launcher. The result names the launcher's own
     /// build when it was retained and differs from the activated one.
-    pub(in super::super) fn finish(&self) -> Result<Option<String>, String> {
+    pub(in super::super) fn finish(&self) -> Result<Option<String>, InstallationError> {
         match self {
             Self::Retain(prepared) => {
                 prepared.recheck()?;
@@ -223,12 +203,16 @@ impl Update {
     }
 
     #[cfg(test)]
-    pub(in super::super) fn interrupt_after_launcher(&self) -> Result<(), String> {
+    pub(in super::super) fn interrupt_after_launcher(&self) -> Result<(), InstallationError> {
         match self {
-            Self::Refresh(prepared) => {
-                prepared.publish(|| Err("named launcher publication interruption".into()))
-            }
-            Self::Retain(_) => Err("fixture requires explicit launcher refresh".into()),
+            Self::Refresh(prepared) => prepared.publish(|| {
+                Err(InstallationError::Interrupted(std::io::Error::other(
+                    "named launcher publication interruption",
+                )))
+            }),
+            Self::Retain(_) => Err(InstallationError::Interrupted(std::io::Error::other(
+                "fixture requires explicit launcher refresh",
+            ))),
         }
     }
 }
@@ -236,13 +220,16 @@ impl Update {
 impl Refresh {
     // Only the installation command, holding prefix EX, calls this. The
     // closure is the same test-only boundary technique as transition.rs.
-    fn publish(&self, after_file: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    fn publish(
+        &self,
+        after_file: impl FnOnce() -> Result<(), InstallationError>,
+    ) -> Result<(), InstallationError> {
         self.stamp.recheck(&self.temporary)?;
         match &self.previous {
             Some(previous) => previous.recheck(&self.path)?,
             None => match std::fs::symlink_metadata(&self.path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                _ => return Err("fixed launcher appeared during preparation; retry".into()),
+                _ => return Err(LauncherError::LauncherAppeared.into()),
             },
         }
         std::fs::rename(&self.temporary, &self.path).map_err(|error| {
@@ -251,12 +238,12 @@ impl Refresh {
             } else {
                 "retry installation from the extracted package"
             };
-            format!("fixed launcher cannot be refreshed: {:?}; {remedy}", error.kind())
+            InstallationError::Launcher(LauncherError::Publish { remedy, source: error })
         })?;
         io::sync_directory(
             self.path
                 .parent()
-                .ok_or("fixed launcher has no directory")?,
+                .ok_or(LauncherError::FixedLauncherDirectory)?,
         )?;
         #[cfg(target_os = "linux")]
         let stamp = self.stamp.after_rename(&self.path)?;
@@ -265,8 +252,7 @@ impl Refresh {
         after_file()?;
         io::replace(
             &self.receipt_path,
-            &serde_json::to_vec(&self.receipt)
-                .map_err(|_| "installation bootstrap receipt cannot be encoded")?,
+            &serde_json::to_vec(&self.receipt).map_err(LauncherError::EncodeBootstrapReceipt)?,
         )?;
         stamp.recheck(&self.path)
     }
@@ -278,7 +264,7 @@ pub(in super::super) fn prepare_update_named(
     refresh: bool,
     name: &str,
     record: &str,
-) -> Result<Update, String> {
+) -> Result<Update, InstallationError> {
     if !refresh {
         return prepare_named(prefix, package, name, record)
             .map(Box::new)
@@ -302,36 +288,24 @@ pub(in super::super) fn prepare_update_named(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("fixed launcher is unreadable: {:?}", error.kind())),
+        Err(error) => return Err(LauncherError::FixedLauncherUnreadableSource(error).into()),
     };
     match std::fs::symlink_metadata(prefix.join(record)) {
         Ok(_) => {
             io::read(&prefix.join(record), RECORD_BYTES)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "installation bootstrap is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::BootstrapUnreadable(error).into()),
     }
     match std::fs::symlink_metadata(&temporary) {
         Ok(_) => {
             drop(io::regular(&temporary)?);
-            std::fs::remove_file(&temporary).map_err(|error| {
-                format!("launcher partial cannot be removed: {:?}", error.kind())
-            })?;
+            std::fs::remove_file(&temporary).map_err(LauncherError::LauncherPartialRemoved)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!(
-                "launcher partial is unreadable: {:?}",
-                error.kind()
-            ))
-        }
+        Err(error) => return Err(LauncherError::LauncherPartialUnreadable(error).into()),
     }
-    let input = launcher_input(package, name)?.ok_or(PRE_RENAME)?;
+    let input = launcher_input(package, name)?.ok_or(LauncherError::PreRename(PRE_RENAME))?;
     stage::copy(&package.root.join(&input.relative), &temporary, input)?;
     io::sync_directory(&bin)?;
     let receipt = Receipt {
@@ -355,7 +329,7 @@ pub(in super::super) fn prepare_update_named(
 pub(in super::super) fn prepare(
     prefix: &Path,
     package: &package::Package,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, InstallationError> {
     prepare_named(prefix, package, "grapt.exe", "bootstrap.json")
 }
 
@@ -364,7 +338,7 @@ pub(in super::super) fn prepare_update(
     prefix: &Path,
     package: &package::Package,
     refresh: bool,
-) -> Result<Update, String> {
+) -> Result<Update, InstallationError> {
     prepare_update_named(prefix, package, refresh, "grapt.exe", "bootstrap.json")
 }
 
@@ -374,7 +348,7 @@ fn verify_existing_launcher(
     path: PathBuf,
     receipt: Receipt,
     #[cfg(target_os = "linux")] receipt_path: &Path,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, InstallationError> {
     let input = launcher_input(package, name)?;
     let differs =
         input.is_some_and(|input| receipt.sha256 != input.sha256 || receipt.bytes != input.bytes);
@@ -401,11 +375,16 @@ fn verify_existing_launcher(
                 sha256: input.sha256.clone(),
                 bytes: input.bytes,
             };
-            let stamp = verify(&path, &replacement).map_err(|_| reason)?;
+            let stamp = verify(&path, &replacement).map_err(|verification| {
+                LauncherError::RecoverReceipt {
+                    original: Box::new(reason),
+                    verification: Box::new(verification),
+                }
+            })?;
             io::replace(
                 receipt_path,
                 &serde_json::to_vec(&replacement)
-                    .map_err(|_| "launcher recovery receipt cannot be encoded")?,
+                    .map_err(LauncherError::LauncherRecoveryReceiptEncoded)?,
             )?;
             stamp.recheck(&path)?;
             return Ok(Prepared {

@@ -165,16 +165,64 @@ pub struct HostFailure {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{message}")]
+#[derive(Clone)]
 pub struct CommandFailure {
     class: ExitClass,
     message: String,
+    source: Option<std::sync::Arc<dyn std::error::Error + Send + Sync>>,
 }
+
+impl std::fmt::Display for CommandFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source.as_deref().map(|source| source as _)
+    }
+}
+
+impl std::fmt::Debug for CommandFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandFailure")
+            .field("class", &self.class)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+impl PartialEq for CommandFailure {
+    fn eq(&self, other: &Self) -> bool {
+        self.class == other.class && self.message == other.message
+    }
+}
+
+impl Eq for CommandFailure {}
 
 impl CommandFailure {
     pub(crate) fn new(class: ExitClass, message: String) -> Self {
-        Self { class, message }
+        Self {
+            class,
+            message,
+            source: None,
+        }
+    }
+
+    pub(crate) fn caused_by(
+        class: ExitClass,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            class,
+            message: source.to_string(),
+            source: Some(std::sync::Arc::new(source)),
+        }
+    }
+
+    pub(crate) fn with_message(self, message: String) -> Self {
+        Self { message, ..self }
     }
 
     pub const fn exit_class(&self) -> ExitClass {
@@ -182,13 +230,14 @@ impl CommandFailure {
     }
 
     pub(crate) fn context(self, context: &str) -> Self {
-        Self::new(self.class, format!("{context}: {}", self.message))
+        let message = format!("{context}: {}", self.message);
+        self.with_message(message)
     }
 }
 
 impl From<ApiClientError> for CommandFailure {
     fn from(error: ApiClientError) -> Self {
-        Self::new(error.exit_class(), error.to_string())
+        Self::caused_by(error.exit_class(), error)
     }
 }
 

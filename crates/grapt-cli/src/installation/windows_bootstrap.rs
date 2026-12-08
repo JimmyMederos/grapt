@@ -1,5 +1,6 @@
 //! The fixed Windows launcher selects immutable versions without moving them.
 
+use crate::installation::{error::LauncherError, InstallationError};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ fn shim_prefix(binary: &Path) -> Option<&Path> {
     Some(prefix)
 }
 
-pub(super) fn installed_prefix(binary: &Path) -> Result<Option<&Path>, String> {
+pub(super) fn installed_prefix(binary: &Path) -> Result<Option<&Path>, InstallationError> {
     let Some(prefix) = shim_prefix(binary) else {
         return Ok(None);
     };
@@ -45,12 +46,7 @@ pub(super) fn installed_prefix(binary: &Path) -> Result<Option<&Path>, String> {
         match std::fs::symlink_metadata(prefix.join(name)) {
             Ok(_) => return Ok(Some(prefix)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "installation marker is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
+            Err(error) => return Err(LauncherError::MarkerUnreadable(error).into()),
         }
     }
     Ok(None)
@@ -66,13 +62,13 @@ struct Selection<'a> {
 
 /// `binary`'s installation when it is the fixed launcher, contained in
 /// `local`; `None` for any other binary.
-fn select<'a>(binary: &'a Path, local: &Path) -> Result<Option<Selection<'a>>, String> {
+fn select<'a>(binary: &'a Path, local: &Path) -> Result<Option<Selection<'a>>, InstallationError> {
     let Some(prefix) = shim_prefix(binary) else {
         return Ok(None);
     };
     contained(prefix, local)?;
-    io::directory(binary.parent().ok_or("fixed shim has no directory")?)?;
-    let guard = PrefixGuard::shared(prefix).map_err(|error| error.to_string())?;
+    io::directory(binary.parent().ok_or(LauncherError::FixedShimDirectory)?)?;
+    let guard = PrefixGuard::shared(prefix)?;
     let identity = windows_pointer::read(prefix)?;
     Ok(Some(Selection {
         prefix,
@@ -98,13 +94,14 @@ impl ActiveServer {
 }
 
 /// The active build's `grapt.exe` when `binary` is the fixed launcher.
-pub(super) fn active_server(binary: &Path, local: &Path) -> Result<Option<ActiveServer>, String> {
+pub(super) fn active_server(
+    binary: &Path,
+    local: &Path,
+) -> Result<Option<ActiveServer>, InstallationError> {
     let Some(selection) = select(binary, local)? else {
         return Ok(None);
     };
-    let identity = selection
-        .identity
-        .ok_or("installation has no active build; install a local package first")?;
+    let identity = selection.identity.ok_or(LauncherError::ActiveBuild)?;
     let binary = selection
         .prefix
         .join("versions")
@@ -121,11 +118,10 @@ pub(super) fn active_server(binary: &Path, local: &Path) -> Result<Option<Active
 
 // Resolve through only real existing ancestors before creating anything. The
 // remaining suffix is bounded and contains only normal direct-disk components.
-pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, String> {
+pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, InstallationError> {
     io::direct_path(prefix)?;
     io::directory(local)?;
-    let local = std::fs::canonicalize(local)
-        .map_err(|error| format!("user installation route is unreadable: {:?}", error.kind()))?;
+    let local = std::fs::canonicalize(local).map_err(LauncherError::InspectUserRoute)?;
     let mut ancestor = prefix.to_path_buf();
     let mut suffix = Vec::new();
     loop {
@@ -138,41 +134,33 @@ pub(super) fn creation_prefix(prefix: &Path, local: &Path) -> Result<PathBuf, St
                 suffix.push(
                     ancestor
                         .file_name()
-                        .ok_or("installation prefix has no direct disk ancestor")?
+                        .ok_or(LauncherError::PrefixDirectDiskAncestor)?
                         .to_os_string(),
                 );
                 if !ancestor.pop() {
-                    return Err("installation prefix has no direct disk ancestor".into());
+                    return Err(LauncherError::PrefixDirectDiskAncestor.into());
                 }
             }
-            Err(error) => {
-                return Err(format!(
-                    "installation prefix is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
+            Err(error) => return Err(LauncherError::PrefixUnreadable(error).into()),
         }
     }
-    let mut resolved = std::fs::canonicalize(&ancestor)
-        .map_err(|error| format!("installation prefix cannot be resolved: {:?}", error.kind()))?;
+    let mut resolved = std::fs::canonicalize(&ancestor).map_err(LauncherError::PrefixResolved)?;
     for part in suffix.into_iter().rev() {
         resolved.push(part);
     }
     if resolved == local || !resolved.starts_with(&local) {
-        return Err("installation prefix must be inside LOCALAPPDATA".into());
+        return Err(LauncherError::PrefixInsideLocalAppData.into());
     }
     Ok(resolved)
 }
 
-fn contained(prefix: &Path, local: &Path) -> Result<(), String> {
+fn contained(prefix: &Path, local: &Path) -> Result<(), InstallationError> {
     io::directory(local)?;
     io::directory(prefix)?;
-    let local = std::fs::canonicalize(local)
-        .map_err(|error| format!("user installation route is unreadable: {:?}", error.kind()))?;
-    let prefix = std::fs::canonicalize(prefix)
-        .map_err(|error| format!("installation prefix is unreadable: {:?}", error.kind()))?;
+    let local = std::fs::canonicalize(local).map_err(LauncherError::InspectUserRoute)?;
+    let prefix = std::fs::canonicalize(prefix).map_err(LauncherError::PrefixUnreadable)?;
     if prefix == local || !prefix.starts_with(local) {
-        return Err("installation prefix must be inside LOCALAPPDATA".into());
+        return Err(LauncherError::PrefixInsideLocalAppData.into());
     }
     Ok(())
 }
@@ -188,7 +176,7 @@ pub(super) async fn redirect(
     local: &Path,
     arguments: &[OsString],
     environment: super::RedirectEnvironment,
-) -> Result<Option<i32>, String> {
+) -> Result<Option<i32>, InstallationError> {
     let Some(Selection {
         prefix,
         guard,
@@ -200,9 +188,7 @@ pub(super) async fn redirect(
     let identity = match identity {
         Some(identity) => identity,
         None if mutation(arguments) => return Ok(None),
-        None => {
-            return Err("installation has no active build; install a local package first".into())
-        }
+        None => return Err(LauncherError::ActiveBuild.into()),
     };
     // A build from before the product rename ships its CLI under the legacy
     // name; use it only when the current one is genuinely absent.
@@ -222,13 +208,13 @@ pub(super) async fn redirect(
         }
         super::RedirectEnvironment::Inherited => std::process::Command::new(&selected),
     });
-    let mut interrupt = tokio::signal::windows::ctrl_c()
-        .map_err(|error| format!("interrupt listener cannot start: {:?}", error.kind()))?;
+    let mut interrupt =
+        tokio::signal::windows::ctrl_c().map_err(LauncherError::InterruptListenerStart)?;
     let mut child = command
         .args(arguments)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| format!("active build cannot start: {:?}", error.kind()))?;
+        .map_err(LauncherError::ActiveBuildStart)?;
     drop(binary_lease);
     let retained = if mutation(arguments) {
         // The child must acquire prefix EX itself. Retaining the shim's SH
@@ -240,7 +226,7 @@ pub(super) async fn redirect(
     };
     let status = loop {
         tokio::select! {
-            result = child.wait() => break result.map_err(|error| format!("active build wait failed: {:?}", error.kind()))?,
+            result = child.wait() => break result.map_err(LauncherError::ActiveBuildWait)?,
             _ = interrupt.recv() => {}
         }
     };

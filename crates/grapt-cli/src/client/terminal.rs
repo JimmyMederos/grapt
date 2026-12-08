@@ -23,15 +23,18 @@ mod secret_input;
 mod selection;
 
 /// Share the established hidden terminal reader with the login operator.
-pub(crate) fn read_api_key(permits_empty: bool) -> Result<String, String> {
+pub(crate) fn read_api_key(permits_empty: bool) -> Result<String, ApiKeyInputError> {
     let prompt = if permits_empty {
         "API key (hidden; Enter for no key): "
     } else {
         "API key (hidden): "
     };
-    secret_input::read_secret(prompt, permits_empty)
-        .map_err(|reason| reason.replace("; nothing was created", ""))
+    secret_input::read_secret(prompt, permits_empty).map_err(ApiKeyInputError)
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.to_string().replace("; nothing was created", ""))]
+pub(crate) struct ApiKeyInputError(#[source] secret_input::SecretInputError);
 
 const PRODUCT_DRAIN: Duration = Duration::from_secs(20);
 const REAP: Duration = Duration::from_secs(5);
@@ -76,10 +79,8 @@ async fn run_with_binaries(
     run_with_binaries_inner(command, product, terminal, host)
         .await
         .map_err(|error| {
-            CommandFailure::new(
-                error.exit_class(),
-                crate::server_log::failure(&profile, error.to_string()),
-            )
+            let message = crate::server_log::failure(&profile, error.to_string());
+            error.with_message(message)
         })
 }
 
@@ -101,7 +102,9 @@ async fn run_with_binaries_inner(
     let directory = repository
         .to_str()
         .ok_or("repository must be a UTF-8 path")?;
-    let approval = match profile_trust::authorize(&command, &repository)? {
+    let approval = match profile_trust::authorize(&command, &repository)
+        .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?
+    {
         profile_trust::Authorization::Revoked => return Ok(0),
         profile_trust::Authorization::Launch(approval) => approval,
     };
@@ -129,7 +132,8 @@ async fn run_with_binaries_inner(
         return hosted::run(&command, directory, hosted).await;
     }
     // Held until the product is ready, and so holds its own shared guard.
-    let server = crate::installation::server_launch(product)?;
+    let server = crate::installation::server_launch(product)
+        .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     let mut child = spawn_product(server.binary(), &command.profile, start.approval).await?;
     let pid = match child.id() {
         Some(pid) => pid,
@@ -140,7 +144,7 @@ async fn run_with_binaries_inner(
     };
     let ready = ready::start(&mut child, &discovery, pid).await;
     drop(server);
-    let ready = ready?;
+    let ready = ready.map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     // Keep the receipt pipe open: the product writes its bounded final receipt
     // during drain. Closing it early would turn a clean shutdown into a broken pipe.
     let health = match ready.product_health().and_then(|health| {
@@ -249,7 +253,9 @@ async fn spawn_product(
     profile: &Path,
     approval: Option<String>,
 ) -> Result<Child, CommandFailure> {
-    crate::client::chatgpt::renew_before_start(profile).await?;
+    crate::client::chatgpt::renew_before_start(profile)
+        .await
+        .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
     let mut launch = Command::new(product);
@@ -343,11 +349,14 @@ const TERMINAL_WINDOW: &str =
     "product did not publish its own readiness within the launch allowance";
 
 /// Appends a cleanup failure without losing the original refusal.
-fn preserved_refusal_with_cleanup_error(refusal: &str, cleanup_error: &str) -> String {
+fn preserved_refusal_with_cleanup_error(
+    refusal: &str,
+    cleanup_error: &dyn std::fmt::Display,
+) -> String {
     format!("{refusal}; exact-child cleanup also failed: {cleanup_error}")
 }
 
-fn startup_feedback(child_pid: u32, error: crate::ReadinessWait) -> String {
+fn startup_feedback(child_pid: u32, error: &crate::ReadinessWait) -> String {
     match error {
         crate::ReadinessWait::Child(reason) => format!("product startup failed: {reason}"),
         crate::ReadinessWait::StatusFailed(reason) => format!("product startup failed: {reason}"),
@@ -356,14 +365,80 @@ fn startup_feedback(child_pid: u32, error: crate::ReadinessWait) -> String {
         ),
         crate::ReadinessWait::Window(observation) => format!(
             "{}; check the installation and profile before trying again",
-            crate::executor::window_refusal(TERMINAL_WINDOW, child_pid, &observation)
+            crate::executor::window_refusal(TERMINAL_WINDOW, child_pid, observation)
         ),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProfileSetupError {
+    #[error("profile directory {} cannot be created: {:?}; name another with --profile", path.display(), source.kind())]
+    Parent {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("setup cannot start {}: {:?}; reinstall grapt and run it from where it was installed", product.display(), source.kind())]
+    Spawn {
+        product: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("setup feedback pipe is absent")]
+    MissingFeedback,
+    #[error("setup feedback is unreadable")]
+    ReadFeedback(#[source] std::io::Error),
+    #[error("setup feedback exceeded its bound")]
+    FeedbackTooLarge,
+    #[error("setup exit is unreadable")]
+    Wait(#[source] std::io::Error),
+    #[error("setup feedback is invalid")]
+    InvalidFeedback(#[source] std::str::Utf8Error),
+    #[error("{}; existing account inputs were not changed; preserve any partial new profile", .0.trim())]
+    Refused(String),
+    #[error("setup cancellation observer failed")]
+    CancelSignal(#[source] std::io::Error),
+    #[error("setup cancelled; preserve any partial new profile and choose another directory")]
+    Cancelled,
+    #[error("setup exceeded its allowance; preserve any partial new profile and choose another directory")]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error(transparent)]
+    Cleanup(#[from] ChildCleanupError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ChildCleanupError {
+    #[error("owned product exit is unreadable: {:?}", .0.kind())]
+    ProductWait(#[source] std::io::Error),
+    #[error("terminal exit is unreadable: {:?}", .0.kind())]
+    TerminalWait(#[source] std::io::Error),
+    #[error("product exceeded its drain allowance and was reaped; restart to reconcile interrupted work")]
+    DrainTimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("terminal exceeded its exit allowance and was reaped; restore terminal settings before restarting")]
+    TerminalTimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("owned process termination failed: {:?}", .0.kind())]
+    Kill(#[source] std::io::Error),
+    #[error("owned process could not be reaped within its allowance")]
+    ReapTimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("owned process exit is unreadable: {:?}", .0.kind())]
+    Wait(#[source] std::io::Error),
+}
+
+impl From<ProfileSetupError> for CommandFailure {
+    fn from(error: ProfileSetupError) -> Self {
+        Self::caused_by(crate::ExitClass::Usage, error)
+    }
+}
+
+impl From<ChildCleanupError> for CommandFailure {
+    fn from(error: ChildCleanupError) -> Self {
+        Self::caused_by(crate::ExitClass::Usage, error)
     }
 }
 
 /// Setup creates the profile itself, but the user configuration directory it
 /// lives in may not exist yet on a fresh machine. It is private to the user.
-pub(crate) fn create_profile_parent(profile: &Path) -> Result<(), String> {
+pub(crate) fn create_profile_parent(profile: &Path) -> Result<(), ProfileSetupError> {
     let Some(parent) = profile.parent() else {
         return Ok(());
     };
@@ -371,20 +446,19 @@ pub(crate) fn create_profile_parent(profile: &Path) -> Result<(), String> {
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(parent).map_err(|error| {
-        format!(
-            "profile directory {} cannot be created: {:?}; name another with --profile",
-            parent.display(),
-            error.kind()
-        )
-    })
+    builder
+        .create(parent)
+        .map_err(|source| ProfileSetupError::Parent {
+            path: parent.to_path_buf(),
+            source,
+        })
 }
 
 async fn initialize_profile(
     product: &Path,
     profile: &Path,
     source: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), ProfileSetupError> {
     let mut command = Command::new(product);
     command.arg("init-profile").arg("--service").arg(profile);
     if let Some(source) = source {
@@ -396,39 +470,34 @@ async fn initialize_profile(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| {
-            format!(
-                "setup cannot start {}: {:?}; reinstall grapt and run it from where it was installed",
-                product.display(),
-                error.kind()
-            )
+        .map_err(|source| ProfileSetupError::Spawn {
+            product: product.to_path_buf(),
+            source,
         })?;
     let result = tokio::select! {
         result = tokio::time::timeout(PRODUCT_DRAIN, async {
-        let stderr = child.stderr.take().ok_or("setup feedback pipe is absent")?;
+        let stderr = child.stderr.take().ok_or(ProfileSetupError::MissingFeedback)?;
         let mut bytes = Vec::new();
         stderr
             .take(8_193)
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| "setup feedback is unreadable")?;
+            .map_err(ProfileSetupError::ReadFeedback)?;
         if bytes.len() > 8_192 {
-            return Err("setup feedback exceeded its bound".to_owned());
+            return Err(ProfileSetupError::FeedbackTooLarge);
         }
-        let status = child.wait().await.map_err(|_| "setup exit is unreadable")?;
+        let status = child.wait().await.map_err(ProfileSetupError::Wait)?;
         if !status.success() {
-            let feedback = String::from_utf8(bytes).map_err(|_| "setup feedback is invalid")?;
-            return Err(format!(
-                "{}; existing account inputs were not changed; preserve any partial new profile",
-                feedback.trim()
-            ));
+            let feedback = String::from_utf8(bytes)
+                .map_err(|error| ProfileSetupError::InvalidFeedback(error.utf8_error()))?;
+            return Err(ProfileSetupError::Refused(feedback));
         }
         Ok(())
         }) => result,
         signal = tokio::signal::ctrl_c() => {
             force_reap(&mut child).await?;
-            signal.map_err(|_| "setup cancellation observer failed".to_owned())?;
-            return Err("setup cancelled; preserve any partial new profile and choose another directory".into());
+            signal.map_err(ProfileSetupError::CancelSignal)?;
+            return Err(ProfileSetupError::Cancelled);
         }
     };
     match result {
@@ -444,51 +513,47 @@ async fn initialize_profile(
             force_reap(&mut child).await?;
             Err(error)
         }
-        Err(_) => {
+        Err(error) => {
             force_reap(&mut child).await?;
-            Err("setup exceeded its allowance; preserve any partial new profile and choose another directory".into())
+            Err(ProfileSetupError::TimedOut(error))
         }
     }
 }
 
-async fn drain(child: &mut Child) -> Result<ExitStatus, String> {
+async fn drain(child: &mut Child) -> Result<ExitStatus, ChildCleanupError> {
     // EOF is sent only to our child's private pipe, never to an incumbent.
     drop(child.stdin.take());
     match tokio::time::timeout(PRODUCT_DRAIN, child.wait()).await {
-        Ok(status) => {
-            status.map_err(|error| format!("owned product exit is unreadable: {:?}", error.kind()))
-        }
-        Err(_) => {
+        Ok(status) => status.map_err(ChildCleanupError::ProductWait),
+        Err(error) => {
             force_reap(child).await?;
-            Err("product exceeded its drain allowance and was reaped; restart to reconcile interrupted work".into())
+            Err(ChildCleanupError::DrainTimedOut(error))
         }
     }
 }
 
-async fn finish_terminal(child: &mut Child) -> Result<(), String> {
+async fn finish_terminal(child: &mut Child) -> Result<(), ChildCleanupError> {
     match tokio::time::timeout(PRODUCT_DRAIN, child.wait()).await {
         Ok(status) => {
-            status.map_err(|error| format!("terminal exit is unreadable: {:?}", error.kind()))?;
+            status.map_err(ChildCleanupError::TerminalWait)?;
             Ok(())
         }
-        Err(_) => {
+        Err(error) => {
             force_reap(child).await?;
-            Err("terminal exceeded its exit allowance and was reaped; restore terminal settings before restarting".into())
+            Err(ChildCleanupError::TerminalTimedOut(error))
         }
     }
 }
 
-async fn force_reap(child: &mut Child) -> Result<(), String> {
+async fn force_reap(child: &mut Child) -> Result<(), ChildCleanupError> {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return Ok(());
     }
-    child
-        .start_kill()
-        .map_err(|error| format!("owned process termination failed: {:?}", error.kind()))?;
+    child.start_kill().map_err(ChildCleanupError::Kill)?;
     tokio::time::timeout(REAP, child.wait())
         .await
-        .map_err(|_| "owned process could not be reaped within its allowance".to_owned())?
-        .map_err(|error| format!("owned process exit is unreadable: {:?}", error.kind()))?;
+        .map_err(ChildCleanupError::ReapTimedOut)?
+        .map_err(ChildCleanupError::Wait)?;
     Ok(())
 }
 
@@ -713,24 +778,24 @@ mod tests {
 
     #[test]
     fn frc_startup_feedback_distinguishes_exit_unreadable_and_no_readiness() {
-        let exited = startup_feedback(4242, ReadinessWait::Child("product exited (2)".into()));
+        let exited = startup_feedback(4242, &ReadinessWait::Child("product exited (2)".into()));
         let unreadable = startup_feedback(
             4242,
-            ReadinessWait::Discovery(DiscoveryError::Unreadable {
+            &ReadinessWait::Discovery(DiscoveryError::Unreadable {
                 path: "profile/serve-ready.json".into(),
                 kind: std::io::ErrorKind::PermissionDenied,
             }),
         );
         let no_readiness = startup_feedback(
             4242,
-            ReadinessWait::Window(LaunchWindowObservation::for_test(
+            &ReadinessWait::Window(LaunchWindowObservation::for_test(
                 12,
                 Some(DiscoveryError::ReadyAbsent),
             )),
         );
         let unknown_state = startup_feedback(
             4242,
-            ReadinessWait::StatusFailed("product state is unreadable: UnexpectedEof".into()),
+            &ReadinessWait::StatusFailed("product state is unreadable: UnexpectedEof".into()),
         );
         assert!(exited.contains("exited (2)"));
         assert!(unreadable.contains("unreadable"));
@@ -747,11 +812,18 @@ mod tests {
     fn frc_status_failed_cleanup_failure_preserves_the_original_refusal() {
         let refusal = "product startup failed: product state is unreadable: UnexpectedEof";
         let combined =
-            preserved_refusal_with_cleanup_error(refusal, "it was not reaped: kill refused");
+            preserved_refusal_with_cleanup_error(refusal, &"it was not reaped: kill refused");
         assert!(combined.starts_with(refusal));
         assert!(
             combined.ends_with("exact-child cleanup also failed: it was not reaped: kill refused")
         );
         assert_ne!(combined, refusal);
+    }
+}
+
+#[cfg(test)]
+impl From<ChildCleanupError> for String {
+    fn from(error: ChildCleanupError) -> Self {
+        error.to_string()
     }
 }

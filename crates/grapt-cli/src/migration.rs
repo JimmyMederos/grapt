@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub mod agents;
 mod destination;
+mod error;
+pub(crate) use error::ImportError;
+pub use error::MigrationError;
 mod files;
 mod graph;
 mod hooks;
@@ -17,13 +20,15 @@ mod rules;
 mod skills;
 
 /// Preview by default. Existing files and skill directories always win.
-pub fn files(command: ImportCommand) -> Result<Vec<String>, String> {
+pub fn files(command: ImportCommand) -> Result<Vec<String>, MigrationError> {
     let directory = match command.directory {
         Some(path) => PathBuf::from(path),
-        None => std::env::current_dir().map_err(|_| "import working directory is unavailable")?,
+        None => {
+            std::env::current_dir().map_err(MigrationError::ImportWorkingDirectoryUnavailable)?
+        }
     };
     let directory =
-        std::fs::canonicalize(directory).map_err(|_| "import directory cannot be resolved")?;
+        std::fs::canonicalize(directory).map_err(MigrationError::ImportDirectoryResolved)?;
     let home = home()?;
     let mut plan = files::Plan::default();
     match command.kind {
@@ -31,17 +36,19 @@ pub fn files(command: ImportCommand) -> Result<Vec<String>, String> {
             instructions::discover(&directory, &home, command.source, &mut plan)?
         }
         ImportKind::Skills => skills::discover(&directory, &home, command.source, &mut plan)?,
-        _ => return Err("this import kind requires the running service".into()),
+        ImportKind::Mcp | ImportKind::Hooks => {
+            return Err(MigrationError::ImportKindRequiresRunningService);
+        }
     }
     plan.finish(command.apply, command.kind.label(), command.source.label())
 }
 
-fn home() -> Result<PathBuf, String> {
+fn home() -> Result<PathBuf, MigrationError> {
     let value = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .ok_or("import home directory is unavailable")?;
+        .ok_or(MigrationError::ImportHomeDirectoryUnavailable)?;
     let path = PathBuf::from(value);
     if !path.is_absolute() {
-        return Err("import home directory must be absolute".into());
+        return Err(MigrationError::ImportHomeDirectoryAbsolute);
     }
     Ok(path)
 }
@@ -61,25 +68,31 @@ fn roots(directory: &Path, home: &Path, source: ImportSource) -> Vec<(PathBuf, P
     ]
 }
 
-/// Run one explicitly selected import kind. No report contains source contents.
+/// Run one explicitly selected import kind, rendering a diagnostic for the native UI.
 pub async fn run(
     command: ImportCommand,
     limits: crate::CliLimits,
 ) -> Result<Vec<String>, (crate::ExitClass, String)> {
+    run_typed(command, limits)
+        .await
+        .map_err(|error| (error.exit_class(), error.to_string()))
+}
+
+pub(crate) async fn run_typed(
+    command: ImportCommand,
+    limits: crate::CliLimits,
+) -> Result<Vec<String>, ImportError> {
     if command.kind == ImportKind::Hooks && command.source != ImportSource::Claude {
-        return Err((crate::ExitClass::Usage, "hooks supports Claude only".into()));
+        return Err(ImportError::HooksSource);
     }
     match command.kind {
         ImportKind::Mcp => crate::executor::import::report(command, limits).await,
         ImportKind::Hooks => hooks::run(command, limits).await,
-        _ => tokio::task::spawn_blocking(move || files(command))
-            .await
-            .map_err(|_| {
-                (
-                    crate::ExitClass::Output,
-                    "import file reader could not finish".into(),
-                )
-            })?
-            .map_err(|reason| (crate::ExitClass::Usage, reason)),
+        ImportKind::Instructions | ImportKind::Skills => {
+            tokio::task::spawn_blocking(move || files(command))
+                .await
+                .map_err(ImportError::FileReader)?
+                .map_err(ImportError::Files)
+        }
     }
 }

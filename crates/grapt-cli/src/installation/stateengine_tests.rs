@@ -260,7 +260,7 @@ fn fixed_se_launcher_resolves_current_without_relying_on_the_selected_cli() -> R
     let selected = super::super::bundled::selected_root(&launcher)?;
     assert_eq!(selected, b.root);
     assert!(super::super::package::bundled_entry(&selected)
-        .is_err_and(|error| error.contains("does not include StateEngine")));
+        .is_err_and(|error| error.to_string().contains("does not include StateEngine")));
     transition::activate_verified(&prefix, &a)?;
     assert_eq!(super::super::bundled::selected_root(&launcher)?, a.root);
     // A foreign replacement at the stable name is refused, not overwritten.
@@ -307,8 +307,9 @@ fn an_interrupted_linux_fixed_launcher_refresh_recovers_only_known_requested_byt
     transition::activate_verified(&prefix, &a)?;
     let b = stage::install(&prefix, &Package::verify(&source_b)?)?;
     assert!(
-        super::super::launchers::interrupt_bundled_refresh(&prefix, &b)
-            .is_err_and(|error| error.contains("named launcher publication interruption"))
+        super::super::launchers::interrupt_bundled_refresh(&prefix, &b).is_err_and(|error| error
+            .to_string()
+            .contains("named launcher publication interruption"))
     );
     assert_eq!(transition::pointer(&prefix)?.as_deref(), Some(A));
     assert_eq!(std::fs::read(prefix.join("bin/se"))?, body);

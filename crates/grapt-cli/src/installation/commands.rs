@@ -1,5 +1,6 @@
 //! Prepare under writer exclusion; activate under the prefix guard.
 
+use crate::installation::{error::InstallCommandError, InstallationError};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -10,12 +11,9 @@ use grapt_service::installation::PrefixGuard;
 
 use super::{io, package::Package, progress, stage, transition, HELP};
 
-fn default_prefix() -> Result<PathBuf, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("installation binary cannot be located: {:?}", error.kind()))?;
-    if let Some(prefix) = grapt_service::installation::prefix_of_binary(&executable)
-        .map_err(|error| error.to_string())?
-    {
+fn default_prefix() -> Result<PathBuf, InstallationError> {
+    let executable = std::env::current_exe().map_err(InstallCommandError::BinaryLocated)?;
+    if let Some(prefix) = grapt_service::installation::prefix_of_binary(&executable)? {
         return Ok(prefix);
     }
     #[cfg(windows)]
@@ -26,16 +24,18 @@ fn default_prefix() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn user_prefix() -> Result<PathBuf, String> {
+fn user_prefix() -> Result<PathBuf, InstallationError> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .map(|local| local.join("grapt"))
-        .ok_or_else(|| "no user installation directory is known; name LOCALAPPDATA".into())
+        .ok_or(InstallationError::InstallCommand(
+            InstallCommandError::UserDirectoryKnown,
+        ))
 }
 
 #[cfg(target_os = "linux")]
-fn user_prefix() -> Result<PathBuf, String> {
+fn user_prefix() -> Result<PathBuf, InstallationError> {
     let absolute = |key| {
         std::env::var_os(key)
             .map(PathBuf::from)
@@ -44,7 +44,9 @@ fn user_prefix() -> Result<PathBuf, String> {
     absolute("XDG_DATA_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
         .map(|directory| directory.join("grapt"))
-        .ok_or_else(|| "no user installation directory is known; name --prefix".into())
+        .ok_or(InstallationError::InstallCommand(
+            InstallCommandError::UserDirectoryKnownEntry,
+        ))
 }
 
 /// One line when an installation from before the rename sits beside this one.
@@ -58,7 +60,7 @@ fn legacy_prefix_notice(prefix: &Path) -> Option<String> {
     ))
 }
 
-pub(super) fn prefix_directory(path: &Path) -> Result<(), String> {
+pub(super) fn prefix_directory(path: &Path) -> Result<(), InstallationError> {
     #[cfg(windows)]
     io::direct_path(path)?;
     // Create only missing ancestors. Inspect each component before any lock or
@@ -79,22 +81,14 @@ pub(super) fn prefix_directory(path: &Path) -> Result<(), String> {
                 let builder = std::fs::DirBuilder::new();
                 #[cfg(unix)]
                 builder.mode(0o700);
-                builder.create(&current).map_err(|error| {
-                    format!(
-                        "installation directory cannot be created: {:?}",
-                        error.kind()
-                    )
-                })?;
+                builder
+                    .create(&current)
+                    .map_err(InstallCommandError::DirectoryCreated)?;
                 if let Some(parent) = current.parent() {
                     io::sync_directory(parent)?;
                 }
             }
-            Err(error) => {
-                return Err(format!(
-                    "installation directory is unreadable: {:?}",
-                    error.kind()
-                ))
-            }
+            Err(error) => return Err(InstallCommandError::DirectoryUnreadable(error).into()),
         }
     }
     Ok(())
@@ -113,15 +107,18 @@ struct InstallOptions<'a> {
 }
 
 impl<'a> InstallOptions<'a> {
-    fn parse(arguments: &'a [String]) -> Result<Self, String> {
+    fn parse(arguments: &'a [String]) -> Result<Self, InstallationError> {
         if arguments.len() > 7
             || arguments.iter().any(|value| {
                 value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control)
             })
         {
-            return Err(HELP.into());
+            return Err(InstallCommandError::Usage(HELP).into());
         }
-        let command = arguments.first().ok_or(HELP)?.as_str();
+        let command = arguments
+            .first()
+            .ok_or(InstallCommandError::Usage(HELP))?
+            .as_str();
         let mut values = arguments[1..].iter();
         let (mut prefix, mut source, mut profile) = (None, None, None);
         let mut prune = false;
@@ -148,24 +145,24 @@ impl<'a> InstallOptions<'a> {
                 "--prefix" if prefix.is_none() => &mut prefix,
                 "--from" if command == "update" && source.is_none() => &mut source,
                 "--profile" if command == "revert" && profile.is_none() => &mut profile,
-                _ => return Err(HELP.into()),
+                _ => return Err(InstallCommandError::Usage(HELP).into()),
             };
             *slot = Some(PathBuf::from(
                 values
                     .next()
                     .filter(|value| !value.starts_with('-'))
-                    .ok_or(HELP)?,
+                    .ok_or(InstallCommandError::Usage(HELP))?,
             ));
         }
         if command != "update" && command != "revert" && command != "uninstall" {
-            return Err(HELP.into());
+            return Err(InstallCommandError::Usage(HELP).into());
         }
         if command == "update" && source.is_some() == prune {
-            return Err(HELP.into());
+            return Err(InstallCommandError::Usage(HELP).into());
         }
         #[cfg(windows)]
         if prune && (refresh_launcher || no_path) {
-            return Err(HELP.into());
+            return Err(InstallCommandError::Usage(HELP).into());
         }
         Ok(Self {
             command,
@@ -181,7 +178,7 @@ impl<'a> InstallOptions<'a> {
     }
 }
 
-pub(super) async fn run(arguments: &[String]) -> Result<String, String> {
+pub(super) async fn run(arguments: &[String]) -> Result<String, InstallationError> {
     let InstallOptions {
         command,
         prefix,
@@ -193,8 +190,8 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, String> {
         #[cfg(windows)]
         no_path,
     } = InstallOptions::parse(arguments)?;
-    let current = std::env::current_dir()
-        .map_err(|error| format!("current directory unreadable: {:?}", error.kind()))?;
+    let current =
+        std::env::current_dir().map_err(InstallCommandError::CurrentDirectoryUnreadable)?;
     let prefix = match prefix {
         Some(prefix) => prefix,
         None => default_prefix()?,
@@ -208,7 +205,7 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, String> {
     let prefix = {
         let local = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .ok_or("LOCALAPPDATA is unknown; installation remains unchanged")?;
+            .ok_or(InstallCommandError::LocalAppDataUnknown)?;
         super::windows_bootstrap::creation_prefix(&prefix, &local)?
     };
     let source = source.map(|path| {
@@ -226,13 +223,12 @@ pub(super) async fn run(arguments: &[String]) -> Result<String, String> {
     }
     prefix_directory(&prefix)?;
     #[cfg(target_os = "linux")]
-    let prefix = std::fs::canonicalize(&prefix)
-        .map_err(|error| format!("installation prefix cannot be resolved: {:?}", error.kind()))?;
+    let prefix = std::fs::canonicalize(&prefix).map_err(InstallCommandError::PrefixResolved)?;
     // Writer -> activation is the only mutation lock order. Preparation can
     // copy/hash inactive versions while normal starts use the active version.
     let _writer = stage::writer(&prefix)?;
     if command == "uninstall" {
-        let _guard = PrefixGuard::exclusive(&prefix).map_err(|error| error.to_string())?;
+        let _guard = PrefixGuard::exclusive(&prefix)?;
         #[cfg(target_os = "linux")]
         return super::launchers::uninstall(&prefix);
         #[cfg(windows)]
@@ -264,7 +260,7 @@ async fn apply_change(
     profile: Option<PathBuf>,
     #[cfg(windows)] refresh_launcher: bool,
     #[cfg(windows)] no_path: bool,
-) -> Result<String, String> {
+) -> Result<String, InstallationError> {
     let verified_current = progress::during(true, "Verifying current installation", |reporter| {
         transition::verified_current_reporting(prefix, Some(reporter))
     })?;
@@ -308,26 +304,26 @@ async fn apply_change(
     } else {
         None
     };
-    let _guard = PrefixGuard::exclusive(prefix).map_err(|error| error.to_string())?;
+    let _guard = PrefixGuard::exclusive(prefix)?;
     transition::recover_verified(prefix, verified_current.as_ref())?;
     let target = target.ok_or_else(|| {
         if verified_current.is_some() {
-            "installation has no previous build to revert to"
+            InstallCommandError::MissingPredecessor
         } else {
-            "installation has no current build"
+            InstallCommandError::MissingCurrentBuild
         }
     })?;
     if let Some(profile) = selected_profile {
-        let state = transition::state(prefix)?.ok_or("installation has no current build")?;
+        let state = transition::state(prefix)?.ok_or(InstallCommandError::MissingCurrentBuild)?;
         if state.previous.as_deref() != Some(target.commit.as_str()) {
-            return Err("revert predecessor changed during verification; retry".into());
+            return Err(InstallCommandError::RevertPredecessorChangedDuringVerification.into());
         }
         compatible(prefix, &target.commit, target.inventory.server(), &profile).await?;
     }
     #[cfg(windows)]
     let launcher_differs = bootstrap
         .as_ref()
-        .ok_or("installation has no verified launcher")?
+        .ok_or(InstallCommandError::VerifiedLauncher)?
         .finish()?;
     #[cfg(windows)]
     if let Some(bootstrap) = se_bootstrap {
@@ -421,7 +417,7 @@ fn prepare_target(
     current: PathBuf,
     source: Option<PathBuf>,
     profile: Option<PathBuf>,
-) -> Result<(Option<Package>, Option<PathBuf>), String> {
+) -> Result<(Option<Package>, Option<PathBuf>), InstallationError> {
     Ok(if let Some(source) = source {
         let package = Package::verify_reporting(&source, true, progress::VERIFY_PACKAGE)?;
         (
@@ -458,7 +454,7 @@ fn prepare_target(
 
 fn append_inventory_hint(
     prefix: &Path,
-    inventory: Result<Vec<(String, u64)>, String>,
+    inventory: Result<Vec<(String, u64)>, InstallationError>,
     message: &mut String,
 ) {
     match inventory.and_then(|inventory| super::prune::hint(prefix, &inventory)) {
@@ -480,7 +476,7 @@ async fn compatible(
     version: &str,
     server: &str,
     profile: &Path,
-) -> Result<(), String> {
+) -> Result<(), InstallationError> {
     let binary = prefix
         .join("versions")
         .join(version)
@@ -496,32 +492,21 @@ async fn compatible(
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| {
-                format!(
-                    "older build's read-only profile check cannot start: {:?}; revert refused",
-                    error.kind()
-                )
-            })?;
+            .map_err(InstallCommandError::OlderBuildSReadOnly)?;
     let result = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
     match result {
         Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(_)) => Err(
-            "older build refused its read-only profile check; installation remains unchanged"
-                .into(),
-        ),
-        Ok(Err(error)) => Err(format!(
-            "older build check failed: {:?}; installation remains unchanged",
-            error.kind()
-        )),
-        Err(_) => {
-            child.start_kill().map_err(|error| {
-                format!("older build check could not be stopped: {:?}", error.kind())
-            })?;
+        Ok(Ok(_)) => Err(InstallCommandError::OlderBuildRefusedReadOnly.into()),
+        Ok(Err(error)) => Err(InstallCommandError::OlderBuildCheck(error).into()),
+        Err(timeout) => {
+            child
+                .start_kill()
+                .map_err(InstallCommandError::OlderBuildCheckStopped)?;
             tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
-                .map_err(|_| "older build check could not be reaped within 5 seconds")?
-                .map_err(|error| format!("older build check reap failed: {:?}", error.kind()))?;
-            Err("older build check exceeded 10 seconds; revert refused".into())
+                .map_err(InstallCommandError::OlderBuildCheckReapedWithin)?
+                .map_err(InstallCommandError::OlderBuildCheckReap)?;
+            Err(InstallCommandError::OlderBuildCheckSeconds(timeout).into())
         }
     }
 }

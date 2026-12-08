@@ -421,7 +421,7 @@ async fn choose_key_source(
                     limits,
                 )
                 .await
-                .map_err(|error| (ExitClass::Output, error))?;
+                .map_err(|error| (ExitClass::Output, error.to_string()))?;
                     KeyInput::Environment(name.to_owned())
                 }
                 None => KeyInput::Terminal,
@@ -452,7 +452,7 @@ async fn read_key(
             String::new()
         }
         KeyInput::Terminal => crate::client::terminal::read_api_key(permits_empty)
-            .map_err(|reason| (ExitClass::Usage, reason))?,
+            .map_err(|reason| (ExitClass::Usage, reason.to_string()))?,
         KeyInput::Environment(_) => return Err(protocol()),
     };
     Ok(key)
@@ -572,7 +572,7 @@ async fn event(
         limits,
     )
     .await
-    .map_err(|reason| (ExitClass::Output, reason))
+    .map_err(|reason| (ExitClass::Output, reason.to_string()))
 }
 fn not_signed_in(provider: &str, connections: &[Connection]) -> Failure {
     let signed_in = if connections.is_empty() {

@@ -18,6 +18,7 @@
 //! Residual window (stated in the user documentation): the check runs at
 //! update, revert and first install, not at every start.
 
+use crate::installation::InstallationError;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -119,7 +120,7 @@ fn saved(
         &format!("icacls-{index}.out"),
         &[],
     )?;
-    let bytes = io::read(&file, OUTPUT_BYTES).map_err(Refusal::Unverifiable)?;
+    let bytes = io::read(&file, OUTPUT_BYTES).map_err(Refusal::read)?;
     let malformed =
         || Refusal::Unverifiable(format!("icacls saved an unexpected record for {shown}"));
     if !bytes.len().is_multiple_of(2) {
@@ -142,7 +143,10 @@ fn saved(
     if !sddl.starts_with("D:") {
         return Err(malformed());
     }
-    acl::parse(sddl).map_err(|reason| Refusal::Unverifiable(format!("{shown}: {reason}")))
+    acl::parse(sddl).map_err(|source| Refusal::InspectObject {
+        object: shown.to_owned(),
+        source: Box::new(source),
+    })
 }
 
 #[derive(Deserialize)]
@@ -215,11 +219,9 @@ fn owners(tools: &Tools, scratch: &Path, objects: &[PathBuf]) -> Result<Vec<Desc
     for (expected, line) in lines.enumerate() {
         match serde_json::from_str::<Line>(line) {
             Ok(Line::Owner { index, sddl }) if index == expected && index < objects.len() => {
-                descriptors.push(acl::parse(&sddl).map_err(|reason| {
-                    Refusal::Unverifiable(format!(
-                        "{}: {reason}",
-                        super::display_path(&objects[index])
-                    ))
+                descriptors.push(acl::parse(&sddl).map_err(|source| Refusal::InspectObject {
+                    object: super::display_path(&objects[index]),
+                    source: Box::new(source),
                 })?);
             }
             _ => return Err(malformed()),
@@ -272,8 +274,8 @@ fn saved_tree(
                 .and_then(command_path)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let raw = io::read(&file, OUTPUT_BYTES).map_err(Refusal::Unverifiable)?;
-    super::acl_batch::parse(&raw, &expected).map_err(Refusal::Unverifiable)
+    let raw = io::read(&file, OUTPUT_BYTES).map_err(Refusal::read)?;
+    super::acl_batch::parse(&raw, &expected).map_err(Refusal::read)
 }
 
 fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
@@ -319,7 +321,7 @@ fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
         } else {
             saved(&tools, &scratch.0, object, index)?
         };
-        let descriptor = saved.with_owner_of(owner).map_err(Refusal::Unverifiable)?;
+        let descriptor = saved.with_owner_of(owner).map_err(Refusal::read)?;
         let rule = if index < tools.trusted.len() {
             &Rule::System
         } else {
@@ -331,8 +333,8 @@ fn read_and_judge(prefix: &Path, target: &str) -> Result<(), Refusal> {
 }
 
 /// Refuse the activation unless the installation's permissions are safe.
-pub(super) fn verify(prefix: &Path, target: &str) -> Result<(), String> {
+pub(super) fn verify(prefix: &Path, target: &str) -> Result<(), InstallationError> {
     super::progress::during(true, "Checking installation permissions", |_reporter| {
-        read_and_judge(prefix, target).map_err(|refusal| refusal.message())
+        read_and_judge(prefix, target).map_err(InstallationError::Permissions)
     })
 }

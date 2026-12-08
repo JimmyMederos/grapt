@@ -1,5 +1,6 @@
 //! Windows installer I/O preparation; not connected to command dispatch yet.
 
+use crate::installation::{error::InstallFileError, InstallationError};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -11,30 +12,30 @@ const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const SHARE_READ_WRITE: u32 = 3;
 const SHARE_ALL: u32 = 7;
 
-fn failure(context: &str, error: std::io::Error) -> String {
-    format!("installation {context} refused: {:?}", error.kind())
+fn failure(operation: &'static str, source: std::io::Error) -> InstallationError {
+    InstallFileError::WindowsIo { operation, source }.into()
 }
 
 fn linked(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink() || metadata.file_attributes() & REPARSE != 0
 }
 
-pub(super) fn direct_path(path: &Path) -> Result<(), String> {
+pub(super) fn direct_path(path: &Path) -> Result<(), InstallationError> {
     if !path.is_absolute() || path.components().count() > 64 {
-        return Err("installation directory requires a bounded absolute disk path".into());
+        return Err(InstallFileError::DirectoryRequiresBoundedAbsoluteDisk.into());
     }
     for component in path.components() {
         match component {
             Component::Prefix(value)
                 if matches!(value.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
             Component::RootDir | Component::Normal(_) => {}
-            _ => return Err("installation directory is not a direct disk route".into()),
+            _ => return Err(InstallFileError::DirectoryDirectDiskRoute.into()),
         }
     }
     Ok(())
 }
 
-pub(super) fn directory(path: &Path) -> Result<(), String> {
+pub(super) fn directory(path: &Path) -> Result<(), InstallationError> {
     direct_path(path)?;
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -46,38 +47,38 @@ pub(super) fn directory(path: &Path) -> Result<(), String> {
                 continue;
             }
             Component::RootDir | Component::Normal(_) => current.push(component),
-            _ => return Err("installation directory is not a direct disk route".into()),
+            _ => return Err(InstallFileError::DirectoryDirectDiskRoute.into()),
         }
         let metadata = std::fs::symlink_metadata(&current)
             .map_err(|error| failure("directory inspection", error))?;
         if !metadata.is_dir() || linked(&metadata) {
-            return Err("installation directory must be real, not a reparse point".into());
+            return Err(InstallFileError::ReparseDirectory.into());
         }
     }
     Ok(())
 }
 
-pub(super) fn regular(path: &Path) -> Result<File, String> {
+pub(super) fn regular(path: &Path) -> Result<File, InstallationError> {
     regular_with_sharing(path, SHARE_READ_WRITE)
 }
 
 // Temporary hashing readers close before inactive staging is moved. Final-name
 // snapshots retain metadata identities only after that move.
-pub(super) fn snapshot_regular(path: &Path) -> Result<File, String> {
+pub(super) fn snapshot_regular(path: &Path) -> Result<File, InstallationError> {
     regular_with_sharing(path, SHARE_READ_WRITE)
 }
 
 /// Keep the exact bytes immutable while a pathname-based signature reader runs.
-pub(super) fn immutable_regular(path: &Path) -> Result<File, String> {
+pub(super) fn immutable_regular(path: &Path) -> Result<File, InstallationError> {
     regular_with_sharing(path, 1)
 }
 
-fn regular_with_sharing(path: &Path, sharing: u32) -> Result<File, String> {
-    directory(path.parent().ok_or("installation input has no parent")?)?;
+fn regular_with_sharing(path: &Path, sharing: u32) -> Result<File, InstallationError> {
+    directory(path.parent().ok_or(InstallFileError::InputParent)?)?;
     let before =
         std::fs::symlink_metadata(path).map_err(|error| failure("input inspection", error))?;
     if !before.is_file() || linked(&before) {
-        return Err("installation input must be a regular file, not a reparse point".into());
+        return Err(InstallFileError::ReparseOrNonregularInput.into());
     }
     let named =
         same_file::Handle::from_path(path).map_err(|error| failure("input identity", error))?;
@@ -97,18 +98,21 @@ fn regular_with_sharing(path: &Path, sharing: u32) -> Result<File, String> {
     .map_err(|error| failure("input identity", error))?;
     let after = std::fs::symlink_metadata(path).map_err(|error| failure("input recheck", error))?;
     if !opened.is_file() || linked(&opened) || linked(&after) || named != actual {
-        return Err("installation input changed while it was opened".into());
+        return Err(InstallFileError::InputChangedWhileOpened.into());
     }
     Ok(file)
 }
 
 // Retain physical identity at the final name without retaining data access.
 // Windows still refuses moving an ancestor until these handles are closed.
-pub(super) fn snapshot_identity(path: &Path, is_directory: bool) -> Result<File, String> {
+pub(super) fn snapshot_identity(
+    path: &Path,
+    is_directory: bool,
+) -> Result<File, InstallationError> {
     if is_directory {
         directory(path)?;
     } else {
-        directory(path.parent().ok_or("installation input has no parent")?)?;
+        directory(path.parent().ok_or(InstallFileError::InputParent)?)?;
     }
     let flags = OPEN_REPARSE | if is_directory { BACKUP_SEMANTICS } else { 0 };
     let file = OpenOptions::new()
@@ -125,28 +129,28 @@ pub(super) fn snapshot_identity(path: &Path, is_directory: bool) -> Result<File,
         || metadata.is_dir() != is_directory
         || (!is_directory && !metadata.is_file())
     {
-        return Err("installation snapshot input changed while opening".into());
+        return Err(InstallFileError::InputChangedDuringSnapshot.into());
     }
     Ok(file)
 }
 
-pub(super) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
+pub(super) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, InstallationError> {
     let mut bytes = Vec::new();
     regular(path)?
         .take(
             cap.checked_add(1)
-                .ok_or("installation read bound overflows")?,
+                .ok_or(InstallFileError::ReadBoundOverflows)?,
         )
         .read_to_end(&mut bytes)
         .map_err(|error| failure("input read", error))?;
     if bytes.len() as u64 > cap {
-        return Err("installation input exceeds its byte bound".into());
+        return Err(InstallFileError::InputTooLarge.into());
     }
     Ok(bytes)
 }
 
-pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    directory(path.parent().ok_or("installation record has no parent")?)?;
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), InstallationError> {
+    directory(path.parent().ok_or(InstallFileError::RecordParent)?)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -159,7 +163,7 @@ pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| failure("record sync", error))
 }
 
-pub(super) fn sync_directory(path: &Path) -> Result<(), String> {
+pub(super) fn sync_directory(path: &Path) -> Result<(), InstallationError> {
     directory(path)?;
     // FlushFileBuffers requires GENERIC_WRITE. A read-only backup-semantics
     // handle cannot establish durability. Native qualification must prove the
@@ -175,18 +179,18 @@ pub(super) fn sync_directory(path: &Path) -> Result<(), String> {
         .metadata()
         .map_err(|error| failure("directory flush metadata", error))?;
     if !metadata.is_dir() || linked(&metadata) {
-        return Err("installation directory changed before its flush".into());
+        return Err(InstallFileError::DirectoryChangedBeforeFlush.into());
     }
     file.sync_all()
         .map_err(|error| failure("directory sync", error))
 }
 
-pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("installation record has no parent")?;
+pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<(), InstallationError> {
+    let parent = path.parent().ok_or(InstallFileError::RecordParent)?;
     directory(parent)?;
     let mut name = path
         .file_name()
-        .ok_or("installation record has no name")?
+        .ok_or(InstallFileError::RecordName)?
         .to_os_string();
     name.push(".new");
     let temporary = parent.join(name);
@@ -198,7 +202,7 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
             std::fs::remove_file(&temporary)
                 .map_err(|error| failure("temporary removal", error))?;
         }
-        Ok(_) => return Err("installation temporary must be a regular file".into()),
+        Ok(_) => return Err(InstallFileError::ReparseOrNonregularTemporary.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(failure("temporary inspection", error)),
     }

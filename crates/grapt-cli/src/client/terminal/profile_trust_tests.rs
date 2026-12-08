@@ -3,6 +3,7 @@ use super::*;
 fn authorize(command: &TerminalCommand, repository: &Path) -> Result<bool, String> {
     super::authorize_inner(command, repository, false)
         .map(|decision| matches!(decision, super::Authorization::Revoked))
+        .map_err(|error| error.to_string())
 }
 
 struct Fixture(PathBuf);
@@ -27,6 +28,7 @@ impl Fixture {
             self.0.join("repository"),
             Some(self.0.join("user/default")),
         )
+        .map_err(|error| error.to_string())
     }
     fn repository(&self) -> PathBuf {
         self.0.join("repository")
@@ -109,9 +111,14 @@ fn revocation_does_not_report_success_before_directory_publication() -> Result<(
     let result = revoke_record(&root, &record, |directory| {
         assert_eq!(directory, root);
         assert!(!record.exists(), "cut immediately after namespace removal");
-        Err("injected namespace publication failure".into())
+        Err(crate::installation::InstallationError::Interrupted(
+            std::io::Error::other("injected namespace publication failure"),
+        ))
     });
-    assert_eq!(result, Err("injected namespace publication failure".into()));
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("injected namespace publication failure".into())
+    );
     assert!(authorize(&fixture.command(&[])?, &fixture.repository()).is_err());
     Ok(())
 }
@@ -142,7 +149,9 @@ fn a_private_directory_does_not_legitimize_a_foreign_writable_record() -> Result
     }
     grapt_login::profile_security::verify_directory(&root).map_err(|error| error.to_string())?;
     let result = authorize(&fixture.command(&[])?, &fixture.repository());
-    assert!(matches!(result, Err(message) if message.contains("record authority is invalid")));
+    assert!(
+        matches!(result, Err(message) if message.to_string().contains("record authority is invalid"))
+    );
     Ok(())
 }
 

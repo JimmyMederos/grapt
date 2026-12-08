@@ -9,6 +9,29 @@ pub use crate::terminal_command::{ProfileSource, ProfileTrustDecision, TerminalC
 pub const HELP: &str = "usage: grapt\n       grapt code [--profile <profile>] [--trust-profile | --revoke-profile-trust] [--setup <account-directory>] [--model <provider/model>] [--agent <id>] [--reasoning-effort <level>] [--session <id>] [--inspect | --author | --maintainer | --dangerously-bypass-permissions] [--] [repository]\n\nOpen the native terminal, reusing a running service or starting one for this window.\nThe repository defaults to the current directory. A repository .grapt profile requires a content-bound trust decision or\nexplicit --profile selection; otherwise use grapt/default in user configuration.\n--trust-profile remembers the selected configuration; --revoke-profile-trust\nrevokes it and exits. Profile trust grants no MCP or plugin process consent.\nOn first start, choose ChatGPT sign-in, an Anthropic API key or an OpenAI API key.
 --setup imports explicitly named account inputs into a NEW profile without a provider call.\nUse --model (-m) and --agent to start a new Session with explicit choices.\n--session reopens an existing Session of the profile with its saved choices.\nOtherwise choose an agent, then a model and effort for this directory; Ctrl-P resumes a session.\nMaintainer is the default: read-only inspection and workspace edits are allowed; shell, overwrite/move/delete and authority edits ask.\n--dangerously-bypass-permissions disables ALL permission checks, including configured\ndenials and authority-file protection; use it only for explicitly unattended work.\nA preset flag selects trust for each explicitly opened Session; strictest wins.\nIt persists on that Session and changes no profile or repository default.\nEsc interrupts work; /quit exits and drains the owned product.";
 
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalArgumentError {
+    #[error("{0}")]
+    Ephemeral(#[source] crate::CommandError),
+    #[error("{0}\nRun `grapt code --help` for usage.")]
+    Usage(&'static str),
+    #[error("{0}\nRun `grapt code --help` for usage.")]
+    Selection(#[source] crate::CommandError),
+    #[error("invalid --session identity\nRun `grapt code --help` for usage.")]
+    Session(#[source] grapt_types::id::IdError),
+    #[error(
+        "repository profile {} is unreadable: {:?}; repair access or name a profile with --profile",
+        path.display(), source.kind()
+    )]
+    UnreadableProfile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("no user configuration directory is known (set HOME, XDG_CONFIG_HOME or APPDATA); name one with --profile <profile>")]
+    MissingUserProfile,
+}
+
 impl TerminalCommand {
     /// `user_profile` is where a profile goes when none is named and the
     /// repository has none of its own; see [`user_profile`].
@@ -16,9 +39,11 @@ impl TerminalCommand {
         arguments: &[String],
         current: PathBuf,
         user_profile: Option<PathBuf>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, TerminalArgumentError> {
         if crate::command::ephemeral::parse_early(arguments).is_some() {
-            return Err(crate::CommandError::EphemeralTarget.to_string());
+            return Err(TerminalArgumentError::Ephemeral(
+                crate::CommandError::EphemeralTarget,
+            ));
         }
         if arguments.len() > 15 {
             return Err(argument_error("too many terminal arguments (maximum 15)"));
@@ -79,7 +104,7 @@ struct TerminalOptions {
 }
 
 impl TerminalOptions {
-    fn parse(arguments: &[String]) -> Result<Self, String> {
+    fn parse(arguments: &[String]) -> Result<Self, TerminalArgumentError> {
         let mut options = Self {
             profile: None,
             profile_trust: ProfileTrustDecision::Check,
@@ -135,7 +160,7 @@ impl TerminalOptions {
                 } else {
                     options.selection.set_model(selected)
                 }
-                .map_err(|error| format!("{error}\nRun `grapt code --help` for usage."))?;
+                .map_err(TerminalArgumentError::Selection)?;
             } else if value == "--reasoning-effort" {
                 if options.reasoning_effort.is_some() {
                     return Err(argument_error("duplicate --reasoning-effort option"));
@@ -178,7 +203,7 @@ impl TerminalOptions {
         Ok(options)
     }
 
-    fn validate(&self, count: usize, positional_only: bool) -> Result<(), String> {
+    fn validate(&self, count: usize, positional_only: bool) -> Result<(), TerminalArgumentError> {
         if count
             > 8 + usize::from(self.reasoning_effort.is_some()) * 2
                 + usize::from(self.profile_trust != ProfileTrustDecision::Check)
@@ -213,7 +238,7 @@ impl TerminalOptions {
 fn session_option(
     existing: Option<&grapt_types::SessionId>,
     value: Option<&String>,
-) -> Result<grapt_types::SessionId, String> {
+) -> Result<grapt_types::SessionId, TerminalArgumentError> {
     if existing.is_some() {
         return Err(argument_error("duplicate --session option"));
     }
@@ -221,7 +246,7 @@ fn session_option(
         .filter(|session| !session.starts_with('-'))
         .ok_or_else(|| argument_error("missing value for --session"))?
         .parse()
-        .map_err(|_| argument_error("invalid --session identity"))
+        .map_err(TerminalArgumentError::Session)
 }
 
 fn path_option(
@@ -229,7 +254,7 @@ fn path_option(
     value: Option<&String>,
     duplicate: &'static str,
     missing: &'static str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, TerminalArgumentError> {
     if existing.is_some() {
         return Err(argument_error(duplicate));
     }
@@ -240,8 +265,8 @@ fn path_option(
 }
 
 // Diagnostics name only known options, never caller-supplied values or unknown flags.
-fn argument_error(message: &'static str) -> String {
-    format!("{message}\nRun `grapt code --help` for usage.")
+fn argument_error(message: &'static str) -> TerminalArgumentError {
+    TerminalArgumentError::Usage(message)
 }
 
 /// Select a candidate, not authority to use it. Repository defaults must pass
@@ -249,7 +274,7 @@ fn argument_error(message: &'static str) -> String {
 fn default_profile(
     repository: &Path,
     user_profile: Option<PathBuf>,
-) -> Result<(PathBuf, ProfileSource), String> {
+) -> Result<(PathBuf, ProfileSource), TerminalArgumentError> {
     let local = prefer_current(
         repository.join(Spelling::Current.project_dir()),
         repository.join(Spelling::Legacy.project_dir()),
@@ -259,17 +284,16 @@ fn default_profile(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         // An unreadable repository profile is not an absent one: falling
         // back would silently switch the user to a different account.
-        Err(error) => {
-            return Err(format!(
-                "repository profile {} is unreadable: {:?}; repair access or name a profile with --profile",
-                local.display(),
-                error.kind()
-            ));
+        Err(source) => {
+            return Err(TerminalArgumentError::UnreadableProfile {
+                path: local,
+                source,
+            })
         }
     }
-    user_profile.map(|profile| (profile, ProfileSource::UserDefault)).ok_or_else(|| {
-        "no user configuration directory is known (set HOME, XDG_CONFIG_HOME or APPDATA); name one with --profile <profile>".to_owned()
-    })
+    user_profile
+        .map(|profile| (profile, ProfileSource::UserDefault))
+        .ok_or(TerminalArgumentError::MissingUserProfile)
 }
 
 /// The current name of a profile location, or its legacy name from before the
@@ -359,5 +383,12 @@ mod effort_tests {
         let command = TerminalCommand::parse(&args, current, None)?;
         assert_eq!(command.reasoning_effort.as_deref(), Some("high"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl From<TerminalArgumentError> for String {
+    fn from(error: TerminalArgumentError) -> Self {
+        error.to_string()
     }
 }

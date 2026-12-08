@@ -11,21 +11,21 @@ use crate::{ApiClient, CliLimits, ExitClass, ServiceDiscovery};
 use grapt_api::u3a::McpConfigurationRequestDto;
 use std::collections::BTreeSet;
 
-use super::import_source::{read_source, Imported};
+use super::import_source::{read_source, Imported, McpImportError};
 
 #[cfg(test)]
 use super::import_source::remote_entry;
 
-type Failure = (ExitClass, String);
+use crate::migration::ImportError;
 
 pub(super) async fn execute(command: ImportCommand, limits: CliLimits) -> u8 {
     let result = tokio::select! {
-        result = crate::migration::run(command, limits) => result,
+        result = crate::migration::run_typed(command, limits) => result,
         _signal = super::termination_signal() => return ExitClass::Cancelled.code(),
     };
     let (class, rows) = match result {
         Ok(rows) => (ExitClass::Success, rows),
-        Err((class, message)) => (class, vec![format!("grapt: {message}")]),
+        Err(error) => (error.exit_class(), vec![format!("grapt: {error}")]),
     };
     for row in rows {
         let diagnostic = class != ExitClass::Success || row.starts_with("refused ");
@@ -43,7 +43,7 @@ pub(super) async fn execute(command: ImportCommand, limits: CliLimits) -> u8 {
 pub(crate) async fn report(
     command: ImportCommand,
     limits: CliLimits,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Vec<String>, ImportError> {
     let ImportCommand {
         source,
         service_root,
@@ -51,8 +51,7 @@ pub(crate) async fn report(
         apply,
         ..
     } = command;
-    let service_root =
-        service_root.ok_or_else(|| (ExitClass::Usage, "mcp requires --service".to_owned()))?;
+    let service_root = service_root.ok_or(ImportError::McpService)?;
     let project = directory.clone().or_else(|| {
         std::env::current_dir()
             .ok()
@@ -60,13 +59,8 @@ pub(crate) async fn report(
     });
     let read = tokio::task::spawn_blocking(move || read_source(source, project.as_deref()))
         .await
-        .map_err(|_| {
-            (
-                ExitClass::Output,
-                "the import reader could not finish".to_owned(),
-            )
-        })?
-        .map_err(|reason| (ExitClass::Usage, reason))?;
+        .map_err(ImportError::McpReader)?
+        .map_err(ImportError::McpSource)?;
     let mut entries = read.entries;
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     let plan = Plan {
@@ -76,29 +70,19 @@ pub(crate) async fn report(
     let mut rows: Vec<_> = plan
         .refused
         .iter()
-        .map(|(name, reason)| refused_line(name, reason))
+        .map(|(name, reason)| refused_line(name, &reason.to_string()))
         .collect();
     if plan.entries.is_empty() {
         rows.push(source_finding(source, !plan.refused.is_empty()));
         return Ok(rows);
     }
-    let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
-    let service = discovery
-        .discover()
-        .await
-        .map_err(|error| (ExitClass::Discovery, error.to_string()))?;
-    let client = ApiClient::from_discovered(&service, limits)
-        .map_err(|error| (ExitClass::Protocol, error.to_string()))?;
+    let discovery = ServiceDiscovery::try_new(service_root, env!("CARGO_PKG_VERSION"))?;
+    let service = discovery.discover().await?;
+    let client = ApiClient::from_discovered(&service, limits).map_err(ImportError::Client)?;
     let existing = client
         .mcp_configuration_list(directory.as_deref())
         .await
-        .map_err(|error| {
-            (
-                error.exit_class(),
-                error.to_string().escape_debug().to_string(),
-            )
-        })?;
+        .map_err(ImportError::McpList)?;
     let existing_names: BTreeSet<String> = existing
         .data()
         .get()
@@ -131,27 +115,17 @@ async fn add_server(
     client: &ApiClient,
     directory: Option<&str>,
     row: &Imported,
-) -> Result<(), Failure> {
+) -> Result<(), ImportError> {
     let request = McpConfigurationRequestDto::Add {
-        config: serde_json::from_value(row.config.clone()).map_err(|_| {
-            (
-                ExitClass::Protocol,
-                "the import configuration is invalid".to_owned(),
-            )
-        })?,
+        config: serde_json::from_value(row.config.clone())
+            .map_err(ImportError::McpConfiguration)?,
     };
     client
         .mcp_configuration(&row.name, directory, &request)
         .await
-        .map_err(|error| {
-            (
-                error.exit_class(),
-                format!(
-                    "add {} failed: {}; earlier servers may already have been added",
-                    row.name.escape_debug(),
-                    error
-                ),
-            )
+        .map_err(|source| ImportError::McpAdd {
+            name: row.name.clone(),
+            source,
         })
 }
 
@@ -176,7 +150,7 @@ fn source_finding(source: ImportSource, refused_only: bool) -> String {
 
 struct Plan {
     entries: Vec<Imported>,
-    refused: Vec<(String, String)>,
+    refused: Vec<(String, McpImportError)>,
 }
 
 impl Plan {
@@ -247,7 +221,7 @@ mod tests {
         });
         let object = fixture.as_object().ok_or("fixture must be an object")?;
         match remote_entry("bad\u{1b}name", object, "user") {
-            Err(refused) => assert_eq!(refused, "server name is invalid"),
+            Err(refused) => assert_eq!(refused.to_string(), "server name is invalid"),
             Ok(_) => panic!("an invalid name must be refused"),
         }
         let entry = remote_entry("docs", object, "user")?;

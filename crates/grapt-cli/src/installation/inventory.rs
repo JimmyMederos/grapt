@@ -5,6 +5,7 @@
 //! on a specific version asks that version's recorded inventory for names
 //! instead of assuming the current spelling.
 
+use crate::installation::{CompatibilityAliasError, InstallationError, PackageError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -224,7 +225,7 @@ pub(super) fn compat_aliases(
     inventory: Inventory,
     aliases: &Value,
     removal: &Value,
-) -> Result<&'static [(&'static str, &'static str)], String> {
+) -> Result<&'static [(&'static str, &'static str)], CompatibilityAliasError> {
     let allowed = inventory.aliases();
     match (aliases, removal) {
         (Value::Null, Value::Null) if inventory != Inventory::Unified => Ok(&[]),
@@ -239,10 +240,7 @@ pub(super) fn compat_aliases(
         {
             Ok(allowed)
         }
-        _ => Err(
-            "package compatibility aliases are not exactly the allowed set for its inventory"
-                .into(),
-        ),
+        _ => Err(CompatibilityAliasError),
     }
 }
 
@@ -255,14 +253,16 @@ struct Declared {
 
 /// The recorded inventory of an installed version, read from its manifest.
 /// Activation verified the content; this only selects that version's names.
-pub(super) fn installed(bin: &Path) -> Result<Inventory, String> {
+pub(super) fn installed(bin: &Path) -> Result<Inventory, InstallationError> {
     let bytes = io::read(&bin.join("release-manifest.json"), MANIFEST_BYTES)?;
     let manifest: Declared =
-        serde_json::from_slice(&bytes).map_err(|_| "installed package manifest is malformed")?;
+        serde_json::from_slice(&bytes).map_err(PackageError::InstalledManifestMalformed)?;
     complete(
         manifest.binaries.keys(),
         &manifest.entry_points,
         manifest.signing.keys(),
     )
-    .ok_or_else(|| "installed package does not declare one known binary inventory".into())
+    .ok_or(InstallationError::Package(
+        PackageError::InstalledDeclareOneKnownBinary,
+    ))
 }

@@ -38,7 +38,7 @@ pub(super) async fn open(
             let binary = product_binary(host)?;
             if !present {
                 crate::client::terminal::create_profile_parent(root)
-                    .map_err(|reason| (ExitClass::Usage, reason))?;
+                    .map_err(|reason| (ExitClass::Usage, reason.to_string()))?;
             }
             // A missing profile must be created by the product before log preparation.
             super::embedded_client_mode(

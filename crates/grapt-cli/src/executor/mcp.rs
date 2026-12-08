@@ -150,7 +150,7 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
         limits,
     )
     .await
-    .map_err(|error| (ExitClass::Output, error))?;
+    .map_err(|error| (ExitClass::Output, error.to_string()))?;
     if !no_browser {
         browser(&url).await;
     }
@@ -166,7 +166,7 @@ async fn run(command: McpCommand, limits: CliLimits) -> Result<(), Failure> {
     .await?;
     super::emit(format!("Signed in to {server}."), false, limits)
         .await
-        .map_err(|error| (ExitClass::Output, error))
+        .map_err(|error| (ExitClass::Output, error.to_string()))
 }
 
 async fn logout(
@@ -181,7 +181,7 @@ async fn logout(
         .map_err(super::remote)?;
     super::emit(format!("Signed out of {server}."), false, limits)
         .await
-        .map_err(|error| (ExitClass::Output, error))
+        .map_err(|error| (ExitClass::Output, error.to_string()))
 }
 
 async fn wait_for_login(
@@ -260,7 +260,7 @@ async fn configure(
         limits,
     )
     .await
-    .map_err(|error| (ExitClass::Output, error))
+    .map_err(|error| (ExitClass::Output, error.to_string()))
 }
 
 async fn list(
@@ -283,7 +283,7 @@ async fn list(
     };
     super::emit(message, false, limits)
         .await
-        .map_err(|error| (ExitClass::Output, error))
+        .map_err(|error| (ExitClass::Output, error.to_string()))
 }
 
 fn list_text(response: &grapt_api::u3a::McpListResponseDto) -> String {

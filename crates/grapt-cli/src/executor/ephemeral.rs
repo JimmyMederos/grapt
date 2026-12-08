@@ -14,11 +14,29 @@ use crate::{ApiClient, CliLimits, ConnectionChoice, ExitClass};
 const READINESS_BYTES: usize = 16 * 1_024;
 const READINESS_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) async fn close(owner: &ApiClient) -> Result<(), String> {
+pub(super) async fn close(owner: &ApiClient) -> Result<(), super::acp::CloseChildError> {
     match owner.take_embedded_child().await {
         Some(child) => super::acp::close_child(child).await,
         None => Ok(()),
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReadinessError {
+    #[error("ephemeral child has no readiness pipe")]
+    MissingPipe,
+    #[error("ephemeral readiness ended before a complete JSON line")]
+    Read(#[source] std::io::Error),
+    #[error("ephemeral readiness exceeded its finite byte bound")]
+    TooLarge,
+    #[error("ephemeral readiness is not the expected JSON record")]
+    Decode(#[source] serde_json::Error),
+    #[error("ephemeral readiness schema is not supported")]
+    Schema,
+    #[error("ephemeral readiness exceeded its 30-second bound")]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("ephemeral launch cancelled before readiness")]
+    Cancelled,
 }
 
 #[derive(Deserialize)]
@@ -80,17 +98,20 @@ pub(super) async fn connect_ephemeral(
         ready = tokio::time::timeout(READINESS_TIMEOUT, read_ready(&mut child)) => {
             match ready {
                 Ok(ready) => ready,
-                Err(_) => Err("ephemeral readiness exceeded its 30-second bound".to_owned()),
+                Err(error) => Err(ReadinessError::TimedOut(error)),
             }
         }
         _signal = termination_signal() => {
-            Err("ephemeral launch cancelled before readiness".to_owned())
+            Err(ReadinessError::Cancelled)
         }
     };
     let ready = match ready {
         Ok(ready) => ready,
         Err(error) => {
-            return Err((ExitClass::Child, reap_embedded_failure(error, child).await));
+            return Err((
+                ExitClass::Child,
+                reap_embedded_failure(error.to_string(), child).await,
+            ));
         }
     };
     // Refuse a process that exited after publishing readiness, rather than
@@ -137,31 +158,24 @@ fn existing_profile(root: &Path) -> Result<(), (ExitClass, String)> {
     }
 }
 
-async fn read_ready(child: &mut tokio::process::Child) -> Result<Readiness, String> {
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "ephemeral child has no readiness pipe".to_owned())?;
+async fn read_ready(child: &mut tokio::process::Child) -> Result<Readiness, ReadinessError> {
+    let mut stdout = child.stdout.take().ok_or(ReadinessError::MissingPipe)?;
     // A byte-at-a-time bounded read does not consume diagnostics or another
     // record after the one newline. No payload (including secrets) is echoed.
     let mut bytes = Vec::with_capacity(READINESS_BYTES);
     loop {
-        let byte = stdout
-            .read_u8()
-            .await
-            .map_err(|_| "ephemeral readiness ended before a complete JSON line".to_owned())?;
+        let byte = stdout.read_u8().await.map_err(ReadinessError::Read)?;
         if byte == b'\n' {
             break;
         }
         if bytes.len() == READINESS_BYTES {
-            return Err("ephemeral readiness exceeded its finite byte bound".to_owned());
+            return Err(ReadinessError::TooLarge);
         }
         bytes.push(byte);
     }
-    let ready: Readiness = serde_json::from_slice(&bytes)
-        .map_err(|_| "ephemeral readiness is not the expected JSON record".to_owned())?;
+    let ready: Readiness = serde_json::from_slice(&bytes).map_err(ReadinessError::Decode)?;
     if ready.schema != "grapt.ephemeral-ready.v1" {
-        return Err("ephemeral readiness schema is not supported".to_owned());
+        return Err(ReadinessError::Schema);
     }
     Ok(ready)
 }

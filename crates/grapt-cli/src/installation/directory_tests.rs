@@ -94,7 +94,9 @@ fn linked_pointer_targets_refuse_and_preserve_transition_records() -> Result {
         transition::activate(&prefix, A)?;
         let failed = transition::activate_with(&prefix, B, |boundary| {
             if matches!(boundary, transition::Boundary::Pointer) {
-                Err("injected pointer cut".into())
+                Err(crate::installation::InstallationError::Interrupted(
+                    std::io::Error::other("injected pointer cut"),
+                ))
             } else {
                 Ok(())
             }

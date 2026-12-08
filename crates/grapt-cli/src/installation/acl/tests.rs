@@ -47,10 +47,7 @@ fn unsafe_message(verdict: Result<(), Refusal>) -> String {
 
 #[test]
 fn u1_a_fresh_localappdata_directory_is_accepted() {
-    assert_eq!(
-        judge(&installation(), SHOWN, &read(PREFIX_ACL, PREFIX_OWNER)),
-        Ok(())
-    );
+    assert!(judge(&installation(), SHOWN, &read(PREFIX_ACL, PREFIX_OWNER)).is_ok());
 }
 
 #[test]
@@ -77,9 +74,8 @@ fn u3_an_inherit_only_grant_counts_because_children_receive_it() {
 #[test]
 fn u4_read_and_execute_for_other_accounts_is_harmless() {
     for extra in ["(A;;FR;;;AU)", "(A;;0x1200a9;;;BU)", "(A;OICIIO;GXGR;;;WD)"] {
-        assert_eq!(
-            judge(&installation(), SHOWN, &with(extra)),
-            Ok(()),
+        assert!(
+            judge(&installation(), SHOWN, &with(extra)).is_ok(),
             "{extra}"
         );
     }

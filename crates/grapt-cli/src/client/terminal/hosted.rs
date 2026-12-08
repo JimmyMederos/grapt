@@ -64,7 +64,9 @@ pub(super) async fn run(
     directory: &str,
     hosted: Pending<'_, Result<Box<dyn HostedTerminal>, HostFailure>>,
 ) -> Result<u8, CommandFailure> {
-    crate::client::chatgpt::renew_before_start(&command.profile).await?;
+    crate::client::chatgpt::renew_before_start(&command.profile)
+        .await
+        .map_err(|error| CommandFailure::caused_by(crate::ExitClass::Usage, error))?;
     // An abandoned start finishes on the host's side, which then stops it.
     let hosted = cancellable(hosted).await?.map_err(refusal)?;
     println!(

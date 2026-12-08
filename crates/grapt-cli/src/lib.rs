@@ -5,6 +5,8 @@
 //! relist is authoritative; live SSE is advisory. Every input, output, retry,
 //! process, frame, and retained-cursor dimension has an explicit finite bound.
 
+#![forbid(unsafe_code)]
+
 pub mod acp;
 pub mod bounds;
 mod branding_compat;

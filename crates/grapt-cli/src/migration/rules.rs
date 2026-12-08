@@ -1,5 +1,6 @@
 //! Check the native directory as it will exist, including retained declarations.
 use super::{files, graph, metadata};
+use crate::migration::MigrationError;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -14,12 +15,14 @@ pub(super) fn markdown(path: &Path) -> bool {
 pub(super) fn validate(
     roots: &[(PathBuf, PathBuf, bool)],
     writes: &[(PathBuf, Vec<u8>)],
-) -> Result<(), String> {
+) -> Result<(), MigrationError> {
     let mut directories = BTreeSet::new();
     for (path, scope, rule) in roots {
         if *rule {
             directories.insert((
-                path.parent().ok_or("rule has no directory")?.to_path_buf(),
+                path.parent()
+                    .ok_or(MigrationError::RuleDirectory)?
+                    .to_path_buf(),
                 scope.clone(),
             ));
         }
@@ -31,16 +34,16 @@ pub(super) fn validate(
     for (directory, scope) in directories {
         let mut entries = BTreeSet::new();
         if files::exists(&directory)? {
-            for entry in
-                std::fs::read_dir(&directory).map_err(|_| "native rule directory is unreadable")?
+            for entry in std::fs::read_dir(&directory)
+                .map_err(MigrationError::NativeRuleDirectoryUnreadable)?
             {
                 entries.insert(
                     entry
-                        .map_err(|_| "native rule directory entry is unreadable")?
+                        .map_err(MigrationError::NativeRuleDirectoryEntryUnreadable)?
                         .path(),
                 );
                 if entries.len() > 256 {
-                    return Err("post-import native rules exceed 256 directory entries".into());
+                    return Err(MigrationError::PostImportNativeRulesExceed);
                 }
             }
         }
@@ -51,37 +54,37 @@ pub(super) fn validate(
         }
         total_entries = total_entries.saturating_add(entries.len());
         if total_entries > 256 {
-            return Err("post-import native rules exceed 256 directory entries".into());
+            return Err(MigrationError::PostImportNativeRulesExceed);
         }
         for path in entries.into_iter().filter(|path| markdown(path)) {
             total_files += 1;
             if total_files > 64 {
-                return Err("post-import native rules exceed 64 Markdown files".into());
+                return Err(MigrationError::PostImportNativeRulesExceedEntry);
             }
             let bytes = if let Some((_, bytes)) = writes.iter().find(|(target, _)| *target == path)
             {
                 bytes.clone()
             } else {
                 let resolved = std::fs::canonicalize(&path)
-                    .map_err(|_| "existing native rule is unresolved")?;
+                    .map_err(MigrationError::ExistingNativeRuleUnresolved)?;
                 if !resolved.starts_with(&scope) {
-                    return Err("existing native rule escapes its scope".into());
+                    return Err(MigrationError::ExistingNativeRuleEscapesScope);
                 }
-                files::read(&resolved)?.ok_or("existing native rule disappeared")?
+                files::read(&resolved)?.ok_or(MigrationError::ExistingNativeRuleDisappeared)?
             };
             total_input = total_input.saturating_add(bytes.len());
             if total_input > 1024 * 1024 {
-                return Err("post-import native rule source input exceeds 1 MiB".into());
+                return Err(MigrationError::PostImportNativeRuleSource);
             }
             if !metadata::scoped(
-                std::str::from_utf8(&bytes).map_err(|_| "native rule is not UTF-8")?,
+                std::str::from_utf8(&bytes).map_err(MigrationError::NativeRuleUtf)?,
             )? {
-                return Err("native scoped rule requires paths or globs frontmatter".into());
+                return Err(MigrationError::NativeScopedRuleRequiresPaths);
             }
             total_expanded =
                 total_expanded.saturating_add(graph::validate(&path, &scope, true, writes)?);
             if total_expanded > 65_536 {
-                return Err("post-import scoped rules can exceed the native 64 KiB combined-read bound; split the import".into());
+                return Err(MigrationError::PostImportScopedRulesExceed);
             }
         }
     }
