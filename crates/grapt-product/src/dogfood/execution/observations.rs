@@ -502,6 +502,7 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
         | CoordinatorError::Inbox { .. }
         | CoordinatorError::InboxStore { .. }
         | CoordinatorError::Run { .. }
+        | CoordinatorError::RunFailure { .. }
         | CoordinatorError::OwnerAbandoned { .. }
         | CoordinatorError::DrainAbandoned { .. }
         | CoordinatorError::CapacityClosed => Failure::Generic,

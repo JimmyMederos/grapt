@@ -99,7 +99,9 @@ impl AttemptPlan for ClosingPlan {
             tokio::task::yield_now().await;
             self.closed.fetch_add(1, Ordering::SeqCst);
             if self.close_error {
-                Err("named context cleanup failure".into())
+                Err(crate::step::ContextCleanupError::Owner(Box::new(
+                    std::io::Error::other("named context cleanup failure"),
+                )))
             } else {
                 Ok(())
             }

@@ -360,9 +360,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         ) {
             Ok(reservation) => reservation,
             Err(error) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
-                    detail: error.to_string(),
-                })
+                return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreFailure(
+                    crate::SharedError::erased(error),
+                ))
             }
         };
         // 6. Custody is held from this moment until the settlement owner
@@ -434,9 +434,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
                     self.unanswered = None;
                     self.ledger.forget(attempt);
                 }
-                Err(AttemptAdmissionRefusal::StoreRefused {
-                    detail: error.to_string(),
-                })
+                Err(AttemptAdmissionRefusal::StoreFailure(
+                    crate::SharedError::erased(error),
+                ))
             }
         }
     }

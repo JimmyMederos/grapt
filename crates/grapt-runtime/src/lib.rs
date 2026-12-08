@@ -53,6 +53,7 @@ pub mod residency;
 pub mod session_ports;
 pub mod session_writer;
 mod settlement;
+mod shared_error;
 pub mod step;
 pub mod supervisor;
 pub mod tool_protocol;
@@ -108,6 +109,7 @@ pub use recovery::{
 pub use residency::{Cancellation, DrainResidency, Residency};
 pub use session_ports::{PromptAdmission, SessionPortError, SessionPorts};
 pub use session_writer::{SessionWriter, SessionWriterError};
+pub use shared_error::SharedError;
 pub use step::{
     step_interrupt, AttemptDecision, AttemptReceipt, AttemptSource, CompactionContext,
     CompactionError, CompactionFailure, ContextCleanupError, ContextPreparationStage,

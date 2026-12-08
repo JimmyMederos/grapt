@@ -87,6 +87,7 @@ use tokio::sync::{watch, Semaphore};
 
 use crate::residency::{Cancellation, DrainResidency};
 use crate::supervisor::BoxFuture;
+use crate::SharedError;
 
 /// Where a Session's work runs. Discovered from the store when a drain starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,39 +127,6 @@ pub enum RunOutcome {
     Interrupted,
 }
 
-/// The same store failure can reach both a drain owner and its joiners.
-#[derive(Debug, Clone)]
-pub struct SharedSessionStoreError(Arc<SessionStoreError>);
-
-impl From<SessionStoreError> for SharedSessionStoreError {
-    fn from(error: SessionStoreError) -> Self {
-        Self(Arc::new(error))
-    }
-}
-
-// Dereference to the actual cause so thiserror exposes SessionStoreError.
-impl std::ops::Deref for SharedSessionStoreError {
-    type Target = SessionStoreError;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for SharedSessionStoreError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self.0.as_ref(), formatter)
-    }
-}
-
-impl PartialEq for SharedSessionStoreError {
-    fn eq(&self, other: &Self) -> bool {
-        self.to_string() == other.to_string()
-    }
-}
-
-impl Eq for SharedSessionStoreError {}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CoordinatorError {
     /// A public request named a Session this process cannot see. Typed
@@ -171,7 +139,7 @@ pub enum CoordinatorError {
     PlacementStore {
         session: SessionId,
         #[source]
-        source: SharedSessionStoreError,
+        source: SharedError<SessionStoreError>,
     },
     /// The inbox could not be read. Never collapsed into "no work eligible".
     #[error("inbox read failed for {session}: {reason}")]
@@ -180,11 +148,17 @@ pub enum CoordinatorError {
     InboxStore {
         session: SessionId,
         #[source]
-        source: SharedSessionStoreError,
+        source: SharedError<SessionStoreError>,
     },
     /// Running a promotion failed. Never collapsed into a successful outcome.
     #[error("run failed for {session}: {reason}")]
     Run { session: String, reason: String },
+    #[error("run failed for {session}: {source}")]
+    RunFailure {
+        session: String,
+        #[source]
+        source: SharedError<dyn std::error::Error + Send + Sync>,
+    },
     /// One promoted batch spent its whole Step budget while the model was still
     /// calling tools. Typed, so the product can say so publicly without
     /// publishing arbitrary runtime text.

@@ -462,7 +462,12 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             self.chain = None;
             match closed {
                 Ok(Ok(())) => {}
-                Ok(Err(reason)) => return Err(self.run_failure(reason.to_string())),
+                Ok(Err(error)) => {
+                    return Err(CoordinatorError::RunFailure {
+                        session: self.session.as_str().to_owned(),
+                        source: crate::SharedError::erased(error),
+                    })
+                }
                 Err(_) => {
                     return Err(self.run_failure("context owner shutdown deadline exceeded".into()))
                 }
@@ -999,9 +1004,9 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 .attempts
                 .promote_input(promotion.input.message())
                 .and_then(|()| chain.history.promote_input(promotion.input.message()))
-                .map_err(|error| CoordinatorError::Run {
+                .map_err(|error| CoordinatorError::RunFailure {
                     session,
-                    reason: error.to_string(),
+                    source: crate::SharedError::erased(error),
                 })?;
             if let Some(ledger) = chain.allowance.as_mut() {
                 ledger.admit_input();

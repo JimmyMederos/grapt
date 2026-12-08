@@ -143,10 +143,8 @@ pub(super) async fn prepare<S: AttemptSource>(
                 "interrupted during context preparation",
             )
         }),
-        Ok(Err(detail)) => Ok(Ok(AttemptPreparation::refused(
-            AttemptAdmissionRefusal::PlanRefused {
-                detail: detail.to_string(),
-            },
+        Ok(Err(error)) => Ok(Ok(AttemptPreparation::refused(
+            AttemptAdmissionRefusal::ContextCleanup(error.into()),
         ))),
         Err(_) => Ok(Ok(AttemptPreparation::refused(
             AttemptAdmissionRefusal::PlanRefused {
