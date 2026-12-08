@@ -115,12 +115,15 @@ struct GroupCleanup {
 impl GroupCleanup {
     fn poll(&mut self, pid: u32) -> Result<Option<bool>, String> {
         if self.observation.is_none() {
-            self.observation = crate::dogfood::process_control::linux::start(pid, self.deadline)?;
+            self.observation = crate::dogfood::process_control::linux::start(pid, self.deadline)
+                .map_err(|error| error.to_string())?;
         }
         let Some(observation) = self.observation.as_mut() else {
             return Ok(None);
         };
-        let result = observation.poll(self.deadline);
+        let result = observation
+            .poll(self.deadline)
+            .map_err(|error| error.to_string());
         if !matches!(&result, Ok(None)) {
             self.observation = None;
         }
@@ -249,7 +252,7 @@ impl Control {
                 return Ok(None);
             };
             #[cfg(target_os = "macos")]
-            let cleanup = macos::cancel(pid).err();
+            let cleanup = macos::cancel(pid).err().map(|error| error.to_string());
             #[cfg(target_os = "linux")]
             let cleanup = self.cancel().err();
             #[cfg(target_os = "linux")]
@@ -270,8 +273,11 @@ impl Control {
             if let Some(plan) = self.sandbox.take() {
                 let (finished, result) = tokio::sync::oneshot::channel();
                 let _task = tokio::spawn(async move {
-                    let _delivered =
-                        finished.send(super::super::sandbox::posix::settle(&plan).await);
+                    let _delivered = finished.send(
+                        super::super::sandbox::posix::settle(&plan)
+                            .await
+                            .map_err(|error| error.to_string()),
+                    );
                 });
                 self.settling = Some(TargetCleanup {
                     code,

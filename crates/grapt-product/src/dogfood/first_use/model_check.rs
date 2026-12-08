@@ -18,24 +18,43 @@ struct Snapshots {
     family: String,
 }
 
-pub(crate) fn check(input: &mut impl Read) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ModelCheckError {
+    #[error("model preflight input unreadable")]
+    Read(#[source] std::io::Error),
+    #[error("model preflight exceeds its input bound")]
+    InputBound,
+    #[error("model preflight input is malformed")]
+    Decode(#[source] serde_json::Error),
+    #[error("snapshot encoding failed")]
+    EncodeSnapshot(#[source] serde_json::Error),
+    #[error("model snapshot exceeds its byte bound")]
+    SnapshotBound,
+    #[error("{0}")]
+    Inventory(String),
+    #[error("chosen first-run model is not issuable")]
+    ModelNotIssuable,
+    #[error("chosen first-run model inventory is missing a positive context limit")]
+    MissingContextLimit,
+}
+
+pub(crate) fn check(input: &mut impl Read) -> Result<(), ModelCheckError> {
     let mut bytes = Vec::new();
     input
         .take(INPUT_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "model preflight input unreadable")?;
+        .map_err(ModelCheckError::Read)?;
     if bytes.len() as u64 > INPUT_BYTES {
-        return Err("model preflight exceeds its input bound".into());
+        return Err(ModelCheckError::InputBound);
     }
-    let snapshots: Snapshots =
-        serde_json::from_slice(&bytes).map_err(|_| "model preflight input is malformed")?;
+    let snapshots: Snapshots = serde_json::from_slice(&bytes).map_err(ModelCheckError::Decode)?;
     for snapshot in [&snapshots.catalog, &snapshots.listing] {
         if serde_json::to_vec(snapshot)
-            .map_err(|_| "snapshot encoding failed")?
+            .map_err(ModelCheckError::EncodeSnapshot)?
             .len() as u64
             > SNAPSHOT_BYTES
         {
-            return Err("model snapshot exceeds its byte bound".into());
+            return Err(ModelCheckError::SnapshotBound);
         }
     }
     let inventory = grapt_platform::ModelInventory::first_run(
@@ -44,14 +63,15 @@ pub(crate) fn check(input: &mut impl Read) -> Result<(), String> {
         &snapshots.provider,
         &snapshots.source,
         &snapshots.family,
-    )?;
+    )
+    .map_err(ModelCheckError::Inventory)?;
     let selected = inventory
         .available()
         .iter()
         .find(|row| row.id().as_str() == snapshots.model)
-        .ok_or("chosen first-run model is not issuable")?;
+        .ok_or(ModelCheckError::ModelNotIssuable)?;
     if selected.context().is_none() {
-        return Err("chosen first-run model inventory is missing a positive context limit".into());
+        return Err(ModelCheckError::MissingContextLimit);
     }
     Ok(())
 }
@@ -62,19 +82,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn malformed_preflight_keeps_the_json_error_and_public_diagnostic() -> Result<(), String> {
+        use std::error::Error;
+
+        let error = check(&mut &b"{"[..])
+            .err()
+            .ok_or("malformed preflight succeeded")?;
+        assert!(matches!(error, ModelCheckError::Decode(_)));
+        let source = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<serde_json::Error>());
+        assert!(source.is_some_and(serde_json::Error::is_eof));
+        assert_eq!(error.to_string(), "model preflight input is malformed");
+        Ok(())
+    }
+
+    #[test]
     fn sc_fr01_preflight_accepts_live_context_and_names_missing_selected_metadata(
     ) -> Result<(), String> {
         let mut request = json!({"catalog":{"openai":{"id":"openai","models":{}}},
             "listing":{"data":[{"id":"qwen3.8-27b","max_model_len":200000},{"id":"unknown-model"}]},
             "model":"qwen3.8-27b","provider":"openai","source":"models.dev-openai","family":"openai-responses"});
         let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-        check(&mut bytes.as_slice())?;
+        check(&mut bytes.as_slice()).map_err(|error| error.to_string())?;
         request["model"] = "unknown-model".into();
         let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
         let error = check(&mut bytes.as_slice())
             .err()
             .ok_or("missing context was accepted")?;
-        assert!(error.contains("inventory") && error.contains("context limit"));
+        assert!(matches!(error, ModelCheckError::MissingContextLimit));
+        assert_eq!(
+            error.to_string(),
+            "chosen first-run model inventory is missing a positive context limit"
+        );
         Ok(())
     }
 
@@ -86,7 +126,8 @@ mod tests {
             serde_json::to_vec(&json!({"catalog":catalog,"listing":listing,"model":"gpt-new","provider":"openai","source":"models.dev-chatgpt","family":"chatgpt-codex"}))
                 .map_err(|error| error.to_string())
         };
-        check(&mut request(catalog.clone(), listing.clone())?.as_slice())?;
+        check(&mut request(catalog.clone(), listing.clone())?.as_slice())
+            .map_err(|error| error.to_string())?;
         for catalog in [
             Value::Null,
             json!({}),
@@ -119,7 +160,7 @@ mod tests {
                 "provider":pair.provider,"source":pair.source,"family":pair.family});
             let encode =
                 |request: &Value| serde_json::to_vec(request).map_err(|error| error.to_string());
-            check(&mut encode(&request)?.as_slice())?;
+            check(&mut encode(&request)?.as_slice()).map_err(|error| error.to_string())?;
             let mut unavailable = request.clone();
             unavailable["model"] = json!("embedding-unknown");
             assert!(check(&mut encode(&unavailable)?.as_slice()).is_err());

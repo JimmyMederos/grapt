@@ -7,7 +7,7 @@ use grapt_runtime::ToolCancellation;
 use grapt_types::{InterruptionSource, SessionId, ToolCallId};
 use tokio::sync::{oneshot, watch};
 
-use super::control::{lock, ShellCleanup, ShellControl};
+use super::control::{lock, CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 use tokio::task::JoinHandle;
 
 pub(in crate::dogfood) const GLOBAL_RESOURCES: usize = 64;
@@ -45,9 +45,72 @@ impl std::fmt::Debug for ShellOwners {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ShellRunError<E> {
+    #[error(
+        "command resource limit reached; stop an existing command before retrying; no command ran"
+    )]
+    ResourceLimit,
+    #[error("command helper identity space exhausted; no command ran")]
+    HelperIdentityExhausted,
+    #[error("command call already has an execution owner; no command ran")]
+    DuplicateOwner,
+    #[error("command cancelled before launch; no command ran")]
+    CancelledBeforeLaunch,
+    #[error("command owner ended without a result; cleanup is unconfirmed")]
+    NoResult(#[source] oneshot::error::RecvError),
+    #[error("{0}")]
+    Work(#[source] E),
+    #[error("command cleanup unconfirmed: {0}")]
+    Cleanup(#[source] Arc<ShellCleanupError>),
+    #[error("{work}; command cleanup unconfirmed: {cleanup}")]
+    WorkAndCleanup {
+        work: E,
+        #[source]
+        cleanup: Arc<ShellCleanupError>,
+    },
+}
+
+impl From<ShellRunError<Self>> for String {
+    fn from(error: ShellRunError<Self>) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum OwnerFailure {
+    #[error("command owner ended without a cleanup receipt; cleanup is unconfirmed")]
+    NoReceipt(#[source] watch::error::RecvError),
+    #[error("command cleanup did not settle within the stop bound")]
+    SettlementTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("command cleanup owner did not finish within the stop bound")]
+    JoinTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("command cleanup owner failed: {0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Cleanup(#[source] Arc<ShellCleanupError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("one-shot command cleanup incomplete: {first}{}", additional_failures(.rest))]
+pub(in crate::dogfood) struct ShellStopError {
+    #[source]
+    first: OwnerFailure,
+    rest: Vec<OwnerFailure>,
+}
+
+fn additional_failures(rest: &[OwnerFailure]) -> String {
+    use std::fmt::Write;
+    let mut message = String::new();
+    for failure in rest {
+        let _ = write!(message, "; {failure}");
+    }
+    message
+}
+
 struct Owner {
     cancel: watch::Sender<Option<InterruptionSource>>,
-    completion: watch::Receiver<Option<Result<(), String>>>,
+    completion: watch::Receiver<Option<CleanupResult>>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -69,21 +132,21 @@ impl Owner {
                 .is_some_and(JoinHandle::is_finished)
     }
 
-    async fn join(&self, deadline: tokio::time::Instant) -> Result<(), String> {
+    async fn join(&self, deadline: tokio::time::Instant) -> Result<(), OwnerFailure> {
         let mut completion = self.completion.clone();
         let cleanup = tokio::time::timeout_at(deadline, async {
             loop {
                 if let Some(result) = completion.borrow().clone() {
-                    return result;
+                    return result.map_err(OwnerFailure::Cleanup);
                 }
-                completion.changed().await.map_err(|_| {
-                    "command owner ended without a cleanup receipt; cleanup is unconfirmed"
-                        .to_owned()
-                })?;
+                completion
+                    .changed()
+                    .await
+                    .map_err(OwnerFailure::NoReceipt)?;
             }
         })
         .await
-        .map_err(|_| "command cleanup did not settle within the stop bound".to_owned())?;
+        .map_err(OwnerFailure::SettlementTimeout)?;
         // Retain the handle across cancellable awaits, including concurrent stops.
         let task = loop {
             {
@@ -94,13 +157,10 @@ impl Owner {
             }
             tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(10)))
                 .await
-                .map_err(|_| {
-                    "command cleanup owner did not finish within the stop bound".to_owned()
-                })?;
+                .map_err(OwnerFailure::JoinTimeout)?;
         };
         if let Some(task) = task {
-            task.await
-                .map_err(|error| format!("command cleanup owner failed: {error}"))?;
+            task.await.map_err(OwnerFailure::Join)?;
         }
         cleanup
     }
@@ -124,7 +184,7 @@ impl ShellOwners {
         }
     }
 
-    pub(in crate::dogfood) async fn stop(&self, session: &SessionId) -> Result<(), String> {
+    pub(in crate::dogfood) async fn stop(&self, session: &SessionId) -> Result<(), ShellStopError> {
         let owners: Vec<_> = lock(&self.registered)
             .entries
             .iter()
@@ -146,41 +206,45 @@ impl ShellOwners {
                 Err(reason) => failures.push(reason),
             }
         }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "one-shot command cleanup incomplete: {}",
-                failures.join("; ")
-            ))
+        let mut failures = failures.into_iter();
+        if let Some(first) = failures.next() {
+            return Err(ShellStopError {
+                first,
+                rest: failures.collect(),
+            });
         }
+        Ok(())
     }
 
-    pub(in crate::dogfood) async fn run_helper_owned<T, F, Fut>(
+    pub(in crate::dogfood) async fn run_helper_owned<T, E, F, Fut>(
         &self,
         session: SessionId,
         work: F,
-    ) -> Result<T, String>
+    ) -> Result<T, E>
     where
         T: Send + 'static,
         F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+        E: From<ShellRunError<E>> + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
-        self.run(session, None, None, None, work).await
+        self.run(session, None, None, None, work)
+            .await
+            .map_err(E::from)
     }
 
-    pub(in crate::dogfood) async fn run<T, F, Fut>(
+    pub(in crate::dogfood) async fn run<T, E, F, Fut>(
         &self,
         session: SessionId,
         call: Option<ToolCallId>,
         observed_ms: Option<u64>,
         mut cancellation: Option<ToolCancellation>,
         work: F,
-    ) -> Result<T, String>
+    ) -> Result<T, ShellRunError<E>>
     where
         T: Send + 'static,
         F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
+        E: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
         let (reply, mut result) = oneshot::channel();
         let (cancel, owner_cancellation) = ToolCancellation::channel();
@@ -207,7 +271,7 @@ impl ShellOwners {
                     .count()
                     >= SESSION_RESOURCES
             {
-                return Err("command resource limit reached; stop an existing command before retrying; no command ran".into());
+                return Err(ShellRunError::ResourceLimit);
             }
             let identity = match call {
                 Some(call) => OwnerId::Tool(call),
@@ -215,36 +279,38 @@ impl ShellOwners {
                     let next = registered
                         .next_helper
                         .checked_add(1)
-                        .ok_or("command helper identity space exhausted; no command ran")?;
+                        .ok_or(ShellRunError::HelperIdentityExhausted)?;
                     registered.next_helper = next;
                     OwnerId::Helper(HelperOwnerId(next))
                 }
             };
             let key = (session, identity);
             if registered.entries.contains_key(&key) {
-                return Err("command call already has an execution owner; no command ran".into());
+                return Err(ShellRunError::DuplicateOwner);
             }
             registered.entries.insert(key, Arc::clone(&owner));
             let task = tokio::spawn(async move {
                 let cleanup = ShellCleanup::default();
-                let result = if owner_cancellation.cancelled_by().is_some() {
-                    Err("command cancelled before launch; no command ran".into())
+                let (result, settled) = if owner_cancellation.cancelled_by().is_some() {
+                    (Err(ShellRunError::CancelledBeforeLaunch), cleanup.result())
                 } else {
-                    work(ShellControl {
+                    let result = work(ShellControl {
                         observed_ms,
                         cancellation: owner_cancellation,
                         cleanup: cleanup.clone(),
                     })
-                    .await
-                };
-                let settled = cleanup.result();
-                let result = match (result, &settled) {
-                    (Ok(value), Ok(())) => Ok(value),
-                    (Ok(_), Err(cleanup)) => Err(format!("command cleanup unconfirmed: {cleanup}")),
-                    (Err(reason), Ok(())) => Err(reason),
-                    (Err(reason), Err(cleanup)) => {
-                        Err(format!("{reason}; command cleanup unconfirmed: {cleanup}"))
-                    }
+                    .await;
+                    let settled = cleanup.result();
+                    let result = match (result, &settled) {
+                        (Ok(value), Ok(())) => Ok(value),
+                        (Ok(_), Err(cleanup)) => Err(ShellRunError::Cleanup(Arc::clone(cleanup))),
+                        (Err(work), Ok(())) => Err(ShellRunError::Work(work)),
+                        (Err(work), Err(cleanup)) => Err(ShellRunError::WorkAndCleanup {
+                            work,
+                            cleanup: Arc::clone(cleanup),
+                        }),
+                    };
+                    (result, settled)
                 };
                 // Publish completion only after all owner work and output delivery.
                 drop(reply.send(result));
@@ -266,7 +332,7 @@ impl ShellOwners {
                 result.await
             }
         }
-        .map_err(|_| "command owner ended without a result; cleanup is unconfirmed".to_owned())?;
+        .map_err(ShellRunError::NoResult)?;
         drop(caller);
         // Failed cleanup retains its capacity and witness until session stop.
         lock(&self.registered)

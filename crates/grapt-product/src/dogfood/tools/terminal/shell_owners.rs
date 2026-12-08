@@ -44,6 +44,7 @@ impl TerminalRegistry {
                 },
             )
             .await
+            .map_err(String::from)
     }
 
     pub(in crate::dogfood) async fn run_helper_owned<T, F, Fut>(

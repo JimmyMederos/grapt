@@ -13,6 +13,8 @@ use tokio::task::JoinSet;
 
 use super::{ChildOptions, ServerApplication};
 
+use crate::dogfood::lifecycle::SpawnCloseError;
+
 /// Bounds unsettled spawns and joins them after shutdown has drained the
 /// prompt tasks that hold their tool-side handles.
 pub(in crate::dogfood) struct SpawnCustody {
@@ -51,7 +53,7 @@ impl SpawnCustody {
         Ok(())
     }
 
-    pub(in crate::dogfood) async fn close(&self) -> Result<(), String> {
+    pub(in crate::dogfood) async fn close(&self) -> Result<(), SpawnCloseError> {
         let Some(mut tasks) = self.tasks.lock().await.take() else {
             return Ok(());
         };
@@ -59,10 +61,10 @@ impl SpawnCustody {
         let mut result = Ok(());
         while let Some(outcome) = tasks.join_next().await {
             if let Err(error) = outcome
-                .map_err(|error| error.to_string())
-                .and_then(|done| done)
+                .map_err(SpawnCloseError::Join)
+                .and_then(|done| done.map_err(SpawnCloseError::Settlement))
             {
-                crate::diagnostics::report(error.clone());
+                crate::diagnostics::report(error.to_string());
                 result = Err(error);
             }
         }

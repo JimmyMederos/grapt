@@ -173,7 +173,9 @@ impl LiveLocation {
             .principals
             .get(session)
             .ok_or_else(|| refusal("authenticated prompt principal is unavailable".to_owned()))?;
-        if wake_custody::workspace_key(&tool_root).map_err(refusal)? != principal.workspace {
+        if wake_custody::workspace_key(&tool_root).map_err(|error| refusal(error.to_string()))?
+            != principal.workspace
+        {
             return Err(refusal(
                 "Session workspace changed after its wake was admitted; retry after it settles"
                     .into(),

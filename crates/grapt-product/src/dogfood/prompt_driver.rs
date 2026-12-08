@@ -15,6 +15,50 @@ type Cancel = Arc<dyn Fn() + Send + Sync>;
 type Shutdown = Arc<dyn Fn(super::lifecycle::StopReason) + Send + Sync>;
 type Admission = Arc<Mutex<Option<super::lifecycle::StopReason>>>;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum PromptAdmissionError {
+    #[error("prompt execution capacity is unavailable")]
+    ExecutionCapacity(#[source] tokio::sync::TryAcquireError),
+    #[error("prompt execution owner is unavailable")]
+    ExecutionOwner(#[source] mpsc::error::TrySendError<()>),
+    #[error("Session stop capacity is unavailable; retry after another stop completes")]
+    StopCapacity(#[source] tokio::sync::TryAcquireError),
+    #[error("Session stop owner is unavailable; restart the service")]
+    StopOwner(#[source] mpsc::error::TrySendError<()>),
+}
+
+impl From<PromptAdmissionError> for String {
+    fn from(error: PromptAdmissionError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PromptDriverError {
+    #[error("skill watcher driver ended unexpectedly")]
+    SkillWatcherEnded,
+    #[error("failed prompt task lost its custody record")]
+    LostCustody(#[source] tokio::task::JoinError),
+    #[error("owned prompt task disappeared")]
+    TaskDisappeared,
+    #[error("prompt execution shutdown exceeded its drain allowance")]
+    DrainTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    SpawnClose(#[source] super::lifecycle::SpawnCloseError),
+    #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
+    McpClose(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    SessionEnd(#[source] super::hooks::session_end::SessionEndError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ScanIndexError {
+    #[error("{0}")]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Build(#[source] grapt_store::WriteError),
+}
+
 struct Job {
     execution: Option<ExecutionId>,
     work: Work,
@@ -68,8 +112,8 @@ struct TaskCustody {
 fn build_scan_indexes(gateway: &grapt_session::inbox::InboxGateway) {
     let built = gateway
         .exclusive_blocking(|inbox| inbox.store_mut().build_mailbox_scan_indexes())
-        .map_err(|error| error.to_string())
-        .and_then(|result| result.map_err(|error| error.to_string()));
+        .map_err(ScanIndexError::Gateway)
+        .and_then(|result| result.map_err(ScanIndexError::Build));
     if let Err(error) = built {
         crate::diagnostics::report(format!("mailbox scan indexes were not built: {error}"));
     }
@@ -115,15 +159,15 @@ impl PromptMailbox {
 
     /// Reserve before durable admission. The permit covers queued AND running
     /// executions and remains held until the owned future has ended.
-    pub(super) fn reserve(&self) -> Result<Reservation, String> {
+    pub(super) fn reserve(&self) -> Result<Reservation, PromptAdmissionError> {
         let capacity = Arc::clone(&self.capacity)
             .try_acquire_owned()
-            .map_err(|_| "prompt execution capacity is unavailable")?;
+            .map_err(PromptAdmissionError::ExecutionCapacity)?;
         let permit = self
             .sender
             .clone()
             .try_reserve_owned()
-            .map_err(|_| "prompt execution owner is unavailable")?;
+            .map_err(|error| PromptAdmissionError::ExecutionOwner(reservation_error(error)))?;
         Ok(Reservation {
             permit,
             capacity,
@@ -132,22 +176,27 @@ impl PromptMailbox {
     }
 
     /// Control work remains available even when all prompt slots are occupied.
-    pub(super) fn reserve_control(&self) -> Result<Reservation, String> {
+    pub(super) fn reserve_control(&self) -> Result<Reservation, PromptAdmissionError> {
         let capacity = Arc::clone(&self.controls)
             .try_acquire_owned()
-            .map_err(|_| {
-                "Session stop capacity is unavailable; retry after another stop completes"
-            })?;
+            .map_err(PromptAdmissionError::StopCapacity)?;
         let permit = self
             .sender
             .clone()
             .try_reserve_owned()
-            .map_err(|_| "Session stop owner is unavailable; restart the service")?;
+            .map_err(|error| PromptAdmissionError::StopOwner(reservation_error(error)))?;
         Ok(Reservation {
             permit,
             capacity,
             admission: Arc::clone(&self.admission),
         })
+    }
+}
+
+fn reservation_error<T>(error: mpsc::error::TrySendError<T>) -> mpsc::error::TrySendError<()> {
+    match error {
+        mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+        mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
     }
 }
 
@@ -259,11 +308,12 @@ impl PromptDriver {
             super::lifecycle::StopReason::ServiceStopped
         })
         .await
+        .map_err(|error| error.to_string())
     }
     pub(crate) async fn run_until_shutdown(
         &mut self,
         stop: impl Future<Output = super::lifecycle::StopReason>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PromptDriverError> {
         tokio::pin!(stop);
         let auto_resume_task = self.start_after_readiness();
         let mut stopping = super::lifecycle::StopReason::ServiceStopped;
@@ -292,7 +342,7 @@ impl PromptDriver {
                         drive.stop(expired).await;
                     }
                 },
-                _ = &mut skills_work => break Err("skill watcher driver ended unexpectedly".into()),
+                _ = &mut skills_work => break Err(PromptDriverError::SkillWatcherEnded),
                 result = self.tasks.join_next_with_id(), if !self.tasks.is_empty() => {
                     if let Err(reason) = self.settle_task(result) { break Err(reason); }
                 }
@@ -313,7 +363,7 @@ impl PromptDriver {
         }
         self.cancellations.clear();
         if let Err(reason) = self.spawn_custody.close().await {
-            result = Err(reason);
+            result = Err(PromptDriverError::SpawnClose(reason));
         }
         self.close_owners(result).await
     }
@@ -343,7 +393,7 @@ impl PromptDriver {
     fn settle_task(
         &mut self,
         result: Option<Result<(Id, Option<ExecutionId>), tokio::task::JoinError>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PromptDriverError> {
         match result {
             Some(Ok((task, _))) => self.cancellations.retain(|held| held.task != task),
             Some(Err(error)) => {
@@ -354,12 +404,12 @@ impl PromptDriver {
                     .iter()
                     .position(|held| held.task == error.id())
                 else {
-                    return Err("failed prompt task lost its custody record".into());
+                    return Err(PromptDriverError::LostCustody(error));
                 };
                 let held = self.cancellations.swap_remove(index);
                 (held.failed)();
             }
-            None => return Err("owned prompt task disappeared".into()),
+            None => return Err(PromptDriverError::TaskDisappeared),
         }
         Ok(())
     }
@@ -415,32 +465,35 @@ impl PromptDriver {
     }
 
     /// Join every task within the drain allowance, aborting the rest.
-    async fn drain_tasks(&mut self) -> Result<(), String> {
+    async fn drain_tasks(&mut self) -> Result<(), PromptDriverError> {
         let drained = tokio::time::timeout(Duration::from_secs(10), async {
             while self.tasks.join_next().await.is_some() {}
         })
         .await;
-        if drained.is_err() {
+        if let Err(error) = drained {
             self.tasks.abort_all();
             // Join forced abandonment before releasing service-owned native
             // context custody. A task drop is not an asynchronous close.
             while self.tasks.join_next().await.is_some() {}
-            return Err("prompt execution shutdown exceeded its drain allowance".into());
+            return Err(PromptDriverError::DrainTimeout(error));
         }
         Ok(())
     }
 
     /// Close the service-owned resources after every task is joined. A later
     /// close failure replaces an earlier result.
-    async fn close_owners(&self, mut result: Result<(), String>) -> Result<(), String> {
+    async fn close_owners(
+        &self,
+        mut result: Result<(), PromptDriverError>,
+    ) -> Result<(), PromptDriverError> {
         if let Some(mcp) = &self.mcp {
             if let Err(reason) = mcp.close_resource_subscriptions().await {
-                result = Err(reason);
+                result = Err(PromptDriverError::McpClose(reason));
             }
         }
         if let Some(ends) = &self.session_ends {
             if let Err(reason) = ends.close().await {
-                result = Err(reason);
+                result = Err(PromptDriverError::SessionEnd(reason));
             }
         }
         result
@@ -455,6 +508,28 @@ mod tests {
 
     fn execution() -> Result<ExecutionId, String> {
         ExecutionId::new("exe_driver").ok_or_else(|| "execution fixture identity is invalid".into())
+    }
+
+    #[test]
+    fn closed_mailbox_keeps_the_channel_refusal_and_diagnostic() -> Result<(), String> {
+        use std::error::Error;
+
+        let (mailbox, driver) = PromptMailbox::new();
+        drop(driver);
+        let error = mailbox
+            .reserve()
+            .err()
+            .ok_or("a closed mailbox reserved a prompt")?;
+        assert!(matches!(
+            error,
+            PromptAdmissionError::ExecutionOwner(mpsc::error::TrySendError::Closed(()))
+        ));
+        assert_eq!(error.to_string(), "prompt execution owner is unavailable");
+        assert!(error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<mpsc::error::TrySendError<()>>())
+            .is_some());
+        Ok(())
     }
 
     #[test]

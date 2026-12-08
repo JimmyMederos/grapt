@@ -14,6 +14,14 @@ pub(in crate::dogfood) struct SessionEnds {
     attached: Mutex<BTreeMap<SessionId, Arc<HookRuntime>>>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SessionEndError {
+    #[error("SessionEnd hooks exceeded the service's five-second allowance")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Hook(String),
+}
+
 impl SessionEnds {
     pub(in crate::dogfood) fn remember(
         &self,
@@ -43,7 +51,7 @@ impl SessionEnds {
             .remove(session);
     }
 
-    pub(in crate::dogfood) async fn close(&self) -> Result<(), String> {
+    pub(in crate::dogfood) async fn close(&self) -> Result<(), SessionEndError> {
         let attached = {
             let mut held = self
                 .attached
@@ -55,12 +63,12 @@ impl SessionEnds {
             let mut failure = None;
             for (session, runtime) in attached {
                 if let Err(reason) = runtime.fire(Event::SessionEnd, &session, None).await {
-                    failure.get_or_insert(reason);
+                    failure.get_or_insert(SessionEndError::Hook(reason));
                 }
             }
             failure.map_or(Ok(()), Err)
         })
         .await
-        .map_err(|_| "SessionEnd hooks exceeded the service's five-second allowance")?
+        .map_err(SessionEndError::Timeout)?
     }
 }

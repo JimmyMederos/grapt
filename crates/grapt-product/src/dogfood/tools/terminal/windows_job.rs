@@ -7,6 +7,7 @@
 //! rather than outliving the command.
 //! Both handles below refer to the SAME job: the spawner assigns before resume,
 //! and the observer confirms that the contained tree has emptied.
+use crate::dogfood::process_control::ShellCleanupError;
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::sync::Arc;
 use std::time::Duration;
@@ -168,10 +169,15 @@ impl ConfirmedJob {
     }
 
     pub fn terminate(&self, exit_code: u32) -> Result<(), String> {
+        self.terminate_observed(exit_code)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn terminate_observed(&self, exit_code: u32) -> Result<(), ShellCleanupError> {
         self.stop_msys();
         self.job
             .terminate(exit_code)
-            .map_err(|error| format!("terminal job cleanup failed: {error}"))
+            .map_err(ShellCleanupError::JobTermination)
     }
 
     /// True once no process remains in the job.
@@ -181,12 +187,16 @@ impl ConfirmedJob {
 
     /// How many processes remain in the job.
     pub fn active(&self) -> Result<usize, String> {
+        self.active_observed().map_err(|error| error.to_string())
+    }
+
+    pub fn active_observed(&self) -> Result<usize, ShellCleanupError> {
         // The adapter refuses an inventory larger than 1025 entries; an
         // unreadable or oversized inventory never means empty.
         self.observer
             .query_process_id_list()
             .map(|members| members.len())
-            .map_err(|error| format!("terminal job exit observation failed: {error}"))
+            .map_err(ShellCleanupError::JobObservation)
     }
 
     /// Terminate, then wait at most [`CONFIRM_BOUND`] for the job to empty.
@@ -236,10 +246,11 @@ fn job_error(error: win32job::JobError) -> String {
 }
 
 pub(in crate::dogfood::tools) fn unconfirmed(active: usize) -> String {
-    format!(
-        "terminal job still had {active} active process(es) {} ms after termination; its capacity stays reserved",
-        CONFIRM_BOUND.as_millis()
-    )
+    ShellCleanupError::JobMembersRemain {
+        active,
+        bound: CONFIRM_BOUND,
+    }
+    .to_string()
 }
 
 /// Borrows the adapter's live job handle solely for kernel duplication.

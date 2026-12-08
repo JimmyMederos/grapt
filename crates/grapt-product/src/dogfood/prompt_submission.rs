@@ -550,7 +550,7 @@ impl ServerApplication {
                 return None;
             }
             Err(reason) => {
-                started.settle_queued(reason);
+                started.settle_queued(reason.to_string());
                 return None;
             }
         };

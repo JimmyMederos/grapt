@@ -485,7 +485,10 @@ impl TerminalRegistry {
     }
 
     async fn stop_shells(&self, session: &SessionId) -> Result<(), String> {
-        self.shells.stop(session).await
+        self.shells
+            .stop(session)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     fn reserve(

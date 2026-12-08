@@ -1,9 +1,10 @@
 //! Contained configured helpers whose owner survives a dropped caller.
 use std::future::Future;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::dogfood::process_control::ShellControl;
+use crate::dogfood::process_control::{ShellCleanupError, ShellControl};
 use grapt_runtime::ToolCancellation;
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::Instant;
@@ -93,20 +94,22 @@ where
     drop(child.stdin.take());
     drop(child.stdout.take());
     drop(child.stderr.take());
-    let terminated = group.kill_all().map_err(|_| {
-        "configured helper termination failed; descendants may still be running".to_owned()
-    });
+    let terminated = group
+        .kill_all()
+        .map_err(ShellCleanupError::HelperTermination);
     let confirmed = confirm(&group, leader, Instant::now() + CLEANUP_BOUND).await;
     let reaped = tokio::time::timeout(REAP_BOUND, child.wait())
         .await
-        .map_err(|_| "configured helper cleanup could not confirm leader exit".to_owned())
-        .and_then(|result| result.map_err(|_| "configured helper leader reap failed".to_owned()));
+        .map_err(ShellCleanupError::HelperReapTimeout)
+        .and_then(|result| result.map_err(ShellCleanupError::HelperReap))
+        .map_err(Arc::new);
     let cleanup = terminated
         .and(confirmed)
-        .and(reaped.as_ref().map(|_| ()).map_err(Clone::clone));
+        .map_err(Arc::new)
+        .and(reaped.as_ref().map(|_| ()).map_err(Arc::clone));
     receipt.settled(cleanup.clone());
-    cleanup?;
-    Ok((reaped?, collected?))
+    cleanup.map_err(|error| error.to_string())?;
+    Ok((reaped.map_err(|error| error.to_string())?, collected?))
 }
 
 fn cancelled(signal: Option<&ToolCancellation>) -> bool {
@@ -165,49 +168,49 @@ async fn confirm(
     group: &processkit::ProcessGroup,
     leader: Option<u32>,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), ShellCleanupError> {
     loop {
         let running = match group.mechanism() {
             processkit::Mechanism::CgroupV2 | processkit::Mechanism::ProcessReaper => !group
                 .members()
-                .map_err(|error| format!("configured helper tree census failed: {error}"))?
+                .map_err(ShellCleanupError::HelperTreeCensus)?
                 .is_empty(),
             #[cfg(windows)]
             processkit::Mechanism::JobObject => {
                 // This API queries the entire job, not just spawned leaders.
                 !group
                     .members_info()
-                    .map_err(|error| format!("configured helper job census failed: {error}"))?
+                    .map_err(ShellCleanupError::HelperJobCensus)?
                     .is_empty()
             }
             #[cfg(target_os = "linux")]
             processkit::Mechanism::ProcessGroup => {
                 crate::dogfood::process_control::linux::group_running(
-                    leader.ok_or("configured helper group leader identity is unavailable")?,
+                    leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
                     deadline,
                 )
-                .await?
+                .await
+                .map_err(ShellCleanupError::LinuxCensus)?
             }
             #[cfg(target_os = "macos")]
             processkit::Mechanism::ProcessGroup => {
                 crate::dogfood::process_control::macos::group_running(
-                    leader.ok_or("configured helper group leader identity is unavailable")?,
+                    leader.ok_or(ShellCleanupError::HelperLeaderMissing)?,
                     deadline,
                 )
-                .await?
+                .await
+                .map_err(ShellCleanupError::MacCensus)?
             }
             _ => {
                 let _ = leader;
-                return Err("configured helper cleanup has no whole-tree exit witness on this platform; cleanup is unconfirmed".into());
+                return Err(ShellCleanupError::HelperWitnessMissing);
             }
         };
         if !running {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(
-                "configured helper descendants did not exit within the cleanup bound".into(),
-            );
+            return Err(ShellCleanupError::HelperDescendantTimeout);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

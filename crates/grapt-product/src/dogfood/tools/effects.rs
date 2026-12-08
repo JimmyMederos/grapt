@@ -29,7 +29,9 @@ use super::{
     ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
     SHELL_STREAM_MAX_BYTES,
 };
-use crate::dogfood::process_control::{ShellCleanup, ShellControl};
+use crate::dogfood::process_control::{
+    CleanupResult, ShellCleanup, ShellCleanupError, ShellControl,
+};
 #[cfg(test)]
 use grapt_runtime::ToolCancellation;
 use grapt_types::{
@@ -434,7 +436,7 @@ async fn shell_cancelled(control: &mut Option<ShellControl>) {
 
 struct ShellWait {
     exit: Option<std::io::Result<std::process::ExitStatus>>,
-    cleanup: Result<(), String>,
+    cleanup: CleanupResult,
     cancelled: bool,
     receipt: ShellCleanup,
 }
@@ -472,24 +474,27 @@ async fn collect_shell(
             tokio::time::sleep(SHELL_DRAIN_GRACE).await;
         };
         tokio::select! {
-            drained = drains => Some(drained),
+            drained = drains => Some(drained.map_err(std::sync::Arc::new)),
             () = grace => None,
         }
     };
     let (waited, drained) = tokio::join!(waited, drained);
     let output_cleanup = match &drained {
         Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(format!("shell output drain failed: {error}")),
-        None => Err("shell output pipes did not drain within the cleanup grace period".into()),
+        Some(Err(error)) => Err(ShellCleanupError::OutputDrain(std::sync::Arc::clone(error))),
+        None => Err(ShellCleanupError::OutputDrainTimeout),
     };
-    waited
-        .receipt
-        .settled(waited.cleanup.clone().and(output_cleanup));
+    waited.receipt.settled(
+        waited
+            .cleanup
+            .clone()
+            .and(output_cleanup.map_err(std::sync::Arc::new)),
+    );
     let captured = conclude_shell(
         ShellRun {
             stderr_tail: Some(stderr_tail.text()),
             exit: waited.exit,
-            cleanup: waited.cleanup,
+            cleanup: waited.cleanup.map_err(|error| error.to_string()),
             drained,
             out,
             err,
@@ -516,7 +521,7 @@ pub(super) struct ShellRun {
     pub(super) exit: Option<std::io::Result<std::process::ExitStatus>>,
     pub(super) cleanup: Result<(), String>,
     /// `None` when draining was cut off after the grace period.
-    pub(super) drained: Option<std::io::Result<()>>,
+    pub(super) drained: Option<Result<(), std::sync::Arc<std::io::Error>>>,
     pub(super) out: BoundedStream,
     pub(super) err: BoundedStream,
 }

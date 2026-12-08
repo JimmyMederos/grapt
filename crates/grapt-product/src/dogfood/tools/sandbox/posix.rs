@@ -376,21 +376,29 @@ pub(in crate::dogfood::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> 
     receipt.to_string()
 }
 
-pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), String> {
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SettleError {
+    #[error("sandbox target cleanup task: {0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("sandbox target cleanup did not finish within the settle bound")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Targets(#[source] grapt_sandbox::SandboxError),
+}
+
+pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), SettleError> {
     let deadline = tokio::time::Instant::now() + super::super::terminal::STOP_SETTLE_BOUND;
     let paths = std::sync::Arc::new(plan.protected.clone());
     loop {
         let protected = std::sync::Arc::clone(&paths);
         let mut task = tokio::task::spawn_blocking(move || {
-            Bwrap::cleanup_targets(&protected).map_err(|error| error.to_string())
+            Bwrap::cleanup_targets(&protected).map_err(SettleError::Targets)
         });
         let result = match tokio::time::timeout_at(deadline, &mut task).await {
-            Ok(joined) => {
-                joined.map_err(|error| format!("sandbox target cleanup task: {error}"))?
-            }
-            Err(_) => {
+            Ok(joined) => joined.map_err(SettleError::Join)?,
+            Err(error) => {
                 task.abort();
-                return Err("sandbox target cleanup did not finish within the settle bound".into());
+                return Err(SettleError::Timeout(error));
             }
         };
         match result {

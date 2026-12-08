@@ -1,6 +1,6 @@
 //! Shared process cancellation, ownership and cleanup receipts.
 mod control;
-pub(super) use control::{ShellCleanup, ShellControl};
+pub(super) use control::{CleanupResult, ShellCleanup, ShellCleanupError, ShellControl};
 #[cfg(target_os = "linux")]
 pub(super) mod linux;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]

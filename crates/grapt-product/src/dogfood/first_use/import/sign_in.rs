@@ -5,11 +5,25 @@
 use super::*;
 use grapt_login::chatgpt;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SignInImportError {
+    #[error("account sign-in state cannot be imported: {0}")]
+    Read(#[source] chatgpt::SignInError),
+    #[error("account sign-in and configured credential disagree; capture one coherent account generation before setup")]
+    CredentialMismatch,
+}
+
+impl From<SignInImportError> for String {
+    fn from(error: SignInImportError) -> Self {
+        error.to_string()
+    }
+}
+
 pub(super) fn capture(
     source: &Path,
     provider: &Spanned<ConfigValue>,
     inputs: &[(String, Vec<u8>)],
-) -> Result<Option<chatgpt::Tokens>, String> {
+) -> Result<Option<chatgpt::Tokens>, SignInImportError> {
     let field = |name| {
         provider
             .value()
@@ -22,9 +36,7 @@ pub(super) fn capture(
     {
         return Ok(None);
     }
-    let Some(tokens) = chatgpt::load(source)
-        .map_err(|error| format!("account sign-in state cannot be imported: {error}"))?
-    else {
+    let Some(tokens) = chatgpt::load(source).map_err(SignInImportError::Read)? else {
         // Interactive first sign-in stages only an access credential here,
         // then completes its sign-in through the existing login owner.
         return Ok(None);
@@ -36,7 +48,7 @@ pub(super) fn capture(
     if field("account") != Some(tokens.account.as_str())
         || credential != Some(tokens.access.as_bytes())
     {
-        return Err("account sign-in and configured credential disagree; capture one coherent account generation before setup".into());
+        return Err(SignInImportError::CredentialMismatch);
     }
     Ok(Some(tokens))
 }

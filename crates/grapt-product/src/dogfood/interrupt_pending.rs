@@ -14,6 +14,14 @@ use super::{
     ServerApplication,
 };
 
+#[derive(Debug, thiserror::Error)]
+enum StopRequestError {
+    #[error("{0}")]
+    Admission(#[from] super::prompt_driver::PromptAdmissionError),
+    #[error("{0}")]
+    Interrupt(String),
+}
+
 impl ServerApplication {
     /// What any stop owes after an execution has been interrupted.
     ///
@@ -30,11 +38,14 @@ impl ServerApplication {
     ///
     /// The waiters are cancelled again once the hold has committed: a wake
     /// admitted while it was being written cannot outlive the stop either.
-    pub(crate) fn hold_after_stop(&self, session: &SessionId) -> Result<(), String> {
+    pub(in crate::dogfood) fn hold_after_stop(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), wake_custody::WakeHoldError> {
         self.wake_slots.cancel_waiters(session);
         let held = self
             .ensure_session_writer(session)
-            .map_err(String::from)
+            .map_err(wake_custody::WakeHoldError::Writer)
             .and_then(|()| {
                 let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
                 // A stop records its hold on the writer, never behind WAL readers.
@@ -43,9 +54,9 @@ impl ServerApplication {
                         inbox.hold_native_mail_wakes(&owner, created_ms)
                     })
                 })
-                .map_err(|error| error.to_string())?
+                .map_err(wake_custody::WakeHoldError::Gateway)?
                 .map(|_| ())
-                .map_err(|error| error.to_string())
+                .map_err(wake_custody::WakeHoldError::Persist)
             });
         self.wake_slots.cancel_waiters(session);
         held
@@ -54,7 +65,10 @@ impl ServerApplication {
     /// The stop's hold, run on the calling task off the async worker: a
     /// shutdown that aborts and joins that task cannot outlive the write, so
     /// the fence the task owns is never released before the hold commits.
-    pub(super) fn hold_on_this_task(&self, session: &SessionId) -> Result<(), String> {
+    pub(super) fn hold_on_this_task(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), wake_custody::WakeHoldError> {
         read_projection::blocking(|| self.hold_after_stop(session))
     }
 
@@ -132,14 +146,17 @@ impl ServerApplication {
             .map(|wire| wire.as_inner());
         // Repeated callers share the service-owned receipt without taking
         // another control slot or signalling the execution a second time.
-        let (mut fence, control) =
+        let (fence, control) =
             match self
                 .wake_slots
                 .reserve_stop(&session, stop_processes, resume, execution, || {
                     // Secure cleanup custody before cancellation becomes visible.
                     let control = self.prompt_mailbox.reserve_control()?;
-                    let target = self.executor.interrupt(&session, execution)?;
-                    Ok((target, control))
+                    let target = self
+                        .executor
+                        .interrupt(&session, execution)
+                        .map_err(StopRequestError::Interrupt)?;
+                    Ok::<_, StopRequestError>((target, control))
                 }) {
                 Ok(wake_custody::StopAdmission::Owner(fence, control)) => (fence, control),
                 Ok(wake_custody::StopAdmission::Joined(receipt)) => {
@@ -163,48 +180,7 @@ impl ServerApplication {
         let response = fence.receipt();
         // The driver, not the HTTP request, owns the fence and all cleanup waits.
         control.submit_control(Box::pin(async move {
-            // The fence still holds admission, so no wake slips in first.
-            let held = app.hold_on_this_task(&session);
-            let drained = fence.drained().await;
-            let mut failures = Vec::new();
-            if let Err(reason) = &drained { failures.push(reason.clone()); }
-            if let Err(reason) = held { failures.push(format!("native wake hold could not be saved: {reason}")); }
-            if app.executor.active_executions().iter().any(|(active, _)| active == &session) {
-                failures.push("Session execution is still listed as running".into());
-            }
-            drop(drained);
-            let mut processes_stopped = false;
-            let wake = loop {
-                if fence.processes_requested() && !processes_stopped {
-                    app.executor.cancel_processes(&session);
-                    if let Err(reason) = app.executor.stop_terminals(&session).await {
-                        failures.push(reason);
-                    }
-                    processes_stopped = true;
-                }
-                // The locked boundary includes a late cleanup or resume join
-                // or makes a subsequent stop target newly admitted work.
-                match fence.release_admission(
-                    processes_stopped,
-                    failures.is_empty().then_some(&session),
-                ) {
-                    Ok(wake_custody::StopRelease::ProcessesRequested) => continue,
-                    Ok(wake_custody::StopRelease::Released(wake)) => break wake,
-                    Err(reason) => {
-                        failures.push(reason);
-                        break None;
-                    }
-                }
-            };
-            let result = if !failures.is_empty() {
-                Err(format!("Session stop incomplete: {}. Retry stop to confirm cleanup before relaunching.", failures.join("; ")))
-            } else if let Some(wake) = wake {
-                app.resume_interrupted_pending(principal, session, wake).await
-            } else {
-                Ok(())
-            };
-            // A disconnected client does not cancel the service-owned stop.
-            fence.finish(result);
+            app.settle_stop(principal, session, fence).await;
         }));
         Box::pin(async move {
             response
@@ -213,6 +189,69 @@ impl ServerApplication {
                 .map(|()| NoContent)
                 .map_err(|reason| SessionLookupApplicationError::InvalidRequest(invalid(reason)))
         })
+    }
+
+    async fn settle_stop(
+        &self,
+        principal: SealedPrincipal,
+        session: SessionId,
+        mut fence: wake_custody::StopReservation,
+    ) {
+        // The fence still holds admission, so no wake slips in first.
+        let held = self.hold_on_this_task(&session);
+        let mut failures = Vec::new();
+        let permit = match fence.drained().await {
+            Ok(permit) => Some(permit),
+            Err(error) => {
+                failures.push(wake_custody::StopFailure::Custody(error));
+                None
+            }
+        };
+        if let Err(reason) = held {
+            failures.push(wake_custody::StopFailure::Hold(reason));
+        }
+        if app
+            .executor
+            .active_executions()
+            .iter()
+            .any(|(active, _)| active == &session)
+        {
+            failures.push(wake_custody::StopFailure::ExecutionStillRunning);
+        }
+        drop(permit);
+        let mut processes_stopped = false;
+        let wake = loop {
+            if fence.processes_requested() && !processes_stopped {
+                self.executor.cancel_processes(&session);
+                if let Err(reason) = self.executor.stop_terminals(&session).await {
+                    failures.push(wake_custody::StopFailure::Processes(reason));
+                }
+                processes_stopped = true;
+            }
+            // The locked boundary includes a late cleanup or resume join
+            // or makes a subsequent stop target newly admitted work.
+            match fence
+                .release_admission(processes_stopped, failures.is_empty().then_some(&session))
+            {
+                Ok(wake_custody::StopRelease::ProcessesRequested) => continue,
+                Ok(wake_custody::StopRelease::Released(wake)) => break wake,
+                Err(reason) => {
+                    failures.push(wake_custody::StopFailure::Custody(reason));
+                    break None;
+                }
+            }
+        };
+        let result = if let Some(error) = wake_custody::StopIncomplete::from_failures(failures) {
+            Err(wake_custody::StopReceiptError::Incomplete(error))
+        } else if let Some(wake) = wake {
+            self.resume_interrupted_pending(principal, session, wake)
+                .await
+                .map_err(wake_custody::StopReceiptError::ResumePending)
+        } else {
+            Ok(())
+        };
+        // A disconnected client does not cancel the service-owned stop.
+        fence.finish(result);
     }
 
     async fn resume_interrupted_pending(
