@@ -127,9 +127,6 @@
     "crates/grapt-product/src/dogfood/execution/ephemeral.rs": {
       "super::super": 3
     },
-    "crates/grapt-product/src/dogfood/execution/failure_notice.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/dogfood/execution/hook_events.rs": {
       "super::super": 2
     },
@@ -171,9 +168,6 @@
     },
     "crates/grapt-product/src/dogfood/first_use/import.rs": {
       "super::super": 2
-    },
-    "crates/grapt-product/src/dogfood/first_use/import/staging.rs": {
-      "super::super": 3
     },
     "crates/grapt-product/src/dogfood/history/index.rs": {
       "super::super": 1
