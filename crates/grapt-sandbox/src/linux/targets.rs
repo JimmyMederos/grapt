@@ -220,8 +220,17 @@ fn unreadable(error: std::io::Error) -> SandboxError {
 }
 
 /// Whether `target` is a populated directory, a non-directory, or absent,
-/// without consulting the registry. `None` is an empty directory.
+/// without consulting the registry. `None` is an empty directory. A symlink,
+/// even dangling or to an empty directory, is never ours and stays real.
 fn without_registry(target: &Path) -> Result<Option<TargetEntry>, SandboxError> {
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(TargetEntry::Absent))
+        }
+        Err(error) => return Err(unreadable(error)),
+        Ok(metadata) if !metadata.is_dir() => return Ok(Some(TargetEntry::Present)),
+        Ok(_) => {}
+    }
     match fs::read_dir(target).and_then(|mut entries| entries.next().transpose()) {
         Ok(Some(_)) => Ok(Some(TargetEntry::Present)),
         Ok(None) => Ok(None),
@@ -817,6 +826,18 @@ mod tests {
         nix::unistd::mkfifo(&target, nix::sys::stat::Mode::S_IRWXU)?;
         assert_eq!(entry(&target)?, TargetEntry::Present, "FIFO");
         fs::remove_file(&target)?;
+        std::os::unix::fs::symlink(root.join("missing"), &target)?;
+        assert_eq!(entry(&target)?, TargetEntry::Present, "dangling symlink");
+        fs::remove_file(&target)?;
+        fs::create_dir(root.join("empty"))?;
+        std::os::unix::fs::symlink(root.join("empty"), &target)?;
+        assert_eq!(
+            entry(&target)?,
+            TargetEntry::Present,
+            "symlink to empty dir"
+        );
+        fs::remove_file(&target)?;
+        fs::remove_dir(root.join("empty"))?;
         drop(lease);
         fs::remove_dir_all(&root)?;
         Ok(())
