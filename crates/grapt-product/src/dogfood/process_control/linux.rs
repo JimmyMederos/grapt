@@ -6,95 +6,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, Semaphore, SemaphorePermit, TryAcquireError};
 use tokio::time::Instant;
 
-use super::control::lock;
+use super::control::{lock, LinuxCensusError};
 
 const MAX_CENSUS_ENTRIES: usize = 65_536;
 const MAX_STAT_BYTES: u64 = 8192;
 static CENSUS_SLOTS: Semaphore = Semaphore::const_new(4);
-
-#[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum LinuxCensusError {
-    #[error("terminal process-group census capacity deadline exceeded")]
-    CapacityDeadline(#[source] tokio::time::error::Elapsed),
-    #[error("terminal process-group census capacity is unavailable")]
-    CapacityUnavailable(#[source] tokio::sync::AcquireError),
-    #[error("terminal process-group census capacity is unavailable")]
-    CapacityClosed(#[source] TryAcquireError),
-    #[error("terminal process-group cleanup exceeded its observation deadline")]
-    ObservationTimeout(#[source] tokio::time::error::Elapsed),
-    #[error("terminal process-group census worker did not return a result")]
-    WorkerLost(#[source] oneshot::error::RecvError),
-    #[error("terminal process-group census worker did not return a result")]
-    WorkerClosed(#[source] oneshot::error::TryRecvError),
-    #[error("terminal process group exceeds platform identity bounds")]
-    GroupBounds(#[source] std::num::TryFromIntError),
-    #[error("terminal group observation requires a private positive group")]
-    NonPrivateGroup,
-    #[error("terminal process-group census omitted the reserved leader")]
-    MissingLeader,
-    #[error("terminal process-group leader no longer owns its reserved group")]
-    LeaderGroupChanged,
-    #[error("terminal process-group census unavailable: {0}")]
-    CensusUnavailable(#[source] std::io::Error),
-    #[error("terminal process-group census exceeds 65536 entries")]
-    TooManyEntries,
-    #[error("terminal process-group census entry failed: {0}")]
-    Entry(#[source] std::io::Error),
-    #[error("terminal process-group reserved leader identity changed")]
-    LeaderIdentityChanged,
-    #[error("terminal process-group cleanup exceeded its observation deadline")]
-    ObservationDeadline,
-    #[error("terminal session member has an invalid PID")]
-    InvalidMemberPid,
-    #[error("terminal session member PID {pid} could not be pinned for cleanup: {source}")]
-    PinMember {
-        pid: i32,
-        #[source]
-        source: rustix::io::Errno,
-    },
-    #[error("terminal process-group census signal permission was revoked")]
-    SignalRevoked,
-    #[error("terminal session member PID {pid} termination failed: {source}")]
-    SignalMember {
-        pid: i32,
-        #[source]
-        source: rustix::io::Errno,
-    },
-    #[error("terminal process-group stat for PID {pid} could not be read: {source}")]
-    ReadStat {
-        pid: i32,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("terminal process-group stat exceeds 8192 bytes")]
-    StatTooLarge,
-    #[error("terminal process-group stat identity does not match its entry")]
-    StatIdentityMismatch,
-    #[error("terminal process-group stat contains an invalid identity")]
-    StatInvalidIdentity,
-    #[error("terminal process-group stat contains an invalid identity")]
-    StatIdentityEncoding(#[source] std::str::Utf8Error),
-    #[error("terminal process-group stat contains an invalid identity")]
-    StatIdentityNumber(#[source] std::num::ParseIntError),
-    #[error("terminal process-group stat has no command delimiter")]
-    StatMissingCommand,
-    #[error("terminal process-group stat has no closing command delimiter")]
-    StatUnclosedCommand,
-    #[error("terminal process-group stat has malformed command delimiters")]
-    StatMalformedCommand,
-    #[error("terminal process-group stat has an invalid task state")]
-    StatInvalidState,
-    #[error("terminal process-group stat has no parent")]
-    StatMissingParent,
-    #[error("terminal process-group stat has no group")]
-    StatMissingGroup,
-    #[error("terminal process-group stat has no session")]
-    StatMissingSession,
-    #[error("terminal process-group stat has no thread count")]
-    StatMissingThreads,
-    #[error("terminal process-group stat has an invalid thread count")]
-    StatInvalidThreads,
-}
 
 pub(in crate::dogfood) struct Observation {
     result: oneshot::Receiver<Result<bool, LinuxCensusError>>,

@@ -3,7 +3,7 @@ mod import;
 mod model_check;
 pub(crate) use import::initialize as initialize_profile;
 pub(crate) use import::initialize_empty as initialize_empty_profile;
-pub(crate) use model_check::check as check_chatgpt_models;
+pub(crate) use model_check::{check as check_chatgpt_models, ModelCheckError};
 use std::io::{Read, Write};
 use std::path::Path;
 

@@ -12,7 +12,7 @@ use crate::dogfood::{
     backend_result::ExecutionFailure,
     execution::LiveExecutor,
     execution_port::{ExecutionPort, ExecutionRequest},
-    execution_types::{RunningWriteGrant, StopReason, TransientContext},
+    execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
     provider_limits::ProductionProviderLimits,
@@ -76,7 +76,10 @@ impl ExecutionPort for LiveExecutor {
         LiveExecutor::cancel_processes(self, session);
     }
 
-    fn stop_terminals<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
+    fn stop_terminals<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<(), ProcessStopError>> {
         Box::pin(self.stop_processes(session))
     }
 

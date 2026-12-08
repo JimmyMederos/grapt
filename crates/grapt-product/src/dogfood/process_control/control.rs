@@ -22,6 +22,91 @@ pub(in crate::dogfood) enum SandboxSettleError {
     Targets(#[source] grapt_sandbox::SandboxError),
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum LinuxCensusError {
+    #[error("terminal process-group census capacity deadline exceeded")]
+    CapacityDeadline(#[source] tokio::time::error::Elapsed),
+    #[error("terminal process-group census capacity is unavailable")]
+    CapacityUnavailable(#[source] tokio::sync::AcquireError),
+    #[error("terminal process-group census capacity is unavailable")]
+    CapacityClosed(#[source] tokio::sync::TryAcquireError),
+    #[error("terminal process-group cleanup exceeded its observation deadline")]
+    ObservationTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("terminal process-group census worker did not return a result")]
+    WorkerLost(#[source] tokio::sync::oneshot::error::RecvError),
+    #[error("terminal process-group census worker did not return a result")]
+    WorkerClosed(#[source] tokio::sync::oneshot::error::TryRecvError),
+    #[error("terminal process group exceeds platform identity bounds")]
+    GroupBounds(#[source] std::num::TryFromIntError),
+    #[error("terminal group observation requires a private positive group")]
+    NonPrivateGroup,
+    #[error("terminal process-group census omitted the reserved leader")]
+    MissingLeader,
+    #[error("terminal process-group leader no longer owns its reserved group")]
+    LeaderGroupChanged,
+    #[error("terminal process-group census unavailable: {0}")]
+    CensusUnavailable(#[source] std::io::Error),
+    #[error("terminal process-group census exceeds 65536 entries")]
+    TooManyEntries,
+    #[error("terminal process-group census entry failed: {0}")]
+    Entry(#[source] std::io::Error),
+    #[error("terminal process-group reserved leader identity changed")]
+    LeaderIdentityChanged,
+    #[error("terminal process-group cleanup exceeded its observation deadline")]
+    ObservationDeadline,
+    #[error("terminal session member has an invalid PID")]
+    InvalidMemberPid,
+    #[error("terminal session member PID {pid} could not be pinned for cleanup: {source}")]
+    PinMember {
+        pid: i32,
+        #[source]
+        source: rustix::io::Errno,
+    },
+    #[error("terminal process-group census signal permission was revoked")]
+    SignalRevoked,
+    #[error("terminal session member PID {pid} termination failed: {source}")]
+    SignalMember {
+        pid: i32,
+        #[source]
+        source: rustix::io::Errno,
+    },
+    #[error("terminal process-group stat for PID {pid} could not be read: {source}")]
+    ReadStat {
+        pid: i32,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("terminal process-group stat exceeds 8192 bytes")]
+    StatTooLarge,
+    #[error("terminal process-group stat identity does not match its entry")]
+    StatIdentityMismatch,
+    #[error("terminal process-group stat contains an invalid identity")]
+    StatInvalidIdentity,
+    #[error("terminal process-group stat contains an invalid identity")]
+    StatIdentityEncoding(#[source] std::str::Utf8Error),
+    #[error("terminal process-group stat contains an invalid identity")]
+    StatIdentityNumber(#[source] std::num::ParseIntError),
+    #[error("terminal process-group stat has no command delimiter")]
+    StatMissingCommand,
+    #[error("terminal process-group stat has no closing command delimiter")]
+    StatUnclosedCommand,
+    #[error("terminal process-group stat has malformed command delimiters")]
+    StatMalformedCommand,
+    #[error("terminal process-group stat has an invalid task state")]
+    StatInvalidState,
+    #[error("terminal process-group stat has no parent")]
+    StatMissingParent,
+    #[error("terminal process-group stat has no group")]
+    StatMissingGroup,
+    #[error("terminal process-group stat has no session")]
+    StatMissingSession,
+    #[error("terminal process-group stat has no thread count")]
+    StatMissingThreads,
+    #[error("terminal process-group stat has an invalid thread count")]
+    StatInvalidThreads,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum ShellCleanupError {
     #[error("shell cleanup has not settled")]
@@ -43,7 +128,7 @@ pub(in crate::dogfood) enum ShellCleanupError {
     FailedLaunchDeadline,
     #[cfg(not(windows))]
     #[error("shell containment is unavailable; failed launch cleanup is unconfirmed")]
-    UncontainedLaunch(#[source] Arc<std::io::Error>),
+    UncontainedLaunch(#[source] std::io::Error),
     #[cfg(not(windows))]
     #[error("{0}")]
     GroupKill(#[source] processkit::Error),
@@ -69,7 +154,7 @@ pub(in crate::dogfood) enum ShellCleanupError {
     #[error("shell descendants did not exit within the cleanup bound")]
     ShellDescendantTimeout,
     #[error("shell root wait failed: {0}")]
-    RootWait(#[source] Arc<std::io::Error>),
+    RootWait(#[source] std::io::Error),
     #[cfg(not(windows))]
     #[error("shell root wait failed: shell root reap was not confirmed")]
     ShellReapTimeout(#[source] tokio::time::error::Elapsed),
@@ -81,7 +166,7 @@ pub(in crate::dogfood) enum ShellCleanupError {
     SandboxSettle(#[source] SandboxSettleError),
     #[cfg(target_os = "linux")]
     #[error("{0}")]
-    LinuxCensus(#[source] super::linux::LinuxCensusError),
+    LinuxCensus(#[source] LinuxCensusError),
     #[cfg(target_os = "macos")]
     #[error("{0}")]
     MacCensus(#[source] super::macos::MacCensusError),
@@ -95,7 +180,7 @@ pub(in crate::dogfood) enum ShellCleanupError {
     #[error("terminal job still had {active} active process(es) {} ms after termination; its capacity stays reserved", .bound.as_millis())]
     JobMembersRemain { active: usize, bound: Duration },
     #[error("shell output drain failed: {0}")]
-    OutputDrain(#[source] Arc<std::io::Error>),
+    OutputDrain(#[source] std::io::Error),
     #[error("shell output pipes did not drain within the cleanup grace period")]
     OutputDrainTimeout,
     #[error("configured helper termination failed; descendants may still be running")]
@@ -208,5 +293,38 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn cleanup_exposes_the_original_io_error() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let missing = directory.path().join("missing");
+        let io_error = || -> std::io::Result<std::io::Error> {
+            match std::fs::File::open(&missing) {
+                Err(error) => Ok(error),
+                Ok(_) => Err(std::io::Error::other("missing fixture unexpectedly exists")),
+            }
+        };
+        let raw = io_error()?.raw_os_error();
+        assert!(raw.is_some());
+        let cleanup_errors = [
+            ShellCleanupError::RootWait(io_error()?),
+            ShellCleanupError::OutputDrain(io_error()?),
+            #[cfg(not(windows))]
+            ShellCleanupError::UncontainedLaunch(io_error()?),
+        ];
+        for cleanup in cleanup_errors {
+            let source = cleanup
+                .source()
+                .and_then(|error| error.downcast_ref::<std::io::Error>());
+            assert_eq!(source.and_then(std::io::Error::raw_os_error), raw);
+        }
+        Ok(())
     }
 }

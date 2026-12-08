@@ -27,7 +27,7 @@ pub(in crate::dogfood) struct HookResult {
 
 /// Why a hook produced no decision to apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::dogfood) enum HookError {
+pub(crate) enum HookError {
     /// The hook's own refusal (exit 2, deny, block, or `continue: false`). It
     /// always stands.
     Refused(String),
@@ -43,6 +43,8 @@ impl std::fmt::Display for HookError {
         }
     }
 }
+
+impl std::error::Error for HookError {}
 
 impl From<HookError> for String {
     fn from(error: HookError) -> Self {

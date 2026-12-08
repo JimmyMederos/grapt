@@ -6,6 +6,10 @@ use grapt_runtime::ToolCancellation;
 use grapt_types::{SessionId, ToolCallId};
 use std::sync::Arc;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct ShellWorkFailure(String);
+
 impl TerminalRegistry {
     pub(in crate::dogfood) fn shell_owners(
         &self,
@@ -33,18 +37,19 @@ impl TerminalRegistry {
                 Some(cancellation),
                 move |control| async move {
                     let cleanup = control.cleanup.clone();
-                    let outcome = work(control).await?;
+                    let outcome = work(control).await.map_err(ShellWorkFailure)?;
                     if cleanup.result().is_err() {
-                        return Err(format!(
+                        let output = outcome.model_output().map_err(ShellWorkFailure)?;
+                        return Err(ShellWorkFailure(format!(
                             "shell captured output: {}",
-                            String::from_utf8_lossy(&outcome.model_output()?)
-                        ));
+                            String::from_utf8_lossy(&output)
+                        )));
                     }
                     Ok(outcome)
                 },
             )
             .await
-            .map_err(String::from)
+            .map_err(|error| error.to_string())
     }
 
     pub(in crate::dogfood) async fn run_helper_owned<T, F, Fut>(
@@ -57,6 +62,11 @@ impl TerminalRegistry {
         F: FnOnce(ShellControl) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<T, String>> + Send + 'static,
     {
-        self.shells.run_helper_owned(session, work).await
+        self.shells
+            .run_helper_owned(session, move |control| async move {
+                work(control).await.map_err(ShellWorkFailure)
+            })
+            .await
+            .map_err(|error| error.to_string())
     }
 }

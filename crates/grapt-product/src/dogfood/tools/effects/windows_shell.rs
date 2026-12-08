@@ -153,7 +153,7 @@ async fn stop(
     let terminated = job.terminate_observed(1);
     let reaped = match tokio::time::timeout(terminal::STOP_SETTLE_BOUND, wait(child)).await {
         Ok(Ok(status)) => Ok(status),
-        Ok(Err(error)) => Err(ShellCleanupError::RootWait(Arc::new(error))),
+        Ok(Err(error)) => Err(ShellCleanupError::RootWait(error)),
         Err(error) => Err(ShellCleanupError::WindowsRootTimeout(error)),
     };
     let confirmed = confirm(job).await;

@@ -76,11 +76,11 @@ pub(super) enum StageError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum InitializeStageError<E> {
+pub(super) enum InitializeStageError {
     #[error("{0}")]
     Stage(#[from] StageError),
     #[error("{0}")]
-    Provision(#[source] E),
+    Provision(String),
     #[error("Published profile {}. {cleanup}", .published.display())]
     Published {
         published: PathBuf,
@@ -95,8 +95,8 @@ pub(super) enum InitializeStageError<E> {
     },
 }
 
-impl From<InitializeStageError<Self>> for String {
-    fn from(error: InitializeStageError<Self>) -> Self {
+impl From<InitializeStageError> for String {
+    fn from(error: InitializeStageError) -> Self {
         error.to_string()
     }
 }
@@ -165,10 +165,10 @@ impl StagedProfile {
     }
 }
 
-pub(super) fn initialize<E>(
+pub(super) fn initialize(
     requested: &Path,
-    provision: impl FnOnce(&Path) -> Result<(), E>,
-) -> Result<PathBuf, InitializeStageError<E>> {
+    provision: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<PathBuf, InitializeStageError> {
     let staged = StagedProfile::begin(requested)?;
     if let Err(error) = absent_or_published(&staged.target) {
         // A refused destination never claims an earlier generation. Only
@@ -188,10 +188,10 @@ pub(super) fn initialize<E>(
     with_cleanup(result, staged.finish())
 }
 
-fn with_cleanup<E>(
-    result: Result<PathBuf, InitializeStageError<E>>,
+fn with_cleanup(
+    result: Result<PathBuf, InitializeStageError>,
     cleanup: Result<(), StageError>,
-) -> Result<PathBuf, InitializeStageError<E>> {
+) -> Result<PathBuf, InitializeStageError> {
     match (result, cleanup) {
         (result, Ok(())) => result,
         (Ok(published), Err(cleanup)) => {

@@ -474,15 +474,18 @@ async fn collect_shell(
             tokio::time::sleep(SHELL_DRAIN_GRACE).await;
         };
         tokio::select! {
-            drained = drains => Some(drained.map_err(std::sync::Arc::new)),
+            drained = drains => Some(drained),
             () = grace => None,
         }
     };
     let (waited, drained) = tokio::join!(waited, drained);
-    let output_cleanup = match &drained {
-        Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(ShellCleanupError::OutputDrain(std::sync::Arc::clone(error))),
-        None => Err(ShellCleanupError::OutputDrainTimeout),
+    let (drained, output_cleanup) = match drained {
+        Some(Ok(())) => (Some(Ok(())), Ok(())),
+        Some(Err(error)) => (
+            Some(Err(error.to_string())),
+            Err(ShellCleanupError::OutputDrain(error)),
+        ),
+        None => (None, Err(ShellCleanupError::OutputDrainTimeout)),
     };
     waited.receipt.settled(
         waited
@@ -521,7 +524,7 @@ pub(super) struct ShellRun {
     pub(super) exit: Option<std::io::Result<std::process::ExitStatus>>,
     pub(super) cleanup: Result<(), String>,
     /// `None` when draining was cut off after the grace period.
-    pub(super) drained: Option<Result<(), std::sync::Arc<std::io::Error>>>,
+    pub(super) drained: Option<Result<(), String>>,
     pub(super) out: BoundedStream,
     pub(super) err: BoundedStream,
 }

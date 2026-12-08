@@ -23,12 +23,10 @@ pub(super) enum HistoryNoticeError {
     MissingToolExclusionPrefix,
     #[error("interrupted-turn notice event identity has no prefix")]
     MissingInterruptedTurnPrefix,
-    #[error("{0}")]
-    ContextTrimRow(String),
-    #[error("{0}")]
-    LifecycleHookRow(String),
-    #[error("{0}")]
-    ProviderErrorDetailRow(String),
+    #[error("context trim event has no prefix")]
+    MissingContextTrimPrefix,
+    #[error("hook notice id has no prefix")]
+    MissingLifecycleHookPrefix,
 }
 
 fn system_row(value: serde_json::Value) -> Result<String, HistoryNoticeError> {
@@ -251,8 +249,7 @@ fn append_execution_notices(
     rows: &mut impl NoticeRows,
 ) -> Result<(), HistoryNoticeError> {
     for notice in trimmed {
-        let (seq, id, raw) =
-            super::context_trim_notice::row(notice).map_err(HistoryNoticeError::ContextTrimRow)?;
+        let (seq, id, raw) = context_trim_row(notice)?;
         rows.push_rendered(seq, id, raw);
     }
     for notice in failed {
@@ -260,6 +257,43 @@ fn append_execution_notices(
         rows.push_rendered(seq, id, raw);
     }
     Ok(())
+}
+
+fn context_trim_row(
+    notice: grapt_session::notice::ContextTrimNotice,
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    let id = message_id(
+        &notice.position,
+        HistoryNoticeError::MissingContextTrimPrefix,
+    )?;
+    let raw = system_row(json!({
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms}, "text":super::context_trim_notice::LABEL,
+        "metadata":{"contextTrimmed":true,"executionID":notice.execution.as_str(),"contextEstimate":notice.estimate.metadata(),
+            "omittedBeforeSeq":notice.window_floor.map(grapt_types::EventSeq::value)}
+    }))?;
+    Ok((notice.position.seq, id, raw))
+}
+
+fn lifecycle_hook_row(
+    notice: grapt_session::notice::LifecycleHookNotice,
+) -> Result<(u64, String, String), HistoryNoticeError> {
+    use grapt_session::notice::LifecycleHookScope;
+    let id = message_id(
+        &notice.position,
+        HistoryNoticeError::MissingLifecycleHookPrefix,
+    )?;
+    let mut metadata = serde_json::json!({"lifecycleHook":true,"event":notice.event.as_str()});
+    match &notice.scope {
+        LifecycleHookScope::Session => metadata["sessionOnly"] = true.into(),
+        LifecycleHookScope::Execution(id) => metadata["executionID"] = id.as_str().into(),
+        LifecycleHookScope::Input(id) => metadata["messageID"] = id.as_str().into(),
+    }
+    let raw = system_row(json!({
+        "type":"system", "id":id, "time":{"created":notice.position.created_ms},
+        "metadata": metadata,
+        "text":format!("{} hook: {}", notice.event.as_str(), notice.text),
+    }))?;
+    Ok((notice.position.seq, id, raw))
 }
 
 fn step_failure_row(
@@ -368,8 +402,7 @@ pub(super) fn append(
         rows.push_rendered(seq, id, raw);
     }
     for notice in lifecycle_hook {
-        let (seq, id, raw) =
-            super::hooks::notice_row(notice).map_err(HistoryNoticeError::LifecycleHookRow)?;
+        let (seq, id, raw) = lifecycle_hook_row(notice)?;
         rows.push_rendered(seq, id, raw);
     }
     provider_error_detail::append(rows, provider_error_detail)?;

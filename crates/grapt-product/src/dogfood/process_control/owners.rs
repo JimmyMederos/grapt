@@ -71,12 +71,6 @@ pub(in crate::dogfood) enum ShellRunError<E> {
     },
 }
 
-impl From<ShellRunError<Self>> for String {
-    fn from(error: ShellRunError<Self>) -> Self {
-        error.to_string()
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum OwnerFailure {
     #[error("command owner ended without a cleanup receipt; cleanup is unconfirmed")]
@@ -220,16 +214,14 @@ impl ShellOwners {
         &self,
         session: SessionId,
         work: F,
-    ) -> Result<T, E>
+    ) -> Result<T, ShellRunError<E>>
     where
         T: Send + 'static,
         F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        E: From<ShellRunError<E>> + Send + 'static,
+        E: std::error::Error + Send + 'static,
         Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
-        self.run(session, None, None, None, work)
-            .await
-            .map_err(E::from)
+        self.run(session, None, None, None, work).await
     }
 
     pub(in crate::dogfood) async fn run<T, E, F, Fut>(
@@ -243,7 +235,7 @@ impl ShellOwners {
     where
         T: Send + 'static,
         F: FnOnce(ShellControl) -> Fut + Send + 'static,
-        E: Send + 'static,
+        E: std::error::Error + Send + 'static,
         Fut: std::future::Future<Output = Result<T, E>> + Send + 'static,
     {
         let (reply, mut result) = oneshot::channel();

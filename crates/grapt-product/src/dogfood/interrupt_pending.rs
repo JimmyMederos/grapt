@@ -246,7 +246,6 @@ impl ServerApplication {
         } else if let Some(wake) = wake {
             self.resume_interrupted_pending(principal, session, wake)
                 .await
-                .map_err(wake_custody::StopReceiptError::ResumePending)
         } else {
             Ok(())
         };
@@ -259,16 +258,20 @@ impl ServerApplication {
         principal: SealedPrincipal,
         session: SessionId,
         wake: wake_custody::WakeReservation,
-    ) -> Result<(), String> {
-        let record = self.get_record(&session)?;
+    ) -> Result<(), wake_custody::StopReceiptError> {
+        use wake_custody::StopReceiptError;
+
+        let record = self
+            .get_record(&session)
+            .map_err(|error| StopReceiptError::ResumePending(error.to_string()))?;
         let owner = session.clone();
         // Resume after a stop reads on the writer, never behind WAL readers.
         let pending = read_projection::on_inbox_writer(&self.inbox_gateway(), move |inbox| {
-            inbox
-                .pending_inputs(&owner)
-                .map_err(|error| error.to_string())
+            Ok(inbox.pending_inputs(&owner))
         })
-        .await?
+        .await
+        .map_err(StopReceiptError::ResumePending)?
+        .map_err(StopReceiptError::PendingRead)?
         .into_iter()
         .find(|row| {
             row.kind == grapt_session::inbox::PromotedInputKind::User
@@ -283,7 +286,9 @@ impl ServerApplication {
             return Ok(());
         };
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".into()))
-            .ok_or("session agent identity is invalid")?;
+            .ok_or_else(|| {
+                StopReceiptError::ResumePending("session agent identity is invalid".into())
+            })?;
         let resumed = (|| {
             let reservation = self.prompt_mailbox.reserve()?;
             let wake = self
@@ -302,13 +307,21 @@ impl ServerApplication {
                 None,
             )
         })()
-        .map_err(|reason| format!("Session stopped; the message remains queued: {reason}"))?;
-        match resumed
+        .map_err(|reason| {
+            StopReceiptError::ResumePending(format!(
+                "Session stopped; the message remains queued: {reason}"
+            ))
+        })?;
+        resumed
             .await
-            .map_err(|_| "execution owner closed; the message remains queued".to_owned())??
-        {
-            None => Ok(()),
-            Some(reason) => Err(reason),
-        }
+            .map_err(|_| {
+                StopReceiptError::ResumePending(
+                    "execution owner closed; the message remains queued".into(),
+                )
+            })?
+            .map_err(StopReceiptError::ResumePending)?
+            .map_or(Ok(()), |reason| {
+                Err(StopReceiptError::ResumePending(reason))
+            })
     }
 }

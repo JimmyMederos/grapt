@@ -88,6 +88,8 @@ pub(in crate::dogfood) enum StopReceiptError {
     Incomplete(#[source] StopIncomplete),
     #[error("{0}")]
     ResumePending(String),
+    #[error("{0}")]
+    PendingRead(#[source] grapt_session::inbox::InboxError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -99,7 +101,7 @@ pub(in crate::dogfood) enum StopFailure {
     #[error("Session execution is still listed as running")]
     ExecutionStillRunning,
     #[error("{0}")]
-    Processes(String),
+    Processes(#[source] super::execution_types::ProcessStopError),
 }
 
 #[derive(Debug, thiserror::Error)]

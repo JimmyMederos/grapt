@@ -139,9 +139,9 @@ async fn spawn_contained(
             let child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
-                    let error = Arc::new(error);
-                    let cleanup = ShellCleanupError::UncontainedLaunch(error.clone());
-                    let reason = format!("shell spawn failed: {error}; {cleanup}");
+                    let spawn = format!("shell spawn failed: {error}");
+                    let cleanup = ShellCleanupError::UncontainedLaunch(error);
+                    let reason = format!("{spawn}; {cleanup}");
                     receipt.settled(Err(Arc::new(cleanup)));
                     return Err(reason);
                 }
@@ -189,10 +189,7 @@ async fn stop(
     child: &mut tokio::process::Child,
     group: Option<&processkit::ProcessGroup>,
     #[cfg(target_os = "linux")] plan: Option<&sandbox::Plan>,
-) -> (
-    Result<std::process::ExitStatus, Arc<std::io::Error>>,
-    CleanupResult,
-) {
+) -> (Result<std::process::ExitStatus, String>, CleanupResult) {
     #[cfg(target_os = "linux")]
     if plan.is_some() {
         request_sandbox_stop(child).await;
@@ -216,17 +213,12 @@ async fn stop(
     let confirmed = Err(ShellCleanupError::ShellConfirmationUnavailable);
     let (reaped, reaped_cleanup) = match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => (Ok(status), Ok(())),
-        Ok(Err(error)) => {
-            let error = Arc::new(error);
-            (
-                Err(Arc::clone(&error)),
-                Err(ShellCleanupError::RootWait(error)),
-            )
-        }
+        Ok(Err(error)) => (
+            Err(error.to_string()),
+            Err(ShellCleanupError::RootWait(error)),
+        ),
         Err(error) => (
-            Err(Arc::new(std::io::Error::other(
-                "shell root reap was not confirmed",
-            ))),
+            Err("shell root reap was not confirmed".into()),
             Err(ShellCleanupError::ShellReapTimeout(error)),
         ),
     };

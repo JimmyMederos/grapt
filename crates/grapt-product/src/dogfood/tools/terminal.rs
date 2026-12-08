@@ -5,6 +5,7 @@
 #[cfg(all(not(windows), test))]
 use super::supervise_shell;
 use super::{lock, mcp_call, path_text, sandbox, shell_environment, EffectTarget, PreparedEffect};
+use crate::dogfood::execution_types::TerminalStopError;
 use crate::dogfood::process_control::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
 use crate::tools_local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_runtime::BoundedToolInput;
@@ -472,23 +473,20 @@ impl TerminalRegistry {
 
     /// Fence new execution and drain its execution owner before calling.
     /// This confirms cleanup without removing handles or changing grants.
-    pub(in crate::dogfood) async fn stop_session(&self, session: &SessionId) -> Result<(), String> {
+    pub(in crate::dogfood) async fn stop_session(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), TerminalStopError> {
         let (terminals, shells) = tokio::join!(
             session_stop::stop_session(self, session),
-            self.stop_shells(session),
+            self.shells.stop(session),
         );
         match (terminals, shells) {
             (Ok(()), Ok(())) => Ok(()),
-            (Err(reason), Ok(())) | (Ok(()), Err(reason)) => Err(reason),
-            (Err(terminals), Err(shells)) => Err(format!("{terminals}; {shells}")),
+            (Err(terminals), Ok(())) => Err(TerminalStopError::Terminal(terminals)),
+            (Ok(()), Err(shells)) => Err(TerminalStopError::Shell(shells)),
+            (Err(terminals), Err(shells)) => Err(TerminalStopError::Both { terminals, shells }),
         }
-    }
-
-    async fn stop_shells(&self, session: &SessionId) -> Result<(), String> {
-        self.shells
-            .stop(session)
-            .await
-            .map_err(|error| error.to_string())
     }
 
     fn reserve(

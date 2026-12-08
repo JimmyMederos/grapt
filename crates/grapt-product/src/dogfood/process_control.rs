@@ -8,4 +8,6 @@ pub(super) mod linux;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub(super) mod macos;
 mod owners;
-pub(super) use owners::{ShellOwners, GLOBAL_RESOURCES, SESSION_RESOURCES};
+pub(super) use owners::{
+    ShellOwners, ShellRunError, ShellStopError, GLOBAL_RESOURCES, SESSION_RESOURCES,
+};
