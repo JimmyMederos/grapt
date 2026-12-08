@@ -349,7 +349,9 @@ mod tests {
             crate::installation::RedirectEnvironment::Scrubbed,
         )
         .await;
-        assert!(refused.is_err_and(|message| message.contains("active build cannot start")));
+        assert!(
+            refused.is_err_and(|message| message.to_string().contains("active build cannot start"))
+        );
         let _guard = grapt_service::installation::PrefixGuard::exclusive(&prefix)?;
         Ok(())
     }

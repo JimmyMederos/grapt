@@ -96,7 +96,7 @@ fn u5b_delete_child_alone_is_write_access() {
 
 #[test]
 fn u6_a_deny_entry_never_makes_an_object_unsafe() {
-    assert_eq!(judge(&installation(), SHOWN, &with("(D;;FA;;;WD)")), Ok(()));
+    assert!(judge(&installation(), SHOWN, &with("(D;;FA;;;WD)")).is_ok());
 }
 
 #[test]
@@ -106,9 +106,8 @@ fn u7_only_the_user_system_or_administrators_may_own_it() {
     assert!(message.contains("is owned by"), "{message}");
     assert!(message.contains("takeown /f"), "{message}");
     for owner in ["O:BAG:SYD:", "O:SYG:SYD:"] {
-        assert_eq!(
-            judge(&installation(), SHOWN, &read(PREFIX_ACL, owner)),
-            Ok(()),
+        assert!(
+            judge(&installation(), SHOWN, &read(PREFIX_ACL, owner)).is_ok(),
             "{owner}"
         );
     }

@@ -105,12 +105,19 @@ async fn s1_s2_a_versions_directory_users_can_write_refuses_until_restored() -> 
     };
     println!("measured S2 refusal: {refused}");
     assert!(
-        refused.contains("grants Users (S-1-5-32-545) write access"),
+        refused
+            .to_string()
+            .contains("grants Users (S-1-5-32-545) write access"),
         "{refused}"
     );
-    assert!(refused.contains("/remove:g '*S-1-5-32-545'"), "{refused}");
     assert!(
-        refused.ends_with("installation remains unchanged"),
+        refused.to_string().contains("/remove:g '*S-1-5-32-545'"),
+        "{refused}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .ends_with("installation remains unchanged"),
         "{refused}"
     );
     assert_eq!(records(&prefix)?, before);
@@ -152,7 +159,7 @@ async fn s3_a_reader_that_cannot_run_refuses_and_publishes_nothing() -> Result {
         Ok(message) => return Err(format!("a reader failure passed: {message}").into()),
     };
     assert_eq!(
-        refused,
+        refused.to_string(),
         "could not verify install permissions (test reader fault); installation remains unchanged"
     );
     assert!(transition::state(&prefix)?.is_none());
@@ -199,7 +206,9 @@ async fn s2b_a_file_inside_the_target_build_users_can_write_refuses_until_restor
     };
     println!("measured S2b refusal: {refused}");
     assert!(
-        refused.contains("grapt-server.exe grants Users (S-1-5-32-545) write access"),
+        refused
+            .to_string()
+            .contains("grapt-server.exe grants Users (S-1-5-32-545) write access"),
         "{refused}"
     );
     assert_eq!(records(&prefix)?, before);

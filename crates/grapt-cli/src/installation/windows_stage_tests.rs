@@ -194,7 +194,9 @@ fn interrupted_transition_recovers_with_both_verified_versions_held() -> Result 
                 Ok(())
             }
         });
-        assert!(stopped.is_err_and(|message| message == "named transition interruption"));
+        assert!(
+            stopped.is_err_and(|message| message.to_string() == "named transition interruption")
+        );
         transition::recover(&prefix)?;
         let state = transition::state(&prefix)?.ok_or("missing recovered state")?;
         let expected = if matches!(boundary, transition::Boundary::Intent) {
@@ -494,7 +496,7 @@ fn interrupted_refresh_refuses_normal_update_then_explicit_retry_repairs_receipt
     let refresh = super::windows_bootstrap::prepare_update(&prefix, &b, true)?;
     assert!(refresh
         .interrupt_after_launcher()
-        .is_err_and(|message| message == "named launcher publication interruption"));
+        .is_err_and(|message| message.to_string() == "named launcher publication interruption"));
     drop(refresh);
     assert_eq!(
         std::fs::read(prefix.join("bin/grapt.exe"))?,
