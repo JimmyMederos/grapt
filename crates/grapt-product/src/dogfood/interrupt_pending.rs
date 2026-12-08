@@ -210,7 +210,7 @@ impl ServerApplication {
         if let Err(reason) = held {
             failures.push(wake_custody::StopFailure::Hold(reason));
         }
-        if app
+        if self
             .executor
             .active_executions()
             .iter()
