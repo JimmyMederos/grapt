@@ -35,7 +35,13 @@ fn sign_in_error(error: chatgpt::SignInError) -> CredentialRenewalRefusal {
         chatgpt::SignInError::Expired(_) => CredentialRenewalRefusal::Expired,
         chatgpt::SignInError::Unfinished => CredentialRenewalRefusal::SourceAbsent,
         chatgpt::SignInError::ProfileChanged => CredentialRenewalRefusal::CoordinatesChanged,
-        _ => CredentialRenewalRefusal::Unavailable,
+        chatgpt::SignInError::Request(_)
+        | chatgpt::SignInError::Refused { .. }
+        | chatgpt::SignInError::Malformed(_)
+        | chatgpt::SignInError::TimedOut
+        | chatgpt::SignInError::Store(_)
+        | chatgpt::SignInError::Unreadable { .. }
+        | chatgpt::SignInError::Damaged(..) => CredentialRenewalRefusal::Unavailable,
     }
 }
 

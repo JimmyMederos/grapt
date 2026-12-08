@@ -187,7 +187,7 @@ fn dispatch_command(command: Command) -> i32 {
                     println!("{receipt}");
                     0
                 }
-                Err(error) => refuse(&error),
+                Err(error) => refuse(&error.to_string()),
             }
         }
         Command::InitProfile {
@@ -198,7 +198,7 @@ fn dispatch_command(command: Command) -> i32 {
                 println!("{receipt}");
                 0
             }
-            Err(error) => refuse(&error),
+            Err(error) => refuse(&error.to_string()),
         },
         Command::Version => {
             #[cfg(feature = "loopback-provider-testkit")]

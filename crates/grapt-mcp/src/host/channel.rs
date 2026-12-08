@@ -17,6 +17,7 @@ use std::time::Duration;
 mod idle;
 
 use crate::client::{CredentialStorageRefusal, HttpError};
+use crate::elicitation::FormSchemaError;
 use crate::host::{RequestError, RootsError};
 use crate::session::Unusable;
 use crate::{
@@ -564,7 +565,35 @@ where
                 RequestError::Url(_)
                 | RequestError::UrlNotNegotiated
                 | RequestError::FormNotNegotiated
-                | RequestError::FormSchema(_)
+                | RequestError::FormSchema(
+                    FormSchemaError::UnsupportedMode
+                    | FormSchemaError::MissingSchema
+                    | FormSchemaError::SchemaType
+                    | FormSchemaError::UnsupportedSchemaKeyword { .. }
+                    | FormSchemaError::MissingProperties
+                    | FormSchemaError::FieldBound
+                    | FormSchemaError::RequiredFields
+                    | FormSchemaError::UnknownRequiredField
+                    | FormSchemaError::RepeatedRequiredField
+                    | FormSchemaError::FieldIdentity
+                    | FormSchemaError::UnsupportedFieldType
+                    | FormSchemaError::UnsupportedFieldKeyword { .. }
+                    | FormSchemaError::ArrayItems
+                    | FormSchemaError::UnsupportedArrayItems
+                    | FormSchemaError::SelectionType
+                    | FormSchemaError::EnumType
+                    | FormSchemaError::LabelsWithoutEnum
+                    | FormSchemaError::EnumBound
+                    | FormSchemaError::EnumLabels
+                    | FormSchemaError::EnumValue
+                    | FormSchemaError::EnumLabel
+                    | FormSchemaError::SelectionBound
+                    | FormSchemaError::SelectionOptionSets
+                    | FormSchemaError::SelectionOption
+                    | FormSchemaError::UnsupportedSelectionOption
+                    | FormSchemaError::SelectionValue
+                    | FormSchemaError::SelectionLabel,
+                )
                 | RequestError::MessageBound
                 | RequestError::RecipientRegistry
                 | RequestError::NoRecipient

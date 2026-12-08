@@ -33,7 +33,8 @@ fn ir_markerless_half_profile_is_untouched_and_has_move_aside_advice() -> Result
     fs::write(target.join("grapt.jsonc"), b"IR_TORN_CONFIG").map_err(|error| error.to_string())?;
     let error = super::super::initialize(&target, &source)
         .err()
-        .ok_or("IR markerless half-profile accepted")?;
+        .ok_or("IR markerless half-profile accepted")?
+        .to_string();
     assert!(
         error.contains("move it aside")
             && error.contains("rerun")
@@ -57,7 +58,7 @@ fn ir_refused_destination_preserves_an_unclaimed_generation() -> Result<(), Stri
     fs::write(owned.join("keep"), b"IR_UNCLAIMED").map_err(|error| error.to_string())?;
     drop(staged);
     fs::create_dir(&target).map_err(|error| error.to_string())?;
-    let refusal = initialize(&target, |_| Err("provisioning ran".into()));
+    let refusal = initialize(&target, |_| Err(std::io::Error::other("provisioning ran")));
     let error = refusal.err().ok_or("staging accepted an existing target")?;
     assert!(
         matches!(&error, InitializeStageError::Stage(StageError::AlreadyExists(path)) if path == &target)
@@ -134,7 +135,7 @@ fn missing_profile_parent_retains_the_filesystem_error() -> Result<(), std::io::
 
     let scratch = tempfile::tempdir()?;
     let target = scratch.path().join("missing").join("profile");
-    let Err(error) = initialize(&target, |_| Ok(())) else {
+    let Err(error) = initialize(&target, |_| Ok::<_, std::io::Error>(())) else {
         panic!("staging accepted a missing parent");
     };
     assert!(matches!(

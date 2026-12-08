@@ -498,26 +498,38 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use crate::elicitation::{form_fields, FormSchemaError};
 
-    for (params, expected) in [
-        (json!({"mode":"other"}), FormSchemaError::UnsupportedMode),
-        (json!({}), FormSchemaError::MissingSchema),
+    for (params, expected, message) in [
+        (
+            json!({"mode":"other"}),
+            FormSchemaError::UnsupportedMode,
+            "this elicitation requires an unsupported mode",
+        ),
+        (
+            json!({}),
+            FormSchemaError::MissingSchema,
+            "elicitation schema absent",
+        ),
         (
             json!({"requestedSchema":{"type":"array"}}),
             FormSchemaError::SchemaType,
+            "elicitation schema must be an object",
         ),
         (
-            json!({"requestedSchema":{"type":"object","minProperties":1}}),
+            json!({"requestedSchema":{"type":"object","properties":{},"minProperties":1}}),
             FormSchemaError::UnsupportedSchemaKeyword {
                 name: "minProperties".into(),
             },
+            "unsupported elicitation schema keyword: minProperties",
         ),
         (
             json!({"requestedSchema":{"type":"object","properties":{},"required":["absent"]}}),
             FormSchemaError::UnknownRequiredField,
+            "unknown required field",
         ),
         (
             json!({"requestedSchema":{"type":"object"}}),
             FormSchemaError::MissingProperties,
+            "elicitation properties absent",
         ),
         (
             json!({"requestedSchema":{"type":"object","properties":{"choice":{
@@ -526,47 +538,87 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
             FormSchemaError::UnsupportedFieldKeyword {
                 name: "pattern".into(),
             },
+            "unsupported elicitation field keyword: pattern",
         ),
         (
             json!({"requestedSchema":{"type":"object","properties":{"choice":{
                 "type":"string","oneOf":[{"const":"a"}]
             }}}}),
             FormSchemaError::SelectionLabel,
+            "elicitation selection label",
         ),
     ] {
-        let legacy = grapt_store::form::elicitation::fields(&params)
-            .err()
-            .ok_or("legacy projection accepted an invalid form")?;
         let typed = form_fields(&params)
             .err()
             .ok_or("typed projection accepted an invalid form")?;
         assert_eq!(typed, expected);
-        assert_eq!(
-            crate::host::RequestError::from(typed).to_string(),
-            legacy.to_string()
-        );
+        assert!(std::error::Error::source(&typed).is_none());
+        assert_eq!(crate::host::RequestError::from(typed).to_string(), message);
     }
     Ok(())
 }
 
 #[test]
 fn form_projection_preserves_legacy_field_values() -> Result<(), Box<dyn std::error::Error>> {
-    for schema in [
-        json!({"type":"object","properties":{}}),
-        json!({"type":"object","properties":{
-            "age":{"type":"integer","minimum":18},
-            "color":{"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]},
-            "choice":{"type":"string","oneOf":[{"const":"a","title":"A"}]},
-            "many":{"type":"array","items":{"type":"string","anyOf":[{"const":"b","title":"B"}]},
-                    "minItems":1,"maxItems":2},
-            "confirm":{"type":"boolean","default":true}
-        },"required":["choice","many"]}),
+    let empty = json!({"requestedSchema":{"type":"object","properties":{}}});
+    assert_eq!(crate::elicitation::form_fields(&empty)?, json!([]));
+
+    let params = json!({"mode":"form","requestedSchema":{"type":"object","properties":{
+        "age":{"type":"integer","minimum":18},
+        "choice":{"type":"string","oneOf":[{"const":"a","title":"A"}]},
+        "color":{"type":"string","enum":["red","blue"],"enumNames":["Red","Blue"]},
+        "confirm":{"type":"boolean","default":true},
+        "many":{"type":"array","items":{"type":"string","anyOf":[{"const":"b","title":"B"}]},
+                "minItems":1,"maxItems":2}
+    },"required":["choice","many"]}});
+    assert_eq!(
+        crate::elicitation::form_fields(&params)?,
+        json!([
+            {"key":"age","type":"integer","minimum":18},
+            {"key":"choice","type":"string","required":true,"options":[{"value":"a","label":"A"}],"custom":false},
+            {"key":"color","type":"string","options":[{"value":"red","label":"Red"},{"value":"blue","label":"Blue"}],"custom":false},
+            {"key":"confirm","type":"boolean","default":true},
+            {"key":"many","type":"multiselect","required":true,"minItems":1,"maxItems":2,
+             "options":[{"value":"b","label":"B"}],"custom":false}
+        ]),
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_validation_is_refused_instead_of_silently_discarded() {
+    for property in [
+        json!({"type":"array","items":{"type":"string","enum":["a"],"pattern":"b"}}),
+        json!({"type":"array","items":{"type":"integer","enum":["a"]}}),
+        json!({"type":"string","oneOf":[{"const":"a","title":"A","minLength":2}]}),
     ] {
-        let params = json!({"mode":"form","requestedSchema":schema});
-        assert_eq!(
-            crate::elicitation::form_fields(&params)?,
-            grapt_store::form::elicitation::fields(&params)?,
-        );
+        assert!(crate::elicitation::form_fields(
+            &json!({"requestedSchema":{"type":"object","properties":{"choice":property}}})
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn selection_and_numeric_constraints_reach_the_existing_answer_validator(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fields =
+        crate::elicitation::form_fields(&json!({"requestedSchema":{"type":"object","properties":{
+        "age":{"type":"integer","minimum":18},
+        "choice":{"type":"string","oneOf":[{"const":"a","title":"A"}]},
+        "many":{"type":"array","items":{"type":"string","enum":["a","b"]},"minItems":1,"maxItems":2}
+    },"required":["age","choice","many"]}}))?;
+    assert!(grapt_store::form::answer::validate_answer(
+        &fields,
+        &json!({"age":18,"choice":"a","many":["a"]})
+    )
+    .is_none());
+    for invalid in [
+        json!({"age":17,"choice":"a","many":["a"]}),
+        json!({"age":18,"choice":"b","many":["a"]}),
+        json!({"age":18,"choice":"a","many":[]}),
+    ] {
+        assert!(grapt_store::form::answer::validate_answer(&fields, &invalid).is_some());
     }
     Ok(())
 }

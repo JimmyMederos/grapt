@@ -61,9 +61,10 @@ fn ir_import_rejects_invalid_or_mixed_sign_in_without_publishing_or_leaking() ->
             .err()
             .ok_or("invalid sign-in imported")?;
         assert!(!target.exists(), "invalid sign-in published at {fault}");
+        let diagnostic = error.to_string();
         for secret in ["IR_DUMMY_ACCESS", "IR_DUMMY_REFRESH", "IR_OTHER_ACCESS"] {
             assert!(
-                !error.contains(secret),
+                !diagnostic.contains(secret),
                 "sign-in error leaked a credential at {fault}"
             );
         }

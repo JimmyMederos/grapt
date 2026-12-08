@@ -29,7 +29,7 @@ fn sc_fr01_setup_imports_a_local_listing_without_a_composed_catalog() -> Result<
         let error = initialize(&target, &source)
             .err()
             .ok_or("missing local discovery accepted")?;
-        assert!(error.contains("account-models.json"), "{error}");
+        assert!(error.to_string().contains("account-models.json"), "{error}");
         assert!(!target.exists());
         let listing = br#"{"data":[{"id":"qwen3.8-27b","max_model_len":200000}]}"#;
         std::fs::write(source.join("account-models.json"), listing)
@@ -114,7 +114,7 @@ fn sc_fr01_setup_does_not_ignore_an_unreadable_optional_catalog() -> Result<(), 
     let error = initialize(&target, &source)
         .err()
         .ok_or("nonregular optional catalog ignored")?;
-    assert!(error.contains("regular file"), "{error}");
+    assert!(error.to_string().contains("regular file"), "{error}");
     assert!(!target.exists());
     Ok(())
 }
