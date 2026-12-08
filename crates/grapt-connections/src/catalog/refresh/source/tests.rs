@@ -65,8 +65,83 @@ async fn a_catalog_past_its_byte_bound_is_refused() -> TestResult {
     let answer = Source::loopback(port, 1024)?.fetch(None).await;
     assert_eq!(
         answer,
-        Err("models.dev catalog exceeds its byte bound".to_owned())
+        Err(crate::catalog::CatalogError::Refused(
+            "models.dev catalog exceeds its byte bound".to_owned()
+        ))
     );
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_status_is_never_a_transport_failure() -> TestResult {
+    let reply =
+        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec();
+    let (port, server) = serve(reply).await?;
+    let answer = Source::loopback(port, 1024)?.fetch(None).await;
+    assert_eq!(
+        answer,
+        Err(crate::catalog::CatalogError::Refused(
+            "models.dev answered HTTP 503".to_owned()
+        ))
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreachable_source_is_a_fetch_failure_keeping_its_cause() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let answer = Source::loopback(port, 1024)?.fetch(None).await;
+    assert!(
+        matches!(answer, Err(ref error)
+            if error.message() == "models.dev could not be reached"
+                && std::error::Error::source(error).is_some()),
+        "expected a transport failure keeping its cause, got {answer:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_truncated_body_is_a_fetch_failure_keeping_its_cause() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789")
+                .await;
+            let _ = socket.flush().await;
+        }
+        // Dropping the socket ends the body mid-stream.
+    });
+    let answer = Source::loopback(port, 1024)?.fetch(None).await;
+    assert!(
+        matches!(answer, Err(ref error)
+            if error.message() == "models.dev stopped answering"
+                && std::error::Error::source(error).is_some()),
+        "expected a transport failure keeping its cause, got {answer:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_malformed_validator_refuses_locally_instead_of_fetching() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let answer = Source::loopback(port, 1024)?
+        .fetch(Some("damaged\nvalidator"))
+        .await;
+    assert!(
+        matches!(answer, Err(ref error)
+            if error.message() == "models.dev could not be reached"
+                && std::error::Error::source(error).is_some()
+                && !matches!(error, crate::catalog::CatalogError::Fetch(..))),
+        "a malformed validator must refuse locally, keeping its typed cause, got {answer:?}"
+    );
     Ok(())
 }

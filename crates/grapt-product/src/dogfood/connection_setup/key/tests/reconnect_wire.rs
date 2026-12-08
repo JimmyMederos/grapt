@@ -6,7 +6,9 @@ use serde_json::json;
 
 #[test]
 fn a_named_reconnect_tries_only_models_on_its_saved_wire() -> Result<(), String> {
-    let provider = KeyProvider::from_id("snowflake-cortex")?.ok_or("mixed endpoint")?;
+    let provider = KeyProvider::from_id("snowflake-cortex")
+        .map_err(|error| error.to_string())?
+        .ok_or("mixed endpoint")?;
     let messages = json!({"id":"claude-test"});
     let chat = json!({"id":"chat-test"});
     assert!(candidate(provider, None, &messages) && candidate(provider, None, &chat));

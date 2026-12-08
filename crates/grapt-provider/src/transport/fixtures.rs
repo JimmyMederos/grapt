@@ -30,6 +30,10 @@ use crate::route::ProviderEndpoint;
 use crate::transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen};
 use crate::transport::capture::{capture_exchange, AttemptCapture, CaptureEvent, CaptureOutcome};
 
+/// A fixture's own failure or a product refusal, boxed so every witness keeps
+/// the real error type and the harness reports its exact diagnostic.
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
 /// What one fixture server observed and will reply with.
 pub(crate) struct Fixture {
     pub(crate) base: String,

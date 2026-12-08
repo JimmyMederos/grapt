@@ -9,9 +9,11 @@ impl KeyProvider {
             None => self.id.into(),
         }
     }
-    pub fn with_cloudflare(mut self, scope: &CloudflareGatewayScope) -> Result<Self, String> {
+    pub fn with_cloudflare(mut self, scope: &CloudflareGatewayScope) -> Result<Self, CatalogError> {
         if self.id != "cloudflare-ai-gateway" {
-            return Err("gateway coordinates apply only to Cloudflare AI Gateway".into());
+            return Err(CatalogError::Refused(
+                "gateway coordinates apply only to Cloudflare AI Gateway".into(),
+            ));
         }
         self.cloudflare = Some(scope.provider());
         self.family = match scope.wire() {
@@ -22,14 +24,14 @@ impl KeyProvider {
         Ok(self)
     }
 
-    pub fn cloudflare_listing(self) -> Result<Vec<u8>, String> {
+    pub fn cloudflare_listing(self) -> Result<Vec<u8>, CatalogError> {
         let provider = self
             .cloudflare
-            .ok_or("choose a Cloudflare model provider")?;
+            .ok_or_else(|| CatalogError::Refused("choose a Cloudflare model provider".into()))?;
         let prefix = format!("{}/", provider.as_str());
-        let models = snapshot()?[self.id]["models"]
-            .as_object()
-            .ok_or("Cloudflare model catalog is unavailable")?;
+        let models = snapshot()?[self.id]["models"].as_object().ok_or_else(|| {
+            CatalogError::Parse("Cloudflare model catalog is unavailable".into(), None)
+        })?;
         let rows: Vec<Value> = models
             .iter()
             .filter_map(|(id, metadata)| {
@@ -44,15 +46,21 @@ impl KeyProvider {
             })
             .collect();
         if rows.is_empty() {
-            return Err("the selected Cloudflare provider has no supported text model".into());
+            return Err(CatalogError::Refused(
+                "the selected Cloudflare provider has no supported text model".into(),
+            ));
         }
-        let listing = serde_json::to_vec(&serde_json::json!({"data":rows}))
-            .map_err(|_| "Cloudflare model list cannot be encoded")?;
+        let listing = serde_json::to_vec(&serde_json::json!({"data":rows})).map_err(|error| {
+            CatalogError::Encode(
+                "Cloudflare model list cannot be encoded".into(),
+                Arc::new(error),
+            )
+        })?;
         validate_listing(&listing)?;
         Ok(listing)
     }
 }
 
-pub fn metadata() -> Result<Value, String> {
+pub fn metadata() -> Result<Value, CatalogError> {
     Ok(snapshot()?["cloudflare-ai-gateway"].clone())
 }

@@ -820,7 +820,7 @@ impl StagedAttempt {
             // attempt instead of sending untested.
             return ProviderOpen::Failed(Box::new(failure(
                 ProviderFailureClass::Transport,
-                reason,
+                reason.to_string(),
             )));
         }
 

@@ -55,7 +55,8 @@ impl ModelInventory {
             if id == "cloudflare-ai-gateway" && !providers.contains_key(id) {
                 providers.insert(
                     id.into(),
-                    grapt_connections::catalog::cloudflare::metadata()?,
+                    grapt_connections::catalog::cloudflare::metadata()
+                        .map_err(|error| error.to_string())?,
                 );
             }
             providers

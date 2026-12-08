@@ -312,6 +312,9 @@ impl DispatchSamples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
     #[derive(Debug)]
     struct Clock;
     impl ClockAuthority for Clock {
@@ -320,7 +323,7 @@ mod tests {
         }
     }
     #[test]
-    fn usage_retention_is_bounded_and_missing_counts_stay_absent() -> Result<(), String> {
+    fn usage_retention_is_bounded_and_missing_counts_stay_absent() -> TestResult {
         let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
         let attempt = PhysicalAttemptId::new("usage_bound").ok_or("attempt")?;
         let mut timing = observer.dispatched(attempt);
@@ -336,7 +339,7 @@ mod tests {
             state: crate::AdapterState::none(),
         });
         drop(timing);
-        let sample = samples.try_next().map_err(|error| error.to_string())?;
+        let sample = samples.try_next()?;
         assert_eq!(sample.usage.len(), 64);
         assert!(sample.usage_overflowed);
         assert!(sample.terminal_observed);
@@ -387,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saturated_diagnostic_reports_loss_and_preserves_zero_time() -> Result<(), String> {
+    fn a_saturated_diagnostic_reports_loss_and_preserves_zero_time() -> TestResult {
         let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
         let attempt = PhysicalAttemptId::new("diagnostic").ok_or("attempt")?;
         for _ in 0..DISPATCH_SAMPLE_CAPACITY + 1 {
@@ -395,7 +398,7 @@ mod tests {
         }
         assert_eq!(samples.lost_at_least(), 1);
         for _ in 0..DISPATCH_SAMPLE_CAPACITY {
-            let sample = samples.try_next().map_err(|error| error.to_string())?;
+            let sample = samples.try_next()?;
             assert_eq!(sample.attempt, attempt);
             assert_eq!(sample.at_ms, 0);
             assert_eq!(sample.response_head_at_ms, None);
@@ -411,14 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn observed_zero_phases_and_dropped_receiver_are_distinct_from_absence() -> Result<(), String> {
+    fn observed_zero_phases_and_dropped_receiver_are_distinct_from_absence() -> TestResult {
         let (observer, samples) = DispatchObserver::bounded(Arc::new(Clock));
         let attempt = PhysicalAttemptId::new("zero_phase").ok_or("attempt")?;
         let mut timing = observer.clone().dispatched(attempt.clone());
         timing.response_head(200);
         timing.first_stream_byte();
         drop(timing);
-        let sample = samples.try_next().map_err(|e| e.to_string())?;
+        let sample = samples.try_next()?;
         assert_eq!(sample.response_head_at_ms, Some(0));
         assert_eq!(sample.first_stream_byte_at_ms, Some(0));
         assert_eq!(sample.http_status, Some(200));

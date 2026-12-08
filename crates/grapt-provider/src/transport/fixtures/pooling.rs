@@ -13,14 +13,9 @@ impl Drop for KeepAlive {
     }
 }
 
-async fn keep_alive(statuses: &'static [u16]) -> Result<KeepAlive, String> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|error| error.to_string())?;
-    let base = format!(
-        "http://{}",
-        listener.local_addr().map_err(|e| e.to_string())?
-    );
+async fn keep_alive(statuses: &'static [u16]) -> TestResult<KeepAlive> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
     let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = Arc::clone(&heads);
     let ordinal = Arc::new(AtomicUsize::new(0));
@@ -84,7 +79,7 @@ async fn call(
     id: &str,
     account: &str,
     version: &str,
-) -> Result<(), String> {
+) -> TestResult {
     let mut input = input(
         id,
         &fixture.base,
@@ -96,23 +91,21 @@ async fn call(
         grapt_types::CredentialVersion::new(version).ok_or("credential version")?,
         CredentialPlacement::BearerAuthorization,
         grapt_types::Secret::new(format!("fixture-{account}-{version}")),
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     let opened = tokio::time::timeout(Duration::from_secs(5), adapter.open(input))
         .await
-        .map_err(|_| "pool fixture timed out")?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| "pool fixture timed out")??;
     let _fragments = drain(opened).await;
     Ok(())
 }
 
-fn connections(fixture: &KeepAlive) -> Result<Vec<usize>, String> {
+fn connections(fixture: &KeepAlive) -> TestResult<Vec<usize>> {
     let heads = fixture.heads.lock().map_err(|_| "heads poisoned")?;
     Ok(heads.iter().map(|(connection, _)| *connection).collect())
 }
 
 #[tokio::test]
-async fn consecutive_steps_reuse_only_the_same_account_and_credential_pool() -> Result<(), String> {
+async fn consecutive_steps_reuse_only_the_same_account_and_credential_pool() -> TestResult {
     let fixture = keep_alive(&[]).await?;
     let adapter = adapter(1);
     for (id, account, version) in [
@@ -134,7 +127,7 @@ async fn consecutive_steps_reuse_only_the_same_account_and_credential_pool() -> 
 }
 
 #[tokio::test]
-async fn a_new_origin_drops_the_previous_idle_pool() -> Result<(), String> {
+async fn a_new_origin_drops_the_previous_idle_pool() -> TestResult {
     let first = keep_alive(&[]).await?;
     let second = keep_alive(&[]).await?;
     let adapter = adapter(1);
@@ -148,7 +141,7 @@ async fn a_new_origin_drops_the_previous_idle_pool() -> Result<(), String> {
 }
 
 #[tokio::test]
-async fn an_authentication_refusal_drops_idle_connections() -> Result<(), String> {
+async fn an_authentication_refusal_drops_idle_connections() -> TestResult {
     let fixture = keep_alive(&[200, 401, 200, 403, 200]).await?;
     let adapter = adapter(1);
     for index in 0..5 {
@@ -198,7 +191,7 @@ impl crate::CredentialOwner for RevocableOwner {
 }
 
 #[tokio::test]
-async fn a_revoked_credential_source_cannot_resurrect_its_idle_pool() -> Result<(), String> {
+async fn a_revoked_credential_source_cannot_resurrect_its_idle_pool() -> TestResult {
     let fixture = keep_alive(&[]).await?;
     let owner = Arc::new(RevocableOwner(std::sync::atomic::AtomicBool::new(false)));
     let adapter = adapter(1).with_credential_owner(owner.clone());
@@ -213,8 +206,8 @@ async fn a_revoked_credential_source_cannot_resurrect_its_idle_pool() -> Result<
 }
 
 #[test]
-fn preconfigured_tls_negotiates_http2_with_http1_fallback() -> Result<(), String> {
-    let config = crate::transport::client::tls_config().map_err(|error| error.to_string())?;
+fn preconfigured_tls_negotiates_http2_with_http1_fallback() -> TestResult {
+    let config = crate::transport::client::tls_config()?;
     assert_eq!(
         config.alpn_protocols,
         [b"h2".to_vec(), b"http/1.1".to_vec()]

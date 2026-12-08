@@ -10,7 +10,7 @@ const STEPS: usize = 5;
 struct Server {
     url: String,
     stop: Arc<AtomicBool>,
-    worker: Option<std::thread::JoinHandle<Result<usize, String>>>,
+    worker: Option<std::thread::JoinHandle<TestResult<usize>>>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -21,29 +21,21 @@ impl Drop for Server {
     }
 }
 impl Server {
-    fn start() -> Result<Self, String> {
+    fn start() -> TestResult<Self> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|error| error.to_string())?
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(
                 vec![rustls::pki_types::CertificateDer::from(CERT.to_vec())],
                 rustls::pki_types::PrivateKeyDer::Pkcs8(
                     rustls::pki_types::PrivatePkcs8KeyDer::from(KEY.to_vec()),
                 ),
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-        let url = format!(
-            "https://{}/",
-            listener.local_addr().map_err(|error| error.to_string())?
-        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let url = format!("https://{}/", listener.local_addr()?);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let worker = std::thread::spawn(move || {
@@ -59,25 +51,15 @@ impl Server {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
-                    Err(error) => return Err(error.to_string()),
+                    Err(error) => return Err(error.into()),
                 };
-                socket
-                    .set_nonblocking(false)
-                    .map_err(|error| error.to_string())?;
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .map_err(|error| error.to_string())?;
-                socket
-                    .set_write_timeout(Some(Duration::from_secs(2)))
-                    .map_err(|error| error.to_string())?;
-                let connection = rustls::ServerConnection::new(Arc::clone(&config))
-                    .map_err(|error| error.to_string())?;
+                socket.set_nonblocking(false)?;
+                socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+                socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+                let connection = rustls::ServerConnection::new(Arc::clone(&config))?;
                 let mut stream = rustls::StreamOwned::new(connection, socket);
                 while stream.conn.is_handshaking() {
-                    stream
-                        .conn
-                        .complete_io(&mut stream.sock)
-                        .map_err(|error| error.to_string())?;
+                    stream.conn.complete_io(&mut stream.sock)?;
                 }
                 handshakes += 1;
                 for _ in 0..STEPS {
@@ -95,9 +77,8 @@ impl Server {
                     Write::write_all(
                         &mut stream,
                         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok",
-                    )
-                    .map_err(|error| error.to_string())?;
-                    Write::flush(&mut stream).map_err(|error| error.to_string())?;
+                    )?;
+                    Write::flush(&mut stream)?;
                 }
             }
             Err("TLS fixture did not finish within its bounded accept loop".into())
@@ -108,7 +89,7 @@ impl Server {
             worker: Some(worker),
         })
     }
-    fn finish(mut self) -> Result<usize, String> {
+    fn finish(mut self) -> TestResult<usize> {
         self.stop.store(true, Ordering::SeqCst);
         self.worker
             .take()
@@ -117,21 +98,16 @@ impl Server {
             .map_err(|_| "TLS worker panicked")?
     }
 }
-fn client(old: bool) -> Result<reqwest::Client, String> {
+fn client(old: bool) -> TestResult<reqwest::Client> {
     let mut roots = rustls::RootCertStore::empty();
-    roots
-        .add(rustls::pki_types::CertificateDer::from(CERT.to_vec()))
-        .map_err(|error| error.to_string())?;
+    roots.add(rustls::pki_types::CertificateDer::from(CERT.to_vec()))?;
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
-    .map_err(|error| error.to_string())?
+    .with_safe_default_protocol_versions()?
     .with_root_certificates(roots)
     .with_no_client_auth();
-    tls.alpn_protocols = crate::transport::client::tls_config()
-        .map_err(|error| error.to_string())?
-        .alpn_protocols;
+    tls.alpn_protocols = crate::transport::client::tls_config()?.alpn_protocols;
     let builder = crate::transport::client::base_client_builder(deadlines())
         .use_preconfigured_tls(tls)
         .https_only(true)
@@ -141,10 +117,10 @@ fn client(old: bool) -> Result<reqwest::Client, String> {
     } else {
         builder
     };
-    builder.build().map_err(|error| error.to_string())
+    builder.build().map_err(Into::into)
 }
 #[tokio::test]
-async fn five_steps_use_five_tls_handshakes_before_pooling_and_one_after() -> Result<(), String> {
+async fn five_steps_use_five_tls_handshakes_before_pooling_and_one_after() -> TestResult {
     let mut counts = Vec::new();
     for old in [true, false] {
         let server = Server::start()?;
@@ -154,11 +130,9 @@ async fn five_steps_use_five_tls_handshakes_before_pooling_and_one_after() -> Re
                 .get(&server.url)
                 .bearer_auth("public-loopback-fixture-token")
                 .send()
-                .await
-                .map_err(|error| error.to_string())?
+                .await?
                 .bytes()
-                .await
-                .map_err(|error| error.to_string())?;
+                .await?;
             assert_eq!(body.as_ref(), b"ok");
         }
         drop(client);

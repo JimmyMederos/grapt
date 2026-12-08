@@ -28,7 +28,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn replays(provider: &str, model: Option<Value>) -> Result<bool, String> {
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn replays(provider: &str, model: Option<Value>) -> TestResult<bool> {
         Ok(replays_reasoning_content(
             &ProviderId::new(provider).ok_or("empty provider id")?,
             model.as_ref(),
@@ -36,7 +38,7 @@ mod tests {
     }
 
     #[test]
-    fn local_servers_and_declared_models_replay_reasoning() -> Result<(), String> {
+    fn local_servers_and_declared_models_replay_reasoning() -> TestResult {
         for provider in ["deepseek", "vllm", "lmstudio", "llamacpp", "ollama"] {
             assert!(replays(provider, None)?, "{provider}");
         }

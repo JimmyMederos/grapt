@@ -12,7 +12,8 @@ impl ModelInventory {
         check_account_count(accounts.len())?;
         // A profile's catalog is written once; newer public records still
         // describe models its providers have started listing since.
-        grapt_connections::catalog::merge_supplement(&mut public)?;
+        grapt_connections::catalog::merge_supplement(&mut public)
+            .map_err(|error| error.to_string())?;
         use grapt_types::ClockAuthority;
         let now = grapt_store::SystemClock.now().as_millis();
         for (provider, listing, metadata, shape) in &mut accounts {

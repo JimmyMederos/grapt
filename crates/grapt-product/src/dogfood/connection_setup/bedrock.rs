@@ -58,7 +58,9 @@ pub(super) fn prepare(
         });
     grapt_login::vault::ApiDestination::parse(&base).map_err(|_| "invalid Bedrock endpoint")?;
     let model = native.model.as_str().to_owned();
-    let listing = provider.bedrock_listing(&model)?;
+    let listing = provider
+        .bedrock_listing(&model)
+        .map_err(|error| error.to_string())?;
     Ok(Some(Prepared {
         base,
         model,

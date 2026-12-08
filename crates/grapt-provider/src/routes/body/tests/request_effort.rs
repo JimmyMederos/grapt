@@ -1,6 +1,8 @@
 use super::*;
 
-fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> Result<ProviderRequest, String> {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> TestResult<ProviderRequest> {
     let variant = effort
         .map(|value| grapt_types::ModelVariantId::new(value).ok_or("effort"))
         .transpose()?;
@@ -109,7 +111,7 @@ fn gemini(model: grapt_types::ModelRef) -> crate::GoogleGeminiRequest {
 }
 
 #[test]
-fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Result<(), String> {
+fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> TestResult {
     use crate::ProtocolFamily::*;
     for family in [
         OpenAiResponses,
@@ -181,7 +183,7 @@ fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Res
 }
 
 #[test]
-fn gemini_thinking_keeps_the_output_bound_and_refuses_unmapped_levels() -> Result<(), String> {
+fn gemini_thinking_keeps_the_output_bound_and_refuses_unmapped_levels() -> TestResult {
     let variant = |value| grapt_types::ModelVariantId::new(value).ok_or("variant");
     let mut request = gemini(model_variant(
         "google",

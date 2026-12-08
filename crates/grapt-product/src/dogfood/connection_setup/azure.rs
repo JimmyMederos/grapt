@@ -31,7 +31,9 @@ pub(super) fn prepare(
         grapt_login::azure::validate_endpoint(&base).map_err(|error| error.to_string())?;
     }
     let deployment = native.deployment.as_str().to_owned();
-    let listing = provider.azure_listing(&deployment, native.model.as_str())?;
+    let listing = provider
+        .azure_listing(&deployment, native.model.as_str())
+        .map_err(|error| error.to_string())?;
     Ok(Some(Prepared {
         base,
         deployment,

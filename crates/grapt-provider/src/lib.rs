@@ -105,7 +105,7 @@ pub use replay::{
     replace_tool_call, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,
     COMPACTION_OVERSIZE, MAX_COMPACTION_ITEM_BYTES,
 };
-pub use request_encoding::RequestEncoding;
+pub use request_encoding::{RequestEncoding, RequestEncodingError};
 pub mod route;
 pub(crate) mod routes;
 pub(crate) mod transport;

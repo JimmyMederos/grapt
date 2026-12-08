@@ -66,14 +66,18 @@ pub(in crate::dogfood) fn trim(
         }),
     );
     let mut removed = 0;
-    let mut after = encoding.estimate(request)?;
+    let mut after = encoding
+        .estimate(request)
+        .map_err(|error| error.to_string())?;
     for (start, end) in candidates {
         if after <= limit {
             break;
         }
         input_mut(request).drain(start + 1 - removed..end + 1 - removed);
         removed += end - start;
-        after = encoding.estimate(request)?;
+        after = encoding
+            .estimate(request)
+            .map_err(|error| error.to_string())?;
     }
     if after > limit {
         return Ok(None);
@@ -135,6 +139,8 @@ mod tests {
     use super::*;
     use grapt_provider::{CodexToolText, ProviderReplay};
     use grapt_types::ToolCallId;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     fn text(value: &str) -> Result<CodexToolText, String> {
         CodexToolText::try_new(value.to_owned()).map_err(|error| format!("{error:?}"))
@@ -205,7 +211,7 @@ mod tests {
 
     /// Trim `request` below its size by most of its older tool result, and
     /// check the older exchange went whole, or the request is untouched.
-    fn assert_trim(request: &ProviderRequest, omitted: bool) -> Result<(), String> {
+    fn assert_trim(request: &ProviderRequest, omitted: bool) -> TestResult {
         let encoding = grapt_provider::RequestEncoding::default();
         let rows = input(request).len();
         let before = encoding.estimate(request)?;
@@ -238,7 +244,7 @@ mod tests {
     /// or a Gemini part whole, replay and all; it keeps refusing to omit a
     /// provider compaction item, which stands for the history before it.
     #[test]
-    fn trim_omits_whole_exchanges_carrying_reasoning_replay() -> Result<(), String> {
+    fn trim_omits_whole_exchanges_carrying_reasoning_replay() -> TestResult {
         let model = crate::dogfood::production::tests::projection_target()?
             .model_ref()
             .clone();
@@ -272,7 +278,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> Result<(), String> {
+    fn trimmed_bedrock_wire_omits_reasoning_signed_for_the_old_prefix() -> TestResult {
         let model = crate::dogfood::production::tests::projection_targets(
             grapt_provider::ProtocolFamily::BedrockConverse,
         )?

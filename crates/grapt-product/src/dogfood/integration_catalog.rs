@@ -38,7 +38,9 @@ pub(super) async fn response(
 
 pub(super) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Result<Value, String> {
     let mut rows = std::collections::BTreeMap::new();
-    for integration in grapt_connections::catalog::integrations()? {
+    for integration in
+        grapt_connections::catalog::integrations().map_err(|error| error.to_string())?
+    {
         let mut methods = Vec::new();
         if let Some(provider) = integration.key {
             methods.push(if provider.family().is_vertex() {
@@ -47,7 +49,8 @@ pub(super) fn rows(records: &Connections, legacy: Option<(&str, &str)>) -> Resul
                 json!({"type":"key"})
             });
             let names: Vec<_> = provider
-                .environment_names()?
+                .environment_names()
+                .map_err(|error| error.to_string())?
                 .into_iter()
                 .filter(|name| std::env::var_os(name).is_some())
                 .collect();
