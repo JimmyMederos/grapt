@@ -5,14 +5,15 @@
 #[cfg(test)]
 mod bundled_tests;
 mod compatible;
+mod endpoint;
 mod error;
 #[cfg(test)]
 mod listing_tests;
 pub mod refresh;
 mod supplement;
 pub use compatible::{replays_reasoning_content, self_hosted};
+pub use endpoint::{endpoint_provider, EndpointProvider};
 pub use error::CatalogError;
-pub use grapt_connections_catalog::{endpoint_provider, EndpointProvider};
 pub use supplement::{absent_from as supplement_absent_from, merge_into as merge_supplement};
 
 use crate::store::Family;
@@ -110,7 +111,7 @@ pub fn integrations() -> Result<Vec<CatalogIntegration>, CatalogError> {
             })
         })
         .collect::<Result<_, CatalogError>>()?;
-    for row in grapt_connections_catalog::local_servers() {
+    for row in endpoint::local_servers() {
         if providers.contains_key(row.id) {
             continue;
         }

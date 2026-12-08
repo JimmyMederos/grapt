@@ -51,13 +51,8 @@
    "deps": [
     "grapt-config",
     "grapt-login",
-    "grapt-types",
-    "grapt-connections-catalog"
+    "grapt-types"
    ],
-   "dev": []
-  },
-  "grapt-connections-catalog": {
-   "deps": [],
    "dev": []
   },
   "grapt-image": {
@@ -224,10 +219,10 @@
     "grapt-api",
     "grapt-cli",
     "grapt-client",
+    "grapt-connections",
     "grapt-image",
     "grapt-schema",
     "grapt-types",
-    "grapt-connections-catalog",
     "grapt-plugin-prompt"
    ],
    "dev": []
