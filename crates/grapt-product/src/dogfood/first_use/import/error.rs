@@ -70,7 +70,9 @@ pub(super) enum ImportError {
     CatalogChanged(#[source] io::Error),
     #[error("{INPUTS_CHANGED}")]
     CapturedInputChanged(#[source] Box<Self>),
-    #[error("account connections changed during profile import; retry with a stable account directory")]
+    #[error(
+        "account connections changed during profile import; retry with a stable account directory"
+    )]
     ConnectionsChanged(#[source] io::Error),
     #[error("account directory changed during profile import")]
     SourceChanged(#[source] io::Error),

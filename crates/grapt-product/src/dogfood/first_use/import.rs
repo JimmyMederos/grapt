@@ -42,12 +42,10 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, ProfileImport
         });
         super::write_new(
             &root.join("grapt.jsonc"),
-            &serde_json::to_vec_pretty(&config)
-                .map_err(ImportError::EncodeEmptyConfig)?,
+            &serde_json::to_vec_pretty(&config).map_err(ImportError::EncodeEmptyConfig)?,
         )?;
         super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-        let ids = grapt_store::OsRandomIds::seed()
-            .map_err(ImportError::AuthenticationSeed)?;
+        let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
         super::write_new(
@@ -104,12 +102,10 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
             super::write_new(&root.join(name), bytes)?;
         }
         if let Some(tokens) = &sign_in {
-            grapt_login::chatgpt::save(root, tokens)
-                .map_err(ImportError::SaveSignIn)?;
+            grapt_login::chatgpt::save(root, tokens).map_err(ImportError::SaveSignIn)?;
         }
         super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=1\n")?;
-        let ids = grapt_store::OsRandomIds::seed()
-            .map_err(ImportError::AuthenticationSeed)?;
+        let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
         if let Some(managed) = &mut managed {
@@ -132,9 +128,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
         // within the same unpublished profile; no extra live-profile write path.
         grapt_platform::PublishedConfig::load(root)?.ensure_connection_store()?;
         if let Some(managed) = &managed {
-            managed
-                .check()
-                .map_err(ImportError::ManagedSourceChanged)?;
+            managed.check().map_err(ImportError::ManagedSourceChanged)?;
         } else {
             let (current_files, current_sign_in) = capture_legacy(source, &parsed)?;
             if current_files != captured || current_sign_in != sign_in {
@@ -143,8 +137,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
             grapt_connections::store::ProfileImport::require_absent(source)
                 .map_err(ImportError::ConnectionsChanged)?;
         }
-        if same_file::Handle::from_path(source)
-            .map_err(ImportError::SourceChanged)?
+        if same_file::Handle::from_path(source).map_err(ImportError::SourceChanged)?
             != source_identity
             || super::super::legacy_names::config_resolution(source).spelling != source_spelling
             || capture(&source_config, CONFIG_BYTES)? != original
@@ -187,7 +180,10 @@ fn capture_model_catalog(source: &Path) -> Result<Vec<(String, Vec<u8>)>, Import
 
 type CapturedLegacy = (Vec<(String, Vec<u8>)>, Option<grapt_login::chatgpt::Tokens>);
 
-fn capture_legacy(source: &Path, parsed: &Spanned<ConfigValue>) -> Result<CapturedLegacy, ImportError> {
+fn capture_legacy(
+    source: &Path,
+    parsed: &Spanned<ConfigValue>,
+) -> Result<CapturedLegacy, ImportError> {
     let provider = parsed
         .value()
         .get("provider")
@@ -330,7 +326,11 @@ fn decode(raw: &[u8]) -> Result<Spanned<ConfigValue>, ImportError> {
 
 /// Replace only this new profile's executable attribution; provider
 /// selection and every other configuration byte keep their meaning.
-fn bootstrap(raw: &[u8], parsed: &Spanned<ConfigValue>, build: &str) -> Result<Vec<u8>, ImportError> {
+fn bootstrap(
+    raw: &[u8],
+    parsed: &Spanned<ConfigValue>,
+    build: &str,
+) -> Result<Vec<u8>, ImportError> {
     let encoded = serde_json::to_string(build).map_err(ImportError::EncodeBuild)?;
     let (start, end, replacement) = if let Some(product) = parsed.value().get("product") {
         if product.value().as_object().is_none() {
@@ -372,8 +372,7 @@ mod tests {
     use std::error::Error;
     pub(super) mod fresh_crash;
     mod local_inventory;
-    mod error;
-mod sign_in;
+    mod sign_in;
 
     pub(super) struct Scratch(pub(super) std::path::PathBuf);
 
@@ -543,14 +542,16 @@ mod sign_in;
             invalid.to_string(),
             "configured account credential was rejected; repair the named credential file"
         );
-        assert!(std::iter::successors(invalid.source(), |error| error.source()).any(|cause| {
-            matches!(
-                cause.downcast_ref::<grapt_platform::PlatformRefusal>(),
-                Some(grapt_platform::PlatformRefusal::Credential(
-                    grapt_platform::CredentialRefusal::Encoding
-                ))
-            )
-        }));
+        assert!(
+            std::iter::successors(invalid.source(), |error| error.source()).any(|cause| {
+                matches!(
+                    cause.downcast_ref::<grapt_platform::PlatformRefusal>(),
+                    Some(grapt_platform::PlatformRefusal::Credential(
+                        grapt_platform::CredentialRefusal::Encoding
+                    ))
+                )
+            })
+        );
         assert!(
             !target.exists(),
             "a refused staged profile must never be published"
