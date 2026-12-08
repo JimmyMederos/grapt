@@ -31,11 +31,11 @@ pub enum NestedReconcileError {
     #[error("reconciliation has no Session writer: {0}")]
     Writer(#[source] WriteError),
     #[error("reconciliation transaction refused: {0}")]
-    Transaction(#[source] rusqlite::Error),
+    Transaction(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("reconciliation terminal refused: {0}")]
     Terminal(#[source] WriteError),
     #[error("reconciliation commit refused: {0}")]
-    Commit(#[source] rusqlite::Error),
+    Commit(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Record an unknown effect for each orphaned nested start, in one
@@ -113,7 +113,7 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_store::artifact::Artifa
     let now = clock.now_ms();
     let tx = store
         .governed_transaction()
-        .map_err(NestedReconcileError::Transaction)?;
+        .map_err(|error| NestedReconcileError::Transaction(Box::new(error)))?;
     for (attempt, call) in orphans {
         let fact = ToolTerminalFact::new(
             attempt.clone(),
@@ -126,7 +126,9 @@ pub fn reconcile_orphaned_nested_with_artifacts<A: grapt_store::artifact::Artifa
         grapt_store::tool_terminal::record(&tx, session, &ids.mint(), writer, now, &fact, &mut [])
             .map_err(NestedReconcileError::Terminal)?;
     }
-    tx.commit().map_err(NestedReconcileError::Commit)?.discard();
+    tx.commit()
+        .map_err(|error| NestedReconcileError::Commit(Box::new(error)))?
+        .discard();
     Ok(())
 }
 
