@@ -541,7 +541,10 @@ fn form_projection_preserves_the_diagnostics_of_typed_schema_refusals(
             .err()
             .ok_or("typed projection accepted an invalid form")?;
         assert_eq!(typed, expected);
-        assert_eq!(crate::host::RequestError::from(typed).to_string(), legacy);
+        assert_eq!(
+            crate::host::RequestError::from(typed).to_string(),
+            legacy.to_string()
+        );
     }
     Ok(())
 }
