@@ -820,10 +820,3 @@ mod tests {
         assert_ne!(combined, refusal);
     }
 }
-
-#[cfg(test)]
-impl From<ChildCleanupError> for String {
-    fn from(error: ChildCleanupError) -> Self {
-        error.to_string()
-    }
-}

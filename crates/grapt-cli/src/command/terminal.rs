@@ -365,7 +365,8 @@ pub fn user_profile(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathB
 mod effort_tests {
     use super::*;
     #[test]
-    fn reasoning_effort_is_an_explicit_native_launch_option() -> Result<(), String> {
+    fn reasoning_effort_is_an_explicit_native_launch_option(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let args = [
             "--profile",
             "profile",
@@ -379,16 +380,9 @@ mod effort_tests {
             "repository",
         ]
         .map(str::to_owned);
-        let current = std::env::current_dir().map_err(|error| error.to_string())?;
+        let current = std::env::current_dir()?;
         let command = TerminalCommand::parse(&args, current, None)?;
         assert_eq!(command.reasoning_effort.as_deref(), Some("high"));
         Ok(())
-    }
-}
-
-#[cfg(test)]
-impl From<TerminalArgumentError> for String {
-    fn from(error: TerminalArgumentError) -> Self {
-        error.to_string()
     }
 }
