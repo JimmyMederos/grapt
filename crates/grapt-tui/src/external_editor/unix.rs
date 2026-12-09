@@ -1,13 +1,13 @@
-//! The worker owns the draft file and the editor process; the frame loop owns
-//! the terminal and the input hold.
+//! The worker owns the draft file and the editor job; the frame loop owns the
+//! terminal and the input hold.
+mod draft;
+mod job;
+
 use super::EditorError;
 use crate::startup_input::{Held, Input};
 use std::{
-    fs::{DirBuilder, File, OpenOptions},
-    io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::PathBuf,
-    process::{Command, Stdio},
+    fs::OpenOptions,
+    io,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -15,8 +15,9 @@ use std::{
     time::Duration,
 };
 
-const POLL: Duration = Duration::from_millis(50);
-const CANCEL_WAIT: Duration = Duration::from_secs(1);
+/// Long enough for the worker to stop the job, reap it and restore the
+/// terminal; every step it takes after a cancel is bounded.
+const CANCEL_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(crate) struct Slot(Option<Session>);
@@ -91,13 +92,20 @@ impl Slot {
         })
     }
 
-    /// The interface is closing: stop the editor and wait briefly for it, so
-    /// no editor is left drawing on a terminal nobody restores.
+    /// The interface is closing: stop the editor job and wait for the worker
+    /// to hand the terminal back as the launcher left it.
     pub(crate) fn cancel(&mut self) {
         if let Some(session) = self.0.take() {
             session.cancel.store(true, Ordering::Release);
             let _ = session.result.recv_timeout(CANCEL_WAIT);
         }
+    }
+}
+
+/// An unwinding frame loop stops the editor like a close does.
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -119,126 +127,25 @@ fn editor_command() -> Option<String> {
         .find(|value| !value.is_empty())
 }
 
+/// Guards drop in reverse order: the job is stopped and reaped, then the
+/// terminal's foreground group and modes are restored, then the draft
+/// directory is removed. Each runs on success, refusal and cancel alike.
 fn edit(editor: &str, draft: &str, cancel: &AtomicBool) -> Result<String, EditorError> {
-    let file = DraftFile::create(draft).map_err(EditorError::Draft)?;
+    job::block_terminal_stop().map_err(EditorError::Spawn)?;
+    let file = draft::DraftFile::create(draft).map_err(EditorError::Draft)?;
     let terminal = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
         .map_err(EditorError::Spawn)?;
-    // The shell splits the editor's own arguments; the path is passed apart
-    // from that text, so it is never reinterpreted. `exec` makes the editor
-    // the child itself, so a cancel stops the editor and not only its shell.
-    let mut child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("exec {editor} \"$@\""))
-        .arg(editor)
-        .arg(&file.path)
-        .stdin(Stdio::from(terminal))
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(EditorError::Spawn)?;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(EditorError::Wait)? {
-            break status;
-        }
-        if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(EditorError::WorkerStopped);
-        }
-        std::thread::sleep(POLL);
-    };
-    if !status.success() {
-        return Err(EditorError::Failed(status));
-    }
-    file.read()
-}
-
-/// A private directory holding one draft file; dropping it removes both and
-/// anything the editor left beside them, such as swap or backup files.
-struct DraftFile {
-    directory: PathBuf,
-    path: PathBuf,
-}
-
-impl DraftFile {
-    fn create(draft: &str) -> io::Result<Self> {
-        let base = std::env::temp_dir();
-        for attempt in 0..64_u32 {
-            let directory = base.join(format!("grapt-draft-{}-{attempt}", std::process::id()));
-            match DirBuilder::new().mode(0o700).create(&directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-            let file = Self {
-                path: directory.join("draft.md"),
-                directory,
-            };
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file.path)?
-                .write_all(draft.as_bytes())?;
-            return Ok(file);
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no unused private draft directory",
-        ))
-    }
-
-    /// Editors may replace the file rather than rewrite it, so it is opened
-    /// by path only after the editor has ended.
-    fn read(&self) -> Result<String, EditorError> {
-        // Room for the draft and one CRLF, plus one byte that proves overflow.
-        let ceiling = crate::MAX_DRAFT + 2;
-        let mut bytes = Vec::new();
-        File::open(&self.path)
-            .and_then(|file| file.take(ceiling as u64 + 1).read_to_end(&mut bytes))
-            .map_err(EditorError::Read)?;
-        if bytes.len() > ceiling {
-            return Err(EditorError::TooLarge);
-        }
-        let text = String::from_utf8(bytes).map_err(EditorError::NotText)?;
-        let text = trim_final_newline(text);
-        if text.len() > crate::MAX_DRAFT {
-            return Err(EditorError::TooLarge);
-        }
-        Ok(text)
-    }
-}
-
-impl Drop for DraftFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
-    }
-}
-
-/// Editors end files with a newline the draft never had.
-fn trim_final_newline(mut text: String) -> String {
-    if text.ends_with('\n') {
-        text.pop();
-        if text.ends_with('\r') {
-            text.pop();
-        }
-    }
-    text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::trim_final_newline;
-
-    #[test]
-    fn only_one_final_line_ending_is_removed() {
-        assert_eq!(trim_final_newline("a\n".into()), "a");
-        assert_eq!(trim_final_newline("a\r\n".into()), "a");
-        assert_eq!(trim_final_newline("a\n\n".into()), "a\n");
-        assert_eq!(trim_final_newline("a".into()), "a");
-        assert_eq!(trim_final_newline(String::new()), "");
+    let _launcher = job::Launcher::capture(&terminal).map_err(EditorError::Spawn)?;
+    let mut editor = job::Job::start(editor, &file, &terminal)?;
+    let ended = editor.wait(cancel, &terminal)?;
+    drop(editor);
+    match ended {
+        job::Ended::Exited(0) => file.read(),
+        job::Ended::Exited(code) => Err(EditorError::ExitCode(code)),
+        job::Ended::Signaled(signal) => Err(EditorError::Signaled(signal)),
+        job::Ended::Cancelled => Err(EditorError::Cancelled),
     }
 }

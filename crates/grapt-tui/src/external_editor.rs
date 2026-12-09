@@ -40,8 +40,17 @@ pub(crate) enum EditorError {
     #[error("Cannot wait for the editor: {0}; draft kept")]
     Wait(#[source] std::io::Error),
     #[cfg(unix)]
-    #[error("The editor ended with {0}; draft kept")]
-    Failed(std::process::ExitStatus),
+    #[error("The editor exited with status {0}; draft kept")]
+    ExitCode(i32),
+    #[cfg(unix)]
+    #[error("The editor was ended by signal {0}; draft kept")]
+    Signaled(i32),
+    #[cfg(unix)]
+    #[error("The edited draft is no longer a regular file; draft kept")]
+    NotRegular,
+    #[cfg(unix)]
+    #[error("The editor was stopped because the interface is closing; draft kept")]
+    Cancelled,
     #[cfg(unix)]
     #[error("Cannot read the edited draft: {0}; draft kept")]
     Read(#[source] std::io::Error),
