@@ -3208,7 +3208,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody/interrupt_tests.rs",
-   "line": 119,
+   "line": 117,
    "function": "idle_release_keeps_a_successor_reservation_closed",
    "guard": "observed",
    "kind": "std-lock",
@@ -3225,7 +3225,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody/interrupt_tests.rs",
-   "line": 124,
+   "line": 122,
    "function": "idle_release_keeps_a_successor_reservation_closed",
    "guard": "probe",
    "kind": "std-lock",
