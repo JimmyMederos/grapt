@@ -160,17 +160,20 @@ def check_legacy_ratchet(base_doc, head_doc):
 def byte_identical_move(root, base):
     """Return moved(owner, sources): the one source an owner was moved from.
 
-    A source qualifies only when it is gone from head and its committed bytes
-    on base equal the head owner's bytes exactly, so the moved file cannot
-    carry wider or different debt. A git error matches nothing.
+    A source qualifies only when it is gone from head and its committed blob
+    on base is the exact blob Git would store for the head owner (checkout
+    filters such as `core.autocrlf` applied), so the moved file cannot carry
+    wider or different debt. A git error matches nothing.
     """
     committed = {}
 
-    def base_bytes(path):
+    def git_oid(*args):
+        out = subprocess.run(['git', *args], cwd=root, capture_output=True, timeout=60)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+    def base_oid(path):
         if path not in committed:
-            show = subprocess.run(['git', 'cat-file', 'blob', f'{base}:{path}'],
-                                  cwd=root, capture_output=True, timeout=60)
-            committed[path] = show.stdout if show.returncode == 0 else None
+            committed[path] = git_oid('rev-parse', '--verify', '--quiet', f'{base}:{path}')
         return committed[path]
 
     def moved(owner, sources):
@@ -180,9 +183,11 @@ def byte_identical_move(root, base):
         if (target.resolve() != target or not target.is_relative_to(workspace)
                 or not target.is_file()):
             return None
-        data = target.read_bytes()
+        head = git_oid('hash-object', '--', owner)
+        if head is None:
+            return None
         return next((source for source in sources
-                     if not os.path.lexists(workspace / source) and base_bytes(source) == data),
+                     if not os.path.lexists(workspace / source) and base_oid(source) == head),
                     None)
 
     return moved

@@ -209,6 +209,50 @@ class RatchetMonotonicTests(unittest.TestCase):
             self.assertEqual(new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs']),
                              ['crates/b/src/lib.rs'])
 
+    def test_moved_owner_compares_git_blobs_under_autocrlf_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = lambda *args: subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'core.autocrlf', 'true')
+            source, owner = 'crates/a/src/lib.rs', 'crates/b/src/lib.rs'
+
+            def write(rel, text):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(text.encode('utf-8'))
+
+            def ledgers(owners):
+                for rel, doc in (
+                    (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                    (mono.LEGACY_RATCHET, {'files': {}}),
+                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                    *((path, {'entries': {o: {'dead_code': 1} for o in owners}})
+                      for path in mono.STRUCTURAL_RATCHETS),
+                ):
+                    write(rel, json.dumps(doc) + '\n')
+
+            def new_owners(owners):
+                ledgers(owners)
+                return sorted({p.split('new owner ')[1].split(' added')[0]
+                               for p in mono.check(root, base, live_configs=set()) if 'new owner' in p})
+
+            write(source, '#[allow(dead_code)]\nfn kept() {}\n')
+            ledgers([source])
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            # The committed blob is LF; a clean autocrlf checkout holds CRLF bytes.
+            self.assertNotIn(b'\r', subprocess.check_output(
+                ['git', 'cat-file', 'blob', f'{base}:{source}'], cwd=root))
+            (root / source).unlink()
+            write(owner, '#[allow(dead_code)]\r\nfn kept() {}\r\n')
+            self.assertEqual(new_owners([owner]), [])
+            # Widening item scope to module scope is still new debt under CRLF.
+            write(owner, '#![allow(dead_code)]\r\nfn kept() {}\r\n')
+            self.assertEqual(new_owners([owner]), [owner])
+
     def test_cycles_ratchet_locks_deep_prefixes_and_live_workspace_configs(self):
         base = {
             'deep': ['grapt_product::dogfood'],
