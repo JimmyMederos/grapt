@@ -815,6 +815,10 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
         self.inner.select_attempt_model(model);
     }
 
+    fn can_switch_provider(&self) -> bool {
+        self.inner.can_switch_provider()
+    }
+
     fn committed_output(&self) -> bool {
         self.inner.committed_output()
     }

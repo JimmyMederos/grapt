@@ -306,7 +306,7 @@ fn fallback_model_reaches_live_opening_and_durable_history(
     let history = json(
         address,
         "GET",
-        &format!("/api/session/{session}/messages"),
+        &format!("/api/session/{session}/message"),
         "",
     );
     let rows = history["data"].as_array().ok_or("missing history rows")?;

@@ -5,7 +5,6 @@ use std::net::TcpListener;
 
 #[path = "../../tests/support/provider_wire.rs"]
 mod provider_wire;
-use hyper::StatusCode;
 use provider_wire::{Endpoint, WireReply};
 
 struct Wire {
@@ -231,19 +230,18 @@ impl AttemptSource for AlreadyStaged {
 async fn a_staged_step_keeps_its_idle_budget_after_an_account_cooldown(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let terminal = WireReply {
-        status: StatusCode::OK,
+        status: 200,
         retry_after: None,
-        trailer: None,
-        body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n".into(),
         disconnect: false,
     };
     let refusal = WireReply {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        retry_after: Some("2"),
-        body: r#"{"error":{"type":"rate_limit_exceeded"}}"#,
-        ..terminal
+        status: 429,
+        retry_after: Some("2".into()),
+        body: r#"{"error":{"type":"rate_limit_exceeded"}}"#.into(),
+        ..terminal.clone()
     };
-    let server = Endpoint::bind([refusal, terminal], terminal, |reply| reply).await?;
+    let server = Endpoint::bind([refusal, terminal.clone()], terminal).await?;
     let base = grapt_provider::LoopbackBase::parse(&server.base)?;
 
     let capacity = std::num::NonZeroUsize::new(1).ok_or("zero capacity")?;

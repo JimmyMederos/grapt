@@ -7,17 +7,17 @@ use hyper::{
     http::request::Parts,
     server::conn::http1,
     service::service_fn,
-    Request, Response, StatusCode,
+    Request, Response,
 };
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, serde::Deserialize)]
 pub(crate) struct WireReply {
-    pub status: StatusCode,
-    pub body: &'static str,
-    pub trailer: Option<&'static str>,
-    pub retry_after: Option<&'static str>,
+    pub status: u16,
+    pub body: String,
+    pub retry_after: Option<String>,
+    #[serde(default)]
     pub disconnect: bool,
 }
 
@@ -28,10 +28,9 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
-    pub(crate) async fn bind<T: Copy + Send + 'static>(
-        script: impl IntoIterator<Item = T>,
-        exhausted: T,
-        reply: fn(T) -> WireReply,
+    pub(crate) async fn bind(
+        script: impl IntoIterator<Item = WireReply>,
+        exhausted: WireReply,
     ) -> io::Result<Self> {
         let mut script: VecDeque<_> = script.into_iter().collect();
         let (seen, requests) = mpsc::sync_channel(20);
@@ -39,16 +38,16 @@ impl Endpoint {
         let base = format!("http://{}", listener.local_addr()?);
         let worker = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                let next = script.pop_front().unwrap_or(exhausted);
+                let reply = script.pop_front().unwrap_or_else(|| exhausted.clone());
                 let service = service_fn(|request: Request<Incoming>| {
-                    let seen = &seen;
+                    let (seen, reply) = (&seen, reply.clone());
                     async move {
                         let (head, body) = request.into_parts();
-                        let payload = body.collect().await?.to_bytes();
-                        seen.try_send((head, serde_json::from_slice(&payload)?))?;
-                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(respond(reply(
-                            next, chat,
-                        ))?)
+                        let payload = body.collect().await.map_err(io::Error::other)?;
+                        let json = serde_json::from_slice(&payload.to_bytes())
+                            .map_err(io::Error::other)?;
+                        let _ = seen.try_send((head, json));
+                        respond(reply).map_err(io::Error::other)
                     }
                 });
                 let _ = http1::Builder::new()
@@ -72,7 +71,7 @@ impl Drop for Endpoint {
 }
 
 fn respond(reply: WireReply) -> hyper::http::Result<Response<Channel<Bytes, io::Error>>> {
-    let content_type = if reply.status.is_success() {
+    let content_type = if (200..300).contains(&reply.status) {
         "text/event-stream"
     } else {
         "application/json"
@@ -85,14 +84,7 @@ fn respond(reply: WireReply) -> hyper::http::Result<Response<Channel<Bytes, io::
     }
     let (mut sender, stream) = Channel::new(1);
     tokio::spawn(async move {
-        let _ = sender
-            .send(Frame::data(Bytes::from_static(reply.body.as_bytes())))
-            .await;
-        if let Some(trailer) = reply.trailer {
-            let _ = sender
-                .send(Frame::data(Bytes::from_static(trailer.as_bytes())))
-                .await;
-        }
+        let _ = sender.send(Frame::data(Bytes::from(reply.body))).await;
         if reply.disconnect {
             tokio::time::sleep(Duration::from_millis(75)).await;
             sender.abort(io::Error::other("fixture disconnected"));

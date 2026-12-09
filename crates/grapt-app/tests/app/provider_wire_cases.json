@@ -1,0 +1,115 @@
+{
+  "replies": {
+    "ok": {
+      "status": 200,
+      "body": "data: {\"choices\":[{\"delta\":{\"content\":\"wire answer\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\ndata: [DONE]\n\n"
+    },
+    "seed": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire prefix\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_fixture\",\"name\":\"read\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"loopback-read.txt\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"wire partial\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "partial": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire prefix\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_fixture\",\"name\":\"read\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"loopback-read.txt\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"wire partial\"}\n\n",
+      "retry_after": null,
+      "disconnect": true
+    },
+    "disconnect": {
+      "status": 200,
+      "body": "",
+      "retry_after": null,
+      "disconnect": true
+    },
+    "unavailable": {
+      "status": 503,
+      "body": "{\"error\":{\"message\":\"fixture refused the request\"}}"
+    },
+    "denied": {
+      "status": 401,
+      "body": "{\"error\":{\"message\":\"fixture refused the request\"}}"
+    },
+    "limited": {
+      "status": 429,
+      "body": "{\"error\":{\"message\":\"fixture refused the request\"}}"
+    },
+    "wait": {
+      "status": 429,
+      "body": "{\"error\":{\"message\":\"fixture refused the request\"}}",
+      "retry_after": "0"
+    },
+    "overflow": {
+      "status": 400,
+      "body": "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}"
+    }
+  },
+  "accounts": [
+    {
+      "id": "custom",
+      "route": "custom",
+      "account": "custom",
+      "credential_version": "fixture-v1",
+      "policy_version": "fixture-policy",
+      "protocol_family": "openai-compatible",
+      "credential": "custom.credential",
+      "discovery": "custom.json",
+      "supports_service_tier": false
+    },
+    {
+      "id": "third",
+      "route": "third",
+      "account": "third",
+      "credential_version": "fixture-v1",
+      "policy_version": "fixture-policy",
+      "protocol_family": "openai-compatible",
+      "credential": "third.credential",
+      "discovery": "third.json",
+      "supports_service_tier": true
+    }
+  ],
+  "scenarios": [
+    [
+      [
+        "limited",
+        "limited",
+        "limited",
+        "limited"
+      ],
+      [
+        "ok"
+      ],
+      []
+    ],
+    [
+      [
+        "denied"
+      ],
+      [],
+      []
+    ],
+    [
+      [
+        "partial"
+      ],
+      [],
+      []
+    ],
+    [
+      [
+        "seed",
+        "wait",
+        "wait",
+        "wait",
+        "unavailable"
+      ],
+      [
+        "disconnect",
+        "unavailable"
+      ],
+      [
+        "overflow",
+        "ok",
+        "ok"
+      ]
+    ]
+  ]
+}

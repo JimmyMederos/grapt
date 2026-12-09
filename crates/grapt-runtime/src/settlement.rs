@@ -401,6 +401,14 @@ fn refused(label: &str, failure: WriteFailure<WriteError>) -> OwnerError {
 }
 
 impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
+    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
+        self.inner.select_attempt_model(model);
+    }
+
+    fn can_switch_provider(&self) -> bool {
+        self.inner.can_switch_provider()
+    }
+
     fn committed_output(&self) -> bool {
         self.inner.committed_output()
     }

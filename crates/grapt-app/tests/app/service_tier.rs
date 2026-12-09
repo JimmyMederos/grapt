@@ -1,7 +1,5 @@
-use std::path::Path;
-
-use hyper::StatusCode;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 use super::{provider_profile, Scratch, TestResult, APP};
 
@@ -9,85 +7,11 @@ use super::{provider_profile, Scratch, TestResult, APP};
 mod provider_wire;
 use provider_wire::{Endpoint, WireReply};
 
-const CHAT: &str = concat!(
-    "data: {\"choices\":[{\"delta\":{\"content\":\"wire answer\"},\"finish_reason\":null}]}\n\n",
-    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
-    "data: [DONE]\n\n",
-);
-const PARTIAL: &str = concat!(
-    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire prefix\"}\n\n",
-    "data: {\"type\":\"response.output_text.done\"}\n\n",
-    "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_fixture\",\"name\":\"read\"}}\n\n",
-    "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"loopback-read.txt\\\"}\"}\n\n",
-    "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\"}\n\n",
-    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"wire partial\"}\n\n",
-);
-
-#[derive(Clone, Copy)]
-enum Reply {
-    Success,
-    Refuse(StatusCode),
-    Wait,
-    Seed,
-    Overflow,
-    Abort(&'static str),
-}
-use Reply::{Abort, Overflow, Refuse, Seed, Success, Wait};
-
-fn reply(response: Reply) -> WireReply {
-    let refused = r#"{"error":{"message":"fixture refused the request"}}"#;
-    let (status, body) = match response {
-        Success => (StatusCode::OK, CHAT),
-        Seed => (StatusCode::OK, PARTIAL),
-        Refuse(status) => (status, refused),
-        Wait => (StatusCode::TOO_MANY_REQUESTS, refused),
-        Overflow => (
-            StatusCode::BAD_REQUEST,
-            r#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}"#,
-        ),
-        Abort(body) => (StatusCode::OK, body),
-    };
-    WireReply {
-        status,
-        body,
-        trailer: matches!(response, Seed)
-            .then_some("data: {\"type\":\"response.completed\",\"response\":{}}\n\n"),
-        retry_after: matches!(response, Wait).then_some("0"),
-        disconnect: matches!(response, Abort(_)),
-    }
-}
-
-fn configure_alternates(
-    dir: &Path,
-    config: &mut Value,
-    primary: &Endpoint,
-    alternates: &[(&str, &Endpoint)],
-) -> TestResult {
-    config["provider"]["endpoint"] = json!(format!("{}/v1", primary.base));
-    let mut accounts = Vec::new();
-    let mut chain = Vec::new();
-    for (id, endpoint) in alternates {
-        let credential = format!("{id}.credential");
-        let discovery = format!("{id}.json");
-        let model = format!("fixture-{id}");
-        std::fs::write(dir.join(&credential), format!("{id}-placeholder"))?;
-        std::fs::write(
-            dir.join(&discovery),
-            json!({"data":[{"id":model,"max_model_len":128000}]}).to_string(),
-        )?;
-        accounts.push(
-            json!({"id":id,"route":id,"account":id,"credential_version":"fixture-v1",
-            "policy_version":"fixture-policy","protocol_family":"openai-compatible",
-            "credential":credential,"discovery":discovery,"endpoint":format!("{}/v1", endpoint.base),
-            "supports_service_tier":*id == "third"}),
-        );
-        chain.push(json!({"provider":id,"model":model}));
-    }
-    config["provider"]["accounts"] = json!(accounts);
-    config["fallback_chain"] = json!(chain);
-    std::fs::write(dir.join("grapt.jsonc"), config.to_string())?;
-    Ok(())
+#[derive(serde::Deserialize)]
+struct Fixture {
+    replies: BTreeMap<String, WireReply>,
+    accounts: [Value; 2],
+    scenarios: [[Vec<String>; 3]; 4],
 }
 
 fn messages(output: &str) -> TestResult<Vec<Value>> {
@@ -101,19 +25,22 @@ fn messages(output: &str) -> TestResult<Vec<Value>> {
     Ok(messages)
 }
 
-fn assert_wire(
-    endpoint: &Endpoint,
-    count: usize,
-    path: &str,
-    auth: &str,
-    model: &str,
-    tier: Option<&str>,
-) {
+fn assert_wire(endpoint: &Endpoint, count: usize, provider: &str, tier: Option<&str>) {
+    let (path, account, model) = if provider == "openai" {
+        ("/v1/responses", "provider", "gpt-5.6".to_owned())
+    } else {
+        (
+            "/v1/chat/completions",
+            provider,
+            format!("fixture-{provider}"),
+        )
+    };
+    let auth = format!("Bearer {account}-placeholder");
     let requests: Vec<_> = endpoint.requests.try_iter().collect();
     assert_eq!(requests.len(), count, "{requests:?}");
     for (head, body) in requests {
         assert_eq!(head.uri.path(), path);
-        assert_eq!(head.headers["authorization"], auth);
+        assert_eq!(head.headers["authorization"], auth.as_str());
         assert_eq!(body["model"], model);
         assert_eq!(body.get("service_tier"), tier.map(Value::from).as_ref());
     }
@@ -128,37 +55,45 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         .enable_all()
         .build()?;
     let mut config: Value = serde_json::from_slice(&std::fs::read(dir.join("grapt.jsonc"))?)?;
-    let outage = Refuse(StatusCode::SERVICE_UNAVAILABLE);
-    for (primary, secondary, third) in [
-        (
-            vec![Refuse(StatusCode::TOO_MANY_REQUESTS); 4],
-            vec![Success],
-            vec![],
-        ),
-        (vec![Refuse(StatusCode::UNAUTHORIZED)], vec![], vec![]),
-        (vec![Abort(PARTIAL)], vec![], vec![]),
-        (
-            vec![Seed, Wait, Wait, Wait, outage],
-            vec![Abort(""), outage],
-            vec![Overflow, Success, Success],
-        ),
-    ] {
-        let (a, b, c) = (primary.len(), secondary.len(), third.len());
-        let partial = matches!(primary.first(), Some(Abort(_)));
-        let primary = runtime.block_on(Endpoint::bind(primary, Success, reply))?;
-        let secondary = runtime.block_on(Endpoint::bind(secondary, Success, reply))?;
-        let third = runtime.block_on(Endpoint::bind(third, Success, reply))?;
-        let mut alternates = vec![("custom", &secondary)];
-        if c > 0 {
-            alternates.push(("third", &third));
+    let fixture: Fixture = serde_json::from_str(include_str!("provider_wire_cases.json"))?;
+    let accounts = fixture.accounts;
+    let mut chain = Vec::new();
+    for account in &accounts {
+        let id = account["id"].as_str().ok_or("missing fixture provider")?;
+        let model = format!("fixture-{id}");
+        std::fs::write(
+            dir.join(format!("{id}.credential")),
+            format!("{id}-placeholder"),
+        )?;
+        std::fs::write(
+            dir.join(format!("{id}.json")),
+            json!({"data":[{"id":model,"max_model_len":128000}]}).to_string(),
+        )?;
+        chain.push(json!({"provider":id,"model":model}));
+    }
+    for plans in fixture.scenarios {
+        let partial = plans[0].first().is_some_and(|name| name == "partial");
+        let [a, b, c] = plans.each_ref().map(Vec::len);
+        let [primary, secondary, third] = plans.map(|plan| {
+            let replies = plan.iter().map(|name| fixture.replies[name].clone());
+            runtime.block_on(Endpoint::bind(replies, fixture.replies["ok"].clone()))
+        });
+        let [primary, secondary, third] = [primary?, secondary?, third?];
+        let bound = if c > 0 { 2 } else { 1 };
+        let mut routes = accounts[..bound].to_vec();
+        for (route, endpoint) in routes.iter_mut().zip([&secondary, &third]) {
+            route["endpoint"] = json!(format!("{}/v1", endpoint.base));
         }
+        config["provider"]["endpoint"] = json!(format!("{}/v1", primary.base));
         config["provider"]["supports_service_tier"] = json!(true);
+        config["provider"]["accounts"] = json!(routes);
+        config["fallback_chain"] = json!(chain[..bound]);
         if b > 0 {
             config["service_tier"] = json!("default");
         } else if let Some(config) = config.as_object_mut() {
             config.remove("service_tier");
         }
-        configure_alternates(&dir, &mut config, &primary, &alternates)?;
+        std::fs::write(dir.join("grapt.jsonc"), config.to_string())?;
         let mut command = scratch.command(APP.as_ref());
         command
             .env_remove("GRAPT_SERVICE_TIER")
@@ -174,39 +109,15 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         command.args(["--jsonl", "hello"]);
         let (exit, stdout, stderr) = scratch.finish(command)?;
         assert_eq!(exit.success(), b > 0, "{stdout}{stderr}");
-        assert_wire(
-            &primary,
-            a,
-            "/v1/responses",
-            "Bearer provider-placeholder",
-            "gpt-5.6",
-            if c > 0 {
-                Some("flex")
-            } else {
-                (b > 0).then_some("priority")
-            },
-        );
-        assert_wire(
-            &secondary,
-            b,
-            "/v1/chat/completions",
-            "Bearer custom-placeholder",
-            "fixture-custom",
-            None,
-        );
-        assert_wire(
-            &third,
-            c,
-            "/v1/chat/completions",
-            "Bearer third-placeholder",
-            "fixture-third",
-            Some("flex"),
-        );
-        let producing = if c > 0 {
-            Some(("third", "fixture-third"))
+        let primary_tier = if c > 0 {
+            Some("flex")
         } else {
-            (b > 0).then_some(("custom", "fixture-custom"))
+            (b > 0).then_some("priority")
         };
+        assert_wire(&primary, a, "openai", primary_tier);
+        assert_wire(&secondary, b, "custom", None);
+        assert_wire(&third, c, "third", Some("flex"));
+        let producing = (b > 0).then_some(if c > 0 { "third" } else { "custom" });
         assert_history(&stdout, &stderr, partial, producing, c > 0)?;
     }
     Ok(())
@@ -216,7 +127,7 @@ fn assert_history(
     stdout: &str,
     stderr: &str,
     partial: bool,
-    producing: Option<(&str, &str)>,
+    producing: Option<&str>,
     compacted: bool,
 ) -> TestResult {
     let rows = messages(stdout)?;
@@ -237,11 +148,11 @@ fn assert_history(
                 .any(|item| item["state"]["status"] == "error"),
             "{content:?}"
         );
-    } else if let Some((provider, model)) = producing {
+    } else if let Some(provider) = producing {
         let answer = answer.ok_or("missing fallback answer")?;
         assert_eq!(
             answer["model"],
-            json!({"providerID":provider,"id":model}),
+            json!({"providerID":provider,"id":format!("fixture-{provider}")}),
             "{answer}"
         );
         assert!(answer.to_string().contains("wire answer") && stderr.contains("provider-fallback"));

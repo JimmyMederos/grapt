@@ -27,6 +27,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, default-features = true, features = ["rt", "sync", "macros", "time"] }
 
 [dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
