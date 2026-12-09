@@ -303,11 +303,11 @@ pub(in crate::dogfood) enum LoadError {
     Manifest(#[source] FileUndoError),
 }
 
-impl From<LoadError> for ProviderRefusal {
-    fn from(error: LoadError) -> Self {
-        match error {
-            LoadError::WrongRoot => Self::WrongRoot,
-            LoadError::Manifest(_) => Self::CheckpointUnknown,
+impl LoadError {
+    pub(super) fn refusal(self) -> ProviderRefusal {
+        match self {
+            Self::WrongRoot => ProviderRefusal::WrongRoot,
+            Self::Manifest(_) => ProviderRefusal::CheckpointUnknown,
         }
     }
 }

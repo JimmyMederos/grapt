@@ -257,7 +257,7 @@ impl CheckpointProvider for Provider {
                     checkpoint: reference.checkpoint().clone(),
                 },
                 Err(error) => ProviderResolveOutcome::Refused {
-                    reason: error.into(),
+                    reason: error.refusal(),
                 },
             },
             CheckpointSelector::Head { .. } => ProviderResolveOutcome::Refused {
@@ -271,7 +271,7 @@ impl CheckpointProvider for Provider {
         checkpoint: &WorkspaceCheckpointRef,
     ) -> Result<ProviderInspection, ProviderRefusal> {
         self.load(checkpoint.checkpoint())
-            .map_err(ProviderRefusal::from)?;
+            .map_err(LoadError::refusal)?;
         Ok(ProviderInspection::new(
             checkpoint.checkpoint().clone(),
             vec![lane()?],
@@ -306,7 +306,7 @@ impl CheckpointProvider for Provider {
         }
         let manifest = self
             .load(checkpoint.checkpoint())
-            .map_err(ProviderRefusal::from)?;
+            .map_err(LoadError::refusal)?;
         if !self
             .current_matches(
                 manifest
