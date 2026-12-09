@@ -54,7 +54,7 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
         let enforcement = if let Some(pending) = pending {
             let pid = child.id().ok_or("sandbox helper has no PID")?;
             tokio::select! {
-                result = pending.finish(pid) => result?,
+                result = pending.finish(pid) => result.map_err(|error| error.to_string())?,
                 () = shell_cancelled(&mut control) => {
                     return Err("shell cancelled during sandbox startup".into());
                 }

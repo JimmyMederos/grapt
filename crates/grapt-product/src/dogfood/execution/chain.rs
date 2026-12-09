@@ -224,7 +224,7 @@ impl LiveLocation {
         if !child {
             self.session_ends
                 .remember(session, &hooks)
-                .map_err(refusal)?;
+                .map_err(|error| refusal(error.to_string()))?;
         }
         Ok(hooks)
     }
