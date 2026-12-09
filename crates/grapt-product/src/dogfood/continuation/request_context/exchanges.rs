@@ -80,7 +80,7 @@ impl InputAssociations {
         }
         let input = inbox
             .promoted_input_before(session, grapt_types::EventSeq::new(opened_at_seq))
-            .map_err(|error| format!("tool input association is unreadable: {error}"))?
+            .map_err(ContextError::ToolInputAssociationUnreadable)?
             .ok_or("tool call has no preceding promoted input")?;
         self.inputs_by_opening.insert(opened_at_seq, input.clone());
         Ok(input)
@@ -139,7 +139,7 @@ impl DurableContinuation {
                 (self.input.as_str(), self.session.as_str()),
                 |row| row.get(0),
             )
-            .map_err(|error| format!("current input delivery is unreadable: {error}"))?;
+            .map_err(ContextError::CurrentInputDeliveryUnreadable)?;
         let mut current_exchanges = 0usize;
         let mut associations = InputAssociations::default();
         let index = ExchangeIndex::new(history);
@@ -326,8 +326,7 @@ fn provider_output(
             ));
             CodexInputItem::ToolOutput {
                 call: output.call.clone(),
-                output: CodexToolText::try_new(artifact_reads::unreadable_output("image output"))
-                    .map_err(|error| error.to_string())?,
+                output: CodexToolText::try_new(artifact_reads::unreadable_output("image output"))?,
                 is_error: true,
             }
         }

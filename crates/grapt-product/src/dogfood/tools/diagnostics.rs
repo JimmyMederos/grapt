@@ -26,7 +26,7 @@ pub(super) struct Context<'a> {
     pub root: &'a Path,
     pub service: &'a Path,
     pub credentials: &'a [String],
-    pub settings: Result<Settings, String>,
+    pub settings: Result<Settings, config::SettingsError>,
     pub cancellation: &'a ToolCancellation,
     pub process_owner: Option<(&'a Arc<TerminalRegistry>, &'a SessionId)>,
 }
@@ -36,7 +36,7 @@ impl Images {
     pub(super) fn published(
         planned: &coding::patch::PlannedSteps,
         formatted: &BTreeMap<PathBuf, Vec<u8>>,
-        settings: &Result<Settings, String>,
+        settings: &Result<Settings, config::SettingsError>,
     ) -> Self {
         let mut images = Vec::new();
         let mut omitted = 0;
@@ -72,13 +72,14 @@ impl Context<'_> {
         if feedback.is_empty() {
             return output;
         }
-        let annotate = || -> Result<Vec<u8>, String> {
-            let mut result: Value = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
+        let annotate = || -> Result<Vec<u8>, ObservationError> {
+            let mut result: Value =
+                serde_json::from_slice(&output).map_err(ObservationError::Json)?;
             result
                 .as_object_mut()
-                .ok_or("edit result is not an object")?
+                .ok_or(ObservationError::ResultNotObject)?
                 .insert("diagnostics".into(), feedback.into());
-            serde_json::to_vec(&result).map_err(|e| e.to_string())
+            serde_json::to_vec(&result).map_err(ObservationError::Json)
         };
         match annotate() {
             Ok(result) => result,
@@ -93,7 +94,9 @@ impl Context<'_> {
         let mut feedback = Vec::new();
         let settings = match &self.settings {
             Ok(settings) => settings,
-            Err(reason) => return vec![json!({"status":"unavailable","reason":reason})],
+            Err(reason) => {
+                return vec![json!({"status":"unavailable","reason":reason.to_string()})]
+            }
         };
         if settings.0.is_empty() {
             return feedback;
@@ -115,14 +118,14 @@ impl Context<'_> {
                 }
                 match document(self.root, path, bytes, entry) {
                     Ok(document) => documents.push(document),
-                    Err(reason) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason})),
+                    Err(reason) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
                 }
             }
             if documents.is_empty() {
                 continue;
             }
             let results = if attempts == 4 || tokio::time::Instant::now() >= deadline {
-                Err("LSP reached its four-server/10-second call bound; remaining diagnostics unavailable".into())
+                Err(process::ProcessError::ServerBudget)
             } else {
                 attempts += 1;
                 let server_deadline =
@@ -136,7 +139,7 @@ impl Context<'_> {
                         if let Err(reason) =
                             verify(self.root, &document.path, document.text.as_bytes())
                         {
-                            result = json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason});
+                            result = json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
                         }
                         let size = result.to_string().len();
                         if size > budget {
@@ -149,7 +152,7 @@ impl Context<'_> {
                 }
                 Err(reason) => {
                     for document in documents {
-                        feedback.push(json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason}));
+                        feedback.push(json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()}));
                     }
                 }
             }
@@ -179,16 +182,16 @@ fn document(
     path: &Path,
     bytes: &[u8],
     entry: &config::Entry,
-) -> Result<Document, String> {
+) -> Result<Document, ObservationError> {
     verify(root, path, bytes)?;
     let text = std::str::from_utf8(bytes)
-        .map_err(|_| "LSP document is not UTF-8")?
+        .map_err(ObservationError::DocumentUtf8)?
         .to_owned();
     let previous = VERSION
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
-        .map_err(|_| "LSP document version exhausted; restart the service")?;
-    let uri =
-        url::Url::from_file_path(root.join(path)).map_err(|_| "LSP file URI cannot be encoded")?;
+        .map_err(|_| ObservationError::VersionExhausted)?;
+    let uri = url::Url::from_file_path(root.join(path))
+        .map_err(|_| ObservationError::FileUriUnavailable)?;
     Ok(Document {
         path: path.into(),
         uri,
@@ -198,17 +201,42 @@ fn document(
     })
 }
 
-fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), String> {
-    let requested = path.to_str().ok_or("LSP path is not UTF-8")?;
-    let resolved = resolve_existing(root, requested, true).map_err(|error| error.to_string())?;
+fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), ObservationError> {
+    let requested = path.to_str().ok_or(ObservationError::PathNotUtf8)?;
+    let resolved = paths::resolve_existing_typed(root, requested, true)
+        .map_err(ObservationError::PathResolution)?;
     let mut bytes = Vec::new();
     coding::patch::open_stage(&resolved)
-        .map_err(|_| "LSP document is not a readable regular file")?
+        .map_err(ObservationError::DocumentOpen)?
         .take(FILE_EFFECT_MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "LSP document read failed")?;
+        .map_err(ObservationError::DocumentRead)?;
     if bytes != expected {
-        return Err("published file changed before diagnostics; observation unavailable".into());
+        return Err(ObservationError::PublishedBytesChanged);
     }
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ObservationError {
+    #[error("edit result is not an object")]
+    ResultNotObject,
+    #[error("LSP document version exhausted; restart the service")]
+    VersionExhausted,
+    #[error("LSP file URI cannot be encoded")]
+    FileUriUnavailable,
+    #[error("LSP path is not UTF-8")]
+    PathNotUtf8,
+    #[error("published file changed before diagnostics; observation unavailable")]
+    PublishedBytesChanged,
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("LSP document is not UTF-8")]
+    DocumentUtf8(#[source] std::str::Utf8Error),
+    #[error("LSP document is not a readable regular file")]
+    DocumentOpen(#[source] std::io::Error),
+    #[error("LSP document read failed")]
+    DocumentRead(#[source] std::io::Error),
+    #[error("{0}")]
+    PathResolution(#[source] paths::ResolveError),
 }

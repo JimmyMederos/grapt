@@ -78,7 +78,7 @@ fn permission_wait_rechecks_every_source_before_the_first_effect() -> Result<(),
     let expected = plan(&root.0, &input)?;
     std::fs::write(root.0.join("source"), "old\nconcurrent edit\n").map_err(|e| e.to_string())?;
     let result = super::super::super::run(&root.0, &expected, &input);
-    assert!(result.is_err_and(|error| error.contains("changed after authorization")));
+    assert!(result.is_err_and(|error| error.to_string().contains("changed after authorization")));
     assert!(!root.0.join("must-not-exist").exists());
     assert_eq!(
         std::fs::read_to_string(root.0.join("source")).map_err(|e| e.to_string())?,
@@ -164,13 +164,14 @@ fn protected_paths_and_file_parents_refuse_before_any_effect() -> Result<(), Str
         "CLAUDE.md",
     ] {
         let input=input(&format!("*** Begin Patch\n*** Add File: safe-first\n+safe\n*** Add File: {requested}\n+bad\n*** End Patch"))?;
-        assert!(
-            plan(&root.0, &input).is_err_and(|error| error.contains("protected control metadata"))
-        );
+        assert!(plan(&root.0, &input)
+            .is_err_and(|error| error.to_string().contains("protected control metadata")));
         assert!(!root.0.join("safe-first").exists());
     }
     let input=input("*** Begin Patch\n*** Add File: file-parent\n+file\n*** Add File: file-parent/child\n+bad\n*** End Patch")?;
-    assert!(plan(&root.0, &input).is_err_and(|error| error.contains("parent is a file")));
+    assert!(
+        plan(&root.0, &input).is_err_and(|error| error.to_string().contains("parent is a file"))
+    );
     assert!(!root.0.join("file-parent").exists());
     assert_eq!(
         std::fs::read_to_string(root.0.join("AGENTS.md")).map_err(|e| e.to_string())?,
@@ -186,7 +187,7 @@ fn a_parent_or_overwrite_changed_during_permission_refuses_the_whole_patch() -> 
     let expected = plan(&root.0, &input)?;
     std::fs::create_dir(root.0.join("deep")).map_err(|e| e.to_string())?;
     assert!(super::super::super::run(&root.0, &expected, &input)
-        .is_err_and(|e| e.contains("changed after authorization")));
+        .is_err_and(|e| e.to_string().contains("changed after authorization")));
     assert!(!root.0.join("deep/file").exists());
     Ok(())
 }
@@ -205,7 +206,7 @@ fn a_read_only_overwrite_is_rejected_during_preflight() -> Result<(), String> {
     let input=input("*** Begin Patch\n*** Add File: safe-first\n+safe\n*** Add File: protected-file\n+new\n*** End Patch")?;
     let result = plan(&root.0, &input);
     std::fs::set_permissions(&target, original).map_err(|e| e.to_string())?;
-    assert!(result.is_err_and(|e| e.contains("read-only")));
+    assert!(result.is_err_and(|e| e.to_string().contains("read-only")));
     assert!(!root.0.join("safe-first").exists());
     assert_eq!(
         std::fs::read_to_string(target).map_err(|e| e.to_string())?,
@@ -243,7 +244,8 @@ fn missing_parent_count_is_bounded_before_filesystem_effects() -> Result<(), Str
     let input = input(&format!(
         "*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch"
     ))?;
-    assert!(plan(&root.0, &input).is_err_and(|error| error.contains("64 new parent directories")));
+    assert!(plan(&root.0, &input)
+        .is_err_and(|error| error.to_string().contains("64 new parent directories")));
     assert!(!root.0.join("d").exists());
     Ok(())
 }
@@ -269,9 +271,10 @@ fn a_failed_move_removal_reports_the_written_destination_and_keeps_the_source() 
             "injected remove refusal",
         ))
     });
-    assert!(result.is_err_and(
-        |error| error.contains("was written") && error.contains("could not be removed")
-    ));
+    assert!(
+        result.is_err_and(|error| error.to_string().contains("was written")
+            && error.to_string().contains("could not be removed"))
+    );
     let PatchStep::TextPatchMove { to, .. } = step else {
         return Err("move missing".into());
     };

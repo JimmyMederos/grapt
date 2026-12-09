@@ -5,16 +5,34 @@ use super::*;
 const SCHEMA: &str = "grapt.sandbox-policy.v1";
 const CAPABILITIES: [&str; 1] = ["git_metadata_read_only/v1"];
 
-pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
+/// Why the read-only policy report could not be produced.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PreflightError {
+    #[error("sandbox policy requires absolute service and workspace paths")]
+    RelativePaths,
+    /// The catalog reader still reports text.
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{0}")]
+    Config(#[from] SandboxConfigError),
+    #[error("usage: sandbox-policy --capabilities | sandbox-policy --service <absolute-root> --directory <absolute-workspace>")]
+    Usage,
+    #[error("sandbox policy encoding failed: {0}")]
+    Encode(#[source] serde_json::Error),
+}
+
+pub(crate) fn run(arguments: &[String]) -> Result<String, PreflightError> {
     let report = if arguments == ["--capabilities"] {
         serde_json::json!({"schema": SCHEMA, "capabilities": CAPABILITIES})
     } else if arguments.len() == 4 && arguments[0] == "--service" && arguments[2] == "--directory" {
         let service = Path::new(&arguments[1]);
         let directory = Path::new(&arguments[3]);
         if !service.is_absolute() || !directory.is_absolute() {
-            return Err("sandbox policy requires absolute service and workspace paths".into());
+            return Err(PreflightError::RelativePaths);
         }
-        let sources = CatalogSources::read(directory, CatalogEnvironment::read(service)?)?;
+        let environment = CatalogEnvironment::read(service).map_err(PreflightError::Catalog)?;
+        let sources =
+            CatalogSources::read(directory, environment).map_err(PreflightError::Catalog)?;
         let plan = Plan::read(directory, &sources)?;
         let policy = plan.map(|plan| {
             serde_json::json!({
@@ -31,8 +49,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<String, String> {
             "policy": policy, "realization": "not_started",
         })
     } else {
-        return Err("usage: sandbox-policy --capabilities | sandbox-policy --service <absolute-root> --directory <absolute-workspace>".into());
+        return Err(PreflightError::Usage);
     };
-    serde_json::to_string(&report)
-        .map_err(|error| format!("sandbox policy encoding failed: {error}"))
+    serde_json::to_string(&report).map_err(PreflightError::Encode)
 }

@@ -29,10 +29,39 @@ pub type Cancel = Box<dyn fmt::Debug + Send>;
 /// own thread, so it can buffer far more than one protocol pump takes.
 pub const EVENT_BACKLOG: usize = 1_024;
 
+pub use crate::record::RecordError;
+
+/// Why an attachment was refused before any request was sent on it.
+#[derive(Debug, thiserror::Error)]
+pub enum AttachError {
+    #[error("{0}")]
+    Record(#[from] RecordError),
+    #[error("invalid readiness receipt")]
+    InvalidReceipt(#[source] serde_json::Error),
+    #[error("incompatible readiness receipt")]
+    IncompatibleReceipt,
+    #[error("invalid product identity")]
+    InvalidIdentity(#[source] grapt_api::ProductHealthError),
+    #[error("invalid profile credential")]
+    MalformedCredential,
+    #[error("invalid profile credential")]
+    InvalidCredential(#[source] grapt_client::HttpError),
+    #[error("{0}")]
+    Endpoint(#[from] grapt_client::HttpError),
+    #[error("profile endpoint must be loopback")]
+    NotLoopback,
+    #[error("{0}")]
+    Transport(#[from] TransportError),
+    #[error("readiness changed during attachment")]
+    ReadinessChanged,
+    #[error("ready service differs from the launcher-selected product")]
+    OtherProduct,
+}
+
 /// Opens attachments to one service.
 pub trait Service: Send + Sync + fmt::Debug {
     /// Open one verified attachment. Blocking: called off the terminal thread.
-    fn attach(&self, limits: Limits) -> Result<Attached, String>;
+    fn attach(&self, limits: Limits) -> Result<Attached, AttachError>;
 }
 
 /// The bounds each connection of one attachment is opened with.

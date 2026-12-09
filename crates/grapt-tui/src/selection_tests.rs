@@ -3,14 +3,15 @@ use crossterm::event::{Event, KeyModifiers};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 
 #[test]
-fn transcript_drag_copies_unicode_and_right_click_respects_modal_ownership() -> Result<(), String> {
+fn transcript_drag_copies_unicode_and_right_click_respects_modal_ownership(
+) -> crate::test_support::Result {
     let mut ui = Ui::new(false);
     ui.composer.insert_str("kept draft");
     ui.transcript_area = Rect::new(2, 3, 16, 2);
     let mut canvas = Buffer::empty(ui.transcript_area);
     canvas.set_string(2, 3, "界e\u{301} first", Style::default());
     canvas.set_string(2, 4, "second", Style::default());
-    let report = |bytes: &[u8], ui: &mut Ui| -> Result<(), String> {
+    let report = |bytes: &[u8], ui: &mut Ui| -> crate::test_support::Result {
         let Some(Event::Mouse(event)) = mouse::decode(bytes)? else {
             return Err("Expected mouse report".into());
         };

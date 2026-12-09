@@ -12,8 +12,21 @@ pub(in crate::dogfood::tools) enum ShellWorkFailure {
     CancelledBeforeLaunch,
     #[error("shell argv changed after authorization")]
     ArgvChanged,
+    #[cfg(not(any(windows, target_os = "linux")))]
+    #[error("{}", crate::dogfood::tools::sandbox::unsupported_platform_refusal())]
+    SandboxUnsupported,
+    #[cfg(target_os = "linux")]
     #[error("{0}")]
-    SandboxRefusal(String),
+    PrepareSandbox(#[from] crate::dogfood::tools::sandbox::posix::PrepareError),
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    SandboxCommandLine(#[from] crate::dogfood::tools::sandbox::posix::CommandLineError),
+    #[cfg(windows)]
+    #[error("{0}")]
+    PrepareWindowsSandbox(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[cfg(any(windows, target_os = "linux"))]
+    #[error("{0}")]
+    StartSandbox(#[from] crate::dogfood::tools::sandbox::StartFailure),
     #[cfg(any(windows, target_os = "linux"))]
     #[error("shell cancelled during sandbox startup")]
     CancelledDuringStartup,
@@ -93,6 +106,15 @@ pub(in crate::dogfood::tools) enum ShellWorkFailure {
     Render(#[from] ShellRenderError),
     #[error("shell captured output: {0}")]
     Captured(String),
+}
+
+#[cfg(windows)]
+impl ShellWorkFailure {
+    pub(in crate::dogfood::tools) fn prepare_windows_sandbox(
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::PrepareWindowsSandbox(Box::new(error))
+    }
 }
 
 impl TerminalRegistry {

@@ -59,7 +59,8 @@ fn file01_inspection_child() -> Result<(), String> {
     std::fs::write(&target, b"old").map_err(|error| error.to_string())?;
 
     // Regular control uses the same open and identity path as the race cases.
-    stage(&root, &target, b"control", "write", "control")?.commit(&|| Ok(()))?;
+    stage(&root, &target, b"control", "write", "control")?
+        .commit_checked(|| Ok::<_, PatchError>(()))?;
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"control"
@@ -91,7 +92,7 @@ fn file01_inspection_child() -> Result<(), String> {
     let temp = staged.temp().to_owned();
     let displaced = root.join("displaced-commit");
     let refusal = staged
-        .commit(&|| {
+        .commit_checked(|| {
             std::fs::rename(&temp, &displaced).map_err(|error| error.to_string())?;
             fifo(&temp)
         })

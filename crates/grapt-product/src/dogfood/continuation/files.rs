@@ -17,7 +17,7 @@ pub(in crate::dogfood) fn collect(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     parent: &ToolCallId,
-) -> Result<Vec<FinalFile>, String> {
+) -> Result<Vec<FinalFile>, AttachmentError> {
     let mut children = Vec::new();
     for (_, data) in scoped_rows(
         store,
@@ -28,13 +28,13 @@ pub(in crate::dogfood) fn collect(
         Scope::Call(Some(parent), "$.parent"),
         MAX_CONTINUATION_ROWS,
     )? {
-        let value = serde_json::from_str(&data).map_err(|_| "nested admission is not JSON")?;
+        let value = serde_json::from_str(&data).map_err(AttachmentError::InvalidAdmissionJson)?;
         let fact = grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(|_| "nested admission corrupt")?;
+            .map_err(AttachmentError::CorruptAdmission)?;
         if fact.parent() == parent {
             let key = (fact.attempt().clone(), fact.call().clone());
             if children.contains(&key) || children.len() >= 64 {
-                return Err("nested attachment admission bound or duplicate".into());
+                return Err(AttachmentError::AdmissionBoundOrDuplicate);
             }
             children.push(key);
         }
@@ -63,7 +63,7 @@ pub(in crate::dogfood) fn collect(
             continue;
         };
         if !settled.insert(ordinal) {
-            return Err("nested attachment terminal duplicated".into());
+            return Err(AttachmentError::DuplicateTerminal);
         }
         let ToolTerminalOutcome::Completed {
             output: Some(output),
@@ -86,17 +86,17 @@ pub(in crate::dogfood) fn collect(
         for file in listed_files(&raw, fact.call()) {
             bytes = bytes.saturating_add(file.reference.length());
             if files.len() >= 32 || bytes > 512 * 1024 {
-                return Err("final attachment aggregation bound exceeded".into());
+                return Err(AttachmentError::AggregationBound);
             }
             let metadata = artifacts
                 .stat(file.reference.id())
-                .map_err(|_| "attachment metadata unreadable")?;
+                .map_err(AttachmentError::FailedStat)?;
             if metadata.digest() != file.reference.digest()
                 || metadata.length() != file.reference.length()
                 || !metadata.disposition().is_complete()
                 || !metadata.sensitivity().is_secret_bearing()
             {
-                return Err("attachment provenance disagrees".into());
+                return Err(AttachmentError::ProvenanceMismatch);
             }
             files.push((ordinal, file));
         }
@@ -136,43 +136,43 @@ fn listed_files(raw: &[u8], call: &ToolCallId) -> Vec<FinalFile> {
 pub(in crate::dogfood) fn content(
     file: &FinalFile,
     store: &FilesystemArtifactStore,
-) -> Result<String, String> {
+) -> Result<String, AttachmentError> {
     use base64::Engine as _;
-    let budget = ReadBudget::new(64 * 1024).ok_or("attachment read bound")?;
+    let budget = ReadBudget::new(64 * 1024).ok_or(AttachmentError::InvalidReadBudget)?;
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
         let page = store
             .fetch(&file.reference, offset, budget)
-            .map_err(|_| "attachment bytes unreadable")?;
+            .map_err(AttachmentError::FailedFetch)?;
         if bytes.len().saturating_add(page.bytes().len()) > 64 * 1024 {
-            return Err("attachment read bound exceeded".into());
+            return Err(AttachmentError::ReadBound);
         }
         bytes.extend_from_slice(page.bytes());
         match page.next_offset() {
             Some(next) if next > offset => offset = next,
             None => break,
-            _ => return Err("attachment read failed to advance".into()),
+            _ => return Err(AttachmentError::StalledRead),
         }
     }
     if bytes.len() as u64 != file.reference.length() {
-        return Err("attachment length disagrees".into());
+        return Err(AttachmentError::LengthMismatch);
     }
     let uri = format!(
         "data:{};base64,{}",
         file.mime,
         base64::engine::general_purpose::STANDARD.encode(bytes)
     );
-    let uri = serde_json::to_string(&uri).map_err(|_| "attachment URI encoding")?;
-    let mime = serde_json::to_string(&file.mime).map_err(|_| "attachment MIME encoding")?;
+    let uri = serde_json::to_string(&uri).map_err(AttachmentError::FailedUriEncoding)?;
+    let mime = serde_json::to_string(&file.mime).map_err(AttachmentError::FailedMimeEncoding)?;
     let name = serde_json::to_string(file.reference.id().as_str())
-        .map_err(|_| "attachment name encoding")?;
+        .map_err(AttachmentError::FailedNameEncoding)?;
     Ok(format!(
         "{{\"type\":\"file\",\"uri\":{uri},\"mime\":{mime},\"name\":{name}}}"
     ))
 }
 
-fn decode(value: &serde_json::Value) -> Result<FinalFile, String> {
+fn decode(value: &serde_json::Value) -> Result<FinalFile, AttachmentError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Wire {
@@ -184,7 +184,7 @@ fn decode(value: &serde_json::Value) -> Result<FinalFile, String> {
         sensitivity: String,
     }
     let wire: Wire =
-        serde_json::from_value(value.clone()).map_err(|_| "attachment reference corrupt")?;
+        serde_json::from_value(value.clone()).map_err(AttachmentError::CorruptReference)?;
     if wire.id.len() > 256
         || wire.digest.len() > 128
         || wire.sensitivity != "secret-bearing"
@@ -192,14 +192,67 @@ fn decode(value: &serde_json::Value) -> Result<FinalFile, String> {
         || wire.mime.is_empty()
         || wire.mime.len() > 256
     {
-        return Err("attachment reference exceeds bounds or loses sensitivity".into());
+        return Err(AttachmentError::ReferenceBoundOrSensitivity);
     }
     Ok(FinalFile {
         reference: ArtifactRef::new(
-            ArtifactId::new(wire.id).ok_or("attachment id invalid")?,
+            ArtifactId::new(wire.id).ok_or(AttachmentError::InvalidId)?,
             wire.length,
-            ArtifactDigest::new(wire.digest).ok_or("attachment digest invalid")?,
+            ArtifactDigest::new(wire.digest).ok_or(AttachmentError::InvalidDigest)?,
         ),
         mime: wire.mime,
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum AttachmentError {
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    UnreadableOutput(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("nested admission is not JSON")]
+    InvalidAdmissionJson(#[source] serde_json::Error),
+    #[error("nested admission corrupt")]
+    CorruptAdmission(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+    #[error("attachment metadata unreadable")]
+    FailedStat(#[source] grapt_store::artifact::StatError),
+    #[error("attachment bytes unreadable")]
+    FailedFetch(#[source] grapt_store::artifact::FetchError),
+    #[error("attachment URI encoding")]
+    FailedUriEncoding(#[source] serde_json::Error),
+    #[error("attachment MIME encoding")]
+    FailedMimeEncoding(#[source] serde_json::Error),
+    #[error("attachment name encoding")]
+    FailedNameEncoding(#[source] serde_json::Error),
+    #[error("attachment reference corrupt")]
+    CorruptReference(#[source] serde_json::Error),
+    #[error("nested attachment admission bound or duplicate")]
+    AdmissionBoundOrDuplicate,
+    #[error("nested attachment terminal duplicated")]
+    DuplicateTerminal,
+    #[error("final attachment aggregation bound exceeded")]
+    AggregationBound,
+    #[error("attachment provenance disagrees")]
+    ProvenanceMismatch,
+    #[error("attachment read bound")]
+    InvalidReadBudget,
+    #[error("attachment read bound exceeded")]
+    ReadBound,
+    #[error("attachment read failed to advance")]
+    StalledRead,
+    #[error("attachment length disagrees")]
+    LengthMismatch,
+    #[error("attachment id invalid")]
+    InvalidId,
+    #[error("attachment digest invalid")]
+    InvalidDigest,
+    #[error("attachment reference exceeds bounds or loses sensitivity")]
+    ReferenceBoundOrSensitivity,
+}
+
+#[cfg(test)]
+impl From<AttachmentError> for String {
+    fn from(error: AttachmentError) -> Self {
+        error.to_string()
+    }
 }

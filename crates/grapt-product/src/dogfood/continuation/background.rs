@@ -21,7 +21,7 @@ pub(in crate::dogfood) async fn notice_snapshot(
     artifacts: Arc<FilesystemArtifactStore>,
     session: SessionId,
     live: Arc<TerminalRegistry>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, BackgroundRecoveryError> {
     let read_artifacts = Arc::clone(&artifacts);
     let read_session = session.clone();
     let read_live = Arc::clone(&live);
@@ -35,7 +35,7 @@ pub(in crate::dogfood) async fn notice_snapshot(
             gateway
                 .exclusive(move |inbox| notice_on(inbox.store(), &artifacts, &session, &live))
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(BackgroundRecoveryError::GatewayFailed)?
         }
         Ok(result) => result,
         Err(
@@ -51,7 +51,7 @@ pub(in crate::dogfood) async fn notice_snapshot(
             | GatewayError::Close(_)
             | GatewayError::Read(_)
             | GatewayError::Start(_)),
-        ) => Err(error.to_string()),
+        ) => Err(BackgroundRecoveryError::GatewayFailed(error)),
     }
 }
 
@@ -61,7 +61,7 @@ pub(in crate::dogfood) fn notice(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     live: &TerminalRegistry,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, BackgroundRecoveryError> {
     notice_on(store, artifacts, session, live)
 }
 
@@ -70,7 +70,7 @@ fn notice_on(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     live: &TerminalRegistry,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, BackgroundRecoveryError> {
     let candidates = candidates(store, session)?;
     let truncated = candidates.len() > SCAN_RESULTS;
     let selected = candidates
@@ -107,8 +107,7 @@ fn notice_on(
             }
             projection.output
         };
-        let Some(record) = Record::decode(&call, &output).map_err(|error| error.to_string())?
-        else {
+        let Some(record) = Record::decode(&call, &output)? else {
             continue;
         };
         // Newest observation of a command wins, even if it is final. An old
@@ -127,10 +126,13 @@ fn notice_on(
 /// Select native terminal identities, not arbitrary recent tools: source reads
 /// must not push an unfinished command out of recovery. JSON/byte/row limits
 /// are checked before decoding, and history visibility preserves rewind.
-fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>, String> {
+fn candidates(
+    store: &EventStore,
+    session: &SessionId,
+) -> Result<Vec<Candidate>, BackgroundRecoveryError> {
     let connection = store.connection();
     let visible = grapt_store::history_visibility::HistoryVisibility::read(connection, session)
-        .map_err(|error| error.to_string())?
+        .map_err(BackgroundRecoveryError::UnreadableVisibility)?
         .sql("e.seq");
     let mut query = connection
         .prepare(&format!(
@@ -146,21 +148,21 @@ fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>,
                   ELSE json_extract(e.data, '$.name') IN ('exec_command','write_stdin') END
          ORDER BY e.seq DESC LIMIT ?2"
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(BackgroundRecoveryError::Sqlite)?;
     let rows = query
         .query_map((session.as_str(), (SCAN_RESULTS + 1) as i64), |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(BackgroundRecoveryError::Sqlite)?;
     let mut calls = Vec::new();
     for row in rows {
-        let (kind, raw) = row.map_err(|error| error.to_string())?;
-        let raw = raw.ok_or("terminal recovery identity exceeds 32 KiB")?;
+        let (kind, raw) = row.map_err(BackgroundRecoveryError::Sqlite)?;
+        let raw = raw.ok_or(BackgroundRecoveryError::IdentityTooLarge)?;
         let value =
-            serde_json::from_str(&raw).map_err(|_| "terminal recovery identity is not JSON")?;
+            serde_json::from_str(&raw).map_err(BackgroundRecoveryError::InvalidIdentityJson)?;
         if kind == "session.tool.nested.started.1" {
             let fact = grapt_store::event::session_tool_nested::decode(&value)
-                .map_err(|_| "nested terminal recovery identity is corrupt")?;
+                .map_err(BackgroundRecoveryError::CorruptNestedIdentity)?;
             calls.push(Candidate {
                 call: fact.call().clone(),
                 nested: true,
@@ -168,9 +170,9 @@ fn candidates(store: &EventStore, session: &SessionId) -> Result<Vec<Candidate>,
         } else {
             let version = if kind.ends_with(".2") { 2 } else { 1 };
             let identity = grapt_store::event::session_tool_identity::decode(version, &value)
-                .map_err(|_| "terminal recovery identity is corrupt")?;
+                .map_err(BackgroundRecoveryError::CorruptIdentity)?;
             if identity.session != *session {
-                return Err("terminal recovery identity belongs to another session".into());
+                return Err(BackgroundRecoveryError::ForeignIdentity);
             }
             if identity.execution == grapt_types::ToolExecution::Local {
                 calls.push(Candidate {
@@ -191,7 +193,7 @@ pub(in crate::dogfood::continuation) fn nested_output(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     call: &ToolCallId,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, BackgroundRecoveryError> {
     let starts = scoped_rows(
         store,
         session,
@@ -203,12 +205,12 @@ pub(in crate::dogfood::continuation) fn nested_output(
     )?;
     let mut start = None;
     for (_, raw) in starts {
-        let value =
-            serde_json::from_str(&raw).map_err(|_| "nested terminal admission is not JSON")?;
+        let value = serde_json::from_str(&raw)
+            .map_err(BackgroundRecoveryError::InvalidNestedAdmissionJson)?;
         let fact = grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(|_| "nested terminal admission is corrupt")?;
+            .map_err(BackgroundRecoveryError::CorruptNestedAdmission)?;
         if fact.call() != call || start.replace(fact).is_some() {
-            return Err("nested terminal admission identity repeated or mismatched".into());
+            return Err(BackgroundRecoveryError::NestedAdmissionMismatch);
         }
     }
     let Some(start) = start else { return Ok(None) };
@@ -232,7 +234,7 @@ pub(in crate::dogfood::continuation) fn nested_output(
             continue;
         };
         if found || fact.call() != call || fact.attempt() != start.attempt() {
-            return Err("nested terminal result identity repeated or mismatched".into());
+            return Err(BackgroundRecoveryError::NestedResultMismatch);
         }
         found = true;
         if let ToolTerminalOutcome::Completed {
@@ -253,12 +255,13 @@ pub(in crate::dogfood::continuation) fn nested_output(
     )?
     .as_str()
     .to_owned();
-    Ok(Record::decode(call, &text)
-        .map_err(|error| error.to_string())?
-        .map(|_| text))
+    Ok(Record::decode(call, &text)?.map(|_| text))
 }
 
-fn render(records: Vec<Record>, scanned_out: bool) -> Result<Option<String>, String> {
+fn render(
+    records: Vec<Record>,
+    scanned_out: bool,
+) -> Result<Option<String>, BackgroundRecoveryError> {
     if records.is_empty() {
         return Ok(None);
     }
@@ -272,9 +275,54 @@ fn render(records: Vec<Record>, scanned_out: bool) -> Result<Option<String>, Str
         text.push_str("Recovery is bounded to eight commands from the newest 64 native terminal calls; older work may exist. Use history({}) to inspect this session.\n");
     }
     if text.len() > NOTICE_BYTES {
-        return Err("terminal recovery notice exceeds 16 KiB".into());
+        return Err(BackgroundRecoveryError::NoticeTooLarge);
     }
     Ok(Some(text))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum BackgroundRecoveryError {
+    #[error("{0}")]
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    UnreadableVisibility(#[source] grapt_store::history_visibility::VisibilityError),
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("terminal recovery identity is not JSON")]
+    InvalidIdentityJson(#[source] serde_json::Error),
+    #[error("nested terminal recovery identity is corrupt")]
+    CorruptNestedIdentity(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+    #[error("terminal recovery identity is corrupt")]
+    CorruptIdentity(#[source] grapt_store::event::session_tool_identity::IdentityError),
+    #[error("nested terminal admission is not JSON")]
+    InvalidNestedAdmissionJson(#[source] serde_json::Error),
+    #[error("nested terminal admission is corrupt")]
+    CorruptNestedAdmission(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+    #[error("terminal recovery identity exceeds 32 KiB")]
+    IdentityTooLarge,
+    #[error("terminal recovery identity belongs to another session")]
+    ForeignIdentity,
+    #[error("nested terminal admission identity repeated or mismatched")]
+    NestedAdmissionMismatch,
+    #[error("nested terminal result identity repeated or mismatched")]
+    NestedResultMismatch,
+    #[error("terminal recovery notice exceeds 16 KiB")]
+    NoticeTooLarge,
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    UnreadableArtifact(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
+    #[error("{0}")]
+    MalformedRecoveryRecord(#[from] crate::dogfood::tools::terminal_recovery::DecodeError),
+}
+
+#[cfg(test)]
+impl From<BackgroundRecoveryError> for String {
+    fn from(error: BackgroundRecoveryError) -> Self {
+        error.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -295,7 +343,7 @@ mod tests {
             .to_string();
             records.push(
                 Record::decode(&call, &output)
-                    .map_err(|error| error.to_string())?
+                    .map_err(BackgroundRecoveryError::from)?
                     .ok_or("record")?,
             );
         }

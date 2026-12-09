@@ -299,13 +299,15 @@ pub(in super::super) fn spawn(
         };
         spawned.enforcement = tokio::runtime::Handle::current()
             .block_on(pending.finish(expected_pid))
-            .map_err(|reason| SpawnFailure {
-                source: None,
-                effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
+            .map_err(|reason| {
+                let detail = reason.to_string();
+                let effects_uncertain = serde_json::from_str::<serde_json::Value>(&detail)
                     .ok()
-                    .is_none_or(|value| value["ran"] != false),
-                detail: reason,
-                diagnostic: None,
+                    .is_none_or(|value| value["ran"] != false);
+                SpawnFailure {
+                    effects_uncertain,
+                    ..SpawnFailure::caused_by(detail, reason)
+                }
             })?;
     }
     Ok(spawned)
@@ -323,14 +325,18 @@ fn sandbox_launch(
     let line = match &*launch {
         ShellLaunch::Cmd { program, command } => format!(
             "{} /D /S /C \"{}\"",
-            quote(program)?,
+            quote(program).map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?,
             command.to_str().ok_or("sandbox source is not Unicode")?
         ),
         ShellLaunch::Exec { program, arguments } => {
-            let mut line = quote(program)?;
+            let mut line = quote(program)
+                .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
             for argument in arguments {
                 line.push(' ');
-                line.push_str(&quote(argument)?);
+                line.push_str(
+                    &quote(argument)
+                        .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?,
+                );
             }
             line
         }
@@ -341,7 +347,8 @@ fn sandbox_launch(
         cwd.to_path_buf(),
         &spec.environment,
         spec.timeout_ms,
-    )?;
+    )
+    .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
     *launch = ShellLaunch::Exec {
         program: std::env::current_exe()
             .map_err(|e| format!("sandbox helper unavailable: {e}"))?
@@ -390,7 +397,7 @@ impl Start<'_> {
             .args(windows_shim::arguments(&pipe, self.launch));
         if self.spec.environment.sandbox().is_some() {
             command
-                .current_dir(broker_directory(&shim)?)
+                .current_dir(broker_directory(&shim).map_err(|error| error.to_string())?)
                 .envs(broker_environment());
         } else {
             command
@@ -456,7 +463,10 @@ impl Start<'_> {
         let mut command = Command::new(launched_program);
         if self.spec.environment.sandbox().is_some() {
             command
-                .current_dir(broker_directory(Path::new(launched_program))?)
+                .current_dir(
+                    broker_directory(Path::new(launched_program))
+                        .map_err(|error| error.to_string())?,
+                )
                 .env_clear()
                 .envs(broker_environment());
         } else {
@@ -565,8 +575,73 @@ pub(in crate::dogfood) fn shell_cwd(
 
 #[cfg(test)]
 mod tests {
-    use super::{launch_path, ordinary_path, shell_cwd};
-    use std::path::Path;
+    use super::{
+        launch_path, ordinary_path, shell_cwd, Child, Command, ConfirmedJob, Control,
+        CreationFlags, Settling, Stdio, Stop, CONFIRM_BOUND,
+    };
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    #[test]
+    fn pipe_cleanup_settles_when_the_job_empties_at_the_deadline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let system = std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?;
+        let cmd = PathBuf::from(system).join("System32/cmd.exe");
+        let job = ConfirmedJob::create()?;
+        let mut member = Command::new(&cmd);
+        member
+            .args(["/D", "/C", "set /p witness="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut descendant = job.spawn(&mut member, CreationFlags::NO_WINDOW)?;
+        let mut command = Command::new(&cmd);
+        command.args(["/D", "/C", "exit /b 23"]);
+        let mut child = job.spawn(&mut command, CreationFlags::NO_WINDOW)?;
+        let root_deadline = tokio::time::Instant::now() + CONFIRM_BOUND;
+        let code = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code().ok_or("root exited without an exit code")?;
+            }
+            if tokio::time::Instant::now() >= root_deadline {
+                return Err("root did not exit".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(code, 23);
+        assert!(
+            descendant.try_wait()?.is_none(),
+            "owned descendant exited too early"
+        );
+        assert!(job.active_observed()? > 0);
+        let mut control = Control {
+            child: Child::Pipes { child, job },
+            signallable: true,
+            settling: Some(Settling {
+                code: u32::try_from(code)?,
+                deadline: tokio::time::Instant::now() + CONFIRM_BOUND,
+                failure: None,
+            }),
+            stop: Stop::default(),
+        };
+        assert!(
+            control.poll()?.is_none(),
+            "exit was published with a live job member"
+        );
+
+        let Child::Pipes { job, .. } = &control.child else {
+            return Err("pipe control changed child type".into());
+        };
+        job.terminate_and_confirm(1)?;
+        control
+            .settling
+            .as_mut()
+            .ok_or("exit was not pending")?
+            .deadline = tokio::time::Instant::now();
+        let observed = control.poll()?;
+        assert!(matches!(observed, Some((23, None))), "{observed:?}");
+        Ok(())
+    }
 
     #[test]
     fn verbatim_drive_and_unc_spellings_keep_their_windows_roots() -> Result<(), String> {

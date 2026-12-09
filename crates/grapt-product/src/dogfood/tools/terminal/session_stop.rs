@@ -167,27 +167,27 @@ mod tests {
     use super::*;
     use std::error::Error as _;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stop_timeout_retains_the_failure_observed_before_settlement(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
+        let scratch = tempfile::tempdir()?;
+        let registry = TerminalRegistry::default();
+        let session = "ses_stop_timeout".parse()?;
+        let operation = OperationId::new("op_stop_timeout").ok_or("invalid operation ID")?;
+        let entry = registry.reserve(
+            session,
+            operation,
+            crate::dogfood::tools::terminal::tests::spec(scratch.path(), "echo ready", false)?,
+        )?;
+        lock(&entry.observation).cleanup_error = Some(Arc::new(CleanupFailure::OutputRead(
+            std::io::Error::other("output read witness"),
+        )));
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(1);
+        let error = await_cleanup(&entry, deadline)
             .await
             .err()
-            .ok_or("pending stop did not time out")?;
-        let timeout = StopTimeout {
-            elapsed,
-            failure: Some(Arc::new(CleanupFailure::OutputRead(std::io::Error::other(
-                "output read witness",
-            )))),
-            startup_settled: false,
-            supervision: Supervision::Pending,
-            exit_recorded: false,
-            cleanup: CleanupState::Pending,
-            readers: 1,
-            writer_open: false,
-            end_record: EndRecord::Pending,
-        };
-        let error = CleanupError::TimedOut(timeout);
+            .ok_or("pending terminal cleanup did not time out")?;
+        assert!(matches!(&error, CleanupError::TimedOut(_)));
         assert!(error
             .to_string()
             .ends_with("; terminal output read failed: output read witness"));

@@ -10,9 +10,10 @@ mod tests;
 
 use std::path::{Component, Path, PathBuf};
 
+use super::paths::{resolve_existing_typed, ResolveError, SpellingError};
 use super::*;
 pub(super) use crate::tools_local::filesystem::read_bounded;
-use crate::tools_local::filesystem::{is_link, reject_links, walk_without_links};
+use crate::tools_local::filesystem::{is_link, reject_links_typed, PathWalkError};
 use crate::tools_local::read_lines as source_pages;
 use crate::tools_local::search as discovery;
 use crate::tools_local::search::{OUTPUT_BYTES, PATH_BYTES, RESULT_LIMIT};
@@ -139,16 +140,15 @@ pub(super) fn prepare(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
-    if tool == APPLY_PATCH_TOOL {
-        return patch::apply_patch::prepare(root, input);
-    }
-    if tool == PATCH_TOOL {
-        return patch::prepare(root, input);
+) -> Result<PreparedEffect, CodingError> {
+    match tool {
+        APPLY_PATCH_TOOL => return Ok(patch::apply_patch::prepare(root, input)?),
+        PATCH_TOOL => return Ok(patch::prepare(root, input)?),
+        _ => {}
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {
-            let args: WriteArguments = decode_input(input)?;
+            let args: WriteArguments = decode_tool_input(input)?;
             match write_target(root, args.path.as_str())? {
                 WriteTarget::New(path) => (CodingTarget::Write(path.clone()), path, true),
                 WriteTarget::Existing(path) => {
@@ -165,59 +165,60 @@ pub(super) fn prepare(
             }
         }
         GLOB_TOOL => {
-            let args: GlobArguments = decode_input(input)?;
-            discovery::validate_glob(args.pattern.as_str())?;
+            let args: GlobArguments = decode_tool_input(input)?;
+            discovery::validate_glob(args.pattern.as_str()).map_err(CodingError::Discovery)?;
             let path = match search_root(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
-                    return prepare_missing(
+                    return Ok(prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                    )
-                    .ok_or(error)
+                        error,
+                    )?)
                 }
             };
             (CodingTarget::Glob(path.clone()), path, false)
         }
         GREP_TOOL => {
-            let args: GrepArguments = decode_input(input)?;
+            let args: GrepArguments = decode_tool_input(input)?;
             compile_search(&args)?;
-            discovery::validate_glob(args.glob.as_ref().map_or("**", NonEmptyString::as_str))?;
+            discovery::validate_glob(args.glob.as_ref().map_or("**", NonEmptyString::as_str))
+                .map_err(CodingError::Discovery)?;
             let path = match grep_scope(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
-                    return prepare_missing(
+                    return Ok(prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                    )
-                    .ok_or(error)
+                        error,
+                    )?)
                 }
             };
             (CodingTarget::Grep(path.clone()), path, false)
         }
         READ_LINES_TOOL => {
-            let args: ReadLinesArguments = decode_input(input)?;
+            let args: ReadLinesArguments = decode_tool_input(input)?;
             let path = match exploration::read_target(root, args.path.as_str()) {
                 Ok(path) => path,
-                Err(error) => return prepare_missing(root, args.path.as_str()).ok_or(error),
+                Err(error) => return Ok(prepare_missing(root, args.path.as_str(), error)?),
             };
             (CodingTarget::ReadLines(path.clone()), path, false)
         }
         LIST_TOOL => {
-            let args: ListArguments = decode_input(input)?;
+            let args: ListArguments = decode_tool_input(input)?;
             let path = match search_root(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
-                    return prepare_missing(
+                    return Ok(prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                    )
-                    .ok_or(error)
+                        error,
+                    )?)
                 }
             };
             (CodingTarget::List(path.clone()), path, false)
         }
-        _ => return Err("unknown coding tool".into()),
+        _ => return Err(CodingError::UnknownTool),
     };
     let resource = path_text(&path);
     // Historical write/fs.modify actions mean edit. A separate create action
@@ -250,19 +251,19 @@ pub(super) fn run(
     root: &Path,
     target: &CodingTarget,
     input: &BoundedToolInput,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, CodingError> {
     match target {
-        CodingTarget::MissingRead { requested, parent } => missing::run(root, requested, parent),
+        CodingTarget::MissingRead { requested, parent } => {
+            Ok(missing::run(root, requested, parent)?)
+        }
         CodingTarget::Write(_) | CodingTarget::Overwrite { .. } => {
-            file_effects::prepare_write(root, target, input)?
-                .run(root, None)?
-                .output
+            Ok(file_effects::prepare_write(root, target, input)?.run_bytes(root)?)
         }
         CodingTarget::Glob(expected) => {
-            let args: GlobArguments = decode_input(input)?;
+            let args: GlobArguments = decode_tool_input(input)?;
             let path = search_root(root, args.path.as_ref())?;
             if path != *expected {
-                return Err("glob root changed after authorization".into());
+                return Err(CodingError::GlobRootChanged);
             }
             discovery::glob(
                 root,
@@ -274,13 +275,14 @@ pub(super) fn run(
                     .map_or(&[], |patterns| patterns.0.as_slice()),
                 args.include_ignored.unwrap_or(false),
             )
+            .map_err(CodingError::Discovery)
         }
         CodingTarget::Grep(expected) => {
-            let args: GrepArguments = decode_input(input)?;
+            let args: GrepArguments = decode_tool_input(input)?;
             let matcher = compile_search(&args)?;
             let path = grep_scope(root, args.path.as_ref())?;
             if path != *expected {
-                return Err("grep root changed after authorization".into());
+                return Err(CodingError::GrepRootChanged);
             }
             discovery::grep(
                 root,
@@ -293,27 +295,28 @@ pub(super) fn run(
                     .map_or(&[], |patterns| patterns.0.as_slice()),
                 args.include_ignored.unwrap_or(false),
             )
+            .map_err(CodingError::Discovery)
         }
         CodingTarget::ReadLines(expected) => {
-            let args: ReadLinesArguments = decode_input(input)?;
+            let args: ReadLinesArguments = decode_tool_input(input)?;
             let path = exploration::read_target(root, args.path.as_str())?;
             if path != *expected {
-                return Err("read_lines target changed after authorization".into());
+                return Err(CodingError::ReadLinesTargetChanged);
             }
-            exploration::read_lines(
+            Ok(exploration::read_lines(
                 root,
                 &path,
                 args.start_line.map_or(1, BoundedU64::get),
                 args.start_column.map_or(1, BoundedU64::get),
                 args.line_count.map_or(400, BoundedU64::get),
                 args.structured.unwrap_or(false),
-            )
+            )?)
         }
         CodingTarget::List(expected) => {
-            let args: ListArguments = decode_input(input)?;
+            let args: ListArguments = decode_tool_input(input)?;
             let path = search_root(root, args.path.as_ref())?;
             if path != *expected {
-                return Err("list root changed after authorization".into());
+                return Err(CodingError::ListRootChanged);
             }
             discovery::list(
                 root,
@@ -321,21 +324,27 @@ pub(super) fn run(
                 args.limit.map_or(DEFAULT_RESULTS, BoundedU64::get),
                 args.include_ignored.unwrap_or(false),
             )
+            .map_err(CodingError::Discovery)
         }
-        CodingTarget::Patch(plan) => patch::run(root, plan, input),
+        CodingTarget::Patch(plan) => Ok(patch::run(root, plan, input)?),
     }
 }
 
-pub(super) fn prepare_missing(root: &Path, requested: &str) -> Option<PreparedEffect> {
-    // This probe can refine a refusal for a missing target. Any error leaves
-    // the original preparation error in charge.
-    missing::prepare(root, requested).ok().flatten()
+pub(super) fn prepare_missing<E>(
+    root: &Path,
+    requested: &str,
+    original: E,
+) -> Result<PreparedEffect, E> {
+    match missing::prepare(root, requested) {
+        Ok(Some(prepared)) => Ok(prepared),
+        Ok(None) | Err(_) => Err(original),
+    }
 }
 
-fn compile_search(args: &GrepArguments) -> Result<regex::Regex, String> {
+fn compile_search(args: &GrepArguments) -> Result<regex::Regex, CodingError> {
     let pattern = args.pattern.as_str();
     if pattern.len() > PATH_BYTES || pattern.contains(['\n', '\r']) {
-        return Err("grep pattern must be one line of at most 4096 bytes".into());
+        return Err(CodingError::GrepPatternBound);
     }
     let source = if args.regex.unwrap_or(false) {
         pattern.to_owned()
@@ -348,7 +357,7 @@ fn compile_search(args: &GrepArguments) -> Result<regex::Regex, String> {
         .dfa_size_limit(1024 * 1024)
         .nest_limit(64)
         .build()
-        .map_err(|error| format!("grep regex is invalid or exceeds its compile bound: {error}"))
+        .map_err(CodingError::GrepRegex)
 }
 
 /// Coding tools use the session's placement directory.
@@ -362,29 +371,50 @@ fn outside_workspace(root: &Path) -> String {
     )
 }
 
-fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, String> {
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum RelativePathError {
+    #[error("{0}")]
+    Spelling(#[from] SpellingError),
+    #[error("coding path exceeds its bound or contains parent traversal")]
+    BoundOrTraversal,
+    #[error("{}", outside_workspace(.0))]
+    OutsideWorkspace(PathBuf),
+    #[cfg(windows)]
+    #[error("{0}")]
+    WorkspaceIdentity(#[source] crate::dogfood::authority_path::RelativePathError),
+    #[error("coding path is not UTF-8")]
+    NotUtf8,
+    #[error("coding path must stay within the workspace")]
+    InvalidRelativePath,
+}
+
+fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, RelativePathError> {
     let path = Path::new(requested);
-    super::paths::validate_spelling(path).map_err(|error| error.to_string())?;
+    super::paths::validate_spelling(path)?;
     if requested.len() > PATH_BYTES
         || path
             .components()
             .any(|part| matches!(part, Component::ParentDir))
     {
-        return Err("coding path exceeds its bound or contains parent traversal".into());
+        return Err(RelativePathError::BoundOrTraversal);
     }
-    #[cfg(windows)]
     let path = if path.is_absolute() {
-        windows_relative(root, path)?
+        use crate::dogfood::authority_path::{
+            relative_checked, RelativePathError as AuthorityPathError,
+        };
+        relative_checked(root, path).map_err(|source| match source {
+            AuthorityPathError::Outside => RelativePathError::OutsideWorkspace(root.to_owned()),
+            #[cfg(windows)]
+            source @ (AuthorityPathError::WorkspaceIdentity(_)
+            | AuthorityPathError::TargetIdentity(_)
+            | AuthorityPathError::AliasWithoutSuffix(_)) => {
+                RelativePathError::WorkspaceIdentity(source)
+            }
+        })?
     } else {
         path
     };
-    let path = if path.is_absolute() {
-        path.strip_prefix(root)
-            .map_err(|_| outside_workspace(root))?
-    } else {
-        path
-    };
-    let requested = path.to_str().ok_or("coding path is not UTF-8")?;
+    let requested = path.to_str().ok_or(RelativePathError::NotUtf8)?;
     if requested.len() > PATH_BYTES
         || requested.contains(':')
         || requested.contains('\0')
@@ -396,14 +426,9 @@ fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, String
             )
         })
     {
-        return Err("coding path must stay within the workspace".into());
+        return Err(RelativePathError::InvalidRelativePath);
     }
     Ok(path)
-}
-
-#[cfg(windows)]
-fn windows_relative<'a>(root: &Path, requested: &'a Path) -> Result<&'a Path, String> {
-    crate::dogfood::authority_path::relative(root, requested, || outside_workspace(root))
 }
 
 /// What a write would do to its target, decided before permission is asked.
@@ -420,20 +445,15 @@ pub(super) struct FileSnapshot {
 }
 
 /// The file's bytes, bounded like edit, and the snapshot they make.
-fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), String> {
+fn snapshot(path: &Path) -> Result<(FileSnapshot, Vec<u8>), WriteError> {
     // A read-only file is refused rather than replaced: edit cannot write it
     // either, and a rename would otherwise bypass its protection on Unix.
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("write target metadata unreadable: {error}"))?;
+    let metadata = std::fs::metadata(path).map_err(WriteError::Metadata)?;
     if metadata.permissions().readonly() {
-        return Err(format!(
-            "write refuses read-only {}; make it writable first if replacing it is intended",
-            path_text(path)
-        ));
+        return Err(WriteError::ReadOnly(path_text(path)));
     }
-    let bytes = read_bounded(path, FILE_EFFECT_MAX_BYTES).map_err(|error| {
-        format!("write overwrite target is unavailable or over the 1 MiB bound: {error}")
-    })?;
+    let bytes = crate::tools_local::filesystem::read_bounded_typed(path, FILE_EFFECT_MAX_BYTES)
+        .map_err(WriteError::SnapshotRead)?;
     let snapshot = FileSnapshot {
         len: bytes.len() as u64,
         sha256: ring::digest::digest(&ring::digest::SHA256, &bytes)
@@ -450,45 +470,42 @@ fn overwrite_still_approved(
     requested: &str,
     path: &Path,
     before: &FileSnapshot,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WriteError> {
     match write_target(root, requested)? {
         WriteTarget::Existing(current) if current == *path => {}
-        _ => return Err("write target changed after authorization".into()),
+        _ => return Err(WriteError::TargetChanged),
     }
     let (now, old) = snapshot(path)?;
     if now != *before {
-        return Err(format!(
-            "{requested} changed after the overwrite was approved; reread it and write again"
-        ));
+        return Err(WriteError::SnapshotChanged(requested.into()));
     }
     Ok(old)
 }
 
-fn create_target(root: &Path, requested: &str) -> Result<PathBuf, String> {
+fn create_target(root: &Path, requested: &str) -> Result<PathBuf, WriteError> {
     match write_target(root, requested)? {
         WriteTarget::New(path) => Ok(path),
-        WriteTarget::Existing(_) => Err("write target already exists; use edit".into()),
+        WriteTarget::Existing(_) => Err(WriteError::TargetExists),
     }
 }
 
-fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
+fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError> {
     let relative = relative_path(root, requested)?;
-    let name = relative.file_name().ok_or("write path has no filename")?;
-    let parent = relative.parent().ok_or("write path has no parent")?;
-    walk_without_links(root, parent, || {
+    let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
+    let parent = relative.parent().ok_or(WriteError::MissingParent)?;
+    crate::tools_local::filesystem::walk_without_links_typed(root, parent, || {
         format!(
             "write parent directory {} does not exist; create it first with the shell",
             parent.display()
         )
     })?;
-    let parent = resolve_existing(
+    let parent = super::paths::resolve_existing_typed(
         root,
-        parent.to_str().ok_or("write parent is not UTF-8")?,
+        parent.to_str().ok_or(WriteError::ParentNotUtf8)?,
         true,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     if !parent.is_dir() {
-        return Err("write parent is not a directory".into());
+        return Err(WriteError::ParentNotDirectory);
     }
     let target = parent.join(name);
     // Apply the existing control-metadata policy even when the target does not exist.
@@ -499,74 +516,178 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
             })
         })
     {
-        return Err("tool path names protected control metadata".into());
+        return Err(WriteError::ProtectedMetadata);
     }
     match std::fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            let target = resolve_existing(
+            let target = super::paths::resolve_existing_typed(
                 root,
-                target.to_str().ok_or("write target is not UTF-8")?,
+                target.to_str().ok_or(WriteError::TargetNotUtf8)?,
                 true,
-            )
-            .map_err(|error| error.to_string())?;
+            )?;
             Ok(WriteTarget::Existing(target))
         }
-        Ok(_) => {
-            Err("write target exists and is not a regular file; write replaces files only".into())
-        }
+        Ok(_) => Err(WriteError::TargetNotRegular),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WriteTarget::New(target)),
-        Err(error) => Err(format!("write target metadata unreadable: {error}")),
+        Err(error) => Err(WriteError::Metadata(error)),
     }
 }
 
-fn search_root(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBuf, String> {
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WriteError {
+    #[error("write target changed after authorization")]
+    TargetChanged,
+    #[error("write target already exists; use edit")]
+    TargetExists,
+    #[error("write path has no filename")]
+    MissingFilename,
+    #[error("write path has no parent")]
+    MissingParent,
+    #[error("write parent is not UTF-8")]
+    ParentNotUtf8,
+    #[error("write target is not UTF-8")]
+    TargetNotUtf8,
+    #[error("write parent is not a directory")]
+    ParentNotDirectory,
+    #[error("tool path names protected control metadata")]
+    ProtectedMetadata,
+    #[error("write target exists and is not a regular file; write replaces files only")]
+    TargetNotRegular,
+    #[error("{0}")]
+    RelativePath(#[from] RelativePathError),
+    #[error("{0}")]
+    Links(#[from] crate::tools_local::filesystem::PathWalkError),
+    #[error("{0}")]
+    Resolve(#[from] super::paths::ResolveError),
+    #[error("write target metadata unreadable: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[error("write refuses read-only {0}; make it writable first if replacing it is intended")]
+    ReadOnly(String),
+    #[error("write overwrite target is unavailable or over the 1 MiB bound: {0}")]
+    SnapshotRead(#[source] crate::tools_local::filesystem::BoundedReadError),
+    #[error("{0} changed after the overwrite was approved; reread it and write again")]
+    SnapshotChanged(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CodingError {
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Patch(#[from] patch::PatchError),
+    #[error("{0}")]
+    Write(#[from] WriteError),
+    #[error("{0}")]
+    MissingRead(#[from] missing::MissingReadError),
+    #[error("{0}")]
+    ReadLines(#[from] exploration::ReadLinesError),
+    #[error("{0}")]
+    SearchScope(#[from] SearchScopeError),
+    #[error("{0}")]
+    Discovery(String),
+    #[error("grep pattern must be one line of at most 4096 bytes")]
+    GrepPatternBound,
+    #[error("grep regex is invalid or exceeds its compile bound: {0}")]
+    GrepRegex(#[source] regex::Error),
+    #[error("glob root changed after authorization")]
+    GlobRootChanged,
+    #[error("grep root changed after authorization")]
+    GrepRootChanged,
+    #[error("read_lines target changed after authorization")]
+    ReadLinesTargetChanged,
+    #[error("list root changed after authorization")]
+    ListRootChanged,
+    #[error("unknown coding tool")]
+    UnknownTool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SearchScopeError {
+    #[error("{0}")]
+    RelativePath(#[from] RelativePathError),
+    #[error("{0}")]
+    Links(#[from] PathWalkError),
+    #[error("{0}")]
+    Resolve(#[from] ResolveError),
+    #[error("search path is not UTF-8")]
+    NotUtf8,
+    #[error("search path is not a directory")]
+    NotDirectory,
+    #[error("search path metadata unavailable: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[error("grep path must be a directory or a regular file")]
+    GrepScopeNotDirectoryOrFile,
+    #[error("grep path escaped workspace")]
+    GrepScopeEscaped(#[source] std::path::StripPrefixError),
+    #[error("tool path names protected control metadata")]
+    ProtectedMetadata,
+}
+
+fn resolve_search_scope(
+    root: &Path,
+    requested: Option<&NonEmptyString>,
+) -> Result<PathBuf, SearchScopeError> {
     let relative = relative_path(root, requested.map_or(".", NonEmptyString::as_str))?;
-    reject_links(root, relative)?;
-    let target = resolve_existing(
+    reject_links_typed(root, relative)?;
+    Ok(resolve_existing_typed(
         root,
-        relative.to_str().ok_or("search path is not UTF-8")?,
+        relative.to_str().ok_or(SearchScopeError::NotUtf8)?,
         false,
-    )
-    .map_err(|error| error.to_string())?;
+    )?)
+}
+
+fn search_root(
+    root: &Path,
+    requested: Option<&NonEmptyString>,
+) -> Result<PathBuf, SearchScopeError> {
+    let target = resolve_search_scope(root, requested)?;
     if !target.is_dir() {
-        return Err("search path is not a directory".into());
+        return Err(SearchScopeError::NotDirectory);
     }
     Ok(target)
 }
 
 /// A directory scope, or one regular file outside protected control metadata.
-fn grep_scope(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBuf, String> {
-    let relative = relative_path(root, requested.map_or(".", NonEmptyString::as_str))?;
-    reject_links(root, relative)?;
-    let target = resolve_existing(
-        root,
-        relative.to_str().ok_or("search path is not UTF-8")?,
-        false,
-    )
-    .map_err(|error| error.to_string())?;
-    let metadata = std::fs::symlink_metadata(&target)
-        .map_err(|error| format!("search path metadata unavailable: {error}"))?;
+fn grep_scope(
+    root: &Path,
+    requested: Option<&NonEmptyString>,
+) -> Result<PathBuf, SearchScopeError> {
+    let target = resolve_search_scope(root, requested)?;
+    let metadata = std::fs::symlink_metadata(&target).map_err(SearchScopeError::Metadata)?;
     if metadata.is_dir() {
         return Ok(target);
     }
     if !metadata.is_file() || is_link(&metadata) {
-        return Err("grep path must be a directory or a regular file".into());
+        return Err(SearchScopeError::GrepScopeNotDirectoryOrFile);
     }
     let protected = target
         .strip_prefix(root)
-        .map_err(|_| "grep path escaped workspace")?
+        .map_err(SearchScopeError::GrepScopeEscaped)?
         .components()
         .any(|part| part.as_os_str().to_str().is_some_and(discovery::excluded));
     if protected {
-        return Err("tool path names protected control metadata".into());
+        return Err(SearchScopeError::ProtectedMetadata);
     }
     Ok(target)
 }
 
-fn encode(value: &serde_json::Value) -> Result<Vec<u8>, String> {
-    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    if bytes.len() > OUTPUT_BYTES {
-        return Err("coding output byte bound exceeded".into());
+#[cfg(test)]
+impl From<WriteError> for String {
+    fn from(error: WriteError) -> Self {
+        error.to_string()
     }
-    Ok(bytes)
+}
+
+#[cfg(test)]
+impl From<CodingError> for String {
+    fn from(error: CodingError) -> Self {
+        error.to_string()
+    }
+}
+
+#[cfg(all(test, windows))]
+impl From<RelativePathError> for String {
+    fn from(error: RelativePathError) -> Self {
+        error.to_string()
+    }
 }

@@ -71,7 +71,7 @@ pub(super) fn run_edit(
     expected: &Path,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
-    prepare_edit(root, expected, input)?.run(root, None)?.output
+    Ok(prepare_edit(root, expected, input)?.run_bytes(root)?)
 }
 
 pub(super) fn prepare_edit(
@@ -256,9 +256,7 @@ pub(super) async fn run_shell_cancellable(
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     if environment.sandbox().is_some() {
-        return Err(ShellWorkFailure::SandboxRefusal(
-            sandbox::unsupported_platform_refusal(),
-        ));
+        return Err(ShellWorkFailure::SandboxUnsupported);
     }
     let args: ShellArguments = decode_tool_input(input)?;
     let _ = args.description;
@@ -336,10 +334,8 @@ impl ShellLaunch<'_> {
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
-            let line = command_line(program.as_os_str(), &arguments)
-                .map_err(ShellWorkFailure::SandboxRefusal)?;
-            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)
-                .map_err(ShellWorkFailure::SandboxRefusal)?;
+            let line = command_line(program.as_os_str(), &arguments)?;
+            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)?;
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
@@ -404,7 +400,7 @@ impl ShellLaunch<'_> {
             let line = format!(
                 "{} /D /S /C \"{text}\"",
                 quote(terminal::launch_path(program)?.as_os_str())
-                    .map_err(ShellWorkFailure::SandboxRefusal)?,
+                    .map_err(ShellWorkFailure::prepare_windows_sandbox)?,
             );
             let pending = Pending::prepare(
                 plan,
@@ -413,12 +409,14 @@ impl ShellLaunch<'_> {
                 environment,
                 timeout_ms,
             )
-            .map_err(ShellWorkFailure::SandboxRefusal)?;
+            .map_err(ShellWorkFailure::prepare_windows_sandbox)?;
             let image = std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
-                .current_dir(broker_directory(&image).map_err(ShellWorkFailure::SandboxRefusal)?)
+                .current_dir(
+                    broker_directory(&image).map_err(ShellWorkFailure::prepare_windows_sandbox)?,
+                )
                 .env_clear()
                 .envs(broker_environment());
             Some(pending)

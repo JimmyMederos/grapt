@@ -44,6 +44,7 @@ pub(crate) mod global_form;
 mod global_form_events;
 pub(crate) mod history;
 mod history_compaction;
+mod history_coordinates;
 mod history_json;
 mod history_notices;
 pub(crate) mod hook_import;

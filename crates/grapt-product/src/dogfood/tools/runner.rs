@@ -651,6 +651,7 @@ impl PermissionToolRunner {
                         alias.as_deref(),
                     )
                     .await
+                    .map_err(|error| error.to_string())
             }
             .await;
             match decision {

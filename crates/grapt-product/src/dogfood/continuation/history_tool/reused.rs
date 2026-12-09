@@ -8,6 +8,7 @@
 //! provider's id; each earlier one reads as `{id}_{seq}`, after the sequence
 //! its identity was recorded at. Every reader labels the same way, so a call
 //! still pairs with its own permission, identity and terminal.
+use super::ToolHistoryError;
 use std::collections::HashMap;
 
 use grapt_session::SessionHistoryStore;
@@ -26,10 +27,10 @@ impl ReusedCalls {
     pub(in crate::dogfood::continuation) fn read(
         store: &EventStore,
         session: &SessionId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, ToolHistoryError> {
         let rows = SessionHistoryStore::over(store)
             .reused_calls(session)
-            .map_err(|error| format!("reused tool call identities are unreadable: {error}"))?;
+            .map_err(ToolHistoryError::ReusedIdentities)?;
         let mut starts: HashMap<ToolCallId, Vec<u64>> = HashMap::new();
         for (call, seq) in rows {
             starts.entry(call).or_default().push(seq);
@@ -99,7 +100,7 @@ pub(in crate::dogfood::continuation) fn model_terminals(
     (from, until): (Option<EventSeq>, Option<EventSeq>),
     target: Option<&ToolCallId>,
     max_rows: usize,
-) -> Result<Vec<ScopedTerminal>, String> {
+) -> Result<Vec<ScopedTerminal>, ToolHistoryError> {
     let reused = ReusedCalls::read(store, session)?;
     let recorded = target.map(|target| reused.recorded(target));
     let mut rows = scoped_terminals(

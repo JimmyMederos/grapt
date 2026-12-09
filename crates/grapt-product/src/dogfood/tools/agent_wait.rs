@@ -123,7 +123,7 @@ pub(in crate::dogfood) enum AgentWaitError {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum MailObservationError {
     #[error("{0}")]
-    Reconcile(#[from] crate::dogfood::agent_mail::MailReconcileError),
+    Reconcile(#[from] crate::dogfood::agent_mail::AgentMailError),
     #[error("{0}")]
     PendingInput(#[from] grapt_session::inbox::InboxError),
 }

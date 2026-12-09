@@ -61,58 +61,60 @@ impl Entry {
 
 impl Entry {
     /// Apply one user-owned field of an `lsp` entry, refusing unknown or unbounded values.
-    fn apply_field(&mut self, key: &str, value: &ConfigValue) -> Result<(), String> {
+    fn apply_field(&mut self, key: &str, value: &ConfigValue) -> Result<(), ValidationError> {
         match key {
             "disabled" => {
-                self.disabled = value.as_bool().ok_or("lsp disabled must be boolean")?;
+                self.disabled = value.as_bool().ok_or(ValidationError::DisabledNotBoolean)?;
                 Ok(())
             }
             "command" => self.set_command(value),
             "extensions" => self.set_extensions(value),
             "env" => self.merge_environment(value),
             "initialization" => self.set_initialization(value),
-            _ => Err("unknown lsp entry field".into()),
+            _ => Err(ValidationError::UnknownField),
         }
     }
 
-    fn set_command(&mut self, value: &ConfigValue) -> Result<(), String> {
+    fn set_command(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
         self.command = strings(value, 128)?;
         if self.command.is_empty()
             || self.command.iter().map(String::len).sum::<usize>() > 8192
             || self.command[0].contains("$FILE")
         {
-            return Err("lsp command requires bounded argv and a fixed executable".into());
+            return Err(ValidationError::InvalidCommand);
         }
         Ok(())
     }
 
-    fn set_extensions(&mut self, value: &ConfigValue) -> Result<(), String> {
+    fn set_extensions(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
         self.extensions = strings(value, 64)?;
         if self
             .extensions
             .iter()
             .any(|s| !s.starts_with('.') || s.len() > 64 || s.contains(['/', '\\']))
         {
-            return Err("lsp extensions must be dot-prefixed suffixes".into());
+            return Err(ValidationError::InvalidExtension);
         }
         Ok(())
     }
 
-    fn merge_environment(&mut self, value: &ConfigValue) -> Result<(), String> {
-        let variables = value.as_object().ok_or("lsp env must be a string object")?;
+    fn merge_environment(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
+        let variables = value
+            .as_object()
+            .ok_or(ValidationError::EnvironmentNotObject)?;
         for (key, value) in variables {
             let name = key.value().as_str();
             let value = value
                 .value()
                 .as_str()
-                .ok_or("lsp env values must be strings")?;
+                .ok_or(ValidationError::EnvironmentValueNotString)?;
             if name.is_empty()
                 || name.len() > 256
                 || name.contains(['=', '\0'])
                 || value.len() > 32768
                 || value.contains('\0')
             {
-                return Err("lsp env name or value is invalid".into());
+                return Err(ValidationError::InvalidEnvironmentVariable);
             }
             if cfg!(windows) {
                 self.environment
@@ -128,20 +130,21 @@ impl Entry {
                 .sum::<usize>()
                 > 65536
         {
-            return Err("lsp env exceeds its bound".into());
+            return Err(ValidationError::EnvironmentBound);
         }
         Ok(())
     }
 
-    fn set_initialization(&mut self, value: &ConfigValue) -> Result<(), String> {
+    fn set_initialization(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
         if value.as_object().is_none() {
-            return Err("lsp initialization must be an object".into());
+            return Err(ValidationError::InitializationNotObject);
         }
-        let initialization = config_json(value)?;
-        let encoded = serde_json::to_vec(&initialization)
-            .map_err(|_| "lsp initialization cannot be serialized".to_owned())?;
+        let initialization =
+            config_json(value).map_err(ValidationError::InitializationConversion)?;
+        let encoded =
+            serde_json::to_vec(&initialization).map_err(ValidationError::InitializationEncoding)?;
         if encoded.len() > 16 * 1024 {
-            return Err("lsp initialization exceeds 16 KiB".into());
+            return Err(ValidationError::InitializationBound);
         }
         self.initialization = initialization;
         Ok(())
@@ -158,18 +161,25 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(in crate::dogfood::tools) fn load(root: &Path, service: &Path) -> Result<Self, String> {
-        let sources = CatalogSources::read(root, CatalogEnvironment::read(service)?)?;
+    pub(in crate::dogfood::tools) fn load(
+        root: &Path,
+        service: &Path,
+    ) -> Result<Self, SettingsError> {
+        let sources = CatalogSources::read(
+            root,
+            CatalogEnvironment::read(service).map_err(SettingsError::Catalog)?,
+        )
+        .map_err(SettingsError::Catalog)?;
         Self::from_sources(&sources.documents)
     }
 
-    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, String> {
+    pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         for document in documents.iter().filter(|d| user_owned(d.origin)) {
             if let Some(value) = document.value.get("lsp") {
                 settings
                     .apply(value.value())
-                    .map_err(|e| document.refusal(&e))?;
+                    .map_err(|e| SettingsError::at(document, e))?;
             }
         }
         // Apply repository restrictions last so a later user document cannot undo them.
@@ -182,16 +192,16 @@ impl Settings {
                 settings.0.clear();
                 continue;
             }
-            let entries = value.as_object().ok_or_else(|| {
-                document.refusal("project lsp configuration may only disable language servers")
-            })?;
+            let entries = value
+                .as_object()
+                .ok_or_else(|| SettingsError::at(document, ValidationError::ProjectDeclaration))?;
             for (name, value) in entries {
                 let name = name.value().as_str();
-                validate_name(name).map_err(|e| document.refusal(&e))?;
+                validate_name(name).map_err(|e| SettingsError::at(document, e))?;
                 let fields = value
                     .value()
                     .as_object()
-                    .ok_or_else(|| document.refusal("lsp entry must be an object"))?;
+                    .ok_or_else(|| SettingsError::at(document, ValidationError::EntryNotObject))?;
                 if fields.len() != 1
                     || value
                         .value()
@@ -199,9 +209,7 @@ impl Settings {
                         .and_then(|v| v.value().as_bool())
                         != Some(true)
                 {
-                    return Err(
-                        document.refusal("project lsp configuration may only set disabled: true")
-                    );
+                    return Err(SettingsError::at(document, ValidationError::ProjectField));
                 }
                 if let Some(entry) = settings.0.get_mut(&Name(name.into())) {
                     entry.disabled = true;
@@ -211,7 +219,7 @@ impl Settings {
         Ok(settings)
     }
 
-    fn apply(&mut self, value: &ConfigValue) -> Result<(), String> {
+    fn apply(&mut self, value: &ConfigValue) -> Result<(), ValidationError> {
         if let Some(enabled) = value.as_bool() {
             self.0.clear();
             if enabled {
@@ -222,9 +230,7 @@ impl Settings {
             }
             return Ok(());
         }
-        let entries = value
-            .as_object()
-            .ok_or("lsp must be a boolean or named object")?;
+        let entries = value.as_object().ok_or(ValidationError::RegistryKind)?;
         if self.0.is_empty() {
             self.builtins();
         }
@@ -234,10 +240,10 @@ impl Settings {
             let fields = value
                 .value()
                 .as_object()
-                .ok_or("lsp entry must be an object")?;
+                .ok_or(ValidationError::EntryNotObject)?;
             let name = Name(name.into());
             if !self.0.contains_key(&name) && self.0.len() == 32 {
-                return Err("lsp registry exceeds 32 entries".into());
+                return Err(ValidationError::RegistryBound);
             }
             let entry = self.0.entry(name).or_default();
             for (key, value) in fields {
@@ -285,17 +291,17 @@ impl Settings {
     }
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+fn validate_name(name: &str) -> Result<(), ValidationError> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return Err("lsp name must have 1..128 bytes without controls".into());
+        return Err(ValidationError::InvalidName);
     }
     Ok(())
 }
 
-fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, String> {
-    let values = value.as_array().ok_or("lsp field must be a string array")?;
+fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, ValidationError> {
+    let values = value.as_array().ok_or(ValidationError::ArrayKind)?;
     if values.len() > maximum {
-        return Err("lsp array exceeds its bound".into());
+        return Err(ValidationError::ArrayBound);
     }
     values
         .iter()
@@ -303,11 +309,80 @@ fn strings(value: &ConfigValue, maximum: usize) -> Result<Vec<String>, String> {
             let s = v
                 .value()
                 .as_str()
-                .ok_or("lsp array element must be a string")?;
+                .ok_or(ValidationError::ElementNotString)?;
             if s.is_empty() || s.len() > 8192 || s.contains('\0') {
-                return Err("lsp array element is empty or invalid".into());
+                return Err(ValidationError::InvalidElement);
             }
             Ok(s.into())
         })
         .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum ValidationError {
+    #[error("lsp entry must be an object")]
+    EntryNotObject,
+    #[error("lsp must be a boolean or named object")]
+    RegistryKind,
+    #[error("lsp name must have 1..128 bytes without controls")]
+    InvalidName,
+    #[error("lsp disabled must be boolean")]
+    DisabledNotBoolean,
+    #[error("lsp command requires bounded argv and a fixed executable")]
+    InvalidCommand,
+    #[error("lsp extensions must be dot-prefixed suffixes")]
+    InvalidExtension,
+    #[error("unknown lsp entry field")]
+    UnknownField,
+    #[error("lsp registry exceeds 32 entries")]
+    RegistryBound,
+    #[error("lsp field must be a string array")]
+    ArrayKind,
+    #[error("lsp array exceeds its bound")]
+    ArrayBound,
+    #[error("lsp array element must be a string")]
+    ElementNotString,
+    #[error("lsp array element is empty or invalid")]
+    InvalidElement,
+    #[error("project lsp configuration may only disable language servers")]
+    ProjectDeclaration,
+    #[error("project lsp configuration may only set disabled: true")]
+    ProjectField,
+    #[error("lsp env must be a string object")]
+    EnvironmentNotObject,
+    #[error("lsp env values must be strings")]
+    EnvironmentValueNotString,
+    #[error("lsp env name or value is invalid")]
+    InvalidEnvironmentVariable,
+    #[error("lsp env exceeds its bound")]
+    EnvironmentBound,
+    #[error("lsp initialization must be an object")]
+    InitializationNotObject,
+    #[error("lsp initialization exceeds 16 KiB")]
+    InitializationBound,
+    #[error("{0}")]
+    InitializationConversion(String),
+    #[error("lsp initialization cannot be serialized")]
+    InitializationEncoding(#[source] serde_json::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum SettingsError {
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{message}")]
+    Document {
+        message: String,
+        #[source]
+        source: ValidationError,
+    },
+}
+
+impl SettingsError {
+    fn at(document: &CatalogDocument, error: ValidationError) -> Self {
+        Self::Document {
+            message: document.refusal(&error.to_string()),
+            source: error,
+        }
+    }
 }

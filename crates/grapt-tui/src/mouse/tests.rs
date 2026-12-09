@@ -4,7 +4,8 @@ use ratatui::{backend::TestBackend, Terminal};
 use std::time::Duration;
 
 #[test]
-fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text() -> Result<(), String> {
+fn split_sgr_and_legacy_wheel_reports_never_become_keys_or_draft_text(
+) -> crate::test_support::Result {
     for bytes in [
         b"\x1b[<64;4;10M".as_slice(),
         b"\x1b[M`$*",

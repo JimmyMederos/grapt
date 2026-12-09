@@ -8,6 +8,83 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::{path::Path, time::Duration};
 use stroke::Stroke;
 
+/// Why a binding override in the native TUI settings was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum BindingError {
+    #[error("Use a key such as ctrl-p, shift-enter or f3")]
+    KeyShape,
+    #[error("Repeated modifier in {0}")]
+    RepeatedModifier(String),
+    #[error("Missing key")]
+    MissingKey,
+    #[error("Invalid key {0}")]
+    InvalidKey(String),
+    #[error("Unknown key {0}")]
+    UnknownKey(String),
+    #[error("Use a named Backspace, Tab, Enter or Esc in a chord; terminal control aliases are ambiguous")]
+    AmbiguousControl,
+    #[error("Use false to disable an action")]
+    DisableWithFalse,
+    #[error("At most eight alternative bindings are allowed per action")]
+    TooManyAlternatives,
+    #[error("{0}")]
+    Syntax(#[from] serde_json::Error),
+    #[error("Too many action overrides")]
+    TooManyOverrides,
+    #[error("Leader must use Ctrl, Alt or a function key; Ctrl+A and Ctrl+C are reserved")]
+    LeaderKey,
+    #[error("Chord timeout_ms must be between 100 and 10000")]
+    Timeout,
+    #[error("Conflicting bindings for {first} and {second}: {label}")]
+    Conflict {
+        first: &'static str,
+        second: &'static str,
+        label: String,
+    },
+    #[error("Unknown native action {0}")]
+    UnknownAction(String),
+    #[error("Ctrl+A is fixed as Connect; remove the connect override")]
+    FixedConnect,
+    #[error("A binding may contain at most 128 bytes")]
+    TooLong,
+    #[error("A leader binding requires an enabled leader")]
+    LeaderDisabled,
+    #[error("Use one key or a two-key chord, such as ctrl-x p or leader p")]
+    ChordShape,
+    #[error(
+        "Action shortcuts start with Ctrl, Alt or a function key; Ctrl+A and Ctrl+C are reserved"
+    )]
+    ReservedStart,
+    #[error("Esc cancels a chord; choose another completion key")]
+    EscCompletion,
+}
+
+/// Why the native TUI settings file could not be used.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("Cannot read native TUI settings {}: {source}", path.display())]
+    Open {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("Cannot read native TUI settings: {0}")]
+    Read(#[source] std::io::Error),
+    #[error("Native TUI settings exceed 64 KiB")]
+    TooLarge,
+    #[error("Invalid native TUI settings {}: {source}", path.display())]
+    Invalid {
+        path: std::path::PathBuf,
+        #[source]
+        source: BindingError,
+    },
+}
+
+/// A startup read of the settings, shown with any control text made literal.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", crate::transcript::markdown::literal(&.0.to_string()))]
+pub struct BindingsLoadError(#[source] SettingsError);
+
 #[derive(Clone)]
 struct Binding {
     action: Action,
@@ -76,8 +153,8 @@ impl Default for Bindings {
     }
 }
 impl Bindings {
-    pub fn load(root: &Path) -> Result<Self, String> {
-        config::load(root).map_err(|error| crate::transcript::markdown::literal(&error))
+    pub fn load(root: &Path) -> Result<Self, BindingsLoadError> {
+        config::load(root).map_err(BindingsLoadError)
     }
     pub fn label(&self, action: Action) -> String {
         self.shortcut(action).unwrap_or_else(|| "Unbound".into())

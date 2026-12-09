@@ -1,6 +1,6 @@
 //! Input routing keeps overlays separate from draft edits and service commands.
 use crate::{
-    backend::{Backend, Command},
+    backend::{Backend, Command, SendError},
     send,
     ui::Ui,
     MAX_DRAFT,
@@ -37,7 +37,7 @@ pub(super) fn handle_key(
     key: event::KeyEvent,
     ui: &mut Ui,
     backend: &Backend,
-) -> Result<bool, String> {
+) -> Result<bool, SendError> {
     handle_at(key, ui, backend, std::time::Duration::ZERO)
 }
 
@@ -46,7 +46,7 @@ pub(super) fn handle_at(
     ui: &mut Ui,
     backend: &Backend,
     now: std::time::Duration,
-) -> Result<bool, String> {
+) -> Result<bool, SendError> {
     // Any deliberate key disarms automatic launch; cursor edits and navigation
     // keep ownership even when their text happens to remain unchanged.
     if !ui.connect.visible()
@@ -62,7 +62,7 @@ pub(super) fn handle_at(
                 ui.launch.readiness = crate::launch::Readiness::Connecting;
                 ui.status = "Restoring saved Session choices…".into();
             }
-            Err(error) => ui.status = error,
+            Err(error) => ui.status = error.to_string(),
         }
         return Ok(false);
     }
@@ -168,9 +168,36 @@ fn permission_key(
         ui.permission_scroll = 0;
         ui.status = match send(backend, Command::Reply(ask, choice)) {
             Ok(()) => "Sending permission reply…".into(),
-            Err(error) => error,
+            Err(error) => error.to_string(),
         };
     }
+}
+
+/// Routes a key to the open command palette; `Some` closes it with a choice.
+pub(crate) fn palette_key(
+    key: event::KeyEvent,
+    action: Option<crate::actions::Action>,
+    ui: &mut Ui,
+) -> Option<crate::command_palette::Target> {
+    use crate::{actions::Action, command_palette::Target, ui::ActiveModal};
+    let open = ui
+        .modal
+        .take_if(|modal| matches!(modal, ActiveModal::Palette(_)));
+    let Some(ActiveModal::Palette(mut picker)) = open else {
+        return None;
+    };
+    if key.code == KeyCode::Esc || action == Some(Action::Palette) {
+        return None;
+    }
+    if action == Some(Action::Help) {
+        return Some(Target::Action(Action::Help));
+    }
+    let rows = ui.palette_entries(picker.query());
+    let target = picker.key(key, &rows);
+    if target.is_none() {
+        ui.modal = Some(ActiveModal::Palette(picker));
+    }
+    target
 }
 
 fn modal_key(
@@ -179,10 +206,10 @@ fn modal_key(
     ui: &mut Ui,
     backend: &Backend,
     now: std::time::Duration,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, SendError> {
     if matches!(ui.modal, Some(crate::ui::ActiveModal::Palette(_))) {
         ui.clipboard.reset();
-        if let Some(target) = crate::command_palette::key(key, action, ui) {
+        if let Some(target) = palette_key(key, action, ui) {
             match target {
                 crate::command_palette::Target::Action(action) => {
                     return Ok(Some(crate::actions::activate(action, ui, backend)))
@@ -215,7 +242,7 @@ fn modal_key(
         } else if let Some(request) = pane.key(key.code) {
             if let Err(error) = send(backend, Command::RevokeGrant(request)) {
                 pane.retry();
-                ui.status = error;
+                ui.status = error.to_string();
             }
         }
         return Ok(Some(false));
@@ -241,7 +268,7 @@ fn modal_key(
     if ui.forms.focused {
         if let Some(request) = ui.forms.key(key) {
             if let Err(error) = send(backend, Command::Form(request)) {
-                ui.forms.send_failed(error);
+                ui.forms.send_failed(error.to_string());
             }
         }
         return Ok(Some(false));
@@ -254,7 +281,7 @@ fn picker_key(
     ui: &mut Ui,
     backend: &Backend,
     now: std::time::Duration,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, SendError> {
     if let Some(crate::ui::ActiveModal::Agents(picker)) = &mut ui.modal {
         if !picker.pending {
             match key.code {
@@ -263,7 +290,7 @@ fn picker_key(
                     if let Some(agent) = picker.selected().cloned() {
                         match send(backend, Command::ChooseAgent(agent)) {
                             Ok(()) => picker.pending = true,
-                            Err(error) => ui.status = error,
+                            Err(error) => ui.status = error.to_string(),
                         }
                     }
                 }
@@ -289,7 +316,7 @@ fn picker_key(
                                 picker.pending = true;
                                 ui.status = "Selecting model…".into();
                             }
-                            Err(error) => ui.status = error,
+                            Err(error) => ui.status = error.to_string(),
                         }
                     }
                 }
@@ -305,7 +332,7 @@ fn picker_key(
         return Ok(Some(false));
     }
     if matches!(ui.modal, Some(crate::ui::ActiveModal::Sessions(_))) {
-        return crate::ui_ops::sessions::handle(key, ui, backend, now).map(Some);
+        return Ok(Some(crate::ui_ops::sessions::handle(key, ui, backend, now)));
     }
     Ok(None)
 }
@@ -314,7 +341,7 @@ fn composer_overlay_key(
     key: event::KeyEvent,
     ui: &mut Ui,
     backend: &Backend,
-) -> Option<Result<bool, String>> {
+) -> Option<Result<bool, SendError>> {
     if key.code == KeyCode::Char('v') && key.modifiers == KeyModifiers::CONTROL {
         if ui.mentions_enabled() {
             ui.clipboard.request(crate::clipboard::Action::Paste);
@@ -346,7 +373,7 @@ fn composer_overlay_key(
                 return Some(Ok(false));
             }
             Err(error) => {
-                ui.status = error;
+                ui.status = error.to_string();
                 return Some(Ok(false));
             }
             Ok(false) => {}
@@ -383,7 +410,11 @@ fn composer_overlay_key(
     None
 }
 
-fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
+fn edit_or_navigate(
+    key: event::KeyEvent,
+    ui: &mut Ui,
+    backend: &Backend,
+) -> Result<bool, SendError> {
     let control = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Char('r')
@@ -396,7 +427,7 @@ fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Res
                         ui.pending = Some(text);
                         ui.status = "Checking original submission; edit kept".into();
                     }
-                    Err(error) => ui.status = error,
+                    Err(error) => ui.status = error.to_string(),
                 }
             }
         }
@@ -427,7 +458,7 @@ fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Res
                 backend,
                 Command::InterruptAndResume(ui.live_execution.clone()),
             ) {
-                ui.status = error;
+                ui.status = error.to_string();
             }
         }
         KeyCode::Esc => {
@@ -453,17 +484,17 @@ fn edit_or_navigate(key: event::KeyEvent, ui: &mut Ui, backend: &Backend) -> Res
     Ok(false)
 }
 
-fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
+fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> {
     let text = draft(ui);
     if let Some(action) = crate::actions::slash(&text) {
-        if let Some(reason) = crate::actions::reason(action, ui) {
+        if let Some(reason) = ui.action_unavailable(action) {
             ui.status = reason.into();
             return Ok(false);
         }
         let exit = match crate::actions::run(action, ui, backend) {
             Ok(exit) => exit,
             Err(error) => {
-                ui.status = error;
+                ui.status = error.to_string();
                 return Ok(false);
             }
         };
@@ -525,7 +556,7 @@ fn send_or_run_draft(ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
                 ui.status = "Submitting; draft kept until confirmed".into();
                 ui.pending = Some(text);
             }
-            Err(error) => ui.status = error,
+            Err(error) => ui.status = error.to_string(),
         }
     }
     Ok(false)
@@ -540,7 +571,7 @@ pub(super) fn history_request(
         Ok(id) => ui.navigation.sent(id),
         Err(error) => {
             ui.navigation.failed();
-            ui.status = error;
+            ui.status = error.to_string();
         }
     }
 }

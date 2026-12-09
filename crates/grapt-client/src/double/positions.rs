@@ -193,6 +193,10 @@ impl ContractDouble {
         let Some(entry) = self.sessions.get(session) else {
             return Ok(None);
         };
+        let invalid = |value: &str| crate::wire::WireError::Invalid {
+            what: "double session snapshot",
+            value: value.to_owned(),
+        };
         let limits = crate::wire::limits()?;
         let window = WireRequest::new(Operation::MessageList, Some(session), None)
             .map_err(|_| invalid("snapshot window"))?
@@ -256,6 +260,10 @@ pub fn page_snapshot(
         SessionSnapshotExecutionDto, SessionSnapshotResponseDto, SessionSnapshotRevisionDto,
     };
     use grapt_schema::Required;
+    let invalid = |value: &str| crate::wire::WireError::Invalid {
+        what: "double session snapshot",
+        value: value.to_owned(),
+    };
     let limits = crate::wire::limits()?;
     let page: SessionMessagesResponseDto = decode_page(page, limits)?;
     let execution: SessionSnapshotExecutionDto =
@@ -279,12 +287,8 @@ pub fn page_snapshot(
 }
 
 fn json_bytes(value: &serde_json::Value) -> Result<Vec<u8>, crate::wire::WireError> {
-    serde_json::to_vec(value).map_err(|error| invalid(&error.to_string()))
-}
-
-fn invalid(value: &str) -> crate::wire::WireError {
-    crate::wire::WireError::Invalid {
+    serde_json::to_vec(value).map_err(|error| crate::wire::WireError::Invalid {
         what: "double session snapshot",
-        value: value.to_owned(),
-    }
+        value: error.to_string(),
+    })
 }

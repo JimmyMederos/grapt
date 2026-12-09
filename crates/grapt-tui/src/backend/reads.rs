@@ -90,7 +90,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Slots> {
 }
 
 impl Reads {
-    pub(super) fn start(wake: SyncSender<()>) -> Result<Self, String> {
+    pub(super) fn start(wake: SyncSender<()>) -> Result<Self, std::io::Error> {
         let spawn = |name: &str, wake: SyncSender<()>| {
             let shared = Shared::default();
             let worker = Arc::clone(&shared);
@@ -98,7 +98,6 @@ impl Reads {
                 .name(name.into())
                 .spawn(move || work(&worker, &wake))
                 .map(|_| shared)
-                .map_err(|error| error.to_string())
         };
         let shared = spawn("tui-r-reads", wake.clone())?;
         // A preview worker that cannot start stops the read worker with it.

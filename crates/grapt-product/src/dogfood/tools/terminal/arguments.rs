@@ -244,7 +244,7 @@ pub(in crate::dogfood::tools) enum TerminalInputError {
     #[error("workspace is unreadable: {0}")]
     WorkspaceUnreadable(#[source] std::io::Error),
     #[error("{0}")]
-    Workdir(#[source] crate::dogfood::tools::paths::PathError),
+    Workdir(#[source] crate::dogfood::tools::paths::ResolveError),
     #[error("{0}")]
     Command(#[from] super::command::CommandError),
 }

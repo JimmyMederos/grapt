@@ -35,7 +35,7 @@ use failure_detail::EARLY_FAILURE_DETAIL_BYTES;
 use failure_detail::{captured_failure, failed_with_detail};
 pub(super) use history::HistoryArguments;
 use mcp_call::run_mcp;
-use paths::{filesystem_capability, protected_paths, resolve_existing};
+use paths::{filesystem_capability, protected_paths, resolve_existing_typed as resolve_existing};
 pub(super) use selection::{ephemeral_definitions, offered_definitions};
 pub(super) use skill::public_missing_detail as public_missing_skill_detail;
 pub(super) use terminal::exec_description;
@@ -771,16 +771,14 @@ fn prepare_effect_inner(
             agent_followup::prepare(root, input).map_err(PreparationError::native)
         }
         WRITE_TOOL | GLOB_TOOL | GREP_TOOL | READ_LINES_TOOL | LIST_TOOL | PATCH_TOOL
-        | APPLY_PATCH_TOOL => {
-            coding::prepare(root, tool, input).map_err(PreparationError::Existing)
-        }
+        | APPLY_PATCH_TOOL => coding::prepare(root, tool, input).map_err(PreparationError::native),
         READ_TOOL => {
             let args: ReadArguments = decode_tool_input(input).map_err(PreparationError::native)?;
             let target = match resolve_existing(root, &args.path, false) {
                 Ok(target) => target,
                 Err(error) => {
-                    return coding::prepare_missing(root, &args.path)
-                        .ok_or_else(|| PreparationError::native(error))
+                    return coding::prepare_missing(root, &args.path, error)
+                        .map_err(PreparationError::native)
                 }
             };
             let resource = path_text(&target);

@@ -299,7 +299,8 @@ mod routing_tests {
     use super::*;
 
     #[test]
-    fn workspace_commands_wait_for_slash_input_and_pass_a_command_burst() -> Result<(), String> {
+    fn workspace_commands_wait_for_slash_input_and_pass_a_command_burst(
+    ) -> crate::test_support::Result {
         let (backend, receiver, _) = crate::test_support::backend();
         let mut popup = Completion::default();
         for text in ["", "ordinary draft", "//literal", "  //literal"] {
@@ -343,7 +344,8 @@ mod routing_tests {
         Ok(())
     }
     #[test]
-    fn popup_navigation_precedes_prompt_recall_and_inserts_one_suffix() -> Result<(), String> {
+    fn popup_navigation_precedes_prompt_recall_and_inserts_one_suffix(
+    ) -> crate::test_support::Result {
         let (backend, receiver, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
         ui.composer.insert_str("/");
@@ -404,7 +406,7 @@ mod viewport_tests {
         Ok(())
     }
     #[test]
-    fn modified_enter_remains_a_draft_newline() -> Result<(), String> {
+    fn modified_enter_remains_a_draft_newline() -> crate::test_support::Result {
         let (backend, _, _) = crate::test_support::backend();
         let mut ui = crate::ui::Ui::new(false);
         ui.composer.insert_str("/he");

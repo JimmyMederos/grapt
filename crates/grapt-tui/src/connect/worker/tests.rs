@@ -96,6 +96,7 @@ fn engine_key_and_oauth_results_refresh_connections_and_never_echo_a_refused_sec
         Err(e) => e,
         _ => return Err("refused key was accepted".into()),
     };
+    let error = error.to_string();
     assert!(error.contains("401") && !error.contains("private-fixture-key"));
     Ok(())
 }
@@ -138,6 +139,7 @@ fn aws_chain_refusals_keep_safe_causes_without_refreshing_or_echoing_backend_tex
             Err(error) => error,
             _ => return Err("AWS refusal accepted".into()),
         };
+        let error = error.to_string();
         assert_eq!(error, expected);
         assert!(!error.contains("private-backend-body"));
         assert!(api.peer.0.is_empty());
@@ -174,7 +176,7 @@ fn an_endpoint_refusal_shows_the_services_recovery_step() -> Result<(), Box<dyn 
         _ => return Err("endpoint refusal accepted".into()),
     };
     assert_eq!(
-        error,
+        error.to_string(),
         "Could not reach http://127.0.0.1:11434/v1; start the server there or enter its API base URL."
     );
     Ok(())

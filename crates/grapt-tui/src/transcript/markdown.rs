@@ -242,7 +242,7 @@ impl Markdown {
         self.highlighter.borrow_mut().set_wake(wake);
     }
 
-    pub fn refresh(&self) -> Result<bool, String> {
+    pub fn refresh(&self) -> Result<bool, crate::transcript::HighlightError> {
         self.highlighter.borrow_mut().refresh()
     }
 

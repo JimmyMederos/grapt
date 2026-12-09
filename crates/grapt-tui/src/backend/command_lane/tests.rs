@@ -253,7 +253,10 @@ fn a_command_on_a_revoked_attachment_sends_no_later_step() -> Result {
         return Err("the search did not settle".into());
     };
     let error = search.result.as_ref().err().ok_or("the search succeeded")?;
-    assert!(error.contains("reconnected before it answered"), "{error}");
+    assert!(
+        error.to_string().contains("reconnected before it answered"),
+        "{error}"
+    );
     Ok(())
 }
 

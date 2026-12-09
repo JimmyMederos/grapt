@@ -1124,7 +1124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/continuation.rs",
-   "line": 606,
+   "line": 617,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -1569,7 +1569,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 34,
+   "line": 38,
    "function": "remember",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -1586,7 +1586,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 50,
+   "line": 54,
    "function": "forget",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -1603,7 +1603,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/hooks/session_end.rs",
-   "line": 59,
+   "line": 63,
    "function": "close",
    "guard": "self.attached",
    "kind": "std-lock",
@@ -2684,7 +2684,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
-   "line": 873,
+   "line": 871,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -2773,7 +2773,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/shell_environment.rs",
-   "line": 314,
+   "line": 317,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",
@@ -4685,7 +4685,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 79,
+   "line": 101,
    "function": "slot",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -4702,7 +4702,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 180,
+   "line": 202,
    "function": "request_quit",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4719,7 +4719,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 194,
+   "line": 216,
    "function": "quit_waiting",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4736,7 +4736,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 205,
+   "line": 227,
    "function": "take_quits",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4788,7 +4788,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/reads.rs",
-   "line": 333,
+   "line": 332,
    "function": "work",
    "guard": null,
    "kind": "unresolved",
@@ -4805,7 +4805,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 195,
+   "line": 212,
    "function": "current_watched",
    "guard": "shared",
    "kind": "std-lock",
@@ -4822,7 +4822,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 469,
+   "line": 501,
    "function": "watch_session",
    "guard": "self.session",
    "kind": "std-lock",

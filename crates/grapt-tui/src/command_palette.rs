@@ -1,11 +1,8 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // at bb64b894fd67158be0f874872e6d7bfe717e7368. Modified for existing native
 // actions, truthful availability and explicit command staging.
+use crate::action_spec::{self as actions, Action};
 use crate::transcript::{markdown::literal, palette::Palette};
-use crate::{
-    actions::{self, Action},
-    ui::Ui,
-};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     layout::Rect,
@@ -19,7 +16,7 @@ pub enum Target {
     Action(Action),
     Command(String),
 }
-struct Entry {
+pub struct Entry {
     title: String,
     detail: String,
     target: Target,
@@ -32,29 +29,45 @@ pub struct Picker {
     page: usize,
     offset: usize,
 }
-fn entries(ui: &Ui, query: &str) -> Vec<Entry> {
+/// What the palette lists, read from the session by its owner.
+pub struct Sources<'a, C> {
+    pub bindings: &'a crate::keybindings::Bindings,
+    pub pins: &'a crate::sessions::Pins,
+    pub has_draft: bool,
+    pub commands: C,
+    pub unavailable: &'a dyn Fn(Action) -> Option<&'static str>,
+}
+pub fn entries<'a>(
+    sources: Sources<'a, impl Iterator<Item = (&'a str, &'a str)>>,
+    query: &str,
+) -> Vec<Entry> {
+    let Sources {
+        bindings,
+        pins,
+        has_draft,
+        commands,
+        unavailable,
+    } = sources;
     let mut rows: Vec<_> = actions::SPECS
         .iter()
-        .filter(|s| s.action != Action::Palette && !matches!(s.action, Action::SessionSlot(slot) if ui.session_pins.slot(slot).is_none()))
+        .filter(|s| {
+            s.action != Action::Palette
+                && !matches!(s.action, Action::SessionSlot(slot) if pins.slot(slot).is_none())
+        })
         .map(|s| Entry {
             title: s.title.into(),
             detail: format!(
                 "{} · {} {}",
                 actions::group(s.action),
-                ui.bindings.label(s.action),
+                bindings.label(s.action),
                 actions::names(s)
             ),
             target: Target::Action(s.action),
-            disabled: actions::reason(s.action, ui),
+            disabled: unavailable(s.action),
         })
         .collect();
-    let has_draft = !crate::keys::draft(ui).is_empty() || ui.images.len() > 0;
     let mut names = std::collections::BTreeSet::new();
-    for (name, description) in crate::slash::BUILTINS
-        .iter()
-        .copied()
-        .chain(ui.slash.commands())
-    {
+    for (name, description) in crate::slash::BUILTINS.iter().copied().chain(commands) {
         if actions::SPECS.iter().any(|spec| spec.slash == Some(name))
             || actions::slash(&format!("/{name}")).is_some()
             || name == "clear"
@@ -81,6 +94,9 @@ fn entries(ui: &Ui, query: &str) -> Vec<Entry> {
         .collect()
 }
 impl Picker {
+    pub fn query(&self) -> &str {
+        &self.query
+    }
     pub fn paste(&mut self, text: &str) {
         if self.query.len().saturating_add(text.len()) <= 256 {
             self.query.extend(text.chars().filter(|c| !c.is_control()));
@@ -88,8 +104,7 @@ impl Picker {
             self.offset = 0;
         }
     }
-    fn key(&mut self, key: KeyEvent, ui: &Ui) -> Option<Target> {
-        let rows = entries(ui, &self.query);
+    pub fn key(&mut self, key: KeyEvent, rows: &[Entry]) -> Option<Target> {
         self.cursor = self.cursor.min(rows.len().saturating_sub(1));
         match key.code {
             KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
@@ -123,12 +138,17 @@ impl Picker {
         }
         None
     }
-    fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, p: Palette, ui: &Ui) {
-        let rows = entries(ui, &self.query);
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        rows: &[Entry],
+        bindings: &crate::keybindings::Bindings,
+        p: Palette,
+    ) {
         self.cursor = self.cursor.min(rows.len().saturating_sub(1));
         frame.render_widget(Clear, area);
-        let close_hint = ui
-            .bindings
+        let close_hint = bindings
             .shortcut(Action::Palette)
             .map_or_else(|| "Esc closes".into(), |key| format!("{key} / Esc closes"));
         let block = Block::default()
@@ -168,35 +188,12 @@ impl Picker {
         ));
         lines.push(Line::from(format!(
             "/commands reloads workspace commands · {} help",
-            ui.bindings
+            bindings
                 .shortcut(Action::Help)
                 .unwrap_or_else(|| "/help".into())
         )));
         frame.render_widget(Paragraph::new(lines), inner);
     }
 }
-pub fn key(key: KeyEvent, action: Option<Action>, ui: &mut Ui) -> Option<Target> {
-    let Some(crate::ui::ActiveModal::Palette(mut picker)) = ui.modal.take() else {
-        return None;
-    };
-    if key.code == KeyCode::Esc || action == Some(Action::Palette) {
-        return None;
-    }
-    if action == Some(Action::Help) {
-        return Some(Target::Action(Action::Help));
-    }
-    let target = picker.key(key, ui);
-    if target.is_none() {
-        ui.modal = Some(crate::ui::ActiveModal::Palette(picker));
-    }
-    target
-}
-pub fn draw(ui: &mut Ui, frame: &mut Frame<'_>, area: Rect) {
-    if let Some(crate::ui::ActiveModal::Palette(mut picker)) = ui.modal.take() {
-        picker.draw(frame, area, ui.palette, ui);
-        ui.modal = Some(crate::ui::ActiveModal::Palette(picker));
-    }
-}
-
 #[cfg(test)]
 mod tests;

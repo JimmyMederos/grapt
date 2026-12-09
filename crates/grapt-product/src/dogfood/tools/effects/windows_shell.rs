@@ -73,7 +73,7 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
     let captured = async {
         let enforcement = if let Some(pending) = pending {
             tokio::select! {
-                result = pending.finish(child.id()) => result.map_err(ShellWorkFailure::SandboxRefusal)?,
+                result = pending.finish(child.id()) => result?,
                 () = shell_cancelled(&mut control) => {
                     return Err(ShellWorkFailure::CancelledDuringStartup);
                 }

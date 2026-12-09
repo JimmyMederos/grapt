@@ -1,5 +1,5 @@
 //! Publish only a complete staged export; hard_link never replaces a destination.
-use super::{markdown, Format};
+use super::{markdown, ExportError, Format};
 use grapt_client::client::SessionExport;
 use std::{
     fs::{self, File, OpenOptions},
@@ -27,7 +27,11 @@ impl Write for Output {
     }
 }
 
-pub(super) fn publish(history: &SessionExport, format: Format, path: &Path) -> Result<(), String> {
+pub(super) fn publish(
+    history: &SessionExport,
+    format: Format,
+    path: &Path,
+) -> Result<(), ExportError> {
     let mut name = path.as_os_str().to_os_string();
     name.push(".grapt-export-tmp");
     let stage = std::path::PathBuf::from(name);
@@ -38,9 +42,10 @@ pub(super) fn publish(history: &SessionExport, format: Format, path: &Path) -> R
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let file = options
-        .open(&stage)
-        .map_err(|error| format!("Cannot create staging file {}: {error}", stage.display()))?;
+    let file = match options.open(&stage) {
+        Ok(file) => file,
+        Err(source) => return Err(ExportError::Stage { stage, source }),
+    };
     // All failures below close the file before cleanup (also on Windows).
     let result = (|| -> io::Result<()> {
         let mut out = BufWriter::new(Output {
@@ -64,14 +69,19 @@ pub(super) fn publish(history: &SessionExport, format: Format, path: &Path) -> R
     let cleanup = fs::remove_file(&stage);
     match (result, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(format!("Cannot publish {}: {error}", path.display())),
-        (result, Err(error)) => Err(format!(
-            "{}; could not remove staging file {}: {error}",
-            result.map_or_else(
-                |e| format!("Export failed: {e}"),
-                |()| format!("Complete export saved to {}", path.display())
-            ),
-            stage.display(),
-        )),
+        (Err(source), Ok(())) => Err(ExportError::Publish {
+            path: path.to_owned(),
+            source,
+        }),
+        (Err(source), Err(cleanup)) => Err(ExportError::PublishAndCleanup {
+            stage,
+            source,
+            cleanup,
+        }),
+        (Ok(()), Err(source)) => Err(ExportError::Cleanup {
+            path: path.to_owned(),
+            stage,
+            source,
+        }),
     }
 }

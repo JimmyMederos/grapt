@@ -7,7 +7,7 @@ use crate::ids::Agent;
 use crossterm::event::KeyCode;
 use grapt_client::wire::SessionWireId;
 use grapt_client::CatalogReach;
-pub use pins::Pins;
+pub use pins::{Pins, PinsLoadError};
 use ratatui_textarea::TextArea;
 use std::time::Duration;
 
@@ -19,10 +19,29 @@ pub enum Request {
     Rename { id: SessionWireId, title: String },
     Delete { id: SessionWireId },
 }
+/// Why a session search listed nothing to merge.
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error("Session search answered without rows")]
+    NoRows,
+    #[error("Closing; not sent")]
+    Closing,
+    #[error("{0}")]
+    Client(#[from] grapt_client::ClientError),
+}
+
+/// Why a rename or delete was not confirmed.
+#[derive(Debug, thiserror::Error)]
+pub enum ManageError {
+    #[error("Closing; not sent")]
+    Closing,
+    #[error("{0}")]
+    Client(#[from] grapt_client::ClientError),
+}
 #[derive(Debug)]
 pub struct Search {
     pub query: String,
-    pub result: Result<Vec<Agent>, String>,
+    pub result: Result<Vec<Agent>, SearchError>,
     /// Whether the server stopped before it could list any match.
     pub reach: grapt_client::CatalogReach,
 }
@@ -34,8 +53,8 @@ pub enum Message {
     },
     Managed {
         request: Request,
-        result: Result<(), String>,
-        refresh_error: Option<String>,
+        result: Result<(), ManageError>,
+        refresh_error: Option<grapt_client::ClientError>,
     },
 }
 
@@ -248,11 +267,11 @@ impl Picker {
     pub(crate) fn begin_delete(&mut self, id: SessionWireId) {
         self.edit = Some(Edit::Delete { id });
     }
-    pub(crate) fn poll_search_with(
+    pub(crate) fn poll_search_with<E>(
         &mut self,
         now: Duration,
-        send_search: impl FnOnce(String) -> Result<(), String>,
-    ) -> Result<(), String> {
+        send_search: impl FnOnce(String) -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(query) = self.search_due(now) else {
             return Ok(());
         };
@@ -374,7 +393,7 @@ impl Picker {
                 ..
             }) if query == &self.query => format!(
                 "Search unavailable: {} · local matches",
-                crate::transcript::markdown::literal(error)
+                crate::transcript::markdown::literal(&error.to_string())
             ),
             Some(Search {
                 query,

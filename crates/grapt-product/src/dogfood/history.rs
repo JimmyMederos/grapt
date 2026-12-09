@@ -1,59 +1,24 @@
 use super::application_read::ApplicationRead;
+use super::history_coordinates::{Cursor, Direction, Order};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
 use grapt_api::u3a::{
     MessageListQueryDto, SessionMessagesApplicationError, SessionMessagesResponseDto, WireId,
 };
 use grapt_types::{MessageId, SessionId};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::ServerApplication;
 mod index;
-pub(crate) use index::recovery_point;
 mod omitted;
 mod page_bytes;
 pub(crate) use omitted::OmittedItems;
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Order {
-    Asc,
-    Desc,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Direction {
-    Previous,
-    Next,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Cursor {
-    id: WireId<MessageId>,
-    order: Order,
-    direction: Direction,
-}
 
 #[derive(Debug)]
 pub(crate) struct MessagePage {
     limit: usize,
     order: Order,
     cursor: Option<Cursor>,
-}
-
-/// Resume older history directly from a trusted compaction recovery anchor.
-pub(crate) fn older_cursor(message: &MessageId) -> Result<String, String> {
-    let id = WireId::parse(message.as_str().to_owned()).ok_or("invalid recovery identity")?;
-    serde_json::to_vec(&Cursor {
-        id,
-        order: Order::Desc,
-        direction: Direction::Next,
-    })
-    .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
-    .map_err(|error| error.to_string())
 }
 
 fn invalid_cursor() -> SessionMessagesApplicationError {

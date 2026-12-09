@@ -14,6 +14,96 @@ const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_ACK: usize = 4096;
 const START_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum WindowsSandboxError {
+    #[error("sandbox helper image has no parent")]
+    HelperImageHasNoParent,
+    #[error("sandbox environment name is not Unicode")]
+    EnvironmentNameNotUnicode,
+    #[error("sandbox environment value is not Unicode")]
+    EnvironmentValueNotUnicode,
+    #[error("sandbox timeout exceeds native bound")]
+    TimeoutExceedsNativeBound(#[source] std::num::TryFromIntError),
+    #[error("sandbox request could not be encoded")]
+    RequestNotEncodable(#[source] serde_json::Error),
+    #[error("sandbox request exceeds 1 MiB")]
+    RequestExceedsBound,
+    #[error("sandbox IPC entropy unavailable")]
+    EntropyUnavailable,
+    #[error("sandbox IPC needs the runtime")]
+    RuntimeAbsent(#[source] tokio::runtime::TryCurrentError),
+    #[error("sandbox IPC unavailable")]
+    PipeCreateFailed(#[source] std::io::Error),
+    #[error("sandbox IPC handle unavailable")]
+    HandleNotForwardable(#[source] std::io::Error),
+    #[error("sandbox helper could not reach its owner")]
+    OwnerUnreachable(#[source] std::io::Error),
+    #[error("sandbox IPC handle is malformed")]
+    InheritedHandleMalformed,
+    #[error("sandbox IPC handle is unavailable")]
+    InheritedHandleUnavailable(#[source] filedescriptor::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ExchangeError {
+    #[error("sandbox helper did not connect")]
+    HelperDidNotConnect(#[source] std::io::Error),
+    #[error("sandbox IPC peer unavailable")]
+    PeerUnavailable(#[source] filedescriptor::Error),
+    #[error("sandbox IPC peer is not a pipe")]
+    PeerIsNotAPipe,
+    #[error("sandbox IPC peer identity unavailable")]
+    PeerIdentityUnavailable(#[source] std::io::Error),
+    #[error("sandbox IPC peer is not the launched helper")]
+    PeerIsNotTheLaunchedHelper,
+    #[error("sandbox policy handoff failed")]
+    PolicyHandoffFailed(#[source] std::io::Error),
+    #[error("sandbox helper exited without a receipt")]
+    HelperExitedWithoutReceipt(#[source] std::io::Error),
+    #[error("sandbox helper receipt exceeds bound")]
+    ReceiptExceedsBound,
+    #[error("sandbox helper receipt is incomplete")]
+    ReceiptIncomplete(#[source] std::io::Error),
+    #[error("sandbox helper receipt is malformed")]
+    ReceiptMalformed(#[source] serde_json::Error),
+    #[error("sandbox helper startup timed out")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("sandbox helper receipt names no native enforcement")]
+    NoNativeEnforcement,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum HelperError {
+    #[error("{0}")]
+    Sandbox(#[from] WindowsSandboxError),
+    #[error("{0}")]
+    Scratch(#[from] super::scratch::ScratchError),
+    #[error("{0}")]
+    Compound(#[source] super::scratch::Compound),
+    #[error("sandbox helper arguments are malformed")]
+    ArgumentsMalformed,
+    #[error("sandbox policy is absent")]
+    PolicyAbsent(#[source] std::io::Error),
+    #[error("sandbox policy exceeds bound")]
+    PolicyExceedsBound,
+    #[error("sandbox policy is incomplete")]
+    PolicyIncomplete(#[source] std::io::Error),
+    #[error("sandbox policy is malformed")]
+    PolicyMalformed(#[source] serde_json::Error),
+    #[error("{0}")]
+    InterruptsUnavailable(#[source] crate::dogfood::tools::terminal::windows_shim::ShimError),
+    #[error("Sandbox write target count exceeds bound")]
+    WriteTargetCountExceedsBound,
+    #[error("sandbox process observation failed: {0}")]
+    ObservationFailed(#[source] std::io::Error),
+    #[error("sandbox kill failed: {0}")]
+    KillFailed(#[source] std::io::Error),
+    #[error("sandbox reap failed: {0}")]
+    ReapFailed(#[source] std::io::Error),
+    #[error("sandbox receipt was not delivered")]
+    ReceiptNotDelivered(#[source] std::io::Error),
+}
+
 /// Bootstrap only the native broker. The authenticated policy message carries
 /// the workspace and the command environment to the contained child.
 pub(in crate::dogfood::tools) fn broker_environment(
@@ -25,11 +115,11 @@ pub(in crate::dogfood::tools) fn broker_environment(
 
 pub(in crate::dogfood::tools) fn broker_directory(
     image: &std::path::Path,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, WindowsSandboxError> {
     image
         .parent()
         .map(std::path::Path::to_path_buf)
-        .ok_or_else(|| "sandbox helper image has no parent".into())
+        .ok_or(WindowsSandboxError::HelperImageHasNoParent)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,7 +148,7 @@ impl Pending {
         directory: PathBuf,
         environment: &super::super::shell_environment::Environment,
         timeout_ms: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, WindowsSandboxError> {
         let request = Request {
             command_line,
             directory,
@@ -67,16 +157,16 @@ impl Pending {
                 .map(|(name, value)| {
                     let name = name
                         .to_str()
-                        .ok_or("sandbox environment name is not Unicode")?;
+                        .ok_or(WindowsSandboxError::EnvironmentNameNotUnicode)?;
                     let value = value
                         .to_str()
-                        .ok_or("sandbox environment value is not Unicode")?;
+                        .ok_or(WindowsSandboxError::EnvironmentValueNotUnicode)?;
                     Ok(format!("{name}={value}"))
                 })
-                .collect::<Result<_, &str>>()?,
+                .collect::<Result<_, WindowsSandboxError>>()?,
             timeout_ms: timeout_ms
                 .try_into()
-                .map_err(|_| "sandbox timeout exceeds native bound")?,
+                .map_err(WindowsSandboxError::TimeoutExceedsNativeBound)?,
             plan: plan.clone(),
             write_targets: environment
                 .write_targets()
@@ -85,12 +175,12 @@ impl Pending {
                 .collect(),
         };
         let request =
-            serde_json::to_vec(&request).map_err(|_| "sandbox request could not be encoded")?;
+            serde_json::to_vec(&request).map_err(WindowsSandboxError::RequestNotEncodable)?;
         if request.len() > MAX_REQUEST {
-            return Err("sandbox request exceeds 1 MiB".into());
+            return Err(WindowsSandboxError::RequestExceedsBound);
         }
-        let entropy =
-            grapt_store::OsEntropy::draw_256().map_err(|_| "sandbox IPC entropy unavailable")?;
+        let entropy = grapt_store::OsEntropy::draw_256()
+            .map_err(|_| WindowsSandboxError::EntropyUnavailable)?;
         let suffix = entropy
             .expose()
             .iter()
@@ -98,14 +188,14 @@ impl Pending {
             .collect::<String>();
         let name = OsString::from(format!(r"\\.\pipe\grapt-mxc-{suffix}"));
         let runtime =
-            tokio::runtime::Handle::try_current().map_err(|_| "sandbox IPC needs the runtime")?;
+            tokio::runtime::Handle::try_current().map_err(WindowsSandboxError::RuntimeAbsent)?;
         let _entered = runtime.enter();
         let server = ServerOptions::new()
             .first_pipe_instance(true)
             .reject_remote_clients(true)
             .max_instances(1)
             .create(&name)
-            .map_err(|_| "sandbox IPC unavailable")?;
+            .map_err(WindowsSandboxError::PipeCreateFailed)?;
         Ok(Self {
             server,
             request,
@@ -121,68 +211,63 @@ impl Pending {
     pub(in crate::dogfood::tools) async fn finish(
         mut self,
         expected_pid: u32,
-    ) -> Result<RealizedEnforcement, String> {
+    ) -> Result<RealizedEnforcement, StartFailure> {
         match tokio::time::timeout(START_BOUND, self.exchange(expected_pid)).await {
             Ok(result) => result,
-            Err(_) => Err(failure(
-                &degraded("sandbox helper startup timed out"),
-                "sandbox helper startup timed out",
-                None,
-            )),
+            Err(elapsed) => Err(StartFailure::observed(ExchangeError::Timeout(elapsed))),
         }
     }
 
-    async fn exchange(&mut self, expected_pid: u32) -> Result<RealizedEnforcement, String> {
+    async fn exchange(&mut self, expected_pid: u32) -> Result<RealizedEnforcement, StartFailure> {
         let exchange = async {
             self.server
                 .connect()
                 .await
-                .map_err(|_| "sandbox helper did not connect")?;
+                .map_err(ExchangeError::HelperDidNotConnect)?;
             let duplicate = filedescriptor::FileDescriptor::dup(&self.server)
                 .and_then(|handle| handle.as_file())
-                .map_err(|_| "sandbox IPC peer unavailable")?;
+                .map_err(ExchangeError::PeerUnavailable)?;
             use interprocess::os::windows::named_pipe::{pipe_mode::Bytes, PipeStream};
             let peer = PipeStream::<Bytes, Bytes>::try_from(
                 std::os::windows::io::OwnedHandle::from(duplicate),
             )
-            .map_err(|_| "sandbox IPC peer is not a pipe")?;
+            .map_err(|_| ExchangeError::PeerIsNotAPipe)?;
             // This duplicate only queries identity; it has no writes to linger.
             peer.assume_flushed();
             let pid = peer
                 .client_process_id()
-                .map_err(|_| "sandbox IPC peer identity unavailable")?;
+                .map_err(ExchangeError::PeerIdentityUnavailable)?;
             if pid != expected_pid {
-                return Err("sandbox IPC peer is not the launched helper");
+                return Err(ExchangeError::PeerIsNotTheLaunchedHelper);
             }
             drop(peer);
             self.server
                 .write_all(&(self.request.len() as u32).to_le_bytes())
                 .await
-                .map_err(|_| "sandbox policy handoff failed")?;
+                .map_err(ExchangeError::PolicyHandoffFailed)?;
             self.server
                 .write_all(&self.request)
                 .await
-                .map_err(|_| "sandbox policy handoff failed")?;
-            let length = self
-                .server
-                .read_u32_le()
-                .await
-                .map_err(|_| "sandbox helper exited without a receipt")?
-                as usize;
+                .map_err(ExchangeError::PolicyHandoffFailed)?;
+            let length =
+                self.server
+                    .read_u32_le()
+                    .await
+                    .map_err(ExchangeError::HelperExitedWithoutReceipt)? as usize;
             if length == 0 || length > MAX_ACK {
-                return Err("sandbox helper receipt exceeds bound");
+                return Err(ExchangeError::ReceiptExceedsBound);
             }
             let mut bytes = vec![0; length];
             self.server
                 .read_exact(&mut bytes)
                 .await
-                .map_err(|_| "sandbox helper receipt is incomplete")?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|_| "sandbox helper receipt is malformed")?;
+                .map_err(ExchangeError::ReceiptIncomplete)?;
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(ExchangeError::ReceiptMalformed)?;
             Ok(value)
         }
         .await
-        .map_err(|reason| failure(&degraded(reason), reason, None))?;
+        .map_err(StartFailure::observed)?;
         match (
             exchange["enforcement"]["kind"].as_str(),
             exchange["enforcement"]["backend"].as_str(),
@@ -192,12 +277,8 @@ impl Pending {
                     backend: "mxc".into(),
                 })
             }
-            (Some("degraded"), Some("mxc")) => Err(exchange.to_string()),
-            _ => Err(failure(
-                &degraded("sandbox helper receipt names no native enforcement"),
-                "sandbox helper receipt names no native enforcement",
-                None,
-            )),
+            (Some("degraded"), Some("mxc")) => Err(StartFailure::reported(exchange)),
+            _ => Err(StartFailure::observed(ExchangeError::NoNativeEnforcement)),
         }
     }
 }
@@ -208,7 +289,7 @@ impl Pending {
 pub(in crate::dogfood::tools) fn forwarded_command(
     program: &OsStr,
     args: &[OsString],
-) -> Result<Option<windows_spawn::Command>, String> {
+) -> Result<Option<windows_spawn::Command>, WindowsSandboxError> {
     let [flag, pipe] = args else { return Ok(None) };
     if flag != FLAG {
         return Ok(None);
@@ -221,7 +302,7 @@ pub(in crate::dogfood::tools) fn forwarded_command(
         .envs(broker_environment())
         .arg(HANDLE_FLAG)
         .arg_handle(&channel)
-        .map_err(|_| "sandbox IPC handle unavailable")?;
+        .map_err(WindowsSandboxError::HandleNotForwardable)?;
     Ok(Some(command))
 }
 
@@ -231,9 +312,9 @@ pub(in crate::dogfood::tools) fn helper_main(args: &[OsString]) -> Option<i32> {
         return None;
     }
     let result = match args {
-        [_, value] if flag == FLAG => open(value).and_then(run),
-        [_, value] => inherited(value).and_then(run),
-        _ => Err("sandbox helper arguments are malformed".into()),
+        [_, value] if flag == FLAG => open(value).map_err(HelperError::from).and_then(run),
+        [_, value] => inherited(value).map_err(HelperError::from).and_then(run),
+        _ => Err(HelperError::ArgumentsMalformed),
     };
     Some(result.unwrap_or_else(|reason| {
         eprintln!("{reason}");
@@ -245,16 +326,16 @@ pub(in crate::dogfood::tools) fn helper_main(args: &[OsString]) -> Option<i32> {
 /// helper but never impersonate it.
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
-fn open(pipe: &OsStr) -> Result<std::fs::File, String> {
+fn open(pipe: &OsStr) -> Result<std::fs::File, WindowsSandboxError> {
     use std::os::windows::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(pipe)
-        .map_err(|_| "sandbox helper could not reach its owner".into())
+        .map_err(WindowsSandboxError::OwnerUnreachable)
 }
-fn inherited(value: &OsStr) -> Result<std::fs::File, String> {
+fn inherited(value: &OsStr) -> Result<std::fs::File, WindowsSandboxError> {
     use std::os::windows::io::{AsRawHandle, RawHandle};
     struct Inherited(isize);
     impl AsRawHandle for Inherited {
@@ -266,31 +347,31 @@ fn inherited(value: &OsStr) -> Result<std::fs::File, String> {
         .to_str()
         .and_then(|s| s.parse::<isize>().ok())
         .filter(|v| *v > 0)
-        .ok_or("sandbox IPC handle is malformed")?;
+        .ok_or(WindowsSandboxError::InheritedHandleMalformed)?;
     // DuplicateHandle validates the numeric inherited handle before safe owned
     // adoption. No borrowed/raw handle is ever closed or adopted by our code.
     filedescriptor::FileDescriptor::dup(&Inherited(handle))
         .and_then(|handle| handle.as_file())
-        .map_err(|_| "sandbox IPC handle is unavailable".into())
+        .map_err(WindowsSandboxError::InheritedHandleUnavailable)
 }
-fn run(mut channel: std::fs::File) -> Result<i32, String> {
+fn run(mut channel: std::fs::File) -> Result<i32, HelperError> {
     let mut length = [0_u8; 4];
     channel
         .read_exact(&mut length)
-        .map_err(|_| "sandbox policy is absent")?;
+        .map_err(HelperError::PolicyAbsent)?;
     let length = u32::from_le_bytes(length) as usize;
     if length == 0 || length > MAX_REQUEST {
-        return Err("sandbox policy exceeds bound".into());
+        return Err(HelperError::PolicyExceedsBound);
     }
     let mut bytes = vec![0; length];
     channel
         .read_exact(&mut bytes)
-        .map_err(|_| "sandbox policy is incomplete")?;
-    let request: Request =
-        serde_json::from_slice(&bytes).map_err(|_| "sandbox policy is malformed")?;
-    let _interrupts = super::super::terminal::windows_shim::hold_interrupts()?;
+        .map_err(HelperError::PolicyIncomplete)?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
+    let _interrupts = super::super::terminal::windows_shim::hold_interrupts()
+        .map_err(HelperError::InterruptsUnavailable)?;
     if request.write_targets.len() > 128 {
-        return Err("Sandbox write target count exceeds bound".into());
+        return Err(HelperError::WriteTargetCountExceedsBound);
     }
     // The authenticated parent retains no-delete-sharing pins until this
     // handoff completes. Resolve while those names cannot be replaced, then
@@ -302,15 +383,16 @@ fn run(mut channel: std::fs::File) -> Result<i32, String> {
     let targets = match request
         .write_targets
         .iter()
-        .map(|path| {
-            grapt_sandbox::WriteTarget::resolve(&policy, path).map_err(|error| error.to_string())
-        })
+        .map(|path| grapt_sandbox::WriteTarget::resolve(&policy, path))
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(targets) => targets,
         Err(reason) => {
             let cleanup_err = super::scratch::cleanup_after_stop(scratch, true);
-            return Err(super::scratch::combine_errors(reason, [cleanup_err]));
+            return Err(HelperError::Compound(super::scratch::combine_errors(
+                reason,
+                [cleanup_err.map(super::scratch::Cause::from)],
+            )));
         }
     };
     let request = ShellRequest {
@@ -331,24 +413,22 @@ fn run(mut channel: std::fs::File) -> Result<i32, String> {
                 (!failure.effects_possible).then_some(false),
             )
             .err();
-            return Err(super::scratch::combine_errors(
+            return Err(HelperError::Compound(super::scratch::combine_errors(
                 failure.reason,
-                [receipt_err, cleanup_err],
-            ));
+                [
+                    receipt_err.map(super::scratch::Cause::from),
+                    cleanup_err.map(super::scratch::Cause::from),
+                ],
+            )));
         }
     };
     if let Err(reason) = send(&mut channel, &child.enforcement(), Some(true)) {
         let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
         let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
-        return Err(super::scratch::combine_errors(
-            reason,
-            [kill_err, reap_err, cleanup_err],
-        ));
+        return Err(stopped_failure(reason, kill_err, reap_err, cleanup_err));
     }
     drop(channel);
-    let status = child
-        .wait()
-        .map_err(|error| format!("sandbox process observation failed: {error}"));
+    let status = child.wait().map_err(HelperError::ObservationFailed);
     match status {
         Ok(code) => {
             // Drop the contained process handle so job/container teardown
@@ -358,7 +438,7 @@ fn run(mut channel: std::fs::File) -> Result<i32, String> {
             let (exit_code, diagnostic) = super::scratch::finish_with_exit_code(code, cleanup);
             if let Some(reason) = diagnostic {
                 if code == 0 {
-                    return Err(reason);
+                    return Err(HelperError::Scratch(reason));
                 }
                 eprintln!("{reason}");
             }
@@ -367,28 +447,42 @@ fn run(mut channel: std::fs::File) -> Result<i32, String> {
         Err(wait_reason) => {
             let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
             let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
-            Err(super::scratch::combine_errors(
+            Err(stopped_failure(
                 wait_reason,
-                [kill_err, reap_err, cleanup_err],
+                kill_err,
+                reap_err,
+                cleanup_err,
             ))
         }
     }
 }
 
+/// A failure after launch, with what stopping the child and its scratch left behind.
+fn stopped_failure(
+    primary: HelperError,
+    kill: Option<HelperError>,
+    reap: Option<HelperError>,
+    cleanup: Option<super::scratch::ScratchError>,
+) -> HelperError {
+    use super::scratch::Cause;
+    HelperError::Compound(super::scratch::combine_errors(
+        primary,
+        [
+            kill.map(Cause::from),
+            reap.map(Cause::from),
+            cleanup.map(Cause::from),
+        ],
+    ))
+}
+
 fn stop_and_reap_child(
     mut child: grapt_sandbox::ContainedShell,
-) -> (Option<String>, Option<String>, bool) {
+) -> (Option<HelperError>, Option<HelperError>, bool) {
     // Always terminate and wait() the full contained process tree, then drop
     // the handle: MXC try_wait() only observes foreground exit and leaves
     // descendant teardown to wait() / Drop.
-    let kill_err = child
-        .kill()
-        .err()
-        .map(|error| format!("sandbox kill failed: {error}"));
-    let reap_err = child
-        .wait()
-        .err()
-        .map(|error| format!("sandbox reap failed: {error}"));
+    let kill_err = child.kill().err().map(HelperError::KillFailed);
+    let reap_err = child.wait().err().map(HelperError::ReapFailed);
     let stopped = reap_err.is_none();
     drop(child);
     (kill_err, reap_err, stopped)
@@ -398,7 +492,7 @@ fn send(
     channel: &mut std::fs::File,
     enforcement: &RealizedEnforcement,
     ran: Option<bool>,
-) -> Result<(), String> {
+) -> Result<(), HelperError> {
     let bytes = serde_json::json!({"enforcement":value(enforcement),"ran":ran})
         .to_string()
         .into_bytes();
@@ -406,15 +500,23 @@ fn send(
         .write_all(&(bytes.len() as u32).to_le_bytes())
         .and_then(|()| channel.write_all(&bytes))
         .and_then(|()| channel.flush())
-        .map_err(|_| "sandbox receipt was not delivered".into())
+        .map_err(HelperError::ReceiptNotDelivered)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum QuoteError {
+    #[error("sandbox argument is not Unicode")]
+    ArgumentNotUnicode,
+    #[error("sandbox argument contains NUL")]
+    ArgumentContainsNul,
 }
 
 /// Microsoft CRT argument spelling for the native CreateProcess command line.
 /// cmd's /S framing is supplied by the existing shell resolver separately.
-pub(in crate::dogfood::tools) fn quote(argument: &OsStr) -> Result<String, String> {
-    let argument = argument.to_str().ok_or("sandbox argument is not Unicode")?;
+pub(in crate::dogfood::tools) fn quote(argument: &OsStr) -> Result<String, QuoteError> {
+    let argument = argument.to_str().ok_or(QuoteError::ArgumentNotUnicode)?;
     if argument.contains('\0') {
-        return Err("sandbox argument contains NUL".into());
+        return Err(QuoteError::ArgumentContainsNul);
     }
     let mut out = String::from("\"");
     let mut slashes = 0;
@@ -461,10 +563,11 @@ mod tests {
             root,
             &environment,
             1000,
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         let name = pending.name.clone();
         let client = tokio::task::spawn_blocking(move || {
-            let file = open(&name)?;
+            let file = open(&name).map_err(|e| e.to_string())?;
             let mut bytes = Vec::new();
             Read::take(file, 8)
                 .read_to_end(&mut bytes)
@@ -476,7 +579,10 @@ mod tests {
             .await
             .err()
             .ok_or("unrelated client was trusted")?;
-        assert!(refusal.contains("not the launched helper"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("not the launched helper"),
+            "{refusal}"
+        );
         assert!(
             client.await.map_err(|e| e.to_string())??.is_empty(),
             "policy reached an unrelated process"

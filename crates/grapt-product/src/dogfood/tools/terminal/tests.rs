@@ -18,7 +18,7 @@ fn session(value: &str) -> Result<SessionId, String> {
 fn operation(value: &str) -> Result<OperationId, String> {
     OperationId::new(value).ok_or_else(|| "test operation identity".into())
 }
-fn spec(root: &Path, command: &str, tty: bool) -> Result<ExecSpec, String> {
+pub(super) fn spec(root: &Path, command: &str, tty: bool) -> Result<ExecSpec, String> {
     let environment = shell_environment::Environment::parent()?;
     let (program, arguments, cmd_shell) =
         super::command::resolve(None, command, false, &environment)

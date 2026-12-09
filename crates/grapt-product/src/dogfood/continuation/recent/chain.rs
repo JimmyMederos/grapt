@@ -27,7 +27,7 @@ pub(in crate::dogfood) fn recent_chain<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
-) -> Result<Vec<ChainStep>, String> {
+) -> Result<Vec<ChainStep>, RecentLineageError> {
     let mut latest = Vec::with_capacity(1);
     ChainCursor::new().visit(
         (inbox, artifacts, session),
@@ -64,8 +64,8 @@ impl ChainCursor {
         session: &SessionId,
         selected: &[u64],
         through: u64,
-    ) -> Result<Vec<ChainStep>, String> {
-        let through = i64::try_from(through).map_err(|error| error.to_string())?;
+    ) -> Result<Vec<ChainStep>, RecentLineageError> {
+        let through = i64::try_from(through).map_err(RecentLineageError::CoordinateOutOfRange)?;
         let mut steps = Vec::with_capacity(selected.len());
         self.visit(
             (inbox, artifacts, session),
@@ -86,7 +86,7 @@ impl ChainCursor {
         through: i64,
         batch: usize,
         mut take: impl FnMut(ChainStep),
-    ) -> Result<(), String> {
+    ) -> Result<(), RecentLineageError> {
         if through <= self.after {
             return Ok(());
         }
@@ -94,16 +94,16 @@ impl ChainCursor {
             inbox.store().connection(),
             session,
         )
-        .map_err(|error| error.to_string())?
+        .map_err(RecentLineageError::UnreadableVisibility)?
         .sql("seq");
-        let sql_batch = i64::try_from(batch).map_err(|error| error.to_string())?;
+        let sql_batch = i64::try_from(batch).map_err(RecentLineageError::CoordinateOutOfRange)?;
         loop {
             let mut statement = inbox.store().connection().prepare(&format!(
             "SELECT CASE WHEN length(CAST(id AS BLOB)) <= {MAX_RECENT_ID_BYTES} THEN id END, seq,
              CASE WHEN length(CAST(data AS BLOB)) <= {MAX_DESCRIPTOR_BYTES} THEN data END
              FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND {visible}
              AND type='session.compaction.ended.2' AND (seq>?2 OR seq<0) AND seq<=?3 ORDER BY seq LIMIT ?4"))
-            .map_err(|error| error.to_string())?;
+            .map_err(RecentLineageError::Sqlite)?;
             let rows = statement
                 .query_map((session.as_str(), self.after, through, sql_batch), |row| {
                     Ok((
@@ -112,12 +112,12 @@ impl ChainCursor {
                         row.get::<_, Option<String>>(2)?,
                     ))
                 })
-                .map_err(|error| error.to_string())?
+                .map_err(RecentLineageError::Sqlite)?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
+                .map_err(RecentLineageError::Sqlite)?;
             let count = rows.len();
             for (event, seq, data) in rows {
-                let event = event.ok_or_else(|| format!("recent compaction event identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound"))?;
+                let event = event.ok_or(RecentLineageError::EventIdTooLarge)?;
                 let step = chain_step(
                     (inbox, artifacts, session),
                     &event,
@@ -125,7 +125,10 @@ impl ChainCursor {
                     self.window_from,
                     &self.previous_recent,
                 )
-                .map_err(|error| format!("compaction {event}: {error}"))?;
+                .map_err(|source| RecentLineageError::InvalidStep {
+                    event,
+                    source: Box::new(source),
+                })?;
                 self.window_from = step.from;
                 self.previous_recent = step.recent.clone();
                 self.after = seq;
@@ -145,51 +148,50 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
     (seq, data): (i64, Option<String>),
     window_from: u64,
     previous_recent: &Utf16Text,
-) -> Result<ChainStep, String> {
+) -> Result<ChainStep, RecentLineageError> {
     #[cfg(test)]
     CHAIN_STEPS.with(|steps| steps.set(steps.get() + 1));
-    let seq =
-        u64::try_from(seq).map_err(|_| "recent lineage has a negative sequence".to_owned())?;
-    let data = data.ok_or("compaction descriptor exceeds its public bound".to_owned())?;
-    let value: serde_json::Value = serde_json::from_str(&data)
-        .map_err(|error| format!("compaction descriptor is not JSON: {error}"))?;
+    let seq = u64::try_from(seq).map_err(RecentLineageError::NegativeSequence)?;
+    let data = data.ok_or(RecentLineageError::DescriptorTooLarge)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&data).map_err(RecentLineageError::InvalidDescriptorJson)?;
     let descriptor = grapt_store::event::session_compaction::decode(&value)
-        .map_err(|error| format!("compaction descriptor is unreadable: {error}"))?;
+        .map_err(RecentLineageError::CorruptDescriptor)?;
     if descriptor.source_session() != session {
-        return Err("compaction descriptor names another Session".to_owned());
+        return Err(RecentLineageError::ForeignSession);
     }
     let RetainedHistory::DeterministicSelection {
         descriptor: selection_ref,
     } = descriptor.retained()
     else {
-        return Err("committed context has no deterministic selection".to_owned());
+        return Err(RecentLineageError::MissingSelection);
     };
     if descriptor.baseline() != selection_ref
         || descriptor.next_request().context() != selection_ref
     {
-        return Err("retained baseline and request context disagree with selection".to_owned());
+        return Err(RecentLineageError::SelectionMismatch);
     }
     if selection_ref.length() > MAX_SELECTION_BYTES {
-        return Err("retained selection exceeds its artifact bound".to_owned());
+        return Err(RecentLineageError::SelectionTooLarge);
     }
-    let raw = read_text(
+    let raw = read_artifact_text(
         artifacts,
         selection_ref,
         CaptureDisposition::Complete,
         "retained selection",
     )
-    .map_err(|error| format!("recent retained selection is unreadable: {error}"))?;
-    let selection = Selection::decode(raw.as_str())
-        .map_err(|error| format!("retained selection is malformed: {error}"))?;
+    .map_err(RecentLineageError::UnreadableSelection)?;
+    let selection =
+        Selection::decode(raw.as_str()).map_err(RecentLineageError::CorruptSelection)?;
     if &selection.session != session
         || &selection.compaction != descriptor.id()
         || selection.from > selection.source_head
         || selection.source_head >= seq
     {
-        return Err("retained selection does not bind the committed lineage".to_owned());
+        return Err(RecentLineageError::ForeignSelection);
     }
     if selection.from < window_from {
-        return Err("recent lineage regressed across a committed compaction".to_owned());
+        return Err(RecentLineageError::RegressedLineage);
     }
     let public = window_recent(
         inbox,
@@ -217,4 +219,58 @@ fn chain_step<S: grapt_session::inbox::ExposedStore>(
                 basis: admission.estimate_basis,
             }),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum RecentLineageError {
+    #[error("{0}")]
+    CoordinateOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("{0}")]
+    UnreadableVisibility(#[source] grapt_store::history_visibility::VisibilityError),
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("recent lineage has a negative sequence")]
+    NegativeSequence(#[source] std::num::TryFromIntError),
+    #[error("compaction descriptor exceeds its public bound")]
+    DescriptorTooLarge,
+    #[error("compaction descriptor names another Session")]
+    ForeignSession,
+    #[error("committed context has no deterministic selection")]
+    MissingSelection,
+    #[error("retained baseline and request context disagree with selection")]
+    SelectionMismatch,
+    #[error("retained selection exceeds its artifact bound")]
+    SelectionTooLarge,
+    #[error("retained selection does not bind the committed lineage")]
+    ForeignSelection,
+    #[error("recent lineage regressed across a committed compaction")]
+    RegressedLineage,
+    #[error(
+        "recent compaction event identity exceeds its {}-byte read bound",
+        MAX_RECENT_ID_BYTES
+    )]
+    EventIdTooLarge,
+    #[error("compaction {event}: {source}")]
+    InvalidStep {
+        event: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("compaction descriptor is not JSON: {0}")]
+    InvalidDescriptorJson(#[source] serde_json::Error),
+    #[error("compaction descriptor is unreadable: {0}")]
+    CorruptDescriptor(#[source] grapt_store::event::PayloadError),
+    #[error("recent retained selection is unreadable: {0}")]
+    UnreadableSelection(#[source] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("retained selection is malformed: {0}")]
+    CorruptSelection(#[source] retained::SelectionDecodeError),
+    #[error("{0}")]
+    UnreadableWindow(#[from] RecentProjectionError),
+}
+
+#[cfg(test)]
+impl From<RecentLineageError> for String {
+    fn from(error: RecentLineageError) -> Self {
+        error.to_string()
+    }
 }

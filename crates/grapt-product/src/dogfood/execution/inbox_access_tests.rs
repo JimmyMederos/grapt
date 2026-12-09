@@ -81,7 +81,6 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
     access.read_blocking(move |inbox| {
         crate::dogfood::continuation::admission::confirmed_usage_in(inbox, &owner, &attempt)
             .map(drop)
-            .map_err(std::io::Error::other)
     })?;
     let elapsed = timer.await?;
     assert!(

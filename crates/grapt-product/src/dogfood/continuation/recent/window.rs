@@ -14,11 +14,11 @@ pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
     from: u64,
     head: u64,
     previous_recent: &Utf16Text,
-) -> Result<Utf16Text, String> {
+) -> Result<Utf16Text, RecentProjectionError> {
     match conversation_entries(inbox, artifacts, session, from, head) {
         Ok(entries) => return Ok(select_recent(&entries, KEEP_TOKENS, previous_recent)?.2),
-        Err(WindowError::Capacity(_)) => {}
-        Err(WindowError::Failed(detail)) => return Err(detail),
+        Err(error) if error.is_capacity() => {}
+        Err(error) => return Err(error.into()),
     }
     let starts = user_inputs_after(inbox.store(), session, from, head)?;
     // Fitting is monotone in the start: a later one reads a subset.
@@ -31,8 +31,8 @@ pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
                 fitted = Some(entries);
                 high = middle;
             }
-            Err(WindowError::Capacity(_)) => low = middle + 1,
-            Err(WindowError::Failed(detail)) => return Err(detail),
+            Err(error) if error.is_capacity() => low = middle + 1,
+            Err(error) => return Err(error.into()),
         }
     }
     // The window opens on a user input, so a pullback stops there at the
@@ -46,7 +46,7 @@ pub(super) fn window_recent<S: grapt_session::inbox::ExposedStore>(
                 .fold(0u64, u64::saturating_add)
                 > KEEP_TOKENS
         })
-        .ok_or("the latest recent exchange exceeds the request context bound")?;
+        .ok_or(RecentProjectionError::LatestExchangeTooLarge)?;
     // The unread history before the start is a nonempty head, so neither
     // the latest-user rule nor the summarize-recent branch applies.
     publish(&join_entry_units(
@@ -61,15 +61,13 @@ pub(in crate::dogfood::continuation) fn user_inputs_after(
     session: &SessionId,
     from: u64,
     head: u64,
-) -> Result<Vec<u64>, String> {
+) -> Result<Vec<u64>, RecentProjectionError> {
     let visible =
         grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)
-            .map_err(|error| error.to_string())?
+            .map_err(RecentProjectionError::UnreadableVisibility)?
             .sql("seq");
-    let from =
-        i64::try_from(from).map_err(|_| "recent window start exceeds SQLite range".to_owned())?;
-    let head =
-        i64::try_from(head).map_err(|_| "recent window head exceeds SQLite range".to_owned())?;
+    let from = i64::try_from(from).map_err(RecentProjectionError::StartOutOfRange)?;
+    let head = i64::try_from(head).map_err(RecentProjectionError::HeadOutOfRange)?;
     let range = WindowRange {
         store,
         session,
@@ -101,7 +99,7 @@ struct ExchangeRow {
 
 impl WindowRange<'_> {
     /// Every visible user promoted input in the range, bounded.
-    fn promoted_user_inputs(&self) -> Result<Vec<u64>, String> {
+    fn promoted_user_inputs(&self) -> Result<Vec<u64>, RecentProjectionError> {
         let visible = self.visible;
         let mut statement = self
             .store
@@ -112,28 +110,26 @@ impl WindowRange<'_> {
              ORDER BY seq ASC LIMIT {}",
                 MAX_RECENT_WINDOW_ROWS + 1
             ))
-            .map_err(|error| error.to_string())?;
+            .map_err(RecentProjectionError::Sqlite)?;
         let starts = statement
             .query_map((self.session.as_str(), self.from, self.head), |row| {
                 row.get::<_, i64>(0)
             })
-            .map_err(|error| error.to_string())?
+            .map_err(RecentProjectionError::Sqlite)?
             .map(|seq| {
-                let seq = seq.map_err(|error| error.to_string())?;
+                let seq = seq.map_err(RecentProjectionError::Sqlite)?;
                 u64::try_from(seq)
-                    .map_err(|_| format!("recent promoted message sequence {seq} is negative"))
+                    .map_err(|source| RecentProjectionError::NegativeUserSequence { seq, source })
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, RecentProjectionError>>()?;
         if starts.len() > MAX_RECENT_WINDOW_ROWS {
-            return Err(format!(
-                "recent promoted inputs exceed their {MAX_RECENT_WINDOW_ROWS} bound"
-            ));
+            return Err(RecentProjectionError::UserRowBound);
         }
         Ok(starts)
     }
 
     /// The response rows whose spans can hold an input inside an exchange.
-    fn exchange_rows(&self) -> Result<Vec<ExchangeRow>, String> {
+    fn exchange_rows(&self) -> Result<Vec<ExchangeRow>, RecentProjectionError> {
         // An input promoted while a response was still open (its message had
         // more content, or a call its terminal, after the input) is inside that
         // exchange: a window starting there would hold half of it.
@@ -167,17 +163,15 @@ impl WindowRange<'_> {
                    ORDER BY seq ASC LIMIT {})",
                 MAX_RECENT_WINDOW_ROWS + 1
             ))
-            .map_err(|error| error.to_string())?;
+            .map_err(RecentProjectionError::Sqlite)?;
         let mut rows = Vec::new();
         let mut budget = MAX_CONTEXT_BYTES;
         let mut cursor = statement
             .query((self.session.as_str(), self.from, self.head))
-            .map_err(|error| error.to_string())?;
-        while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+            .map_err(RecentProjectionError::Sqlite)?;
+        while let Some(row) = cursor.next().map_err(RecentProjectionError::Sqlite)? {
             if rows.len() == MAX_RECENT_WINDOW_ROWS {
-                return Err(format!(
-                    "recent exchange rows exceed their {MAX_RECENT_WINDOW_ROWS} bound"
-                ));
+                return Err(RecentProjectionError::ExchangeRowBound);
             }
             rows.push(exchange_row(row, &mut budget)?);
         }
@@ -186,28 +180,30 @@ impl WindowRange<'_> {
 }
 
 /// Decode one exchange row, charging each fetched identity to `budget`.
-fn exchange_row(row: &rusqlite::Row<'_>, budget: &mut usize) -> Result<ExchangeRow, String> {
-    let mut identity = |length: usize, value: usize| -> Result<Option<String>, String> {
-        let length: Option<i64> = row.get(length).map_err(|error| error.to_string())?;
-        let Some(length) = length else {
-            return Ok(None);
+fn exchange_row(
+    row: &rusqlite::Row<'_>,
+    budget: &mut usize,
+) -> Result<ExchangeRow, RecentProjectionError> {
+    let mut identity =
+        |length: usize, value: usize| -> Result<Option<String>, RecentProjectionError> {
+            let length: Option<i64> = row.get(length).map_err(RecentProjectionError::Sqlite)?;
+            let Some(length) = length else {
+                return Ok(None);
+            };
+            if length > MAX_RECENT_ID_BYTES as i64 {
+                return Err(RecentProjectionError::ExchangeIdentityBound);
+            }
+            charge_recent(
+                budget,
+                usize::try_from(length).map_err(RecentProjectionError::NegativeIdentityLength)?,
+                "recent exchange identities exceed the request context bound",
+            )?;
+            row.get(value).map_err(RecentProjectionError::Sqlite)
         };
-        if length > MAX_RECENT_ID_BYTES as i64 {
-            return Err(format!(
-                "recent exchange identity exceeds its {MAX_RECENT_ID_BYTES}-byte read bound"
-            ));
-        }
-        charge_recent(
-            budget,
-            usize::try_from(length).map_err(|_| "recent exchange identity length is negative")?,
-            "recent exchange identities exceed the request context bound",
-        )?;
-        row.get(value).map_err(|error| error.to_string())
-    };
     let (message, mut call) = (identity(2, 3)?, identity(4, 5)?);
     // An unreadable or oversized terminal names no call.
     let terminal = grapt_store::stored_terminal::classify_optional(row, 6)
-        .map_err(|error| error.to_string())?;
+        .map_err(RecentProjectionError::Sqlite)?;
     if let Some(StoredTerminal::Readable(fact)) = terminal {
         let named = fact.call().as_str();
         charge_recent(
@@ -218,8 +214,12 @@ fn exchange_row(row: &rusqlite::Row<'_>, budget: &mut usize) -> Result<ExchangeR
         call = Some(named.to_owned());
     }
     Ok(ExchangeRow {
-        seq: row.get::<_, i64>(0).map_err(|error| error.to_string())?,
-        kind: row.get::<_, String>(1).map_err(|error| error.to_string())?,
+        seq: row
+            .get::<_, i64>(0)
+            .map_err(RecentProjectionError::Sqlite)?,
+        kind: row
+            .get::<_, String>(1)
+            .map_err(RecentProjectionError::Sqlite)?,
         message,
         call,
     })
@@ -251,11 +251,11 @@ fn exchange_spans(rows: Vec<ExchangeRow>) -> HashMap<(bool, String), (i64, i64)>
 fn exchange_openings(
     starts: Vec<u64>,
     spans: HashMap<(bool, String), (i64, i64)>,
-) -> Result<Vec<u64>, String> {
+) -> Result<Vec<u64>, RecentProjectionError> {
     let mut inside = vec![0i64; starts.len() + 1];
     for (opened, closed) in spans.into_values() {
         let (Ok(opened), Ok(closed)) = (u64::try_from(opened), u64::try_from(closed)) else {
-            return Err("recent exchange sequence is negative".to_owned());
+            return Err(RecentProjectionError::NegativeExchangeSequence);
         };
         let first = starts.partition_point(|start| *start <= opened);
         let last = starts.partition_point(|start| *start <= closed);

@@ -1,12 +1,12 @@
 //! Durable human-input waits notify through one Session-scoped observer.
-use super::{Event, HookRuntime, LifecycleHookScope, SessionId, ToolCallId};
+use super::{Event, HookDispatchError, HookRuntime, LifecycleHookScope, SessionId, ToolCallId};
 
 impl HookRuntime {
     pub(in crate::dogfood) async fn waiting_for_input(
         &self,
         session: &SessionId,
         question: Option<(&str, &ToolCallId)>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HookDispatchError> {
         let mut runtime = self.clone();
         if let Some(context) = &mut runtime.notices {
             context.scope = LifecycleHookScope::Session;

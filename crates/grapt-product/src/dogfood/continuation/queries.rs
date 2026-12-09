@@ -1,4 +1,5 @@
 //! Durable effect and execution associations for continuations.
+use super::history_tool::ToolHistoryError;
 use super::*;
 
 /// Whether `call`'s effect provably never ran: its permission was asked and
@@ -16,7 +17,7 @@ pub(super) fn effect_withheld(
     store: &EventStore,
     session: &SessionId,
     call: &ToolCallId,
-) -> Result<bool, String> {
+) -> Result<bool, ToolHistoryError> {
     let reused = super::history_tool::ReusedCalls::read(store, session)?;
     let recorded = reused.recorded(call);
     let asks = scoped_rows(
@@ -30,12 +31,11 @@ pub(super) fn effect_withheld(
     )?;
     let mut request = None;
     for (seq, data) in asks {
-        let value = serde_json::from_str(&data)
-            .map_err(|error| format!("permission ask is not JSON: {error}"))?;
+        let value = serde_json::from_str(&data).map_err(ToolHistoryError::AskJson)?;
         let Some(PermissionEvent::Asked {
             id, coordinates, ..
         }) = PermissionEvent::decode("permission.asked", 2, &value)
-            .map_err(|error| format!("permission ask is corrupt: {error}"))?
+            .map_err(ToolHistoryError::AskDecode)?
         else {
             continue;
         };
@@ -48,7 +48,7 @@ pub(super) fn effect_withheld(
             continue;
         }
         if request.replace(id).is_some() {
-            return Err(format!("tool {call} has duplicate permission asks"));
+            return Err(ToolHistoryError::DuplicateAsk(call.clone()));
         }
     }
     let Some(request) = request else {
@@ -64,14 +64,13 @@ pub(super) fn effect_withheld(
         MAX_CONTINUATION_ROWS,
     )?;
     for (_, data) in replies {
-        let value = serde_json::from_str(&data)
-            .map_err(|error| format!("permission reply is not JSON: {error}"))?;
+        let value = serde_json::from_str(&data).map_err(ToolHistoryError::ReplyJson)?;
         let Some(PermissionEvent::Replied {
             request: replied,
             reply,
             ..
         }) = PermissionEvent::decode("permission.replied", 2, &value)
-            .map_err(|error| format!("permission reply is corrupt: {error}"))?
+            .map_err(ToolHistoryError::ReplyDecode)?
         else {
             continue;
         };
@@ -87,7 +86,7 @@ pub(super) fn execution_input_before<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     opening: u64,
-) -> Result<Option<MessageId>, String> {
+) -> Result<Option<MessageId>, ToolHistoryError> {
     let start = grapt_store::session_event_queries::bounds::execution_start_before(
         inbox.store(),
         session,
@@ -98,5 +97,5 @@ pub(super) fn execution_input_before<S: grapt_session::inbox::ExposedStore>(
     };
     inbox
         .original_promoted_input_before(session, start)
-        .map_err(|error| format!("tool execution input is unreadable: {error}"))
+        .map_err(ToolHistoryError::UnreadableExecutionInput)
 }

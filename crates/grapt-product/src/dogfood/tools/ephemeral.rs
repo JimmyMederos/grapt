@@ -71,7 +71,9 @@ pub(super) fn run_coding(
     // Bypass Workspace::open entirely: it provisions a filesystem restore
     // journal even with a memory artifact backend. No before-images or patch
     // receipts are retained, so file undo cannot be offered for these effects.
-    let output = coding::run(root, target, input).map_err(mcp_call::EffectFailure::from)?;
+    let output = coding::run(root, target, input).map_err(|error| {
+        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+    })?;
     if matches!(
         target,
         coding::CodingTarget::Write(_)

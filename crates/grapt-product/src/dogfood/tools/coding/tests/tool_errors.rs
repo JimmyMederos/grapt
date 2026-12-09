@@ -1,4 +1,37 @@
 use super::*;
+use std::error::Error;
+
+#[test]
+fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
+    let root = &Scratch::new("typed-regex")?.0;
+    let args = input(serde_json::json!({"pattern":"[","regex":true}))?;
+    let tools = Default::default();
+    let error = prepare_effect_inner(root, GREP_TOOL, &args, &tools, None, None, &[])
+        .err()
+        .ok_or("invalid regex was prepared")?;
+    let source = error.source().and_then(Error::source);
+    let cause = source.and_then(<dyn Error>::downcast_ref::<regex::Error>);
+    let prefix = "grep regex is invalid or exceeds its compile bound: ";
+    assert!(error.to_string().starts_with(prefix));
+    assert!(matches!(cause, Some(regex::Error::Syntax(_))));
+    Ok(())
+}
+
+#[test]
+fn checkpoint_annotation_preserves_the_json_cause_and_recovery_guidance() -> Result<(), String> {
+    let failure = checkpoints::without_undo(b"[".to_vec())
+        .err()
+        .ok_or("annotation succeeded")?;
+    let undo = failure.source().and_then(Error::source);
+    let source = undo.and_then(Error::source);
+    let cause = source.and_then(<dyn Error>::downcast_ref::<serde_json::Error>);
+    let cause = cause.ok_or("checkpoint annotation lost its JSON source")?;
+    let detail = format!("File effect completed, but its undo-unavailable annotation failed: {cause}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.");
+    assert!(cause.is_eof());
+    assert_eq!(failure.reason, ToolFailureReason::EffectUnknown);
+    assert_eq!(failure.detail, detail);
+    Ok(())
+}
 
 #[test]
 fn tool01b_binary_and_oversized_files_do_not_erase_text_matches() -> Result<(), String> {

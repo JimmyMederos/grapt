@@ -22,7 +22,7 @@ fn zero_start_coordinates_are_refused_rather_than_underflowing() {
         match page(root, &path, line, column, 1) {
             Ok(_) => panic!("zero start coordinates {line}:{column} built a page"),
             Err(error) => assert!(
-                error.contains("1-based start coordinates"),
+                error.to_string().contains("1-based start coordinates"),
                 "unexpected refusal for {line}:{column}: {error}"
             ),
         }

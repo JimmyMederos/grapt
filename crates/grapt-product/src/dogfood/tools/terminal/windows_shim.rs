@@ -189,7 +189,7 @@ fn shell_command(
         ShellLaunch::Exec { program, arguments } => {
             let mut built = windows_spawn::Command::new(program);
             match crate::dogfood::tools::sandbox::windows::forwarded_command(program, arguments)
-                .map_err(ShimError::ForwardedCommand)?
+                .map_err(|error| ShimError::ForwardedCommand(Box::new(error)))?
             {
                 Some(command) => {
                     job.observe_msys();
@@ -454,7 +454,7 @@ pub(super) fn arguments(pipe: &OsStr, launch: &ShellLaunch) -> Vec<OsString> {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood::tools) enum ShimError {
     #[error("{0}")]
-    ForwardedCommand(String),
+    ForwardedCommand(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("terminal shim runtime unavailable: {0}")]
     Runtime(#[source] std::io::Error),
     #[error("terminal shim interrupt handler unavailable: {0}")]

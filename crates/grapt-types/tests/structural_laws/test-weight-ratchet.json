@@ -2,22 +2,22 @@
   "comment": "Shrink-only test lines per 1000 production lines, for each crate above 1000 and for the workspace. Lower an entry when its ratio falls by more than the slack; remove it at or below 1000; never add or raise one.",
   "entries": {
     "(workspace)": {
-      "test lines per 1000 production lines": 1141
+      "test lines per 1000 production lines": 1123
     },
     "grapt-config": {
-      "test lines per 1000 production lines": 1127
+      "test lines per 1000 production lines": 1122
     },
     "grapt-plugin": {
       "test lines per 1000 production lines": 1238
     },
     "grapt-product": {
-      "test lines per 1000 production lines": 1336
+      "test lines per 1000 production lines": 1305
     },
     "grapt-provider": {
       "test lines per 1000 production lines": 1344
     },
     "grapt-runtime": {
-      "test lines per 1000 production lines": 2086
+      "test lines per 1000 production lines": 2074
     },
     "grapt-schema": {
       "test lines per 1000 production lines": 1239
@@ -28,11 +28,8 @@
     "grapt-store": {
       "test lines per 1000 production lines": 1174
     },
-    "grapt-tui": {
-      "test lines per 1000 production lines": 1002
-    },
     "grapt-types": {
-      "test lines per 1000 production lines": 1721
+      "test lines per 1000 production lines": 1720
     }
   }
 }

@@ -18,23 +18,76 @@ pub(in crate::dogfood) struct Control<'a> {
     pub deadline: Instant,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HelperError<E: std::error::Error + 'static> {
+    #[error("configured helper cancelled before launch; no command ran")]
+    CancelledBeforeLaunch,
+    #[error("configured helper containment could not be created")]
+    Containment(#[source] processkit::Error),
+    #[error("configured helper spawn failed; check executable, directory and permissions")]
+    Spawn(#[source] processkit::Error),
+    #[error("configured helper spawn failed; check executable, directory and permissions; configured helper cleanup unconfirmed: {cleanup}")]
+    SpawnWithUnconfirmedCleanup {
+        #[source]
+        source: processkit::Error,
+        cleanup: Arc<ShellCleanupError>,
+    },
+    #[error("configured helper stdin is absent")]
+    MissingStdin,
+    #[error("configured helper stdout is absent")]
+    MissingStdout,
+    #[error("configured helper stderr is absent")]
+    MissingStderr,
+    #[error("{0}")]
+    ObserveExit(#[from] ExitObservationError),
+    #[error("configured helper descendant termination failed")]
+    TerminateDescendants(#[source] processkit::Error),
+    #[error("configured helper timed out at its deadline")]
+    TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("configured helper cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Exchange(#[source] E),
+    #[error("{0}")]
+    Cleanup(#[source] Arc<ShellCleanupError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ExitObservationError {
+    #[cfg(target_os = "linux")]
+    #[error("configured helper leader identity is unavailable")]
+    MissingLeader,
+    #[cfg(target_os = "linux")]
+    #[error("configured helper exit observation failed: {0}")]
+    WaitId(#[source] nix::errno::Errno),
+    #[cfg(target_os = "linux")]
+    #[error("configured helper exit observation was not terminal")]
+    NonterminalObservation,
+    #[cfg(target_os = "macos")]
+    #[error("configured helper exit observation failed: {0}")]
+    MacOsWait(#[source] std::io::Error),
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[error("configured helper leader wait failed")]
+    Wait(#[source] std::io::Error),
+}
+
 /// Exchange futures own their pipes and never detach work. On cancellation they
 /// close those pipes before cleanup observes the tree and reaps the leader.
-pub(in crate::dogfood) async fn run<T, F, Fut>(
+pub(in crate::dogfood) async fn run<T, E, F, Fut>(
     command: Command,
     control: Control<'_>,
     exchange: F,
-) -> Result<(ExitStatus, T), String>
+) -> Result<(ExitStatus, T), HelperError<E>>
 where
     F: FnOnce(ChildStdin, ChildStdout, ChildStderr) -> Fut,
-    Fut: Future<Output = Result<T, String>>,
+    Fut: Future<Output = Result<T, E>>,
+    E: std::error::Error + 'static,
 {
     if cancelled(control.owner.map(|owner| &owner.cancellation)) || cancelled(control.cancellation)
     {
-        return Err("configured helper cancelled before launch; no command ran".into());
+        return Err(HelperError::CancelledBeforeLaunch);
     }
-    let group = processkit::ProcessGroup::new()
-        .map_err(|_| "configured helper containment could not be created")?;
+    let group = processkit::ProcessGroup::new().map_err(HelperError::Containment)?;
     let receipt = control
         .owner
         .map(|owner| owner.cleanup.clone())
@@ -44,50 +97,43 @@ where
         Ok(child) => child,
         Err(error) => {
             let cleanup = receipt.failed_spawn(&group, &error).await;
-            let reason =
-                "configured helper spawn failed; check executable, directory and permissions";
             return Err(match cleanup {
-                Ok(()) => reason.to_owned(),
-                Err(cleanup) => {
-                    format!("{reason}; configured helper cleanup unconfirmed: {cleanup}")
-                }
+                Ok(()) => HelperError::Spawn(error),
+                Err(cleanup) => HelperError::SpawnWithUnconfirmedCleanup {
+                    source: error,
+                    cleanup,
+                },
             });
         }
     };
     let leader = child.id();
     let collected = {
         let operation = async {
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or("configured helper stdin is absent")?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or("configured helper stdout is absent")?;
-            let stderr = child
-                .stderr
-                .take()
-                .ok_or("configured helper stderr is absent")?;
+            let stdin = child.stdin.take().ok_or(HelperError::MissingStdin)?;
+            let stdout = child.stdout.take().ok_or(HelperError::MissingStdout)?;
+            let stderr = child.stderr.take().ok_or(HelperError::MissingStderr)?;
             let wait = async {
                 root_exited(&mut child).await?;
                 // A completed leader may leave descendants holding its pipes.
                 // Keep the Unix leader unreaped until the final group census.
-                group
-                    .kill_all()
-                    .map_err(|_| "configured helper descendant termination failed".to_owned())
+                group.kill_all().map_err(HelperError::TerminateDescendants)
             };
-            let (output, ()) = tokio::try_join!(exchange(stdin, stdout, stderr), wait)?;
-            Ok::<_, String>(output)
+            let exchange = async {
+                exchange(stdin, stdout, stderr)
+                    .await
+                    .map_err(HelperError::Exchange)
+            };
+            let (output, ()) = tokio::try_join!(exchange, wait)?;
+            Ok(output)
         };
         tokio::select! {
             result = tokio::time::timeout_at(control.deadline, operation) => result
-                .map_err(|_| "configured helper timed out at its deadline".to_owned())
+                .map_err(HelperError::TimedOut)
                 .and_then(|result| result),
             _ = cancellation(control.owner.map(|owner| &owner.cancellation)) =>
-                Err("configured helper cancelled".into()),
+                Err(HelperError::Cancelled),
             _ = cancellation(control.cancellation) =>
-                Err("configured helper cancelled".into()),
+                Err(HelperError::Cancelled),
         }
     };
     // Even a pipe setup failure must reach cleanup, not return through `?`.
@@ -108,8 +154,8 @@ where
         .map_err(Arc::new)
         .and(reaped.as_ref().map(|_| ()).map_err(Arc::clone));
     receipt.settled(cleanup.clone());
-    cleanup.map_err(|error| error.to_string())?;
-    Ok((reaped.map_err(|error| error.to_string())?, collected?))
+    cleanup.map_err(HelperError::Cleanup)?;
+    Ok((reaped.map_err(HelperError::Cleanup)?, collected?))
 }
 
 fn cancelled(signal: Option<&ToolCancellation>) -> bool {
@@ -129,24 +175,24 @@ async fn cancellation(signal: Option<&ToolCancellation>) {
     }
 }
 
-async fn root_exited(child: &mut Child) -> Result<(), String> {
+async fn root_exited(child: &mut Child) -> Result<(), ExitObservationError> {
     #[cfg(target_os = "linux")]
     {
         use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
         let pid = child
             .id()
             .and_then(|pid| i32::try_from(pid).ok())
-            .ok_or("configured helper leader identity is unavailable")?;
+            .ok_or(ExitObservationError::MissingLeader)?;
         loop {
             match waitid(
                 Id::Pid(nix::unistd::Pid::from_raw(pid)),
                 WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
             )
-            .map_err(|error| format!("configured helper exit observation failed: {error}"))?
+            .map_err(ExitObservationError::WaitId)?
             {
                 WaitStatus::Exited(_, _) | WaitStatus::Signaled(_, _, _) => return Ok(()),
                 WaitStatus::StillAlive => tokio::time::sleep(Duration::from_millis(10)).await,
-                _ => return Err("configured helper exit observation was not terminal".into()),
+                _ => return Err(ExitObservationError::NonterminalObservation),
             }
         }
     }
@@ -154,14 +200,14 @@ async fn root_exited(child: &mut Child) -> Result<(), String> {
     {
         crate::dogfood::process_control::macos::root_exited(child)
             .await
-            .map_err(|error| format!("configured helper exit observation failed: {error}"))
+            .map_err(ExitObservationError::MacOsWait)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     child
         .wait()
         .await
         .map(|_| ())
-        .map_err(|_| "configured helper leader wait failed".into())
+        .map_err(ExitObservationError::Wait)
 }
 
 async fn confirm(

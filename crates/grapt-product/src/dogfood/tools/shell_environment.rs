@@ -45,8 +45,10 @@ impl Environment {
         let sources = CatalogSources::read(directory, CatalogEnvironment::read(service)?)?;
         let filtered =
             FilteredEnvironment::for_agent(std::env::vars_os(), &sources.documents, credentials)?;
-        let plan = sandbox::Plan::read(directory, &sources)
-            .map_err(|reason| sandbox::refusal(&sandbox::degraded(reason.clone()), &reason))?;
+        let plan = sandbox::Plan::read(directory, &sources).map_err(|error| {
+            let reason = error.to_string();
+            sandbox::refusal(&sandbox::degraded(reason.as_str()), &reason)
+        })?;
         Ok(Self(filtered, plan, None, Vec::new()))
     }
 
@@ -153,13 +155,13 @@ impl Environment {
                     session_granted,
                 })
             } else {
-                sandbox::msys::prepare(command, program, arguments, cmd_shell, self)?.map(
-                    |launch| sandbox::msys::Mode {
+                sandbox::msys::prepare(command, program, arguments, cmd_shell, self)
+                    .map_err(|error| error.to_string())?
+                    .map(|launch| sandbox::msys::Mode {
                         launch,
                         whole_command: false,
                         session_granted: false,
-                    },
-                )
+                    })
             };
             if self.2.is_some() && !self.3.is_empty() {
                 return Err("Sandbox cannot enforce this file grant for an MSYS command".into());
@@ -196,7 +198,8 @@ impl Environment {
         if plan.path_count() >= 128 || !self.3.is_empty() {
             return Err("Sandbox retry exceeds its path bound".into());
         }
-        plan.add_write_target(target.path())?;
+        plan.add_write_target(target.path())
+            .map_err(|error| error.to_string())?;
         self.3.push(target);
         Ok(self)
     }

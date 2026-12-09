@@ -1,6 +1,6 @@
 //! One bounded worker; cancellation discards old queries and their results.
 use super::token::Token;
-use grapt_client::file_finder::{SearchOutcome, SearchRequest};
+use grapt_client::file_finder::{SearchError, SearchOutcome, SearchRequest};
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
@@ -15,14 +15,14 @@ pub(super) struct Reply {
     pub request: SearchRequest,
     pub token: Token,
     pub root: PathBuf,
-    pub result: Result<SearchOutcome, String>,
+    pub result: Result<SearchOutcome, SearchError>,
 }
 pub(super) struct Worker {
     pub jobs: SyncSender<Job>,
     pub replies: Receiver<Reply>,
 }
 impl Worker {
-    pub fn start(wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn start(wake: SyncSender<()>) -> Result<Self, std::io::Error> {
         let (jobs, input) = mpsc::sync_channel::<Job>(1);
         let (output, replies) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -31,7 +31,7 @@ impl Worker {
                 while let Ok(job) = input.recv() {
                     // Receiving frees bounded dispatch capacity, even for canceled work.
                     let _ = wake.try_send(());
-                    let result = job.request.search().map_err(|e| e.to_string());
+                    let result = job.request.search();
                     if !job.request.is_current() {
                         continue;
                     }
@@ -49,8 +49,7 @@ impl Worker {
                     }
                     let _ = wake.try_send(());
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            })?;
         Ok(Self { jobs, replies })
     }
 }
