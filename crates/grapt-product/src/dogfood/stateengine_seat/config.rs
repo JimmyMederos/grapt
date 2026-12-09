@@ -1,7 +1,7 @@
 //! The seat a user names in their own configuration. Only the user's own
 //! documents are read, and one that turns out to belong to a repository is
 //! refused: the seat speaks with the owner's authority.
-use crate::dogfood::catalog_config::{user_documents, user_owned, CatalogDocument};
+use crate::dogfood::catalog_config::{refusal_text, user_documents, user_owned, CatalogDocument};
 use grapt_config::ConfigValue;
 use grapt_stateengine_ipc::{AgentId, AgentSelector, ProjectId};
 use std::path::{Path, PathBuf};
@@ -19,56 +19,86 @@ pub(super) struct SeatConfig {
     pub(super) agent: AgentSelector,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SeatConfigError {
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{}", refusal_text(&source.to_string(), .path))]
+    Declaration {
+        path: PathBuf,
+        #[source]
+        source: DeclarationError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DeclarationError {
+    #[error("project config cannot configure a StateEngine seat")]
+    Project,
+    #[error("stateengine_seat must be an object")]
+    Object,
+    #[error("stateengine_seat does not take {0:?}")]
+    UnknownKey(String),
+    #[error("stateengine_seat.{0} must be a nonempty string")]
+    MissingText(&'static str),
+    #[error("stateengine_seat.{0} must be an absolute path")]
+    RelativePath(&'static str),
+}
+
 /// The seat the service's user configuration names. Without a configured
 /// catalog home there is no user configuration, so there is no seat.
-pub(super) fn read(service_root: &Path) -> Result<Option<SeatConfig>, String> {
-    match user_documents(service_root)? {
+pub(super) fn read(service_root: &Path) -> Result<Option<SeatConfig>, SeatConfigError> {
+    match user_documents(service_root).map_err(SeatConfigError::Catalog)? {
         Some(documents) => from_documents(&documents),
         None => Ok(None),
     }
 }
 
 /// The last declaration wins; one in a repository's document refuses.
-pub(super) fn from_documents(documents: &[CatalogDocument]) -> Result<Option<SeatConfig>, String> {
+pub(super) fn from_documents(
+    documents: &[CatalogDocument],
+) -> Result<Option<SeatConfig>, SeatConfigError> {
     let mut selected = None;
     for document in documents {
         let Some(value) = document.value.get(KEY) else {
             continue;
         };
-        if !user_owned(document.origin) {
-            return Err(document.refusal("project config cannot configure a StateEngine seat"));
-        }
-        selected = Some(parse(value.value()).map_err(|reason| document.refusal(&reason))?);
+        let parsed = if user_owned(document.origin) {
+            parse(value.value())
+        } else {
+            Err(DeclarationError::Project)
+        };
+        selected = Some(parsed.map_err(|source| SeatConfigError::Declaration {
+            path: PathBuf::from(&document.source),
+            source,
+        })?);
     }
     Ok(selected)
 }
 
-fn parse(value: &ConfigValue) -> Result<SeatConfig, String> {
-    let entries = value
-        .as_object()
-        .ok_or("stateengine_seat must be an object")?;
+fn parse(value: &ConfigValue) -> Result<SeatConfig, DeclarationError> {
+    let entries = value.as_object().ok_or(DeclarationError::Object)?;
     if let Some((unknown, _)) = entries
         .iter()
         .find(|(key, _)| !["home", "binary", "project", "agent"].contains(&key.value().as_str()))
     {
-        return Err(format!(
-            "stateengine_seat does not take {:?}",
-            unknown.value().as_str()
+        return Err(DeclarationError::UnknownKey(
+            unknown.value().as_str().to_owned(),
         ));
     }
-    let text = |name: &str| {
+    let text = |name: &'static str| {
         value
             .get(name)
             .and_then(|value| value.value().as_str())
             .filter(|text| !text.is_empty())
-            .ok_or_else(|| format!("stateengine_seat.{name} must be a nonempty string"))
+            .ok_or(DeclarationError::MissingText(name))
     };
-    let path = |name: &str| {
+    let path = |name: &'static str| {
         let path = PathBuf::from(text(name)?);
         if path.is_absolute() {
             Ok(path)
         } else {
-            Err(format!("stateengine_seat.{name} must be an absolute path"))
+            Err(DeclarationError::RelativePath(name))
         }
     };
     Ok(SeatConfig {

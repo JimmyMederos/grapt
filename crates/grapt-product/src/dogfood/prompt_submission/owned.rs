@@ -13,7 +13,7 @@ impl ServerApplication {
         let mut result = self.executor.run(request).await;
         if let Some(background) = &mut background {
             if let Err(error) = background.finish(&result) {
-                result = Err(backend_result::ExecutionFailure::Unpublished(error));
+                result = Err(backend_result::ExecutionFailure::Unpublished(error.into()));
             }
         }
         if let Err(backend_result::ExecutionFailure::Unpublished(error)) = &result {

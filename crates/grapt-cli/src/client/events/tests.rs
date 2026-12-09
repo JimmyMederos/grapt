@@ -113,7 +113,7 @@ async fn a_silent_stream_ends_though_each_read_is_abandoned_early(
 #[tokio::test]
 async fn truncated_chunked_sse_keeps_the_cli_transport_source_chain(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_client_transport::{
+    use grapt_client::{
         http::{ResponseFramingError, TransportFailure},
         transport::TransportError,
     };

@@ -156,7 +156,7 @@ impl ApiClientError {
     }
 }
 
-pub use grapt_client_transport::http::TransportFailure;
+pub use grapt_client::http::TransportFailure;
 
 /// Why a host could not provide the service it took on.
 #[derive(Debug, Clone, PartialEq, Eq)]

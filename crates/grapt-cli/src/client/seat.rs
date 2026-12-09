@@ -1,7 +1,7 @@
 use super::{route, ApiClient, ApiClientError};
 use grapt_api::u3a::{InstructionEntryPutDto, SessionCapabilityPutDto};
 use grapt_api::{SessionCreateRequestDto, SessionResponseDto};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 use grapt_types::SessionId;
 
 impl ApiClient {

@@ -15,6 +15,14 @@ use grapt_types::SessionId;
 use super::super::{connections, mcp, session_config, tools};
 use super::{registry_location, LiveExecutor};
 
+#[derive(Debug, thiserror::Error)]
+enum CapabilityReadError {
+    #[error("{0}")]
+    Revision(String),
+    #[error("capability custody is poisoned")]
+    Poisoned,
+}
+
 /// The notice prefixes before a source refusal; each fits
 /// catalog_config::NOTICE_PREFIX_BYTES, so the refusal is never cut.
 const PLUGINS_REFUSED: &str = "they could not be refreshed: ";
@@ -77,17 +85,20 @@ impl LiveExecutor {
             // Never ensure MCP or refresh a plugin generation in this mode.
             // Configuration errors also refuse open_chain at its preflight.
             self.published.clear(session);
-            return self
-                .location
-                .preflight(session)
-                .err()
-                .map(|reason| vec![Unavailable::new("ephemeral integrations", &reason)]);
+            return self.location.preflight(session).err().map(|reason| {
+                vec![Unavailable::new(
+                    "ephemeral integrations",
+                    &reason.to_string(),
+                )]
+            });
         }
         let owner = session.clone();
         let revision = self
             .location
             .access
-            .read(move |inbox| session_config::revision(inbox, &owner))
+            .read(move |inbox| {
+                session_config::revision(inbox, &owner).map_err(CapabilityReadError::Revision)
+            })
             .await
             .ok();
         let Some(revision) = revision else {
@@ -437,17 +448,17 @@ pub(super) async fn continuity_pairing(
 ) -> Option<(bool, Option<Arc<std::sync::atomic::AtomicBool>>)> {
     let session = session.clone();
     access
-        .read(move |inbox| {
-            if session_config::revision(inbox, &session)? != revision {
+        .read::<_, CapabilityReadError>(move |inbox| {
+            if session_config::revision(inbox, &session).map_err(CapabilityReadError::Revision)?
+                != revision
+            {
                 return Ok(None);
             }
             let Ok(required) = super::super::stateengine_resume::is_required(inbox, &session)
             else {
                 return Ok(None);
             };
-            let custody = custody
-                .lock()
-                .map_err(|_| "capability custody is poisoned".to_owned())?;
+            let custody = custody.lock().map_err(|_| CapabilityReadError::Poisoned)?;
             Ok(Some((
                 required,
                 custody.producer_bindings.get(&session).cloned(),

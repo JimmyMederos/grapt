@@ -19,12 +19,16 @@ async fn an_older_refusal_never_stands_in_for_a_newer_owed_notice() -> TestResul
     // A newer notice arrives while the first wake is live.
     assert!(custody.claim(&one, &notice(3)).is_none());
     let second = custody.claim(&two, &notice(2)).ok_or("claim")?;
-    custody.finish(&one, &first.notice, Some("refused".to_owned()));
+    custody.finish(&one, &first.notice, Some(WakeError::StillPending));
     // The other Session's older refusal arrives after.
-    custody.finish(&two, &second.notice, Some("refused too".to_owned()));
+    custody.finish(
+        &two,
+        &second.notice,
+        Some(WakeError::Unavailable("refused too".to_owned())),
+    );
     let redrive = custody.redrive().await;
     assert_eq!(redrive.notice, notice(3));
-    assert_eq!(redrive.refused.as_deref(), Some("refused"));
+    assert!(matches!(redrive.refused, Some(WakeError::StillPending)));
     Ok(())
 }
 

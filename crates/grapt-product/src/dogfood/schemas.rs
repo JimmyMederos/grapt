@@ -58,7 +58,8 @@ pub(super) fn install_fresh(store: &mut EventStore) -> Result<(), String> {
     grapt_session::inbox::Inbox::ensure_tables(&tx).map_err(|error| error.to_string())?;
     grapt_session::subagent::service::ensure_schema_within(&tx)
         .map_err(|error| error.to_string())?;
-    super::startup_recovery::auto_resume::ensure_schema_within(&tx)?;
+    super::startup_recovery::auto_resume::ensure_schema_within(&tx)
+        .map_err(|error| error.to_string())?;
     tx.commit()
         .map_err(|error| format!("fresh schema commit failed: {error}"))?
         .discard();

@@ -1,10 +1,6 @@
 {
   "comment": "Shrink-only production src/ files named as test doubles or fixtures. Move each behind #[cfg(test)] or into tests/ and remove its entry; never add one.",
   "entries": {
-    "crates/grapt-client-transport/src/wire/messages/assistant_build.rs": {
-      "inline enum ToolStateDouble": 1,
-      "inline fn double_state": 1
-    },
     "crates/grapt-client/src/double.rs": {
       "inline enum DoubleMessage": 1,
       "inline struct ContractDouble": 1,
@@ -50,6 +46,10 @@
     },
     "crates/grapt-client/src/lib.rs": {
       "inline mod double": 1
+    },
+    "crates/grapt-client/src/wire/messages/assistant_build.rs": {
+      "inline enum ToolStateDouble": 1,
+      "inline fn double_state": 1
     },
     "crates/grapt-login/src/key/cloudflare.rs": {
       "inline fn fixture_base": 1

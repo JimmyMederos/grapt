@@ -11,7 +11,7 @@ fn threshold_plan(
 ) -> Result<crate::dogfood::production::ProductPlan, String> {
     let targets =
         crate::dogfood::production::tests::projection_targets_with_window(family, 1_000_000)?;
-    let first_target = targets.issue()?;
+    let first_target = targets.issue().map_err(|error| error.to_string())?;
     Ok(crate::dogfood::production::ProductPlan::new(
         family,
         "use the tool".into(),

@@ -68,7 +68,7 @@ pub(super) fn run_with(
         Arc::clone(&plugins),
         crate::dogfood::assembly::Mode::Ephemeral,
     )
-    .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
+    .map_err(ProductRefusal::dogfood_composition)?;
     plugins.bind(&application)?;
     let mut driver = ServiceDriver::Ready(driver);
     let dogfood =

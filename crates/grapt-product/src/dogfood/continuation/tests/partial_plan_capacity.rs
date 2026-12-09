@@ -20,7 +20,7 @@ impl ProductTargetAuthority for SaturateAfterSelection {
         self.inner.protocol_family()
     }
 
-    fn issue(&self) -> Result<ResolvedModelTarget, String> {
+    fn issue(&self) -> Result<ResolvedModelTarget, crate::dogfood::production::TargetError> {
         self.issued.fetch_add(1, Ordering::SeqCst);
         self.inner.issue()
     }
@@ -67,7 +67,7 @@ fn partial_plan_reader_contention_recovers_without_reissuing_its_initial_target(
         armed: AtomicBool::new(true),
         issued: AtomicUsize::new(0),
     });
-    let first = targets.issue()?;
+    let first = targets.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("step")?;
     let generation = HistoryGeneration::new(1);
     let mut plan = ProductPlan::new(

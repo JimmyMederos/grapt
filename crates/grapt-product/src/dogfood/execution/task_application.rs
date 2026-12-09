@@ -93,23 +93,18 @@ impl LiveApplication {
             .exclusive(move |inbox| {
                 let subagent =
                     grapt_session::subagent::service::child_context_on(inbox.store(), &child)
-                        .map_err(|error| error.to_string())?
+                        .map_err(|error| CoordinatorError::inbox_failure(&child, error))?
                         .is_some();
                 let mail = match &started_by {
                     Some(input) => inbox
                         .is_seat_mail_wake(&child, input)
-                        .map_err(|error| error.to_string())?,
+                        .map_err(|error| CoordinatorError::inbox_failure(&child, error))?,
                     None => false,
                 };
-                Ok::<_, String>(subagent || mail)
+                Ok::<_, CoordinatorError>(subagent || mail)
             })
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|read| read)
-            .map_err(|reason| CoordinatorError::Inbox {
-                session: session.as_str().into(),
-                reason,
-            })?;
+            .map_err(|error| CoordinatorError::inbox_failure(session, error))??;
         let task = single_task
             .then(|| {
                 trigger.clone().ok_or_else(|| CoordinatorError::Run {
@@ -186,30 +181,38 @@ impl LiveApplication {
 /// A Steer already consumed by the preceding task has no independent drain.
 /// Its waiting wake cannot take ownership of a later human Queue. The same
 /// holds for a seat's mail wake in any Session: it only announces mail.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PromotionReadError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Child(#[from] grapt_session::subagent::service::SubagentError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+}
+
 pub(super) async fn already_promoted(
     gateway: &InboxGateway,
     session: &SessionId,
     input: &MessageId,
-) -> Result<bool, String> {
+) -> Result<bool, PromotionReadError> {
     let session = session.clone();
     let input = input.clone();
     gateway
         .exclusive(move |inbox| {
-            if grapt_session::subagent::service::child_context_on(inbox.store(), &session)
-                .map_err(|error| error.to_string())?
+            if grapt_session::subagent::service::child_context_on(inbox.store(), &session)?
                 .is_none()
             {
                 return inbox
                     .seat_mail_wake_promoted(&session, &input)
-                    .map_err(|error| error.to_string());
+                    .map_err(PromotionReadError::from);
             }
             inbox
                 .promoted_cursor(&session, &input)
                 .map(|cursor| cursor.is_some())
-                .map_err(|error| error.to_string())
+                .map_err(PromotionReadError::from)
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
 }
 
 impl LiveExecutor {
@@ -249,6 +252,10 @@ impl LiveExecutor {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(in crate::dogfood) struct InterruptTargetError(String);
+
 impl LiveExecutor {
     pub(in crate::dogfood) fn shutdown(
         &self,
@@ -264,8 +271,10 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         expected: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, String> {
-        self.active.cancel_target(session, expected)
+    ) -> Result<Option<ExecutionId>, InterruptTargetError> {
+        self.active
+            .cancel_target(session, expected)
+            .map_err(InterruptTargetError)
     }
 
     pub async fn interrupt(

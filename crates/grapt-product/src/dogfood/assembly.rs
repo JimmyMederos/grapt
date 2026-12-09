@@ -82,7 +82,7 @@ fn recover_at_startup(
     let receipt_bytes = NonZeroU32::new(ATTEMPT_RECEIPT_BYTES)
         .ok_or_else(|| ServerRefusal::Compose("attempt receipt bound is zero".to_owned()))?;
     startup_recovery::recover(service_root, store, ids, clock, receipt_bytes)
-        .map_err(ServerRefusal::Compose)
+        .map_err(|error| ServerRefusal::StartupRecovery(Box::new(error)))
 }
 
 fn initialize_production_inbox(

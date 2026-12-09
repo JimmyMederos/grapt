@@ -56,14 +56,38 @@ impl Ceiling {
 const MAX_PARENT_DEPTH: usize = 64;
 const MAX_AUTHORITY_PATHS: usize = 512;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum EffectivePolicyError {
+    #[error("{0}")]
+    Configuration(String),
+    #[error("{0}")]
+    Ancestor(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0:?}")]
+    AncestorLookup(grapt_api::u3a::SessionLookupApplicationError),
+    #[error("Session permission lineage contains a cycle")]
+    Cycle,
+    #[error("effective permission configuration exceeds 4096 rules")]
+    RuleBound,
+    #[error("permission authority source bound exceeded")]
+    SourceBound,
+    #[error("Session permission lineage exceeds 64 parents")]
+    DepthBound,
+}
+
+impl EffectivePolicyError {
+    pub(super) fn ancestor(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Ancestor(Box::new(error))
+    }
+}
+
 pub(super) fn effective(
     service_root: &Path,
     record: &grapt_session::SessionRecord,
     mut parent_record: impl FnMut(
         &grapt_types::SessionId,
-    ) -> Result<grapt_session::SessionRecord, String>,
-) -> Result<ResolvedPolicy, String> {
-    let mut policy = resolve(service_root, record)?;
+    ) -> Result<grapt_session::SessionRecord, EffectivePolicyError>,
+) -> Result<ResolvedPolicy, EffectivePolicyError> {
+    let mut policy = resolve(service_root, record).map_err(EffectivePolicyError::Configuration)?;
     let mut configured_rules = policy
         .configured
         .iter()
@@ -76,17 +100,18 @@ pub(super) fn effective(
             return Ok(policy);
         };
         if !visited.insert(id.clone()) {
-            return Err("Session permission lineage contains a cycle".to_owned());
+            return Err(EffectivePolicyError::Cycle);
         }
         let ancestor = parent_record(&id)?;
-        let inherited = resolve(service_root, &ancestor)?;
+        let inherited =
+            resolve(service_root, &ancestor).map_err(EffectivePolicyError::Configuration)?;
         configured_rules += inherited
             .configured
             .iter()
             .map(config::ConfiguredLayer::rule_count)
             .sum::<usize>();
         if configured_rules > 4096 {
-            return Err("effective permission configuration exceeds 4096 rules".into());
+            return Err(EffectivePolicyError::RuleBound);
         }
         policy.ceilings.push(inherited.ceiling());
         policy.agent_tools.extend(inherited.agent_tools);
@@ -94,14 +119,14 @@ pub(super) fn effective(
         policy.preset = policy.preset.strictest(inherited.preset);
         policy.owner_paths.extend(inherited.owner_paths);
         if policy.owner_paths.len() > MAX_AUTHORITY_PATHS {
-            return Err("permission authority source bound exceeded".to_owned());
+            return Err(EffectivePolicyError::SourceBound);
         }
         parent = ancestor.parent;
     }
     if parent.is_none() {
         Ok(policy)
     } else {
-        Err("Session permission lineage exceeds 64 parents".to_owned())
+        Err(EffectivePolicyError::DepthBound)
     }
 }
 

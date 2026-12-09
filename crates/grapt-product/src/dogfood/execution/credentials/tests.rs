@@ -153,7 +153,10 @@ impl Issuer {
                     }
                 }
                 let reply = replies.pop_front().unwrap_or_else(|| "{}".into());
-                let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
                 stream
                     .write_all(response.as_bytes())
                     .await
@@ -362,7 +365,7 @@ fn a_configured_sign_in_cannot_fall_back_to_a_bare_credential_file() -> TestResu
     std::fs::remove_file(profile.0.join("grapt.jsonc"))?;
     let result = LiveCredentials::open(source, ProtocolFamily::ChatGptCodex, Arc::new(Fixed));
     assert_eq!(
-        result.err(),
+        result.err().map(|error| error.to_string()),
         Some(chatgpt::SignInError::Unfinished.to_string()),
         "a configured sign-in fell back to a bare credential file"
     );

@@ -1,7 +1,7 @@
 //! Hook imports use authenticated product validation and the established writer.
 use super::{bounded_body, json_response, route, ApiClient, ApiClientError};
 use grapt_api::u3a::{HookImportRequestDto, HookImportResponseDto};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 impl ApiClient {
     pub(crate) async fn import_hooks(
         &self,

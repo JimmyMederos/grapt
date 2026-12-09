@@ -1,5 +1,5 @@
 use super::*;
-use crate::dogfood::plugins::CallbackCheckError;
+use crate::dogfood::plugins::{CallbackCheckError, PluginRuntimeError};
 
 pub(super) struct ContextHook {
     pub(super) plugins: Arc<super::super::plugins::PluginRuntime>,
@@ -11,26 +11,51 @@ pub(super) struct ContextHook {
 
 const MAX_HOOK_ITEMS: usize = 512;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ContextHookError {
+    #[error("tool {name} has invalid input schema: {source}")]
+    ToolSchema {
+        name: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("{0}")]
+    Callback(#[source] PluginRuntimeError),
+    #[error("session context hook exceeds the {0}-byte bound")]
+    ContextBound(usize),
+    #[error("session context hook returned an invalid tool map")]
+    ToolMap,
+    #[error("session context hook returned an invalid description for {0}")]
+    ToolDescription(String),
+    #[error("session context hook returned an invalid system array")]
+    SystemArray,
+    #[error("session context hook returned an invalid messages array")]
+    MessagesArray,
+    #[error("session context hook cannot rewrite history containing typed tool or replay items")]
+    StructuralRewrite,
+    #[error("session context hook returned a non-text system part")]
+    SystemPart,
+    #[error("session context hook returned an invalid message role")]
+    MessageRole,
+    #[error("session context hook returned invalid message content")]
+    MessageContent,
+    #[error("session context hook returned a non-text message part")]
+    MessagePart,
+}
+
 pub(super) fn apply_session_context_hook(
     hook: &ContextHook,
     model: &ResolvedModelTarget,
     input: &mut Vec<grapt_provider::CodexInputItem>,
     tools: &mut Vec<grapt_provider::ToolDefinition>,
     boundary: &mut RequestBoundary,
-) -> Result<(), String> {
+) -> Result<(), ContextHookError> {
     const MAX_HOOK_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 
     let (system, messages, structural) = project_context_input(input);
     let original_messages = serde_json::Value::Array(messages.clone());
-    let mut tool_map = serde_json::Map::new();
-    for tool in tools.iter() {
-        let schema: serde_json::Value = serde_json::from_str(&tool.input_schema)
-            .map_err(|error| format!("tool {} has invalid input schema: {error}", tool.name))?;
-        tool_map.insert(
-            tool.name.clone(),
-            serde_json::json!({"description":tool.description,"input":schema}),
-        );
-    }
     let value = serde_json::json!({
         "sessionID":hook.session.as_str(),
         "agent":hook.agent.as_str(),
@@ -41,7 +66,7 @@ pub(super) fn apply_session_context_hook(
         },
         "system":system,
         "messages":messages,
-        "tools":tool_map,
+        "tools":project_tools(tools)?,
     });
     let authority = grapt_plugin::CallAuthority::Scoped {
         scope: Arc::new(super::super::plugins::PluginCallScope {
@@ -58,13 +83,10 @@ pub(super) fn apply_session_context_hook(
     let project = |value: &serde_json::Value| {
         let encoded = serde_json::to_vec(value)?;
         if encoded.len() > MAX_HOOK_CONTEXT_BYTES {
-            return Err(CallbackCheckError::Projection(format!(
-                "session context hook exceeds the {MAX_HOOK_CONTEXT_BYTES}-byte bound"
-            )));
+            return Err(ContextHookError::ContextBound(MAX_HOOK_CONTEXT_BYTES));
         }
-        let transformed = transformed_input(input, value, structural, &original_messages)
-            .map_err(CallbackCheckError::Projection)?;
-        Ok::<_, CallbackCheckError>((transformed, updated_tools(tools, value)?))
+        let transformed = transformed_input(input, value, structural, &original_messages)?;
+        Ok((transformed, updated_tools(tools, value)?))
     };
     let mut skipped = Vec::new();
     let applied = crate::dogfood::read_projection::blocking(|| {
@@ -73,10 +95,15 @@ pub(super) fn apply_session_context_hook(
             value,
             authority,
             (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
-            &|value| project(value).map(drop),
+            &|value| {
+                project(value).map(drop).map_err(|error| match error {
+                    ContextHookError::Encode(source) => CallbackCheckError::Json(source),
+                    error => CallbackCheckError::Projection(error.to_string()),
+                })
+            },
         )
     })
-    .map_err(|error| error.to_string())?;
+    .map_err(ContextHookError::Callback)?;
     // A plugin whose context hook failed is skipped; the turn goes on and the
     // model is told which context it lacks, after any transformed input.
     let notices = skipped.into_iter().map(|warning| {
@@ -89,7 +116,7 @@ pub(super) fn apply_session_context_hook(
         input.extend(notices);
         return Ok(());
     };
-    let (transformed, updated_tools) = project(&value).map_err(|error| error.to_string())?;
+    let (transformed, updated_tools) = project(&value)?;
     let old_prefix = system_prefix_len(input);
     let new_prefix = system_prefix_len(&transformed);
     boundary.after_hook(old_prefix, new_prefix, structural);
@@ -105,18 +132,40 @@ pub(super) fn apply_session_context_hook(
 }
 
 /// The tool definitions a context hook's result leaves, in their original order.
+impl From<ContextHookError> for PlanRefusal {
+    fn from(error: ContextHookError) -> Self {
+        Self::from_source(error)
+    }
+}
+
+fn project_tools(
+    tools: &[grapt_provider::ToolDefinition],
+) -> Result<serde_json::Map<String, serde_json::Value>, ContextHookError> {
+    let mut tool_map = serde_json::Map::new();
+    for tool in tools.iter() {
+        let schema: serde_json::Value =
+            serde_json::from_str(&tool.input_schema).map_err(|source| {
+                ContextHookError::ToolSchema {
+                    name: tool.name.clone(),
+                    source,
+                }
+            })?;
+        tool_map.insert(
+            tool.name.clone(),
+            serde_json::json!({"description":tool.description,"input":schema}),
+        );
+    }
+    Ok(tool_map)
+}
+
 fn updated_tools(
     tools: &[grapt_provider::ToolDefinition],
     value: &serde_json::Value,
-) -> Result<Vec<grapt_provider::ToolDefinition>, CallbackCheckError> {
+) -> Result<Vec<grapt_provider::ToolDefinition>, ContextHookError> {
     let transformed_tools = value
         .get("tools")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            CallbackCheckError::Projection(
-                "session context hook returned an invalid tool map".to_owned(),
-            )
-        })?;
+        .ok_or(ContextHookError::ToolMap)?;
     let mut updated_tools = Vec::new();
     for tool in tools.iter() {
         let Some(updated) = transformed_tools.get(&tool.name) else {
@@ -125,12 +174,7 @@ fn updated_tools(
         let description = match updated.get("description") {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(value)) => Some(value.clone()),
-            Some(_) => {
-                return Err(CallbackCheckError::Projection(format!(
-                    "session context hook returned an invalid description for {}",
-                    tool.name
-                )))
-            }
+            Some(_) => return Err(ContextHookError::ToolDescription(tool.name.clone())),
         };
         // A callback may hand back a schema the provider cannot carry, including
         // none at all. That is the tool-eligibility owner's decision, not this
@@ -194,29 +238,26 @@ fn transformed_input(
     value: &serde_json::Value,
     structural: bool,
     original_messages: &serde_json::Value,
-) -> Result<Vec<grapt_provider::CodexInputItem>, String> {
+) -> Result<Vec<grapt_provider::CodexInputItem>, ContextHookError> {
     let transformed_system = value
         .get("system")
         .and_then(serde_json::Value::as_array)
         .filter(|rows| rows.len() <= MAX_HOOK_ITEMS)
-        .ok_or_else(|| "session context hook returned an invalid system array".to_owned())?;
+        .ok_or(ContextHookError::SystemArray)?;
     let transformed_messages = value
         .get("messages")
         .and_then(serde_json::Value::as_array)
         .filter(|rows| rows.len() <= MAX_HOOK_ITEMS)
-        .ok_or_else(|| "session context hook returned an invalid messages array".to_owned())?;
+        .ok_or(ContextHookError::MessagesArray)?;
     if structural && value.get("messages") != Some(original_messages) {
-        return Err(
-            "session context hook cannot rewrite history containing typed tool or replay items"
-                .to_owned(),
-        );
+        return Err(ContextHookError::StructuralRewrite);
     }
     let mut transformed = Vec::new();
     for part in transformed_system {
         let text = part
             .get("text")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "session context hook returned a non-text system part".to_owned())?;
+            .ok_or(ContextHookError::SystemPart)?;
         transformed.push(grapt_provider::CodexInputItem::Message(
             grapt_provider::InputMessage {
                 role: grapt_provider::MessageRole::System,
@@ -234,21 +275,17 @@ fn transformed_input(
                 Some("system") => grapt_provider::MessageRole::System,
                 Some("user") => grapt_provider::MessageRole::User,
                 Some("assistant") => grapt_provider::MessageRole::Assistant,
-                _ => return Err("session context hook returned an invalid message role".to_owned()),
+                _ => return Err(ContextHookError::MessageRole),
             };
             let content = message
                 .get("content")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| {
-                    "session context hook returned invalid message content".to_owned()
-                })?;
+                .ok_or(ContextHookError::MessageContent)?;
             for part in content {
                 let text = part
                     .get("text")
                     .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        "session context hook returned a non-text message part".to_owned()
-                    })?;
+                    .ok_or(ContextHookError::MessagePart)?;
                 transformed.push(grapt_provider::CodexInputItem::Message(
                     grapt_provider::InputMessage {
                         role,
@@ -266,10 +303,11 @@ mod tests {
     use super::*;
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ReasoningEffort};
     use serde_json::json;
+    use std::error::Error;
 
     #[test]
-    fn an_unchanged_hook_preserves_instruction_epochs_and_generation_controls() -> Result<(), String>
-    {
+    fn an_unchanged_hook_preserves_instruction_epochs_and_generation_controls(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let message = |role, text: &str| {
             CodexInputItem::Message(InputMessage {
                 role,
@@ -299,6 +337,37 @@ mod tests {
         );
         value["messages"] = json!([]);
         assert!(transformed_input(&input, &value, structural, &original_messages).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_tool_schema_keeps_the_hook_and_json_causes_in_the_plan_refusal(
+    ) -> Result<(), Box<dyn Error>> {
+        let error = project_tools(&[grapt_provider::ToolDefinition {
+            input_format: grapt_provider::ToolInputFormat::Json,
+            name: "schema_fixture".into(),
+            description: None,
+            input_schema: "{".into(),
+        }])
+        .map_err(PlanRefusal::from)
+        .err()
+        .ok_or("the hook accepted an invalid JSON schema")?;
+        let hook = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<ContextHookError>())
+            .ok_or("context hook cause was lost")?;
+        assert!(
+            matches!(hook, ContextHookError::ToolSchema { name, .. } if name == "schema_fixture")
+        );
+        let json = hook
+            .source()
+            .and_then(|cause| cause.downcast_ref::<serde_json::Error>())
+            .ok_or("JSON cause was lost")?;
+        assert!(json.is_eof());
+        assert_eq!(
+            error.to_string(),
+            format!("tool schema_fixture has invalid input schema: {json}")
+        );
         Ok(())
     }
 }

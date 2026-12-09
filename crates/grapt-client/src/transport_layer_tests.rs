@@ -1,4 +1,4 @@
-//! Cache and wire cases that need the client's projection; the decoders they
-//! exercise live in grapt-client-transport.
+//! Cache and wire cases that fold decoded pages through the client's
+//! projection.
 mod cache;
 mod wire_fold;

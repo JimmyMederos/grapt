@@ -177,7 +177,7 @@ pub(crate) enum GenerateError {
     #[error("session.generate requires a nonempty prompt within {MAX_PROMPT_BYTES} bytes")]
     PromptBound,
     #[error("{0}")]
-    Generation(String),
+    Generation(#[source] crate::dogfood::execution_port::ExecutionPortError),
     #[error("{0}")]
     History(String),
     #[error("plugin generation is no longer active")]

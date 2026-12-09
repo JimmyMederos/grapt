@@ -5,18 +5,26 @@
 //! they liked and every architecture test would stay green.
 //!
 //! Shared client and presentation dependencies stay within the admitted set,
-//! with exact pins and feature limits for Unicode layout and scheduling.
+//! with exact pins and feature limits for Unicode layout and scheduling. The
+//! synchronous transport keeps its clock-only dependency; async sockets and
+//! remote HTTPS have explicit opt-in dependency sets.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use toml::Value;
 
+/// The optional remote-HTTPS dependency set, enabled only by `remote-tls`.
+const TLS: &[&str] = &["reqwest", "rustls", "rustls-platform-verifier"];
+
 /// Every external name this crate may name, in any dependency table.
 const ALLOWED: &[&str] = &[
     // Frame-independent mention finder.
     "ignore",
     "nucleo",
+    "reqwest",
+    "rustls",
+    "rustls-platform-verifier",
     "serde",
     "serde_json",
     // Live-block content proof (B3 S2c-1a), pinned below.
@@ -135,7 +143,8 @@ fn tokio_entry(manifest: &Value) -> toml::value::Table {
 
 #[test]
 fn tokio_is_pinned_and_scoped_to_a_clock() {
-    let entry = tokio_entry(&manifest());
+    let manifest = manifest();
+    let entry = tokio_entry(&manifest);
     let version = entry.get("version").and_then(Value::as_str).unwrap_or("");
     assert_eq!(
         version, TOKIO_PIN,
@@ -165,6 +174,36 @@ fn tokio_is_pinned_and_scoped_to_a_clock() {
         assert!(
             !features.iter().any(|feature| feature == forbidden),
             "`{forbidden}` turns a clock edge into an async runtime and is refused"
+        );
+    }
+
+    let features = manifest["features"]
+        .as_table()
+        .unwrap_or_else(|| panic!("feature table"));
+    let enabled = |name: &str| {
+        features
+            .get(name)
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        features.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["async-http", "remote-tls", "test-double"],
+        "only the socket, TLS and test-double feature sets are admitted"
+    );
+    assert_eq!(enabled("async-http"), ["tokio/io-util", "tokio/net"]);
+    assert_eq!(
+        enabled("remote-tls"),
+        TLS.iter()
+            .map(|name| format!("dep:{name}"))
+            .collect::<Vec<_>>()
+    );
+    assert!(enabled("test-double").is_empty());
+    for name in TLS {
+        assert_eq!(
+            manifest["dependencies"][name]["optional"].as_bool(),
+            Some(true)
         );
     }
 }

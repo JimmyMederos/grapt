@@ -24,7 +24,10 @@ name = "dependency_direction"
 path = "tests/dependency_direction.rs"
 
 [features]
-default = []
+# The CLI drives cancellable sockets on its existing runtime.
+async-http = ["tokio/io-util", "tokio/net"]
+# HTTPS is enabled by clients that connect to a remote server.
+remote-tls = ["dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier"]
 # The scripted contract double. Test builds only: a dev-dependency may
 # enable it, a normal dependency never does.
 test-double = []
@@ -35,7 +38,11 @@ test-double = []
 grapt-api = { path = "../grapt-api" }
 grapt-types = { path = "../grapt-types" }
 grapt-schema = { path = "../grapt-schema" }
-grapt-client-transport = { path = "../grapt-client-transport" }
+
+# Remote HTTPS, behind the `remote-tls` feature.
+reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
+rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 
 # Frame-independent mention search, with the approved features and exact pins.
 nucleo = { version = "=0.5.0", default-features = false }

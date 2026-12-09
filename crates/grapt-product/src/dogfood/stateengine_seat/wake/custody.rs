@@ -13,6 +13,8 @@ use tokio::sync::Notify;
 use crate::dogfood::stateengine_seat::mail::{newest, owe, Notice, Redrive};
 use crate::dogfood::ServerApplication;
 
+use super::WakeError;
+
 #[derive(Default)]
 pub(super) struct Custody {
     state: Mutex<State>,
@@ -24,7 +26,7 @@ struct State {
     /// Sessions with a live wake, each with the newest notice owed to it.
     live: HashMap<SessionId, Option<Notice>>,
     /// A wake the mail loop owes, waiting for it to ask.
-    redrive: Option<Redrive>,
+    redrive: Option<Redrive<WakeError>>,
 }
 
 /// A Session claimed for one wake. Dropped without [`Claim::watch`], as when
@@ -60,7 +62,7 @@ impl Custody {
     }
 
     /// Free `session`. `refused` says why its wake did not take `notice`.
-    fn finish(&self, session: &SessionId, notice: &Notice, refused: Option<String>) {
+    fn finish(&self, session: &SessionId, notice: &Notice, refused: Option<WakeError>) {
         let mut state = self.state();
         let Some(owed) = state.live.remove(session) else {
             return;
@@ -88,7 +90,7 @@ impl Custody {
     }
 
     /// The next wake the mail loop owes.
-    pub(super) async fn redrive(&self) -> Redrive {
+    pub(super) async fn redrive(&self) -> Redrive<WakeError> {
         loop {
             let notified = self.signalled.notified();
             tokio::pin!(notified);
@@ -119,9 +121,9 @@ impl Claim {
                 .await;
             let refused = match pending {
                 Ok(Ok(None)) => None,
-                Ok(Ok(Some(_))) => Some("the wake ended with its notice still pending".to_owned()),
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
+                Ok(Ok(Some(_))) => Some(WakeError::StillPending),
+                Ok(Err(error)) => Some(error.into()),
+                Err(error) => Some(error.into()),
             };
             self.armed = false;
             self.custody.finish(&self.session, &self.notice, refused);

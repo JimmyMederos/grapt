@@ -5,8 +5,8 @@ use grapt_api::u3a::{
     IntegrationOAuthConnectRequestDto, IntegrationOAuthConnectResponseDto,
     IntegrationOAuthStatusResponseDto,
 };
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::transport::WireRequest;
+use grapt_client::contract::Operation;
+use grapt_client::transport::WireRequest;
 
 /// The service's own provider checks bound a connect: its model list and the
 /// completion check on a loading local model, with room for the reads after.

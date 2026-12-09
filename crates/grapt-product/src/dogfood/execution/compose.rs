@@ -9,6 +9,28 @@ use std::time::Duration;
 #[cfg(feature = "loopback-provider-testkit")]
 const FIXTURE_POLICY_VERSION: &str = "secode-product/step-policy/testkit-backoff/1";
 
+#[derive(Debug, thiserror::Error)]
+enum PolicyError {
+    #[error("ruled policy: {0}")]
+    Default(#[source] grapt_runtime::step::PolicyError),
+    #[cfg(feature = "loopback-provider-testkit")]
+    #[error("GRAPT_RETRY_BASE_MS is not valid UTF-8")]
+    InvalidEncoding,
+    #[cfg(feature = "loopback-provider-testkit")]
+    #[error("GRAPT_RETRY_BASE_MS {value:?} is not a millisecond count: {source}")]
+    InvalidDelay {
+        value: String,
+        #[source]
+        source: std::num::ParseIntError,
+    },
+    #[cfg(feature = "loopback-provider-testkit")]
+    #[error("the fixture policy version is empty")]
+    FixtureVersion,
+    #[cfg(feature = "loopback-provider-testkit")]
+    #[error("fixture policy: {0}")]
+    Fixture(#[source] grapt_runtime::step::PolicyError),
+}
+
 /// The Step policy this process runs under.
 ///
 /// Ordinary builds always run [`StepPolicy::ruled_default`]. The testkit build
@@ -16,19 +38,19 @@ const FIXTURE_POLICY_VERSION: &str = "secode-product/step-policy/testkit-backoff
 /// `GRAPT_SUBAGENT_BUDGET_MS`: the ruled 2+4+8+16 s schedule costs a gate run
 /// about 30 s per exhaustion case. Every other bound comes from the ruled
 /// default, so this cannot widen an attempt count, a rebuild or a timeout.
-fn step_policy() -> Result<StepPolicy, String> {
+fn step_policy() -> Result<StepPolicy, PolicyError> {
     #[cfg(feature = "loopback-provider-testkit")]
     if let Some(raw) = std::env::var_os("GRAPT_RETRY_BASE_MS") {
-        let text = raw
-            .to_str()
-            .ok_or_else(|| "GRAPT_RETRY_BASE_MS is not valid UTF-8".to_owned())?;
-        let millis = text.parse::<u64>().map_err(|error| {
-            format!("GRAPT_RETRY_BASE_MS {text:?} is not a millisecond count: {error}")
-        })?;
-        let ruled =
-            StepPolicy::ruled_default().map_err(|error| format!("ruled policy: {error}"))?;
+        let text = raw.to_str().ok_or(PolicyError::InvalidEncoding)?;
+        let millis = text
+            .parse::<u64>()
+            .map_err(|source| PolicyError::InvalidDelay {
+                value: text.to_owned(),
+                source,
+            })?;
+        let ruled = StepPolicy::ruled_default().map_err(PolicyError::Default)?;
         let version = grapt_types::PolicyVersion::new(FIXTURE_POLICY_VERSION)
-            .ok_or("the fixture policy version is empty")?;
+            .ok_or(PolicyError::FixtureVersion)?;
         // The ruled policy's OWN bounds are carried across, so only the base
         // backoff can differ and nothing here can widen a production bound.
         return StepPolicy::new_with_max_retry_delay(
@@ -39,9 +61,9 @@ fn step_policy() -> Result<StepPolicy, String> {
             ruled.max_overflow_rebuilds(),
             ruled.no_progress_timeout(),
         )
-        .map_err(|error| format!("fixture policy: {error}"));
+        .map_err(PolicyError::Fixture);
     }
-    StepPolicy::ruled_default().map_err(|error| format!("ruled policy: {error}"))
+    StepPolicy::ruled_default().map_err(PolicyError::Default)
 }
 
 impl LiveLocation {
@@ -147,7 +169,7 @@ impl LiveExecutor {
             observers,
             tail_samples,
         } = owners.compose(dependencies, targets, seed)?;
-        let policy = step_policy().map_err(ExecutionRefusal::Compose)?;
+        let policy = step_policy().map_err(ExecutionRefusal::compose_source)?;
         let application = RuntimeApplication::new_authority_adapted(
             gateway,
             Arc::new(OneLocation(Arc::clone(&location))),
@@ -236,7 +258,7 @@ impl Owners<'_> {
         let targets = PlatformTargets(targets);
         targets
             .require_context()
-            .map_err(ExecutionRefusal::Compose)?;
+            .map_err(ExecutionRefusal::compose_source)?;
         let LiveDependencies {
             catalog,
             wake_slots,
@@ -254,7 +276,8 @@ impl Owners<'_> {
         } = dependencies;
         let continuity = self.continuity(&ids, &clock, &hub, &gateway, &session_capabilities);
         if self.ephemeral {
-            LiveExecutor::require_memory_inbox(&gateway).map_err(ExecutionRefusal::Compose)?;
+            LiveExecutor::require_memory_inbox(&gateway)
+                .map_err(ExecutionRefusal::compose_source)?;
         }
         let receipt_bytes = NonZeroU32::new(crate::dogfood::execution_types::ATTEMPT_RECEIPT_BYTES)
             .ok_or_else(|| ExecutionRefusal::Compose("attempt receipt bound is zero".to_owned()))?;

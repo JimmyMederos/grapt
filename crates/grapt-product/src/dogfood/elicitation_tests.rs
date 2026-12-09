@@ -63,10 +63,10 @@ impl Fixture {
         Ok(())
     }
 
-    fn recover(&self) -> Result<Vec<String>, String> {
+    fn recover(&self) -> Result<Result<Vec<String>, RecoveryError>, String> {
         let (ids, clock) = (Arc::clone(&self.ids), Arc::clone(&self.clock));
         self.inbox
-            .on_writer(move |inbox| recover(inbox.store_mut(), ids.as_ref(), clock.as_ref()))?
+            .on_writer(move |inbox| recover(inbox.store_mut(), ids.as_ref(), clock.as_ref()))
     }
 }
 
@@ -105,11 +105,16 @@ async fn startup_settles_orphaned_forms_and_surfaces_storage_failures() -> TestR
                  BEGIN SELECT * FROM absent_table; END;",
             )?;
         }
-        let recovery = producer.recover();
+        let recovery = producer.recover()?;
         let state = if fail_storage {
             assert!(
-                recovery.is_err(),
-                "startup passed over a database failure: {recovery:?}"
+                matches!(
+                    recovery,
+                    Err(RecoveryError::GlobalSettlement(
+                        GlobalFormSettlementError::Suspend(_)
+                    ))
+                ),
+                "startup did not retain the form suspension failure: {recovery:?}"
             );
             FormState::Pending
         } else {

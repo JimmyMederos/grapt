@@ -57,6 +57,24 @@ pub(in crate::dogfood) struct Woken {
     pub(in crate::dogfood) failed: usize,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WakeError {
+    #[error("the mail wake did not finish")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("the wake ended with its notice still pending")]
+    StillPending,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("a mail wake input identity is invalid")]
+struct WakeIdentityError(#[from] grapt_types::IdError);
+
 impl MailWake {
     pub(in crate::dogfood) fn new(
         application: Arc<ServerApplication>,
@@ -80,7 +98,7 @@ impl MailWake {
         &self,
         agent: &str,
         notice: &Notice,
-    ) -> Result<Woken, String> {
+    ) -> Result<Woken, WakeError> {
         let seat = Seat {
             application: Arc::clone(&self.application),
             principal: self.principal.clone(),
@@ -90,7 +108,7 @@ impl MailWake {
         self.runtime
             .spawn(async move { wake(&seat, &project, &agent, &notice).await })
             .await
-            .map_err(|_| "the mail wake did not finish".to_owned())?
+            .map_err(WakeError::Join)?
     }
 }
 
@@ -102,13 +120,15 @@ struct Seat {
 }
 
 impl super::mail::Wake for MailWake {
-    async fn wake(&self, agent: &AgentId, notice: &Notice) -> Result<(), String> {
+    type Error = WakeError;
+
+    async fn wake(&self, agent: &AgentId, notice: &Notice) -> Result<(), WakeError> {
         MailWake::wake(self, agent.0.as_str(), notice)
             .await
             .map(drop)
     }
 
-    async fn redrive(&self) -> super::mail::Redrive {
+    async fn redrive(&self) -> super::mail::Redrive<WakeError> {
         self.custody.redrive().await
     }
 }
@@ -118,7 +138,12 @@ impl super::mail::Wake for MailWake {
 /// keeps the others from theirs; a refusal a retry can cure (capacity,
 /// storage) fails the notice once every Session has been tried, so it is
 /// woken for again.
-async fn wake(seat: &Seat, project: &str, agent: &str, notice: &Notice) -> Result<Woken, String> {
+async fn wake(
+    seat: &Seat,
+    project: &str,
+    agent: &str,
+    notice: &Notice,
+) -> Result<Woken, WakeError> {
     let application = &seat.application;
     let (wanted_project, wanted_agent) = (project.to_owned(), agent.to_owned());
     let mut bound = application
@@ -126,14 +151,14 @@ async fn wake(seat: &Seat, project: &str, agent: &str, notice: &Notice) -> Resul
         .exclusive(move |inbox| {
             inbox.seat_bound_sessions(&wanted_project, &wanted_agent, MAX_BOUND)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .await??;
     if bound.len() > MAX_BOUND {
         bound.truncate(MAX_BOUND);
         super::warn(
             "mail-bound-exceeded",
-            &format!("more than {MAX_BOUND} Sessions are bound to this seat; the first {MAX_BOUND} are woken"),
+            &format!(
+                "more than {MAX_BOUND} Sessions are bound to this seat; the first {MAX_BOUND} are woken"
+            ),
         );
     }
     let mut outcome = Woken::default();
@@ -159,7 +184,14 @@ async fn wake(seat: &Seat, project: &str, agent: &str, notice: &Notice) -> Resul
                     .schedule_synthetic(seat.principal.clone(), synthetic)
                     .await
             }
-            Err(reason) => Err(SyntheticRefusal::Session(reason)),
+            Err(error) => {
+                outcome.failed += 1;
+                super::warn(
+                    "mail-wake-refused",
+                    &format!("session={} {error}", session.as_str()),
+                );
+                continue;
+            }
         };
         // Unless watched, the claim frees the Session as it drops.
         let scheduled = match scheduled {
@@ -195,13 +227,13 @@ async fn wake(seat: &Seat, project: &str, agent: &str, notice: &Notice) -> Resul
         );
     }
     match retry {
-        Some(reason) => Err(reason),
+        Some(reason) => Err(WakeError::Unavailable(reason)),
         None => Ok(outcome),
     }
 }
 
 /// The input one notice gives one Session, the same however often it comes.
-fn input_for(session: &SessionId, notice: &str) -> Result<MessageId, String> {
+fn input_for(session: &SessionId, notice: &str) -> Result<MessageId, WakeIdentityError> {
     let digest = Sha256::new()
         .chain_update(session.as_str())
         .chain_update([0])
@@ -213,7 +245,7 @@ fn input_for(session: &SessionId, notice: &str) -> Result<MessageId, String> {
         .collect();
     format!("msg_semail_{hex}")
         .parse()
-        .map_err(|_| "a mail wake input identity is invalid".to_owned())
+        .map_err(WakeIdentityError::from)
 }
 
 #[cfg(test)]
