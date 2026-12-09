@@ -35,6 +35,7 @@ unicode-width = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "net", "sync", "macros", "signal"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 pulldown-cmark = { version = "=0.10.3", default-features = false }
 syntect = { workspace = true, features = ["parsing", "default-themes", "regex-onig"] }
 # The pinned dependencies own the native regex implementation and its FFI.

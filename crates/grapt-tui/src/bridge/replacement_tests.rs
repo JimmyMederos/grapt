@@ -28,10 +28,10 @@ fn fixture(frames: Receiver<Delivery>, reconnect: SyncSender<()>) -> Result<Brid
     bridge.fence = Arc::new(AtomicBool::new(false));
     Ok(bridge)
 }
-fn unavailable(reason: &str) -> TransportError {
-    TransportError::Unavailable {
+fn unavailable(reason: &str) -> ReplacementError {
+    ReplacementError::Subscribe(TransportError::Unavailable {
         reason: reason.to_owned(),
-    }
+    })
 }
 fn replacement() -> Result<Delivery> {
     replacement_at(0)
@@ -242,9 +242,9 @@ fn a_pending_reconnect_holds_multi_step_work_but_not_one_shot_calls() -> Result 
 fn a_service_too_old_keeps_its_typed_refusal_and_is_not_retried_as_an_outage() -> Result {
     let (events, retry, mut bridge) = live()?;
     events.send(Delivery::Replacement(
-        Err(TransportError::ServerTooOld {
+        Err(ReplacementError::TooOld(TransportError::ServerTooOld {
             missing: "stream positions",
-        }),
+        })),
         0,
     ))?;
     assert!(matches!(
@@ -297,8 +297,8 @@ fn an_unpositioned_first_frame_refuses_the_service_without_a_replacement() -> Re
 fn a_replacement_from_another_product_is_refused_not_retried_as_an_outage() -> Result {
     let (events, _retry, mut bridge) = live()?;
     events.send(Delivery::Replacement(
-        Err(unavailable(
-            "ready service differs from the launcher-selected product",
+        Err(ReplacementError::Attach(
+            crate::service::AttachError::OtherProduct,
         )),
         0,
     ))?;
@@ -335,8 +335,8 @@ fn a_refused_service_keeps_its_refusal_through_retries_until_one_verifies() -> R
             State::Refused { reason } if reason.contains("launcher-selected"))
     };
     events.send(Delivery::Replacement(
-        Err(unavailable(
-            "ready service differs from the launcher-selected product",
+        Err(ReplacementError::Attach(
+            crate::service::AttachError::OtherProduct,
         )),
         0,
     ))?;

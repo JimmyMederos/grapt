@@ -25,7 +25,9 @@ pub(super) fn prepare_git(
     root: &Path,
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, mcp_call::EffectFailure> {
-    let args: ShellArguments = decode_input(input)?;
+    let args: ShellArguments = decode_input_typed(input).map_err(|error| {
+        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+    })?;
     let inspection = GitInspection::parse(args.command.as_str())
         .filter(|_| args.msys_unconfined != Some(true))
         .ok_or_else(|| mcp_call::EffectFailure::new(ToolFailureReason::PlanMode, REFUSAL.into()))?;

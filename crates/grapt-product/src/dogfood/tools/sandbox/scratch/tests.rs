@@ -22,7 +22,8 @@ fn test_plan_and_scratch(
     };
     let mut policy = plan.policy();
     let mut env = vec![format!("TMPDIR={}", parent.display())];
-    let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)?
+    let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)
+        .map_err(|e| e.to_string())?
         .ok_or("expected private scratch from planner decision")?;
     let scratch_path = std::fs::canonicalize(scratch.path().ok_or("missing scratch path")?)
         .map_err(|e| e.to_string())?;
@@ -78,7 +79,7 @@ fn private_scratch_honors_planner_parent_and_cleans_readonly_subdir() -> Result<
         std::fs::set_permissions(&scratch_path, std::fs::Permissions::from_mode(0o000))
             .map_err(|e| e.to_string())?;
     }
-    scratch.cleanup()?;
+    scratch.cleanup().map_err(|e| e.to_string())?;
     assert!(
         !scratch_path.exists(),
         "private scratch directory survived cleanup: {}",
@@ -120,11 +121,12 @@ fn write_search_only_0300_temp_parent_attaches_and_cleans_up() -> Result<(), Str
         };
         let mut policy = plan.policy();
         let mut env = Vec::new();
-        let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)?
+        let scratch = PrivateScratch::attach(&plan, &mut policy, &mut env)
+            .map_err(|e| e.to_string())?
             .ok_or("expected scratch under 0300 parent")?;
         let scratch_path = scratch.path().ok_or("missing scratch path")?.to_path_buf();
         std::fs::write(scratch_path.join("probe.txt"), "ok").map_err(|e| e.to_string())?;
-        scratch.cleanup()?;
+        scratch.cleanup().map_err(|e| e.to_string())?;
         assert!(!scratch_path.exists());
         Ok(())
     })();
@@ -236,7 +238,7 @@ fn confined_cleanup_unlinks_symlinks_hardlinks_and_unix_sockets_safely() -> Resu
         .map_err(|e| format!("bind unix socket: {e}"))?;
     drop(listener);
 
-    scratch.cleanup()?;
+    scratch.cleanup().map_err(|e| e.to_string())?;
     assert!(!scratch_path.exists());
     assert!(outside.is_dir());
     assert_eq!(
@@ -266,9 +268,9 @@ fn cleanup_after_stop_and_exit_code_preservation() -> Result<(), String> {
     let (scratch, scratch_path, _, _) = test_plan_and_scratch(parent.path())?;
     let skipped = cleanup_after_stop(Some(scratch), false);
     assert!(
-        skipped
-            .as_deref()
-            .is_some_and(|msg| msg.contains("child termination was not confirmed")),
+        skipped.as_ref().is_some_and(|error| error
+            .to_string()
+            .contains("child termination was not confirmed")),
         "expected explicit skip error, got {skipped:?}"
     );
     assert!(
@@ -276,22 +278,29 @@ fn cleanup_after_stop_and_exit_code_preservation() -> Result<(), String> {
         "unreaped cleanup must leave scratch untouched instead of walking against a live child"
     );
     let combined = combine_errors(
-        "sandbox receipt was not delivered".to_owned(),
-        [Some("sandbox reap failed: ECHILD".to_owned()), skipped],
-    );
+        "sandbox receipt was not delivered",
+        [
+            Some("sandbox reap failed: ECHILD".into()),
+            skipped.map(Cause::from),
+        ],
+    )
+    .to_string();
     assert!(combined.contains("sandbox receipt was not delivered"));
     assert!(combined.contains("sandbox reap failed: ECHILD"));
     assert!(combined.contains("child termination was not confirmed"));
 
-    assert_eq!(finish_with_exit_code(0, Ok(())), (0, None));
-    assert_eq!(finish_with_exit_code(42, Ok(())), (42, None));
+    let rendered =
+        |(code, error): (i32, Option<ScratchError>)| (code, error.map(|error| error.to_string()));
+    assert_eq!(rendered(finish_with_exit_code(0, Ok(()))), (0, None));
+    assert_eq!(rendered(finish_with_exit_code(42, Ok(()))), (42, None));
+    let skip = ScratchError::CleanupSkipped.to_string();
     assert_eq!(
-        finish_with_exit_code(0, Err("cleanup boom".to_owned())),
-        (1, Some("cleanup boom".to_owned()))
+        rendered(finish_with_exit_code(0, Err(ScratchError::CleanupSkipped))),
+        (1, Some(skip.clone()))
     );
     assert_eq!(
-        finish_with_exit_code(42, Err("cleanup boom".to_owned())),
-        (42, Some("cleanup boom".to_owned()))
+        rendered(finish_with_exit_code(42, Err(ScratchError::CleanupSkipped))),
+        (42, Some(skip))
     );
 
     let _ = std::fs::remove_dir_all(&scratch_path);
@@ -352,7 +361,7 @@ fn windows_scratch_cleans_readonly_preserves_hardlink_readonly_and_leaf_reparse(
         String::from_utf8_lossy(&mklink.stderr)
     );
 
-    scratch.cleanup()?;
+    scratch.cleanup().map_err(|e| e.to_string())?;
     assert!(
         !scratch_path.exists(),
         "Windows scratch survived cleanup: {}",

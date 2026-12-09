@@ -351,7 +351,11 @@ impl ResponsesDecoder {
         sink.hosted_tool_terminal(
             item.call().clone(),
             "web_search",
-            if item.failed() { Err(text) } else { Ok(text) },
+            if item.failed() {
+                crate::decode_sink::HostedToolOutcome::Failed(text)
+            } else {
+                crate::decode_sink::HostedToolOutcome::Completed(text)
+            },
             state,
         );
     }

@@ -195,7 +195,7 @@ pub(crate) enum CatalogError {
     #[error("{0}")]
     Bounds(String),
     #[error("{0}")]
-    PromptExpansion(String),
+    PromptExpansion(#[source] grapt_plugin::claude::prompt::ExpansionError),
     #[error("plugin command name or description exceeds the command catalog contract")]
     CommandContract,
     #[error("plugin skill requires manual invocation through its slash command")]

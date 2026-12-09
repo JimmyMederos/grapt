@@ -6,14 +6,16 @@ impl DurableContinuation {
     /// Each indexed probe observes the first over-bound row directly; absence
     /// means that family fits, never that a full page was assumed complete.
     #[cfg(test)]
-    pub(super) fn structural_boundary(&self) -> Result<Option<grapt_types::EventSeq>, String> {
+    pub(super) fn structural_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         self.read_projection(|reader| reader.structural_boundary())
     }
 
     #[cfg(test)]
     pub(in crate::dogfood) fn structural_admission(
         &self,
-    ) -> Result<Option<StructuralAdmission>, String> {
+    ) -> Result<Option<StructuralAdmission>, StructuralReadError> {
         self.read_projection(|reader| reader.structural_admission())
     }
 
@@ -69,12 +71,14 @@ impl DurableContinuation {
     /// history since the cut fits.
     pub(in crate::dogfood) fn summary_window_floor(
         &self,
-    ) -> Result<Option<grapt_types::EventSeq>, String> {
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         self.read_projection(|reader| reader.summary_window_floor_at())
     }
 
     #[cfg(test)]
-    pub(super) fn summary_boundary(&self) -> Result<Option<grapt_types::EventSeq>, String> {
+    pub(super) fn summary_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         self.read_projection(|reader| reader.summary_boundary())
     }
 }
@@ -98,11 +102,13 @@ impl DurableContinuation {
 }
 
 impl ContinuationRead<'_, '_> {
-    fn structural_boundary(&self) -> Result<Option<grapt_types::EventSeq>, String> {
+    fn structural_boundary(&self) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         Ok(self.structural_admission()?.map(|admission| admission.seq))
     }
 
-    fn summary_window_floor_at(&self) -> Result<Option<grapt_types::EventSeq>, String> {
+    fn summary_window_floor_at(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         let inbox = self.inbox;
         let retained = retained::RetainedContext::load(
             inbox,
@@ -118,9 +124,9 @@ impl ContinuationRead<'_, '_> {
             inbox.store(),
             &self.continuation.session,
         )?
-        .ok_or("summary window has no history")?
+        .ok_or(StructuralReadError::MissingHistory)?
         .value();
-        let fits = |start: u64| -> Result<bool, String> {
+        let fits = |start: u64| -> Result<bool, StructuralReadError> {
             self.structural_admission_from(inbox, Some(grapt_types::EventSeq::new(start)))
                 .map(|over| over.is_none())
         };
@@ -140,12 +146,12 @@ impl ContinuationRead<'_, '_> {
             grapt_types::EventSeq::new(hi),
         )?
         .map(Some)
-        .ok_or_else(|| "no whole exchange fits the bounds a summary can read".to_owned())
+        .ok_or(StructuralReadError::NoFittingExchange)
     }
 
     pub(in crate::dogfood) fn structural_admission(
         &self,
-    ) -> Result<Option<StructuralAdmission>, String> {
+    ) -> Result<Option<StructuralAdmission>, StructuralReadError> {
         let inbox = self.inbox;
         let retained = retained::RetainedContext::load(
             inbox,
@@ -161,7 +167,7 @@ impl ContinuationRead<'_, '_> {
         &self,
         inbox: &Inbox<S>,
         from: Option<grapt_types::EventSeq>,
-    ) -> Result<Option<StructuralAdmission>, String> {
+    ) -> Result<Option<StructuralAdmission>, StructuralReadError> {
         // Each probe counts at least every row its reader reads, so a window
         // past a read's bound compacts before that read would refuse. The
         // probes ignore history visibility, which only ever counts more.
@@ -225,17 +231,17 @@ impl ContinuationRead<'_, '_> {
     pub(super) fn is_promoted_boundary(
         &self,
         boundary: grapt_types::EventSeq,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, StructuralReadError> {
         let inbox = self.inbox;
         boundary::is_promoted(inbox.store(), &self.continuation.session, boundary)
-            .map_err(String::from)
+            .map_err(StructuralReadError::from)
     }
 
     /// Find the newest complete-history boundary before a failed window.
     pub(super) fn preceding_summary_cut(
         &self,
         before: Option<grapt_types::EventSeq>,
-    ) -> Result<Option<grapt_types::EventSeq>, String> {
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         let inbox = self.inbox;
         let retained = retained::RetainedContext::load(
             inbox,
@@ -252,7 +258,7 @@ impl ContinuationRead<'_, '_> {
         )?;
         let current = inbox
             .promoted_input(&self.continuation.session, &self.continuation.input)
-            .map_err(|error| error.to_string())?;
+            .map_err(StructuralReadError::UnreadableInput)?;
         let current = grapt_types::EventSeq::new(current.seq);
         let current = (from.is_none_or(|from| current >= from)
             && current.value() < before.map_or(i64::MAX as u64, |before| before.value()))
@@ -265,7 +271,9 @@ impl ContinuationRead<'_, '_> {
     /// call's output, would keep the call and lose the output (SC-REL-08), so
     /// it moves back to the exchange's opening and the whole exchange stays in
     /// the exact retained history. Any other bound is returned unchanged.
-    pub(super) fn summary_boundary(&self) -> Result<Option<grapt_types::EventSeq>, String> {
+    pub(super) fn summary_boundary(
+        &self,
+    ) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
         let Some(bound) = self.structural_boundary()? else {
             return Ok(None);
         };
@@ -300,7 +308,7 @@ fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
-) -> Result<Option<grapt_types::EventSeq>, String> {
+) -> Result<Option<grapt_types::EventSeq>, StructuralReadError> {
     let unpreviewed_builtins: Vec<&str> = crate::dogfood::tools::BUILTIN_TOOL_NAMES
         .iter()
         .copied()
@@ -318,7 +326,7 @@ fn declared_bytes_over<S: grapt_session::inbox::ExposedStore>(
             unpreviewed_tools: &unpreviewed_builtins,
         }),
     )
-    .map_err(String::from)
+    .map_err(StructuralReadError::from)
 }
 
 /// Every structural bound must mirror the read it guards; the agent-mail
@@ -328,3 +336,38 @@ const _: () =
 /// A compaction reads its whole window through the recent projection, which
 /// must hold every row the history fold it summarizes may hold.
 const _: () = assert!(grapt_session::MAX_HISTORY_ROWS < recent::MAX_RECENT_WINDOW_ROWS);
+
+impl ReadFailure for StructuralReadError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::ReadFailed(error)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum StructuralReadError {
+    #[error("{0}")]
+    UnreadableInput(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    UnreadableRetained(#[from] super::retained::RetainedError),
+    #[error("{0}")]
+    ReadFailed(#[source] grapt_store::gateway::GatewayError),
+    #[error("summary window has no history")]
+    MissingHistory,
+    #[error("no whole exchange fits the bounds a summary can read")]
+    NoFittingExchange,
+}
+
+#[cfg(test)]
+impl From<StructuralReadError> for String {
+    fn from(error: StructuralReadError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<StructuralReadError> for grapt_runtime::PlanRefusal {
+    fn from(error: StructuralReadError) -> Self {
+        Self::from(error.to_string())
+    }
+}

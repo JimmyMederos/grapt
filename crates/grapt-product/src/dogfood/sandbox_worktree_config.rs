@@ -114,7 +114,7 @@ fn report_failure(session: &SessionId, error: &str) {
 }
 
 async fn inspect(root: &Path, service: &Path) -> Result<Option<PathBuf>, String> {
-    if !tools::sandbox::windows_enabled(root, service)? {
+    if !tools::sandbox::windows_enabled(root, service).map_err(|error| error.to_string())? {
         return Ok(None);
     }
     missing(root).await

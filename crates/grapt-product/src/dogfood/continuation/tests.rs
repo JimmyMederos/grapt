@@ -412,7 +412,7 @@ fn writer_tool_projection(
 ) -> Result<ToolProjection, String> {
     let (artifacts, session, call) = (Arc::clone(artifacts), session.clone(), call.clone());
     super::test_support::on_test_writer(gateway, move |inbox| {
-        tool_projection(inbox.store(), &artifacts, &session, &call)
+        tool_projection(inbox.store(), &artifacts, &session, &call).map_err(String::from)
     })?
 }
 
@@ -435,6 +435,7 @@ fn writer_history(
             cursor,
             offset,
         )
+        .map_err(String::from)
     })?
 }
 
@@ -932,7 +933,10 @@ fn an_empty_durable_action_is_refused() {
     };
     match super::tool_name("", &call) {
         Ok(name) => panic!("an empty action must not reconstruct: {}", name.as_str()),
-        Err(refusal) => assert!(refusal.contains("unusable durable action"), "{refusal}"),
+        Err(refusal) => assert!(
+            refusal.to_string().contains("unusable durable action"),
+            "{refusal}"
+        ),
     }
 }
 

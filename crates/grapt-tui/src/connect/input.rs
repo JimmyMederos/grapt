@@ -1,6 +1,50 @@
 use super::*;
 use grapt_schema::Optional;
 
+/// Why the connection dialog's input cannot be sent yet; each names the fix.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum InputError {
+    #[error("No provider selected")]
+    NoProvider,
+    #[error("Enter a connection label.")]
+    MissingLabel,
+    #[error("Type disconnect to confirm.")]
+    ConfirmDisconnect,
+    #[error("Connection dialog closed")]
+    DialogClosed,
+    #[error("Choose an option")]
+    ChooseOption,
+    #[error("Invalid sign-in answers")]
+    InvalidAnswers(#[source] serde_json::Error),
+    #[error("Enter the model ID that this context window belongs to.")]
+    ContextWithoutModel,
+    #[error("Enter the model's context window in tokens (512 to 16777216).")]
+    ContextWindow,
+    #[error("Enter the API base URL.")]
+    MissingBaseUrl,
+    #[error("Enter the protocol as chat, responses or anthropic.")]
+    Protocol,
+    #[error("Invalid connection input")]
+    InvalidInput(#[source] serde_json::Error),
+    /// The bounded DTO's refusal, which it reports only as text.
+    #[error("Invalid connection input")]
+    InvalidGatewayInput(&'static str),
+    #[error("Paste the service-account JSON key.")]
+    MissingServiceAccount,
+    #[error("Enter an API key.")]
+    MissingKey,
+    #[error("Enter a region and model ID.")]
+    BedrockFields,
+    #[error("Enter the workspace URL and model ID.")]
+    DatabricksFields,
+    #[error("Enter an Azure endpoint, catalog model and deployment name.")]
+    AzureFields,
+    #[error("Input is too long.")]
+    TooLong,
+    #[error("Enter a token, account ID, gateway ID and model provider.")]
+    GatewayFields,
+}
+
 impl Connect {
     pub fn key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
@@ -20,7 +64,7 @@ impl Connect {
         };
         if let Screen::Gateway(draft) = &mut pane.screen {
             if let Err(error) = draft.key(key) {
-                pane.notice = error;
+                pane.notice = error.to_string();
             }
             return;
         }
@@ -124,7 +168,7 @@ impl Connect {
         };
         if let Screen::Gateway(draft) = &mut pane.screen {
             if let Err(error) = draft.paste(text) {
-                pane.notice = error;
+                pane.notice = error.to_string();
             }
             return;
         }
@@ -176,10 +220,10 @@ impl Connect {
     }
     fn enter(&mut self) {
         if let Err(error) = self.submit() {
-            self.error(error);
+            self.error(error.to_string());
         }
     }
-    fn submit(&mut self) -> Result<(), String> {
+    fn submit(&mut self) -> Result<(), InputError> {
         let entries = self.entries();
         let Some(pane) = &mut self.pane else {
             return Ok(());
@@ -207,7 +251,7 @@ impl Connect {
                 let id = pane
                     .provider
                     .as_ref()
-                    .ok_or("No provider selected")?
+                    .ok_or(InputError::NoProvider)?
                     .id()
                     .get()
                     .clone();
@@ -224,7 +268,7 @@ impl Connect {
             }
             Screen::Rename(id) => {
                 if pane.input.trim().is_empty() {
-                    return Err("Enter a connection label.".into());
+                    return Err(InputError::MissingLabel);
                 }
                 Request::Rename(
                     id.clone(),
@@ -235,7 +279,7 @@ impl Connect {
             }
             Screen::Remove(id) => {
                 if pane.input != "disconnect" {
-                    return Err("Type disconnect to confirm.".into());
+                    return Err(InputError::ConfirmDisconnect);
                 }
                 Request::Remove(id.clone())
             }
@@ -243,7 +287,7 @@ impl Connect {
         self.request(request);
         Ok(())
     }
-    fn submit_choice(&mut self) -> Result<(), String> {
+    fn submit_choice(&mut self) -> Result<(), InputError> {
         let Some(pane) = &mut self.pane else {
             return Ok(());
         };
@@ -299,8 +343,8 @@ impl Connect {
         }
     }
 
-    fn advance_prompt(&mut self, answered: bool) -> Result<(), String> {
-        let pane = self.pane.as_mut().ok_or("Connection dialog closed")?;
+    fn advance_prompt(&mut self, answered: bool) -> Result<(), InputError> {
+        let pane = self.pane.as_mut().ok_or(InputError::DialogClosed)?;
         let Screen::Prompt {
             method,
             index,
@@ -324,7 +368,7 @@ impl Connect {
                             .get()
                             .as_slice()
                             .get(pane.selected)
-                            .ok_or("Choose an option")?
+                            .ok_or(InputError::ChooseOption)?
                             .value()
                             .get()
                             .as_str()
@@ -350,14 +394,14 @@ impl Connect {
         let id = pane
             .provider
             .as_ref()
-            .ok_or("No provider selected")?
+            .ok_or(InputError::NoProvider)?
             .id()
             .get()
             .clone();
         let body: IntegrationOAuthConnectRequestDto = serde_json::from_value(
             serde_json::json!({"methodID":method.id().get().as_str(), "inputs":inputs}),
         )
-        .map_err(|_| "Invalid sign-in answers")?;
+        .map_err(InputError::InvalidAnswers)?;
         self.request(Request::OAuth(id, body));
         Ok(())
     }
@@ -365,34 +409,30 @@ impl Connect {
 impl Pane {
     /// An endpoint connect: a model and its window are optional, and an
     /// endpoint named without a model offers every model it serves.
-    fn endpoint_request(&self) -> Result<CustomProviderRequestDto, String> {
+    fn endpoint_request(&self) -> Result<CustomProviderRequestDto, InputError> {
         let model = self.model.trim();
         let context = self.context.trim();
         let context_window = match context {
             "" => Optional::absent(),
-            _ if model.is_empty() => {
-                return Err("Enter the model ID that this context window belongs to.".into())
-            }
+            _ if model.is_empty() => return Err(InputError::ContextWithoutModel),
             _ => Optional::present(
                 context
                     .parse::<u32>()
                     .ok()
                     .filter(|context| (512..=16_777_216).contains(context))
-                    .ok_or("Enter the model's context window in tokens (512 to 16777216).")?,
+                    .ok_or(InputError::ContextWindow)?,
             ),
         };
         let endpoint = self.endpoint_base();
         if endpoint.is_empty() {
-            return Err("Enter the API base URL.".into());
+            return Err(InputError::MissingBaseUrl);
         }
         let protocol = match self.protocol.trim() {
             "" if self.custom() => Optional::absent(),
             "chat" if self.custom() => Optional::present(CustomProtocolDto::Chat),
             "responses" if self.custom() => Optional::present(CustomProtocolDto::Responses),
             "anthropic" if self.custom() => Optional::present(CustomProtocolDto::Anthropic),
-            _ if self.custom() => {
-                return Err("Enter the protocol as chat, responses or anthropic.".into())
-            }
+            _ if self.custom() => return Err(InputError::Protocol),
             _ => Optional::absent(),
         };
         Ok(CustomProviderRequestDto {
@@ -407,9 +447,9 @@ impl Pane {
         })
     }
 }
-fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, String> {
+fn dto_string(value: &str) -> Result<grapt_api::u3a::DtoString, InputError> {
     serde_json::from_value(serde_json::Value::String(value.into()))
-        .map_err(|_| "Invalid connection input".into())
+        .map_err(InputError::InvalidInput)
 }
 
 fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
@@ -441,11 +481,11 @@ fn cycle_key_field(pane: &mut Pane, key: KeyEvent) {
     }
 }
 
-fn key_request(pane: &mut Pane) -> Result<Request, String> {
+fn key_request(pane: &mut Pane) -> Result<Request, InputError> {
     let id = pane
         .provider
         .as_ref()
-        .ok_or("No provider selected")?
+        .ok_or(InputError::NoProvider)?
         .id()
         .get()
         .clone();
@@ -459,11 +499,10 @@ fn key_request(pane: &mut Pane) -> Result<Request, String> {
         })
     {
         return Err(if pane.is_vertex() {
-            "Paste the service-account JSON key."
+            InputError::MissingServiceAccount
         } else {
-            "Enter an API key."
-        }
-        .into());
+            InputError::MissingKey
+        });
     }
     let key = dto_string(if pane.aws_chain || pane.azure_cli || pane.google_adc {
         ""
@@ -520,10 +559,10 @@ fn key_request(pane: &mut Pane) -> Result<Request, String> {
     ))
 }
 
-fn bedrock_request(pane: &Pane) -> Result<Optional<BedrockProviderRequestDto>, String> {
+fn bedrock_request(pane: &Pane) -> Result<Optional<BedrockProviderRequestDto>, InputError> {
     let bedrock = if pane.bedrock() {
         if pane.region.trim().is_empty() || pane.model.trim().is_empty() {
-            return Err("Enter a region and model ID.".into());
+            return Err(InputError::BedrockFields);
         }
         Optional::present(BedrockProviderRequestDto {
             auth: if pane.aws_chain {
@@ -558,7 +597,7 @@ fn endpoint_request(
         Optional<CustomProviderRequestDto>,
         Optional<DatabricksProviderRequestDto>,
     ),
-    String,
+    InputError,
 > {
     let (custom, databricks) = if pane.databricks() {
         let context_window = pane
@@ -567,9 +606,9 @@ fn endpoint_request(
             .parse::<u32>()
             .ok()
             .filter(|context| (512..=16_777_216).contains(context))
-            .ok_or("Enter the model's context window in tokens (512 to 16777216).")?;
+            .ok_or(InputError::ContextWindow)?;
         if pane.endpoint.trim().is_empty() || pane.model.trim().is_empty() {
-            return Err("Enter the workspace URL and model ID.".into());
+            return Err(InputError::DatabricksFields);
         }
         (
             Optional::absent(),
@@ -590,13 +629,13 @@ fn endpoint_request(
     Ok((custom, databricks))
 }
 
-fn azure_request(pane: &Pane) -> Result<Optional<AzureProviderRequestDto>, String> {
+fn azure_request(pane: &Pane) -> Result<Optional<AzureProviderRequestDto>, InputError> {
     let azure = if pane.azure() {
         if pane.endpoint.trim().is_empty()
             || pane.model.trim().is_empty()
             || pane.deployment.trim().is_empty()
         {
-            return Err("Enter an Azure endpoint, catalog model and deployment name.".into());
+            return Err(InputError::AzureFields);
         }
         Optional::present(AzureProviderRequestDto {
             auth: Optional::present(if pane.azure_cli {

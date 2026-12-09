@@ -34,8 +34,8 @@ impl ProductCompactor {
                 .provider_compaction(context.clone(), id, &mut retained_prefix)
                 .await
                 .map(|provider| (prepared, provider))
-                .map_err(str::to_owned),
-            Err(reason) => Err(reason.to_string()),
+                .map_err(ServerAttemptError::ProviderRefused),
+            Err(error) => Err(ServerAttemptError::PreparationFailed(error)),
         };
         if context.cancellation.signal().borrow().is_some() {
             return Err(failed("provider compaction cancelled before publication"));
@@ -50,8 +50,7 @@ impl ProductCompactor {
                     context.trigger,
                     None,
                     None,
-                )
-                .map_err(failed)?;
+                )?;
                 crate::diagnostics::report(format!(
                     "session {}: compaction: path: openai-server",
                     self.continuation.session
@@ -74,7 +73,7 @@ impl ProductCompactor {
                     self.continuation.session
                 ));
                 Ok(ServerAttempt::Fallback(retained::ServerOutcome::Fallback {
-                    reason,
+                    reason: reason.to_string(),
                 }))
             }
         }
@@ -82,15 +81,19 @@ impl ProductCompactor {
 
     /// The fitting request admission planned, and the summary preparation
     /// for the cut a provider compaction of it retains from.
-    fn provider_cut(&self, id: &CompactionId, budget: u64) -> Result<SummaryPreparation, String> {
+    fn provider_cut(
+        &self,
+        id: &CompactionId,
+        budget: u64,
+    ) -> Result<SummaryPreparation, ProviderCutError> {
         let fallback_coverage = self.admission_diagnosis.covered();
         self.admission_diagnosis
             .retain_fitting_request(budget)
-            .map_err(str::to_owned)
+            .map_err(ProviderCutError::CodingRequestRefused)
             .and_then(|()| {
                 self.continuation
                     .prepare_provider_summary(&self.prompt, id, budget)
-                    .map_err(|reason| reason.to_string())
+                    .map_err(ProviderCutError::SummaryPreparationFailed)
             })
             .and_then(|prepared| {
                 if self.admission_diagnosis.covered() == fallback_coverage {
@@ -103,11 +106,11 @@ impl ProductCompactor {
                 let estimate = self
                     .admission_diagnosis
                     .rebuilt_estimate(&minimum, budget)
-                    .map_err(|_| "retained context accounting failed".to_owned())?;
+                    .map_err(|_failure| ProviderCutError::RetentionAccountingFailed { _failure })?;
                 if estimate
                     .is_some_and(|(count, reserve)| !super::admission::fits(count, reserve, budget))
                 {
-                    return Err("retained tail exceeds provider compaction budget".to_owned());
+                    return Err(ProviderCutError::RetainedTailTooLarge);
                 }
                 Ok(prepared)
             })
@@ -343,4 +346,28 @@ fn validated_compaction(
         tokens: owner.tokens.unwrap_or((None, None)),
         ignored_text_bytes: owner.text.len(),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ProviderCutError {
+    #[error("{0}")]
+    CodingRequestRefused(&'static str),
+    #[error("{0}")]
+    SummaryPreparationFailed(
+        #[source] crate::dogfood::continuation::summarization::PreparationError,
+    ),
+    #[error("retained context accounting failed")]
+    RetentionAccountingFailed {
+        _failure: grapt_types::ContextFailure,
+    },
+    #[error("retained tail exceeds provider compaction budget")]
+    RetainedTailTooLarge,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ServerAttemptError {
+    #[error("{0}")]
+    ProviderRefused(&'static str),
+    #[error("{0}")]
+    PreparationFailed(#[source] ProviderCutError),
 }

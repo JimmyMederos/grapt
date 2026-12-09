@@ -162,7 +162,7 @@ fn start_with(items: &[CodexInputItem], budget: usize) -> Result<Option<usize>, 
         .enumerate()
         .map(|(seq, item)| (seq as u64, item))
         .collect();
-    quote_start(&rows, |skip| Ok(rows.len() - skip <= budget))
+    quote_start(&rows, |skip| Ok(rows.len() - skip <= budget)).map_err(String::from)
 }
 
 /// Calls and outputs interleave in commit order. A quote that starts after

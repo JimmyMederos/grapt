@@ -6,7 +6,7 @@ mod usage;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 pub(in crate::dogfood) use usage::{
-    auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage,
+    auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,
 };
 
 use grapt_provider::{CodexInputItem, ProviderRequest};

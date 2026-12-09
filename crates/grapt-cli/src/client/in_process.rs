@@ -15,7 +15,13 @@ pub(super) fn status_error(status: u16) -> ApiClientError {
 /// past its bound is a response too large to read.
 pub(super) fn refused(error: LocalError) -> ApiClientError {
     match error {
-        LocalError::RefusalUnread { status, .. } => status_error(status),
+        LocalError::RefusalUnread { status, source } => match StatusCode::from_u16(status) {
+            Ok(status) => ApiClientError::LocalStatus {
+                status,
+                source: *source,
+            },
+            Err(_) => ApiClientError::Decode,
+        },
         LocalError::TooLarge { status, .. } if !(200..300).contains(&status) => {
             status_error(status)
         }

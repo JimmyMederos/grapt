@@ -201,9 +201,9 @@ pub(super) fn select_recent(
     entries: &[ConversationEntry],
     keep_tokens: u64,
     previous_recent: &Utf16Text,
-) -> Result<(Vec<u16>, Vec<u16>, Utf16Text), String> {
+) -> Result<(Vec<u16>, Vec<u16>, Utf16Text), RecentProjectionError> {
     if entries.is_empty() {
-        return Err("compaction conversation is empty".to_owned());
+        return Err(RecentProjectionError::EmptyConversation);
     }
     let mut split = walk_split(entries, keep_tokens);
     if split == 0 {
@@ -254,7 +254,7 @@ pub(super) const RECENT_CLIPPED_MARKER: &str = "[Earlier recent context truncate
 /// half can outgrow the DTO string bound; compaction never fails on it.
 /// Past the bound, the OLDEST text is dropped behind
 /// the marker so the latest turns survive. A surrogate pair is never split.
-fn publish(recent: &[u16]) -> Result<Utf16Text, String> {
+fn publish(recent: &[u16]) -> Result<Utf16Text, RecentProjectionError> {
     if let Ok(public) = Utf16Text::try_new(recent.to_vec()) {
         return Ok(public);
     }
@@ -283,7 +283,7 @@ fn publish(recent: &[u16]) -> Result<Utf16Text, String> {
     }
     let mut clipped = marker;
     clipped.extend_from_slice(&recent[start..]);
-    Utf16Text::try_new(clipped).map_err(|error| error.to_owned())
+    Utf16Text::try_new(clipped).map_err(RecentProjectionError::InvalidPublishedText)
 }
 
 /// The entries joined with the oracle blank-line separator.
@@ -301,43 +301,99 @@ fn join_entry_units(entries: &[ConversationEntry]) -> Vec<u16> {
 /// Why a recent window could not be read. Only a capacity refusal, built
 /// where a bound is hit, lets a later start be tried: every other refusal
 /// is evidence. Either way the text is the producer's own message.
-#[derive(Debug)]
-pub(super) enum WindowError {
-    Capacity(String),
-    Failed(String),
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WindowError {
+    #[error("{0}")]
+    Capacity(&'static str),
+    #[error("{0}")]
+    CapturedMail(#[from] grapt_session::inbox::operation_mail::PresentedRowsError),
+    #[error("{prefix}: {source}")]
+    History {
+        prefix: &'static str,
+        #[source]
+        source: grapt_session::HistoryReadError,
+    },
+    #[error("recent assistant history is malformed: {0}")]
+    MalformedHistory(#[source] grapt_session::history::HistoryError),
+    #[error("{0}")]
+    PromotedInputs(#[from] grapt_session::inbox::promoted_read::PromotedReadError),
+    #[error("{0}")]
+    Artifact(#[from] artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    Tool(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("recent conversation entries share sequence {0}")]
+    DuplicateSequence(u64),
+    #[error("tool {0} terminal has no recorded call in the recent window")]
+    TerminalWithoutCall(ToolCallId),
+    #[error("tool {0} terminal does not follow its call")]
+    TerminalBeforeCall(ToolCallId),
+    #[error("tool {0} has more than one durable terminal in the recent window")]
+    DuplicateTerminal(ToolCallId),
+    #[error("tool {0} has no recorded name for the recent projection")]
+    MissingToolName(ToolCallId),
+    #[error("tool {0} has no recorded call in the recent window")]
+    MissingToolCall(ToolCallId),
 }
 
-impl From<grapt_session::inbox::promoted_read::PromotedReadError> for WindowError {
-    fn from(error: grapt_session::inbox::promoted_read::PromotedReadError) -> Self {
-        Self::Failed(error.to_string())
+impl From<&'static str> for WindowError {
+    fn from(detail: &'static str) -> Self {
+        Self::Invalid(detail)
     }
 }
 
-impl From<String> for WindowError {
-    fn from(detail: String) -> Self {
-        Self::Failed(detail)
+impl From<history_tool::ToolHistoryError> for WindowError {
+    fn from(error: history_tool::ToolHistoryError) -> Self {
+        Self::Tool(Box::new(error))
     }
 }
 
-impl From<&str> for WindowError {
-    fn from(detail: &str) -> Self {
-        Self::Failed(detail.to_owned())
-    }
-}
-
-impl std::fmt::Display for WindowError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl WindowError {
+    fn is_capacity(&self) -> bool {
+        use grapt_session::inbox::operation_mail::PresentedRowsError;
+        use grapt_session::HistoryReadError;
         match self {
-            Self::Capacity(detail) | Self::Failed(detail) => formatter.write_str(detail),
+            Self::Capacity(_)
+            | Self::CapturedMail(
+                PresentedRowsError::Rows { .. } | PresentedRowsError::SourceBytes { .. },
+            )
+            | Self::History {
+                source: HistoryReadError::WindowDataTooLong { .. },
+                ..
+            } => true,
+            Self::CapturedMail(PresentedRowsError::Failed(_))
+            | Self::History {
+                source:
+                    HistoryReadError::Visibility(_)
+                    | HistoryReadError::Store { .. }
+                    | HistoryReadError::TooLong { .. }
+                    | HistoryReadError::ToolCallPageTooLong { .. }
+                    | HistoryReadError::WindowTooLong { .. }
+                    | HistoryReadError::AttemptUsageTooLong { .. }
+                    | HistoryReadError::Corrupt { .. }
+                    | HistoryReadError::Fold(_),
+                ..
+            }
+            | Self::MalformedHistory(_)
+            | Self::PromotedInputs(_)
+            | Self::Artifact(_)
+            | Self::Tool(_)
+            | Self::Invalid(_)
+            | Self::MissingToolCall(_)
+            | Self::MissingToolName(_)
+            | Self::DuplicateTerminal(_)
+            | Self::TerminalBeforeCall(_)
+            | Self::TerminalWithoutCall(_)
+            | Self::DuplicateSequence(_) => false,
         }
     }
 }
 
+#[cfg(test)]
 impl From<WindowError> for String {
     fn from(error: WindowError) -> Self {
-        match error {
-            WindowError::Capacity(detail) | WindowError::Failed(detail) => detail,
-        }
+        error.to_string()
     }
 }
 
@@ -346,10 +402,10 @@ impl From<WindowError> for String {
 pub(super) fn charge_recent(
     budget: &mut usize,
     charge: usize,
-    refusal: &str,
+    refusal: &'static str,
 ) -> Result<(), WindowError> {
     if *budget < charge {
-        return Err(WindowError::Capacity(refusal.to_owned()));
+        return Err(WindowError::Capacity(refusal));
     }
     *budget -= charge;
     Ok(())
@@ -426,17 +482,7 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
         Some(until_seq),
         until,
         Some(&mut budget),
-    )
-    .map_err(|error| {
-        use grapt_session::inbox::operation_mail::PresentedRowsError;
-        match error {
-            PresentedRowsError::Failed(error) => WindowError::Failed(error.to_string()),
-            capacity @ (PresentedRowsError::Rows { .. }
-            | PresentedRowsError::SourceBytes { .. }) => {
-                WindowError::Capacity(capacity.to_string())
-            }
-        }
-    })? {
+    )? {
         entries.push(ConversationEntry {
             seq,
             user: false,
@@ -489,9 +535,7 @@ fn conversation_entries<S: grapt_session::inbox::ExposedStore>(
     entries.sort_by_key(|entry| entry.seq);
     for pair in entries.windows(2) {
         if pair[0].seq == pair[1].seq {
-            return Err(
-                format!("recent conversation entries share sequence {}", pair[0].seq).into(),
-            );
+            return Err(WindowError::DuplicateSequence(pair[0].seq));
         }
     }
     Ok(entries)
@@ -514,18 +558,11 @@ fn assistant_messages(
             MAX_RECENT_WINDOW_ROWS,
             MAX_RECENT_MATERIALIZATION_BYTES,
         )
-        .map_err(|error| {
-            let text = format!("recent assistant history is unreadable: {error}");
-            match error {
-                grapt_session::HistoryReadError::WindowDataTooLong { .. } => {
-                    WindowError::Capacity(text)
-                }
-                _ => WindowError::Failed(text),
-            }
+        .map_err(|source| WindowError::History {
+            prefix: "recent assistant history is unreadable",
+            source,
         })?;
-    Ok(folded
-        .messages()
-        .map_err(|error| format!("recent assistant history is malformed: {error}"))?)
+    folded.messages().map_err(WindowError::MalformedHistory)
 }
 
 /// The window's recorded calls by identity and their one terminal each,
@@ -546,30 +583,20 @@ impl<'a> WindowTools<'a> {
             HashMap::with_capacity(outputs.len());
         for output in outputs {
             if terminals.insert(output.call.clone(), output).is_some() {
-                return Err(format!(
-                    "tool {} has more than one durable terminal in the recent window",
-                    output.call
-                )
-                .into());
+                return Err(WindowError::DuplicateTerminal(output.call.clone()));
             }
         }
         for call in calls {
             if let Some(output) = terminals.get(&call.call) {
                 if output.seq <= call.seq {
-                    return Err(
-                        format!("tool {} terminal does not follow its call", call.call).into(),
-                    );
+                    return Err(WindowError::TerminalBeforeCall(call.call.clone()));
                 }
             }
         }
         let call_ids: HashSet<&ToolCallId> = calls.iter().map(|call| &call.call).collect();
         for output in outputs {
             if !call_ids.contains(&output.call) {
-                return Err(format!(
-                    "tool {} terminal has no recorded call in the recent window",
-                    output.call
-                )
-                .into());
+                return Err(WindowError::TerminalWithoutCall(output.call.clone()));
             }
         }
         Ok(Self {
@@ -622,18 +649,18 @@ impl<'a> WindowTools<'a> {
         message: &grapt_session::AssistantMessage,
         call: &ToolCallId,
         seq: u64,
-    ) -> Result<Part, String> {
+    ) -> Result<Part, WindowError> {
         let stored = self
             .calls
             .get(&seq)
             .filter(|stored| stored.message == message.message)
-            .ok_or_else(|| format!("tool {call} has no recorded call in the recent window"))?;
+            .ok_or_else(|| WindowError::MissingToolCall(call.clone()))?;
         let call = &stored.call;
         let name = stored
             .tool
             .as_ref()
             .map(|name| name.as_str().to_owned())
-            .ok_or_else(|| format!("tool {call} has no recorded name for the recent projection"))?;
+            .ok_or_else(|| WindowError::MissingToolName(call.clone()))?;
         let input = stored.arguments.as_str().to_owned();
         Ok(match self.terminals.get(call) {
             Some(output) if output.error.is_some() => Part::Tool {
@@ -678,7 +705,7 @@ fn held_text(
             .ok_or("recent conversation overflows the request context bound")?,
         "recent conversation exceeds the request context bound",
     )?;
-    let text = read_text(
+    let text = read_artifact_text(
         artifacts,
         held.item.payload(),
         held.disposition,
@@ -688,7 +715,7 @@ fn held_text(
 }
 
 mod chain;
-pub(in crate::dogfood) use chain::{recent_chain, ChainCursor, TokenEstimates};
+pub(in crate::dogfood) use chain::{recent_chain, ChainCursor, RecentLineageError, TokenEstimates};
 mod window;
 #[cfg(test)]
 pub(super) use window::user_inputs_after;
@@ -702,20 +729,81 @@ pub(super) fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     head: u64,
-) -> Result<Utf16Text, String> {
+) -> Result<Utf16Text, RecentPreparationError> {
     let (window_from, previous_recent) = recent_chain(inbox, artifacts, session)?
         .last()
         .map_or((0u64, Utf16Text::empty()), |step| {
             (step.from, step.recent.clone())
         });
-    window_recent(
+    Ok(window_recent(
         inbox,
         artifacts,
         session,
         window_from,
         head,
         &previous_recent,
-    )
+    )?)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum RecentPreparationError {
+    #[error("{0}")]
+    Lineage(#[from] RecentLineageError),
+    #[error("{0}")]
+    Projection(#[from] RecentProjectionError),
+}
+
+#[cfg(test)]
+impl From<RecentPreparationError> for String {
+    fn from(error: RecentPreparationError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum RecentProjectionError {
+    #[error("compaction conversation is empty")]
+    EmptyConversation,
+    #[error("{0}")]
+    InvalidPublishedText(&'static str),
+    #[error("{0}")]
+    WindowUnreadable(#[from] WindowError),
+    #[error("{0}")]
+    UnreadableVisibility(#[source] grapt_store::history_visibility::VisibilityError),
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("recent window start exceeds SQLite range")]
+    StartOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("recent window head exceeds SQLite range")]
+    HeadOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("recent exchange identity length is negative")]
+    NegativeIdentityLength(#[source] std::num::TryFromIntError),
+    #[error("the latest recent exchange exceeds the request context bound")]
+    LatestExchangeTooLarge,
+    #[error("recent exchange sequence is negative")]
+    NegativeExchangeSequence,
+    #[error("recent promoted inputs exceed their {} bound", MAX_RECENT_WINDOW_ROWS)]
+    UserRowBound,
+    #[error("recent exchange rows exceed their {} bound", MAX_RECENT_WINDOW_ROWS)]
+    ExchangeRowBound,
+    #[error(
+        "recent exchange identity exceeds its {}-byte read bound",
+        MAX_RECENT_ID_BYTES
+    )]
+    ExchangeIdentityBound,
+    #[error("recent promoted message sequence {seq} is negative")]
+    NegativeUserSequence {
+        seq: i64,
+        #[source]
+        source: std::num::TryFromIntError,
+    },
+}
+
+#[cfg(test)]
+impl From<RecentProjectionError> for String {
+    fn from(error: RecentProjectionError) -> Self {
+        error.to_string()
+    }
 }
 
 #[cfg(test)]

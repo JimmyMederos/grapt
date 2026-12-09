@@ -1,23 +1,56 @@
 // Copyright 2023-2026 SpaceXAI. Licensed under Apache-2.0.
 // Modified for bounded, single-pass command prompts, one-based positional arguments and quoted argument grouping.
-mod claude;
 
 const MAX_BYTES: usize = 64 * 1024;
 
+/// Why a command's arguments could not be split into words.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SplitError {
+    #[error("Command exceeds 64 arguments; draft kept")]
+    TooManyArguments,
+    #[error("Unclosed quoted command argument; draft kept")]
+    UnclosedQuote,
+}
+
+/// Why a command template could not become a prompt.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ExpandError {
+    #[error("Command template or arguments exceed 64 KiB; draft kept")]
+    InputTooLarge,
+    #[error("Command needs argument ${0}; draft kept")]
+    MissingArgument(char),
+    #[error("Command template is empty; draft kept")]
+    EmptyTemplate,
+    #[error("Expanded command exceeds 64 KiB; draft kept")]
+    OutputTooLarge,
+    #[error("{0}")]
+    Split(#[from] SplitError),
+    /// The plugin prompt expander reports its refusal only as text.
+    #[error("{0}")]
+    PluginTemplate(String),
+}
+
 #[cfg(test)]
-pub(crate) fn expand(template: &str, arguments: &str) -> Result<String, String> {
+pub(crate) fn expand(template: &str, arguments: &str) -> Result<String, ExpandError> {
     expand_with_paths(template, arguments, None)
 }
 pub(crate) fn expand_with_paths(
     template: &str,
     arguments: &str,
     paths: Option<&grapt_client::wire::ClaudePluginPaths>,
-) -> Result<String, String> {
+) -> Result<String, ExpandError> {
     if let Some(paths) = paths {
-        return claude::expand(template, arguments, paths);
+        // Command previews share argument substitution with skill activation.
+        let paths = grapt_plugin_prompt::Paths {
+            root: &paths.root,
+            data: &paths.data,
+            project: &paths.project,
+        };
+        return grapt_plugin_prompt::expand(template, arguments, &paths)
+            .map_err(ExpandError::PluginTemplate);
     }
     if template.len() > MAX_BYTES || arguments.len() > MAX_BYTES {
-        return Err("Command template or arguments exceed 64 KiB; draft kept".into());
+        return Err(ExpandError::InputTooLarge);
     }
     let mut output = String::new();
     let mut rest = template;
@@ -59,9 +92,7 @@ pub(crate) fn expand_with_paths(
             let value = words
                 .as_ref()
                 .and_then(|values| values.get(index))
-                .ok_or_else(|| {
-                    format!("Command needs argument ${}; draft kept", char::from(digit))
-                })?;
+                .ok_or(ExpandError::MissingArgument(char::from(digit)))?;
             if last == Some(digit) {
                 let remainder = words
                     .as_ref()
@@ -84,20 +115,20 @@ pub(crate) fn expand_with_paths(
         append(&mut output, arguments)?;
     }
     if output.trim().is_empty() {
-        return Err("Command template is empty; draft kept".into());
+        return Err(ExpandError::EmptyTemplate);
     }
     Ok(output)
 }
 
-fn append(output: &mut String, part: &str) -> Result<(), String> {
+fn append(output: &mut String, part: &str) -> Result<(), ExpandError> {
     if output.len().saturating_add(part.len()) > MAX_BYTES {
-        return Err("Expanded command exceeds 64 KiB; draft kept".into());
+        return Err(ExpandError::OutputTooLarge);
     }
     output.push_str(part);
     Ok(())
 }
 
-pub(crate) fn split(arguments: &str) -> Result<Vec<String>, String> {
+pub(crate) fn split(arguments: &str) -> Result<Vec<String>, SplitError> {
     let mut values = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -124,7 +155,7 @@ pub(crate) fn split(arguments: &str) -> Result<Vec<String>, String> {
                 values.push(std::mem::take(&mut word));
                 active = false;
                 if values.len() > 64 {
-                    return Err("Command exceeds 64 arguments; draft kept".into());
+                    return Err(SplitError::TooManyArguments);
                 }
             }
         } else {
@@ -133,13 +164,13 @@ pub(crate) fn split(arguments: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("Unclosed quoted command argument; draft kept".into());
+        return Err(SplitError::UnclosedQuote);
     }
     if active {
         values.push(word);
     }
     if values.len() > 64 {
-        return Err("Command exceeds 64 arguments; draft kept".into());
+        return Err(SplitError::TooManyArguments);
     }
     Ok(values)
 }
@@ -148,7 +179,8 @@ pub(crate) fn split(arguments: &str) -> Result<Vec<String>, String> {
 mod tests {
     use super::*;
     #[test]
-    fn arguments_expand_once_and_quoted_paths_keep_their_boundaries() -> Result<(), String> {
+    fn arguments_expand_once_and_quoted_paths_keep_their_boundaries() -> crate::test_support::Result
+    {
         assert_eq!(expand("Review $ARGUMENTS", "a $1")?, "Review a $1");
         assert_eq!(
             expand("Read $1 then $2", r#""C:\src\a b.rs" '界 path'"#)?,
@@ -177,7 +209,7 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn plugin_paths_remain_literal_while_command_arguments_expand() -> Result<(), String> {
+fn plugin_paths_remain_literal_while_command_arguments_expand() -> crate::test_support::Result {
     let paths = grapt_client::wire::ClaudePluginPaths {
         root: "/plugin $1 ${CLAUDE_PROJECT_DIR}".into(),
         data: "/data with spaces".into(),

@@ -26,7 +26,21 @@ fn presentation(path: &Path) -> String {
     }
 }
 
-pub(super) fn shell(text: &str, context: &Context) -> Result<Vec<String>, String> {
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum PluginShellError {
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for plugin hooks")]
+    SystemRootMissing,
+    #[cfg(windows)]
+    #[error("plugin hook shell is unavailable")]
+    ShellUnavailable,
+    #[error("plugin hook uses an unsupported runtime variable")]
+    UnsupportedVariable,
+    #[error("plugin hook path placeholders in single-quoted literals are not supported yet; use double quotes")]
+    SingleQuotedPlaceholder,
+}
+
+pub(super) fn shell(text: &str, context: &Context) -> Result<Vec<String>, PluginShellError> {
     let (program, powershell) = program()?;
     validate(text, powershell)?;
     let text = if powershell {
@@ -52,7 +66,7 @@ pub(super) fn shell(text: &str, context: &Context) -> Result<Vec<String>, String
     })
 }
 
-fn program() -> Result<(String, bool), String> {
+fn program() -> Result<(String, bool), PluginShellError> {
     #[cfg(windows)]
     {
         for name in ["ProgramFiles", "ProgramFiles(x86)"] {
@@ -63,11 +77,10 @@ fn program() -> Result<(String, bool), String> {
                 }
             }
         }
-        let system =
-            std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable for plugin hooks")?;
+        let system = std::env::var_os("SystemRoot").ok_or(PluginShellError::SystemRootMissing)?;
         let path = PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         if !path.is_absolute() || !path.is_file() {
-            return Err("plugin hook shell is unavailable".into());
+            return Err(PluginShellError::ShellUnavailable);
         }
         Ok((path.to_string_lossy().into_owned(), true))
     }
@@ -79,7 +92,7 @@ fn program() -> Result<(String, bool), String> {
 
 // Leave paths in child environment variables so shell expansion cannot turn a
 // directory containing dollars, quotes or backticks into executable source.
-fn validate(text: &str, powershell: bool) -> Result<(), String> {
+fn validate(text: &str, powershell: bool) -> Result<(), PluginShellError> {
     let mut rest = text;
     while let Some(start) = rest.find("${") {
         let after = &rest[start + 2..];
@@ -94,7 +107,7 @@ fn validate(text: &str, powershell: bool) -> Result<(), String> {
                 ]
                 .contains(&key))
         {
-            return Err("plugin hook uses an unsupported runtime variable".into());
+            return Err(PluginShellError::UnsupportedVariable);
         }
         let Some(end) = end else {
             break;
@@ -124,7 +137,7 @@ fn validate(text: &str, powershell: bool) -> Result<(), String> {
             .iter()
             .any(|key| text[offset..].starts_with(key))
         {
-            return Err("plugin hook path placeholders in single-quoted literals are not supported yet; use double quotes".into());
+            return Err(PluginShellError::SingleQuotedPlaceholder);
         }
     }
     Ok(())
@@ -147,7 +160,8 @@ mod tests {
         let command = super::super::config::HookCommand {
             name: grapt_types::HookId::new("plugin-paths").ok_or("invalid fixture hook identity")?,
             directory,
-            command: shell("printf '%s\\n' \"Plugin's root: ${CLAUDE_PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_DATA}\" \"${CLAUDE_PROJECT_DIR}\"", &context)?,
+            command: shell("printf '%s\\n' \"Plugin's root: ${CLAUDE_PLUGIN_ROOT}\" \"${CLAUDE_PLUGIN_DATA}\" \"${CLAUDE_PROJECT_DIR}\"", &context)
+                .map_err(|error| error.to_string())?,
             timeout_ms: 10000,
             matcher: None,
             permits_allow: true,

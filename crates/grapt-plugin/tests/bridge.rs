@@ -713,7 +713,7 @@ impl PluginHost for FixtureHost {
         _context: &PluginHostContext,
         operation: HostOperation,
         payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         self.calls
             .lock()
             .map_err(|_| "fixture host calls are poisoned".to_owned())?
@@ -726,7 +726,7 @@ impl PluginHost for FixtureHost {
             HostOperation::SessionGet => Ok(serde_json::json!({
                 "id": payload.get("sessionID").cloned().unwrap_or_default(),
             })),
-            _ => Err(format!("unexpected fixture operation {operation:?}")),
+            _ => Err(format!("unexpected fixture operation {operation:?}").into()),
         }
     }
 }

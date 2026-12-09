@@ -124,42 +124,72 @@ pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, Strin
     .map_err(|e| format!("user image receipt: {e}"))
 }
 
-/// Rebuild pixels from the successful committed output, never the source path.
-pub(in crate::dogfood) fn replay(output: &str) -> Result<(CodexToolText, InputImages), String> {
-    if output.len() > FILE_EFFECT_MAX_BYTES as usize {
-        return Err("image receipt exceeds its byte bound".into());
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ImageReplayError {
+    #[error("image receipt exceeds its byte bound")]
+    ReceiptBound,
+    #[error("image receipt is corrupt: {0}")]
+    InvalidJson(#[from] serde_json::Error),
+    #[error("image receipt version is unsupported")]
+    UnsupportedVersion,
+    #[error("image receipt has an unsupported media type")]
+    UnsupportedMedia,
+    #[error("image receipt has malformed base64")]
+    InvalidBase64(#[from] base64::DecodeError),
+    #[error("image receipt pixels exceed their byte bound")]
+    PixelBound,
+    #[error("{0}")]
+    InvalidPixels(#[from] grapt_image::ImageError),
+    #[error("{0}")]
+    InvalidImage(&'static str),
+    #[error("{0}")]
+    DescriptionTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
+    #[error("{0}")]
+    InvalidBatch(&'static str),
+}
+
+#[cfg(test)]
+impl From<ImageReplayError> for String {
+    fn from(error: ImageReplayError) -> Self {
+        error.to_string()
     }
-    let receipt: Receipt = serde_json::from_str(output)
-        .map_err(|error| format!("image receipt is corrupt: {error}"))?;
+}
+
+/// Rebuild pixels from the successful committed output, never the source path.
+pub(in crate::dogfood) fn replay(
+    output: &str,
+) -> Result<(CodexToolText, InputImages), ImageReplayError> {
+    if output.len() > FILE_EFFECT_MAX_BYTES as usize {
+        return Err(ImageReplayError::ReceiptBound);
+    }
+    let receipt: Receipt = serde_json::from_str(output)?;
     if receipt.kind != "secode-image-v1" {
-        return Err("image receipt version is unsupported".into());
+        return Err(ImageReplayError::UnsupportedVersion);
     }
     let media = match receipt.mime.as_str() {
         "image/png" => ImageMedia::Png,
         "image/jpeg" => ImageMedia::Jpeg,
         "image/webp" => ImageMedia::Webp,
         "image/gif" => ImageMedia::Gif,
-        _ => return Err("image receipt has an unsupported media type".into()),
+        _ => return Err(ImageReplayError::UnsupportedMedia),
     };
-    let pixels = base64::engine::general_purpose::STANDARD
-        .decode(&receipt.data)
-        .map_err(|_| "image receipt has malformed base64")?;
+    let pixels = base64::engine::general_purpose::STANDARD.decode(&receipt.data)?;
     if pixels.len() > PREPARED_BYTES {
-        return Err("image receipt pixels exceed their byte bound".into());
+        return Err(ImageReplayError::PixelBound);
     }
-    prepare_image::validate_capture(&pixels, media, (receipt.width, receipt.height))
-        .map_err(|error| error.to_string())?;
+    prepare_image::validate_capture(&pixels, media, (receipt.width, receipt.height))?;
     let image = InputImage::try_new(
         media,
         receipt.data,
         receipt.detail.provider(),
         receipt.width,
         receipt.height,
-    )?;
+    )
+    .map_err(ImageReplayError::InvalidImage)?;
     let description = CodexToolText::try_new(format!(
         "Viewed {}x{} {} image.",
         receipt.width, receipt.height, receipt.mime
-    ))
-    .map_err(|error| error.to_string())?;
-    Ok((description, InputImages::try_new(vec![image])?))
+    ))?;
+    let images = InputImages::try_new(vec![image]).map_err(ImageReplayError::InvalidBatch)?;
+    Ok((description, images))
 }

@@ -59,7 +59,8 @@ pub(super) async fn run_controlled(
         cancellation: None,
         deadline: tokio::time::Instant::now() + Duration::from_millis(command.timeout_ms),
     })
-    .await?;
+    .await
+    .map_err(|error| error.to_string())?;
     interpret(status, &out, &err, command.matcher.is_some())
 }
 
@@ -78,7 +79,7 @@ impl ConfiguredCommand<'_> {
     pub(in crate::dogfood) async fn run(
         self,
         mut control: helper::Control<'_>,
-    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    ) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), CommandError> {
         let Self {
             argv,
             directory,
@@ -89,17 +90,15 @@ impl ConfiguredCommand<'_> {
             invoked_as,
         } = self;
         if input.len() > MAX_STREAM_BYTES {
-            return Err("configured command stdin exceeds 16384 bytes".into());
+            return Err(CommandError::InputBound);
         }
-        std::str::from_utf8(input).map_err(|_| "configured command stdin is not UTF-8")?;
-        let (program, arguments) = argv
-            .split_first()
-            .ok_or("configured command argv is empty")?;
+        std::str::from_utf8(input).map_err(CommandError::InputUtf8)?;
+        let (program, arguments) = argv.split_first().ok_or(CommandError::EmptyArgv)?;
         if !Path::new(program).is_absolute() || !directory.is_absolute() {
-            return Err("configured executable and directory must be absolute".into());
+            return Err(CommandError::RelativeExecutableOrDirectory);
         }
         if !(1..=60_000).contains(&timeout_ms) {
-            return Err("configured command timeout must be in 1..60000".into());
+            return Err(CommandError::TimeoutBounds);
         }
         control.deadline = control
             .deadline
@@ -138,21 +137,24 @@ impl ConfiguredCommand<'_> {
                     match stdin.write_all(input).await {
                         Ok(()) => Ok(()),
                         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-                        Err(_) => Err("hook stdin write failed".to_owned()),
+                        Err(error) => Err(CommandExchangeError::StdinWrite(error)),
                     }
                     // Drop stdin at the end of this branch to deliver EOF while drains
                     // and wait are still running, not after they complete.
                 };
                 let ((), out, err) =
                     tokio::try_join!(write, capture(stdout, "stdout"), capture(stderr, "stderr"),)?;
-                Ok::<_, String>((out, err))
+                Ok((out, err))
             })
             .await?;
         Ok((status, out, err))
     }
 }
 
-async fn capture(mut stream: impl AsyncRead + Unpin, label: &str) -> Result<Vec<u8>, String> {
+async fn capture(
+    mut stream: impl AsyncRead + Unpin,
+    label: &'static str,
+) -> Result<Vec<u8>, CommandExchangeError> {
     let mut bytes = Vec::with_capacity(MAX_STREAM_BYTES);
     let mut buffer = [0; 4096];
     loop {
@@ -162,12 +164,12 @@ async fn capture(mut stream: impl AsyncRead + Unpin, label: &str) -> Result<Vec<
         let count = stream
             .read(&mut buffer[..available])
             .await
-            .map_err(|_| format!("hook {label} read failed"))?;
+            .map_err(|source| CommandExchangeError::Read { label, source })?;
         if count == 0 {
             return Ok(bytes);
         }
         if count > MAX_STREAM_BYTES - bytes.len() {
-            return Err(format!("hook {label} exceeds 16384 bytes"));
+            return Err(CommandExchangeError::StreamBound(label));
         }
         bytes.extend_from_slice(&buffer[..count]);
     }
@@ -203,3 +205,33 @@ fn nonempty(text: &str) -> Option<&str> {
 #[cfg(test)]
 #[path = "command_tests.rs"]
 mod tests;
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum CommandError {
+    #[error("configured command stdin exceeds 16384 bytes")]
+    InputBound,
+    #[error("configured command stdin is not UTF-8")]
+    InputUtf8(#[source] std::str::Utf8Error),
+    #[error("configured command argv is empty")]
+    EmptyArgv,
+    #[error("configured executable and directory must be absolute")]
+    RelativeExecutableOrDirectory,
+    #[error("configured command timeout must be in 1..60000")]
+    TimeoutBounds,
+    #[error("{0}")]
+    Helper(#[from] helper::HelperError<CommandExchangeError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum CommandExchangeError {
+    #[error("hook stdin write failed")]
+    StdinWrite(#[source] std::io::Error),
+    #[error("hook {label} read failed")]
+    Read {
+        label: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("hook {0} exceeds 16384 bytes")]
+    StreamBound(&'static str),
+}

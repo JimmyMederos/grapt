@@ -72,7 +72,7 @@ pub(super) fn run_edit(
     expected: &Path,
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
-    prepare_edit(root, expected, input)?.run(root, None)?.output
+    Ok(prepare_edit(root, expected, input)?.run_bytes(root)?)
 }
 
 pub(super) fn prepare_edit(
@@ -331,8 +331,10 @@ impl ShellLaunch<'_> {
                 .into_iter()
                 .map(Into::into)
                 .collect::<Vec<_>>();
-            let line = command_line(program.as_os_str(), &arguments)?;
-            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)?;
+            let line =
+                command_line(program.as_os_str(), &arguments).map_err(|error| error.to_string())?;
+            let pending = Pending::prepare(plan, line, root.into(), environment, timeout_ms)
+                .map_err(|error| error.to_string())?;
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
@@ -394,7 +396,8 @@ impl ShellLaunch<'_> {
             use sandbox::windows::{broker_directory, broker_environment, quote, Pending};
             let line = format!(
                 "{} /D /S /C \"{text}\"",
-                quote(terminal::launch_path(program)?.as_os_str())?,
+                quote(terminal::launch_path(program)?.as_os_str())
+                    .map_err(|error| error.to_string())?,
             );
             let pending = Pending::prepare(
                 plan,
@@ -402,13 +405,14 @@ impl ShellLaunch<'_> {
                 terminal::shell_cwd(root, true)?,
                 environment,
                 timeout_ms,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             let image =
                 std::env::current_exe().map_err(|e| format!("sandbox helper unavailable: {e}"))?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
-                .current_dir(broker_directory(&image)?)
+                .current_dir(broker_directory(&image).map_err(|error| error.to_string())?)
                 .env_clear()
                 .envs(broker_environment());
             Some(pending)

@@ -43,7 +43,7 @@ impl DurableContinuation {
             .as_ref()
             .ok_or("compatible reasoning has no durable position")?;
         if position.seq < ceiling {
-            let text = read_text(
+            let text = read_artifact_text(
                 &self.artifacts,
                 held.item.payload(),
                 held.disposition,

@@ -428,6 +428,102 @@ async fn scc_the_step_does_not_charge_summary_calls_against_its_attempt_bound(
     Ok(())
 }
 
+#[tokio::test]
+async fn compaction_step_reports_both_write_failures() -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+
+    struct Rejected(CompactionFailure);
+    impl HistorySource for Rejected {
+        async fn compact(&mut self) -> Result<(), CompactionError> {
+            self.reload().map(drop)
+        }
+
+        async fn compact_with(
+            &mut self,
+            _: CompactionContext,
+        ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+            Ok(Err(self.0.clone()))
+        }
+
+        fn reload(&mut self) -> Result<HistoryGeneration, CompactionError> {
+            Err(CompactionError {
+                reason: "history could not advance".into(),
+            })
+        }
+
+        fn generation(&self) -> HistoryGeneration {
+            HistoryGeneration::new(0)
+        }
+    }
+
+    let commit =
+        rusqlite::Error::InvalidParameterName(format!("descriptor refused {}", "界".repeat(512)));
+    let settlement = std::io::Error::other(format!("settlement refused {}", "🧪".repeat(512)));
+    let mut history = Rejected(CompactionFailure::settlement_failed(
+        CompactionFailure::commit_failed(commit),
+        settlement,
+    ));
+    let opener = Arc::new(AttemptOpener::deterministic(
+        [transcript_script()],
+        route(),
+        credential(),
+    ));
+    let mut harness = harness(
+        "ses_compaction_two_write_errors",
+        opener,
+        Box::new(StructuralRefusalPlan),
+    );
+    let owner = harness.take_owner();
+    let (_handle, cancellation) = step_interrupt();
+    let (owner, report) = StepDriver::run(
+        harness.step,
+        policy(Duration::from_millis(2)),
+        &mut harness.source,
+        &mut history,
+        Arc::new(NoTools),
+        owner,
+        cancellation,
+    )
+    .await;
+    let StepResult::Failed { failure } = report.result else {
+        return Err("expected a failed Step".into());
+    };
+    assert_eq!(
+        failure.reason(),
+        &StepTerminalReason::ContextFailure {
+            failure: grapt_types::ContextFailure::CompactionFailed,
+        }
+    );
+    harness.owner = Some(owner);
+    let recorder = harness.into_recorder();
+    let [DurableFact::StepFailed { failure: notified }] = recorder.notified.as_slice() else {
+        return Err("expected one committed Step failure".into());
+    };
+    assert_eq!(notified, &failure);
+    let detail = failure.detail().as_str();
+    assert!(detail.contains("settlement refused") && detail.contains("descriptor refused"));
+    assert!(detail.chars().count() <= 512);
+    assert_eq!(detail.matches('…').count(), 2);
+    let compound = failure
+        .source()
+        .and_then(|error| error.downcast_ref::<CompactionFailure>())
+        .ok_or("Step dropped the compaction failure")?;
+    let CompactionFailure::SettlementFailed { prior, .. } = compound else {
+        return Err("expected both causes".into());
+    };
+    assert!(compound
+        .source()
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .is_some());
+    assert!(matches!(
+        prior
+            .source()
+            .and_then(|e| e.downcast_ref::<rusqlite::Error>()),
+        Some(rusqlite::Error::InvalidParameterName(_))
+    ));
+    Ok(())
+}
+
 /// SC-REL-07a: a structural capacity refusal that a committed compaction does
 /// not clear ends the Step as did-not-fit: one compaction, no loop.
 #[tokio::test]

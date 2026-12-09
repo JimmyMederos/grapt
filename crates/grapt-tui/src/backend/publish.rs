@@ -23,7 +23,29 @@ pub const LAG_AFTER: Duration = Duration::from_secs(1);
 const QUITS: usize = 4;
 
 /// The acknowledgement a quit request waits on.
-pub type QuitReply = SyncSender<Result<(), String>>;
+pub type QuitReply = SyncSender<Result<(), QuitError>>;
+
+/// Why a quit did not confirm its session stop.
+#[derive(Debug, thiserror::Error)]
+pub enum QuitError {
+    #[error("{0}")]
+    Stop(#[source] super::StopError),
+    #[error("Earlier stop was not confirmed; retry quit after status recovers: {0}")]
+    EarlierStop(#[source] super::StopError),
+    #[error("Import is still running; wait for its result before closing.")]
+    ImportRunning,
+    #[error("Exited before the session stop was confirmed")]
+    Unconfirmed,
+    #[error("Stopping session timed out; terminal kept open")]
+    TimedOut,
+    #[error("Session stop was not confirmed; terminal kept open")]
+    ReplyLost,
+}
+
+/// The backend built a view while the UI had not taken the last one.
+#[derive(Debug, thiserror::Error)]
+#[error("the view hand-off was still occupied")]
+pub struct OccupiedHandoff;
 
 /// Commands waiting at the backend above this depth are shown with the lag.
 pub const SHOWN_DEPTH: usize = 8;
@@ -87,10 +109,10 @@ impl Handoff {
 
     /// Hand over a view built for a vacant slot. An occupied slot refuses it
     /// whole rather than drop either view.
-    pub fn put(&self, update: Update) -> Result<(), String> {
+    pub fn put(&self, update: Update) -> Result<(), OccupiedHandoff> {
         let mut slot = self.slot();
         if slot.update.is_some() {
-            return Err("the view hand-off was still occupied".into());
+            return Err(OccupiedHandoff);
         }
         slot.update = Some(update);
         Ok(())
@@ -172,14 +194,14 @@ impl Handoff {
     }
 
     /// Ask the backend to quit, ahead of every queued command.
-    pub fn request_quit(&self, reply: QuitReply) -> Result<(), String> {
+    pub fn request_quit(&self, reply: QuitReply) -> Result<(), super::SendError> {
         let mut quits = self
             .liveness
             .quits
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if quits.len() >= QUITS {
-            return Err("A quit is already waiting for the service".into());
+            return Err(super::SendError::QuitWaiting);
         }
         quits.push(reply);
         Ok(())

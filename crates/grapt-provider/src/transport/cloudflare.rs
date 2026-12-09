@@ -2,13 +2,13 @@
 use crate::routes::body::{
     anthropic_body_with_model, compatible_body, openai_responses_body_with_model,
 };
-use crate::ProviderRequest;
+use crate::{ProviderRequest, RequestEncodingError};
 use grapt_types::cloudflare::CloudflareGatewayScope;
 
 pub(crate) fn body(
     request: &ProviderRequest,
     scope: &CloudflareGatewayScope,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<serde_json::Value, RequestEncodingError> {
     if crate::credential_placement(
         request.family(),
         Some(scope),
@@ -16,11 +16,11 @@ pub(crate) fn body(
     )
     .is_none()
     {
-        return Err("Cloudflare scope does not match the request protocol");
+        return Err(RequestEncodingError::CloudflareScopeMismatch);
     }
     let wire_model = scope
         .wire_model(request.model().model())
-        .map_err(|_| "the model does not belong to the selected Cloudflare provider")?;
+        .map_err(RequestEncodingError::CloudflareModel)?;
     match request {
         ProviderRequest::OpenAiResponses(request) => {
             openai_responses_body_with_model(request, &wire_model)
@@ -37,6 +37,9 @@ pub(crate) fn body(
         | ProviderRequest::CohereChat(_)
         | ProviderRequest::VertexGemini(_)
         | ProviderRequest::VertexAnthropic(_)
-        | ProviderRequest::WatsonxChat(_) => Err("Cloudflare does not support this protocol"),
+        | ProviderRequest::WatsonxChat(_) => {
+            return Err(RequestEncodingError::CloudflareUnsupportedProtocol)
+        }
     }
+    .map_err(RequestEncodingError::Body)
 }

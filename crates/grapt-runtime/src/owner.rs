@@ -98,6 +98,7 @@ pub struct StepFailure {
     reason: StepTerminalReason,
     detail: BoundedDetail,
     diagnostic: Option<grapt_types::failure_diagnostic::StepFailureDiagnostic>,
+    compaction_source: Option<crate::SharedError<dyn std::error::Error + Send + Sync>>,
 }
 
 impl StepFailure {
@@ -107,7 +108,16 @@ impl StepFailure {
             reason,
             detail: detail.into(),
             diagnostic: None,
+            compaction_source: None,
         }
+    }
+
+    pub(crate) fn with_compaction_source(
+        mut self,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        self.compaction_source = Some(crate::SharedError::erased(source));
+        self
     }
 
     pub(crate) fn with_usage_diagnostic(
@@ -164,6 +174,18 @@ impl StepFailure {
     /// Non-authoritative diagnosis. Nothing branches on this.
     pub fn detail(&self) -> &BoundedDetail {
         &self.detail
+    }
+}
+
+impl std::fmt::Display for StepFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.detail.fmt(formatter)
+    }
+}
+
+impl std::error::Error for StepFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.compaction_source.as_deref().map(|source| source as _)
     }
 }
 

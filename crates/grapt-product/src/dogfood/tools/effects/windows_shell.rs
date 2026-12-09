@@ -71,7 +71,7 @@ pub(in crate::dogfood::tools) async fn supervise_prepared(
     let captured = async {
         let enforcement = if let Some(pending) = pending {
             tokio::select! {
-                result = pending.finish(child.id()) => result?,
+                result = pending.finish(child.id()) => result.map_err(|error| error.to_string())?,
                 () = shell_cancelled(&mut control) => {
                     return Err("shell cancelled during sandbox startup".into());
                 }

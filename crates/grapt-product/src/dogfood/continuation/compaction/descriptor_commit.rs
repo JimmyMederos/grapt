@@ -17,7 +17,7 @@ impl DescriptorCommit {
     pub(super) fn record(
         self,
         inbox: &mut grapt_session::inbox::LentInbox<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), DescriptorCommitError> {
         let Self {
             session,
             event,
@@ -33,11 +33,11 @@ impl DescriptorCommit {
         let tx = inbox
             .store_mut()
             .governed_transaction()
-            .map_err(|error| error.to_string())?;
+            .map_err(DescriptorCommitError::TransactionFailed)?;
         let current = grapt_store::compaction::latest_descriptor(&tx, &session)
-            .map_err(|error| error.to_string())?;
+            .map_err(DescriptorCommitError::UnreadableGeneration)?;
         if current.map(|(event, _, _)| event) != previous_generation {
-            return Err("compaction source generation changed before commit".to_owned());
+            return Err(DescriptorCommitError::GenerationChanged);
         }
         let mut instructions = grapt_session::instruction::InstructionProjector;
         // A user-requested descriptor settles its pending request in the same
@@ -47,16 +47,19 @@ impl DescriptorCommit {
         let outcome = grapt_store::compaction::record(
             &tx,
             &event,
-            held.token(&aggregate).map_err(|error| error.to_string())?,
+            held.token(&aggregate)
+                .map_err(DescriptorCommitError::WriterTokenRefused)?,
             created,
             grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
             &mut [&mut instructions, &mut inbox_projector],
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(DescriptorCommitError::DescriptorWriteFailed)?;
         let grapt_store::compaction::CompactionOutcome::Settled { seq } = outcome else {
-            return Err("a settled compaction descriptor was refused".to_owned());
+            return Err(DescriptorCommitError::DescriptorRefused);
         };
-        tx.commit().map_err(|error| error.to_string())?.discard();
+        tx.commit()
+            .map_err(DescriptorCommitError::CommitFailed)?
+            .discard();
         // Commit before notify, and notify before releasing the store: the
         // live notice follows durable truth, and no later durable event of this
         // Session can be announced ahead of it, so live sequences never move
@@ -77,4 +80,22 @@ impl DescriptorCommit {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DescriptorCommitError {
+    #[error("{0}")]
+    TransactionFailed(#[source] rusqlite::Error),
+    #[error("{0}")]
+    UnreadableGeneration(#[source] grapt_store::compaction::CompactionError),
+    #[error("{0}")]
+    WriterTokenRefused(#[source] grapt_store::WriteError),
+    #[error("{0}")]
+    DescriptorWriteFailed(#[source] grapt_store::compaction::CompactionError),
+    #[error("{0}")]
+    CommitFailed(#[source] rusqlite::Error),
+    #[error("compaction source generation changed before commit")]
+    GenerationChanged,
+    #[error("a settled compaction descriptor was refused")]
+    DescriptorRefused,
 }

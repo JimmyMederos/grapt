@@ -262,3 +262,31 @@ pub fn command_name(row: &grapt_client::wire::CommandTemplate) -> String {
     };
     format!("{prefix}:{}", row.name)
 }
+pub fn names(spec: &Spec) -> String {
+    let mut names = spec
+        .slash
+        .into_iter()
+        .map(|s| format!("/{s}"))
+        .collect::<Vec<_>>();
+    if spec.action == Action::Models {
+        names.push("/effort".into());
+    }
+    names.extend(
+        ALIASES
+            .iter()
+            .filter(|(_, target)| {
+                spec.slash == Some(*target)
+                    || (spec.action == Action::Models && *target == "effort")
+            })
+            .map(|(alias, _)| format!("/{alias}")),
+    );
+    names.join(" ")
+}
+pub fn group(action: Action) -> &'static str {
+    match action {
+        Action::Sessions | Action::SessionSlot(_) | Action::Usage | Action::Questions => "Session",
+        Action::Models | Action::Agents => "Agent",
+        Action::Connect => "Integrations",
+        _ => "System",
+    }
+}

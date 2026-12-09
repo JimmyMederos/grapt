@@ -8,8 +8,8 @@ fn first_tool(
     generation: &grapt_plugin::PluginGeneration,
     plugin: &str,
     name: &str,
-) -> Result<u64, Box<dyn Error>> {
-    Ok(generation
+) -> Result<u64, &'static str> {
+    generation
         .registrations()
         .iter()
         .find(|registration| registration.plugin_id == plugin)
@@ -17,8 +17,8 @@ fn first_tool(
         .tools
         .iter()
         .find(|tool| tool.name == name)
-        .ok_or("tool")?
-        .callback)
+        .map(|tool| tool.callback)
+        .ok_or("tool")
 }
 
 fn scoped(call: &str) -> CallAuthority {
@@ -118,34 +118,31 @@ fn cross_plugin_callback_cycles_refuse_without_timing_out_either_process(
             context: &PluginHostContext,
             operation: HostOperation,
             _: serde_json::Value,
-        ) -> Result<serde_json::Value, String> {
-            let result = || -> Result<_, Box<dyn Error>> {
-                assert_eq!(operation, HostOperation::CommandList);
-                let supervisor = self
-                    .0
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
-                    .ok_or("supervisor")?;
-                let generation = supervisor.current()?.ok_or("generation")?;
-                let (target, tool) = if context.plugin() == "fixture.a" {
-                    ("fixture.b", "nested_b")
-                } else {
-                    ("fixture.a", "nested_a")
-                };
-                let authority = CallAuthority::Inherit {
-                    parent: context.grant().ok_or("missing parent grant")?.clone(),
-                    call: format!("nested-{target}"),
-                };
-                Ok(supervisor.invoke(
-                    generation.id(),
-                    target,
-                    first_tool(&generation, target, tool)?,
-                    serde_json::json!({}),
-                    serde_json::json!({}),
-                    authority,
-                )?)
+        ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+            assert_eq!(operation, HostOperation::CommandList);
+            let supervisor = self
+                .0
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or("supervisor")?;
+            let generation = supervisor.current()?.ok_or("generation")?;
+            let (target, tool) = if context.plugin() == "fixture.a" {
+                ("fixture.b", "nested_b")
+            } else {
+                ("fixture.a", "nested_a")
             };
-            result().map_err(|error| error.to_string())
+            let authority = CallAuthority::Inherit {
+                parent: context.grant().ok_or("missing parent grant")?.clone(),
+                call: format!("nested-{target}"),
+            };
+            Ok(supervisor.invoke(
+                generation.id(),
+                target,
+                first_tool(&generation, target, tool)?,
+                serde_json::json!({}),
+                serde_json::json!({}),
+                authority,
+            )?)
         }
     }
     let source = r#"export default {id:"fixture.a",async setup(ctx){
@@ -311,7 +308,7 @@ impl PluginHost for GrantHost {
         context: &PluginHostContext,
         _operation: HostOperation,
         _payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         self.granted
             .lock()
             .map_err(|_| "grant host poisoned".to_owned())?
@@ -319,7 +316,7 @@ impl PluginHost for GrantHost {
         context
             .grant()
             .map(|grant| serde_json::json!({"grant": grant.id()}))
-            .ok_or_else(|| "fixture host requires a live grant".to_owned())
+            .ok_or_else(|| "fixture host requires a live grant".into())
     }
 }
 
@@ -487,17 +484,15 @@ impl PluginHost for ScopedInvocationStarted {
         context: &PluginHostContext,
         operation: HostOperation,
         _payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         if operation != HostOperation::SessionGet {
-            return Err("unexpected cancellation fixture host operation".to_owned());
+            return Err("unexpected cancellation fixture host operation".into());
         }
         let call = context
             .grant()
             .and_then(|grant| grant.scope().downcast_ref::<String>())
             .ok_or("cancellation fixture requires a scoped call")?;
-        self.0
-            .try_send(call.clone())
-            .map_err(|error| error.to_string())?;
+        self.0.try_send(call.clone())?;
         Ok(serde_json::Value::Null)
     }
 }

@@ -80,12 +80,22 @@ impl From<String> for PlanRefusal {
 }
 
 /// A transient reader wait or a genuine failure of context admission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ContextAdmissionRefusal {
     #[error("waiting for capacity")]
     CapacityBusy,
     #[error("context admission failed: {0:?}")]
     Context(grapt_types::ContextFailure),
+    #[error("context admission failed: CompactionFailed")]
+    ConfirmedUsageUnavailable(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+}
+
+impl ContextAdmissionRefusal {
+    pub fn confirmed_usage_unavailable(
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::ConfirmedUsageUnavailable(crate::SharedError::erased(error))
+    }
 }
 
 impl From<grapt_types::ContextFailure> for ContextAdmissionRefusal {

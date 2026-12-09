@@ -26,11 +26,11 @@ pub enum OperationMailError {
     #[error("agent mail capture identity: {0}")]
     CaptureIdentity(#[source] grapt_types::IdError),
     #[error("{0}")]
-    AgentMessage(String),
+    AgentMessage(#[source] grapt_store::agent_message::AgentMessageError),
     #[error("{0}")]
-    Presentation(String),
+    Presentation(#[source] grapt_store::operation_mail::OperationMailDecodeError),
     #[error("{0}")]
-    Render(String),
+    Render(#[source] grapt_store::operation_mail::QuoteMailError),
 }
 
 impl From<rusqlite::Error> for OperationMailError {
@@ -101,7 +101,7 @@ impl std::fmt::Debug for OperationMailBatch {
 }
 
 fn render(data: &Value) -> Result<String, OperationMailError> {
-    grapt_store::operation_mail::render_quoted_input(data).map_err(OperationMailError::Render)
+    grapt_store::operation_mail::quote_input(data).map_err(OperationMailError::Render)
 }
 
 fn capture_id(input: &MessageId) -> Result<EventId, OperationMailError> {

@@ -178,7 +178,9 @@ mod local {
             Bounds::PRODUCTION,
             wake,
         );
-        assert!(refused.is_err_and(|reason| reason.contains("launcher-selected product")));
+        assert!(
+            refused.is_err_and(|reason| reason.to_string().contains("launcher-selected product"))
+        );
 
         let (wake, _ready) = mpsc::sync_channel(1);
         let pinned = Some(hosted.health.clone());

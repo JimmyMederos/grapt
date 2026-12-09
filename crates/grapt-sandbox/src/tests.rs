@@ -450,6 +450,69 @@ fn linux_private_tmp_is_capped_and_keeps_selected_mounts() -> Result<(), Box<dyn
 
 #[cfg(target_os = "linux")]
 #[test]
+fn linux_runs_beside_a_dangling_install_link_no_command_can_fill(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    // Outside /tmp: the private temp mount would hide an install directory there.
+    let image = std::env::current_exe()?;
+    let TempTree(root) = &TempTree::new(image.parent().ok_or("test image has no directory")?)?;
+    let install = root.join("bin");
+    let away = root.join("away");
+    let workspace = root.join("workspace");
+    for directory in [&install, &away, &workspace] {
+        fs::create_dir(directory)?;
+    }
+    let helper = install.join("helper");
+    fs::write(
+        &helper,
+        "#!/bin/sh\nprintf 'GRAPT_BWRAP_READY\\n' >&2\nexec /bin/sh -c \"$3\"\n",
+    )?;
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700))?;
+    // An uninstalled tool's launcher: its absolute target is gone.
+    let link = install.join("tool");
+    symlink(away.join("missing/tool"), &link)?;
+    let mut request = request()?;
+    request.command_line = format!(
+        "mkdir '{}' 2>/dev/null && exit 9; printf ran > ran",
+        away.join("missing").display()
+    );
+    request.working_directory = workspace.clone();
+    request.environment = vec!["PATH=/usr/bin:/bin".into()];
+    request.policy.readable_roots = vec!["/".into()];
+    request.policy.writable_roots = vec![workspace.clone()];
+    request.policy.protected_paths = vec![install];
+    let backend = Bwrap::new(helper);
+    assert_eq!(backend.spawn(&request)?.wait()?, 0);
+    assert_eq!(fs::read_to_string(workspace.join("ran"))?, "ran");
+    assert!(
+        !away.join("missing").exists(),
+        "the command created the target"
+    );
+    fs::remove_file(workspace.join("ran"))?;
+    // A target the command itself could create is still refused before it runs.
+    let scratch = format!("/tmp/grapt-absent-{}/tool", std::process::id());
+    for fillable in [workspace.join("missing/tool"), PathBuf::from(scratch)] {
+        fs::remove_file(&link)?;
+        symlink(&fillable, &link)?;
+        let failure = backend
+            .spawn(&request)
+            .err()
+            .ok_or("a fillable install link was accepted")?;
+        assert!(
+            failure.reason.contains("protected link unavailable"),
+            "{}",
+            failure.reason
+        );
+        assert!(!failure.effects_possible);
+        assert!(!workspace.join("ran").exists());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn linux_refuses_missing_bwrap_and_mutable_protected_links_without_running_source(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("grapt-bwrap-refusal-{}", std::process::id()));

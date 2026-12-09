@@ -98,13 +98,13 @@ fn retained_tool_lifecycle_has_typed_bounds_and_terminal_versions(
 fn admitted_execute_source_is_not_limited_by_metadata_scalars(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_api::u3a::*;
-    let called = |input: &str| {
-        ToolCalledData::new(
+    let called = |input: &str| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(ToolCalledData::new(
             WireId::parse("ses_source".into()).ok_or("session")?,
             WireId::parse("msg_source".into()).ok_or("message")?,
             WireId::parse("call_source".into()).ok_or("call")?,
             input,
-        )
+        )?)
     };
     let source = format!("/*{}*/return 14;", "x".repeat(65_521));
     assert_eq!(source.len(), 65_535);
@@ -112,7 +112,10 @@ fn admitted_execute_source_is_not_limited_by_metadata_scalars(
     let event = called(&input)?;
     assert_eq!(serde_json::to_value(event)?["input"]["code"], source);
     assert!(called(&json!({"code":"x".repeat(256 * 1024)}).to_string()).is_err());
-    assert!(called("[]").is_err());
+    let non_object = called("[]").err().ok_or("tool input accepted a list")?;
+    let cause = non_object.source().ok_or("missing input decode cause")?;
+    assert!(cause.is::<grapt_schema::DecodeError>());
+    assert_eq!(non_object.to_string(), cause.to_string());
     assert!(called(&format!("{{\"x\":{}{}}}", "[".repeat(33), "]".repeat(33))).is_err());
     let state: ToolResultProjection = serde_json::from_str(&format!(
         "{{\"status\":\"completed\",\"input\":{input},\"content\":[{{\"type\":\"text\",\"text\":\"14\"}}],\"metadata\":{{}}}}"
