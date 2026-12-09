@@ -355,17 +355,17 @@ impl ServerApplication {
                     // seed. Once claimed, repeating the request cannot succeed,
                     // so the refusal must not invite a retry.
                     Err(error) if requested_claimed(inbox, requested.as_ref()) => {
-                        return Err(WriterRefusal::SessionCreate(error));
+                        return Err(WriterRefusal::SessionCreate(Box::new(error)));
                     }
                     Err(error) if writer_refusal::job_is_busy(&error) => {
-                        return Err(WriterRefusal::SessionCreateBusy(error));
+                        return Err(WriterRefusal::SessionCreateBusy(Box::new(error)));
                     }
-                    Err(error) => return Err(WriterRefusal::SessionCreate(error)),
+                    Err(error) => return Err(WriterRefusal::SessionCreate(Box::new(error))),
                 }
             };
             application
                 .committed_session(inbox, &created)
-                .map_err(WriterRefusal::CommittedSession)
+                .map_err(|error| WriterRefusal::CommittedSession(Box::new(error)))
         })??;
         self.remember_launch(&created.record);
         Ok(created)
@@ -434,7 +434,9 @@ impl ServerApplication {
         self.session_record_on_writer(session)
             .map_err(|error| match error {
                 WriterSessionRecordError::Gateway(source) => WriterRefusal::Gateway(source),
-                WriterSessionRecordError::Record(source) => WriterRefusal::SessionRecord(source),
+                WriterSessionRecordError::Record(source) => {
+                    WriterRefusal::SessionRecord(Box::new(source))
+                }
             })
     }
 

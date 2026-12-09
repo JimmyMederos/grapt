@@ -5,22 +5,16 @@
 use grapt_api::u3a::SessionLookupApplicationError;
 use grapt_store::gateway::GatewayError;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub(crate) enum WriterRefusal {
     /// The gateway refused or lost the job; see [`GatewayError`] for what ran.
-    #[error("{0}")]
-    Gateway(#[from] GatewayError),
+    Gateway(GatewayError),
     /// The job ran and refused.
-    #[error("{0}")]
     Refused(String),
-    #[error("{0}")]
-    SessionCreate(#[source] grapt_runtime::SessionPortError),
-    #[error("{}", GatewayError::Busy)]
-    SessionCreateBusy(#[source] grapt_runtime::SessionPortError),
-    #[error("{0}")]
-    CommittedSession(#[source] super::session_info::CommittedSessionError),
-    #[error("{0}")]
-    SessionRecord(#[source] grapt_runtime::SessionPortError),
+    SessionCreate(Box<grapt_runtime::SessionPortError>),
+    SessionCreateBusy(Box<grapt_runtime::SessionPortError>),
+    CommittedSession(Box<super::session_info::CommittedSessionError>),
+    SessionRecord(Box<grapt_runtime::SessionPortError>),
 }
 
 impl WriterRefusal {
@@ -58,6 +52,37 @@ impl WriterRefusal {
             | Self::CommittedSession(_)
             | Self::SessionRecord(_)) => unchanged,
         }
+    }
+}
+
+impl std::fmt::Display for WriterRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gateway(error) => error.fmt(formatter),
+            Self::Refused(detail) => formatter.write_str(detail),
+            Self::SessionCreate(error) | Self::SessionRecord(error) => error.fmt(formatter),
+            Self::SessionCreateBusy(_) => GatewayError::Busy.fmt(formatter),
+            Self::CommittedSession(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for WriterRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Gateway(error) => Some(error),
+            Self::Refused(_) => None,
+            Self::SessionCreate(error)
+            | Self::SessionCreateBusy(error)
+            | Self::SessionRecord(error) => Some(error.as_ref()),
+            Self::CommittedSession(error) => Some(error.as_ref()),
+        }
+    }
+}
+
+impl From<GatewayError> for WriterRefusal {
+    fn from(error: GatewayError) -> Self {
+        Self::Gateway(error)
     }
 }
 
