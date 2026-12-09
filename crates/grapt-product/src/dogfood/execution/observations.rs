@@ -496,9 +496,8 @@ pub(super) fn public_failure(error: &grapt_runtime::CoordinatorError) -> Failure
         }
         // The remaining variants describe the coordinator's own inability to
         // serve a known request (an unknown Session, a placement or inbox read
-        // that failed, a dropped owner or drain operation, closed capacity) or a run whose detail
-        // was already discarded. None carries a cause the work itself produced,
-        // so the fixed sentence is accurate. Listing them means a new variant
+        // that failed, a dropped owner or drain operation, closed capacity) or a run
+        // whose diagnostic belongs to the internal owner. Listing them means a new variant
         // cannot be added without deciding what the reader is told.
         CoordinatorError::UnknownSession { .. }
         | CoordinatorError::Placement { .. }
