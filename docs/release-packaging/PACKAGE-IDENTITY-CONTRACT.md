@@ -108,8 +108,10 @@ work.
 
 The native terminal client the preceding campaign accepted ships inside `grapt`.
 
-**Inventories across the rename.** New packages use `grapt.release.package.v1`.
-The verifier also reads `secode.release.package.v1`. <!-- grapt-rename: keep -->
+**Inventories across the rename.** Packages keep emitting
+`secode.release.package.v1` so pre-rename rollback binaries keep working for <!-- grapt-rename: keep -->
+`revert` and `update --prune`; the verifier reads both
+`secode.release.package.v1` and `grapt.release.package.v1`. <!-- grapt-rename: keep -->
 Both spellings use the same three complete
 inventories: the four `grapt*` binaries, the unified `grapt` and `grapt-migrate`,
 or the five pre-rename `secode*` <!-- grapt-rename: keep -->

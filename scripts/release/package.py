@@ -57,7 +57,10 @@ BUILD_SCHEMAS = {
     "secode.daily-use.candidate-build.v1",
 }
 
-MANIFEST_SCHEMA = "grapt.release.package.v1"
+# Keep emitting the legacy schema so pre-rename rollback binaries keep working
+# for `revert` and `update --prune`; the installer accepts both this and
+# `grapt.release.package.v1`.
+MANIFEST_SCHEMA = "secode.release.package.v1"  # grapt-rename: keep
 
 #: The three compatibility aliases, alias -> target, before the target suffix.
 #:

@@ -94,12 +94,26 @@ impl ProductHealth {
 
     /// Check the full identity while accepting either spelling of the health schema.
     pub fn matches_identity(&self, other: &Self) -> bool {
-        accepts_product_health_schema(&self.schema)
-            && accepts_product_health_schema(&other.schema)
-            && self.pid == other.pid
-            && self.build == other.build
-            && self.environment == other.environment
-            && self.service_instance == other.service_instance
+        let Self {
+            schema,
+            pid,
+            build,
+            environment,
+            service_instance,
+        } = self;
+        let Self {
+            schema: other_schema,
+            pid: other_pid,
+            build: other_build,
+            environment: other_environment,
+            service_instance: other_service_instance,
+        } = other;
+        accepts_product_health_schema(schema)
+            && accepts_product_health_schema(other_schema)
+            && pid == other_pid
+            && build == other_build
+            && environment == other_environment
+            && service_instance == other_service_instance
     }
 
     pub fn encoded(&self) -> Result<String, ProductHealthError> {

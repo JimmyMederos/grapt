@@ -16,38 +16,38 @@ pub(super) struct Approver {
 impl Approver {
     pub(super) fn from_request(request: &Request<Body>) -> Result<Option<Self>, ()> {
         let headers = request.headers();
-        // Both spellings may be sent only when they agree.
-        if headers.contains_key(APPROVER_HEADER)
-            && headers.contains_key(LEGACY_APPROVER_HEADER)
-            && headers.get(APPROVER_HEADER) != headers.get(LEGACY_APPROVER_HEADER)
-        {
-            return Err(());
+        // Both spellings may be sent only when each appears once and they agree.
+        let mut session = None;
+        for name in [APPROVER_HEADER, LEGACY_APPROVER_HEADER] {
+            let mut values = headers.get_all(name).iter();
+            let first = values.next();
+            if values.next().is_some() {
+                return Err(());
+            }
+            let Some(value) = first else {
+                continue;
+            };
+            let value = value.to_str().map_err(|_| ())?;
+            let parsed = if value == "*" {
+                None
+            } else {
+                Some(value.parse().map_err(|_| ())?)
+            };
+            match &session {
+                Some(earlier) if *earlier != parsed => return Err(()),
+                Some(_) => {}
+                None => session = Some(parsed),
+            }
         }
-        let name = if request.headers().contains_key(APPROVER_HEADER) {
-            APPROVER_HEADER
-        } else {
-            LEGACY_APPROVER_HEADER
-        };
-        let mut values = request.headers().get_all(name).iter();
-        let Some(value) = values.next() else {
+        let Some(session) = session else {
             return Ok(None);
-        };
-        if values.next().is_some() {
-            return Err(());
-        }
-        let value = value.to_str().map_err(|_| ())?;
-        let session = if value == "*" {
-            None
-        } else {
-            Some(value.parse().map_err(|_| ())?)
         };
         let principal = request
             .extensions()
             .get::<SealedPrincipal>()
             .cloned()
             .ok_or(())?;
-        let automated = request
-            .headers()
+        let automated = headers
             .get("x-grapt-approver-mode")
             .is_some_and(|value| value == "automatic");
         Ok(Some(Self {

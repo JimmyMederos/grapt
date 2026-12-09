@@ -341,6 +341,16 @@ fn renamed_approver_headers_preserve_old_clients_and_refuse_disagreement() -> Te
             (vec![(current, value)], true),
             (vec![(current, value), (legacy, value)], true),
             (vec![(current, value), (legacy, "ses_other")], false),
+            (vec![(current, value), (current, "ses_other")], false),
+            (vec![(legacy, value), (legacy, "ses_other")], false),
+            (
+                vec![(current, value), (legacy, value), (legacy, "ses_other")],
+                false,
+            ),
+            (
+                vec![(current, value), (legacy, value), (legacy, value)],
+                false,
+            ),
         ] {
             let mut request = Request::new(Body::empty());
             request.extensions_mut().insert(owner.clone());

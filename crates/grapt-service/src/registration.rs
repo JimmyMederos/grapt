@@ -132,13 +132,14 @@ pub enum RegistrationDecodeError {
          with a missing or extra field is refused rather than partially read"
     )]
     WrongLineCount { expected: usize, found: usize },
-    /// The header line is not this version's header.
+    /// The header line is not one of this version's accepted headers.
     #[error(
-        "registration header is {found:?}, not {expected:?}: these bytes were written by a \
-         different version of this contract and are not reinterpreted under this one"
+        "registration header is {found:?}, not {expected:?} or {alternate:?}: these bytes were \
+         written by a different version of this contract and are not reinterpreted under this one"
     )]
     WrongHeader {
         expected: &'static str,
+        alternate: &'static str,
         found: String,
     },
     /// A field line carried no `=`.
@@ -380,6 +381,7 @@ impl RegistrationRecord {
             _ => {
                 return Err(RegistrationDecodeError::WrongHeader {
                     expected: HEADER,
+                    alternate: GRAPT_HEADER,
                     found: header.to_owned(),
                 });
             }
@@ -555,6 +557,18 @@ mod tests {
         assert_eq!(decoded.version(), original.version());
         assert_ne!(decoded, original, "the record must retain its header bytes");
         assert_eq!(decoded.encode(), renamed.as_bytes());
+
+        let foreign = String::from_utf8(original.encode())?.replacen(
+            HEADER,
+            "grapt-service/registration/2",
+            1,
+        );
+        let error = RegistrationRecord::decode(foreign.as_bytes())
+            .err()
+            .ok_or("foreign header decoded")?;
+        let rendered = error.to_string();
+        assert!(rendered.contains(HEADER), "{rendered}");
+        assert!(rendered.contains(GRAPT_HEADER), "{rendered}");
         Ok(())
     }
 

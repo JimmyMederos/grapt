@@ -576,6 +576,24 @@ async fn renamed_launch_headers_preserve_old_clients_and_refuse_disagreement(
         (vec![(current, "headless")], true),
         (vec![(current, "headless"), (legacy, "headless")], true),
         (vec![(current, "headless"), (legacy, "interactive")], false),
+        (vec![(current, "headless"), (current, "interactive")], false),
+        (vec![(legacy, "headless"), (legacy, "interactive")], false),
+        (
+            vec![
+                (current, "headless"),
+                (legacy, "headless"),
+                (legacy, "interactive"),
+            ],
+            false,
+        ),
+        (
+            vec![
+                (current, "headless"),
+                (legacy, "headless"),
+                (legacy, "headless"),
+            ],
+            false,
+        ),
     ] {
         let mut builder = Request::builder().method("POST").uri("/api/session");
         for (name, value) in headers {
