@@ -300,7 +300,10 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
             assert_eq!(observation["status"], "unavailable", "{output}");
             let reason = observation["reason"].as_str().ok_or("reason absent")?;
             if mode == "invalid" {
-                assert_eq!(reason, "LSP diagnostic range ends before it starts");
+                assert_eq!(
+                    reason,
+                    "LSP diagnostics exchange is incomplete: LSP diagnostic range ends before it starts"
+                );
             } else {
                 assert!(!reason.is_empty());
             }

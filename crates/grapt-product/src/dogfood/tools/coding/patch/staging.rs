@@ -1,5 +1,5 @@
 //! A locked, claimable sibling stage; a killed owner cannot block the next write.
-use super::{recheck_parent, set_mode};
+use super::{recheck_parent, set_mode, PatchError};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};

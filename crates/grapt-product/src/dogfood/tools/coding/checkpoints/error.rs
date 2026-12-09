@@ -1,3 +1,5 @@
+use crate::checkpoint::ProviderRefusal;
+
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum FileUndoError {
     #[error("file effect output is not an object")]

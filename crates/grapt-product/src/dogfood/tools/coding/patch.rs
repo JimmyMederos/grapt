@@ -337,7 +337,7 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
         return Err(PatchError::PathBound);
     }
-    Ok(create_target(root, requested)?)
+    create_target(root, requested).map_err(PatchError::from)
 }
 
 fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {
@@ -408,11 +408,7 @@ fn edited_content(
     match before.matches(old_text).count() {
         1 => {}
         0 => return Err(PatchError::OldTextNotFound),
-        count => {
-            return Err(format!(
-            "patch update old_text occurs {count} times; add surrounding lines to make it unique"
-        ))
-        }
+        count => return Err(PatchError::RepeatedOldText(count)),
     }
     let after = before.replacen(old_text, new_text, 1);
     if after.len() as u64 > FILE_EFFECT_MAX_BYTES {
@@ -480,7 +476,12 @@ fn run_steps(
     match display {
         Ok(files) => output["files"] = files.into(),
         Err(reason) => {
-            output["diffUnavailable"] = reason.chars().take(256).collect::<String>().into()
+            output["diffUnavailable"] = reason
+                .to_string()
+                .chars()
+                .take(256)
+                .collect::<String>()
+                .into()
         }
     }
     encode_output(&output)
@@ -606,9 +607,7 @@ fn apply(
             // refuses the occupied destination and surfaces that state.
             std::fs::hard_link(from, to).map_err(PatchError::RenameDestination)?;
             progress.written.push(to.clone());
-            std::fs::remove_file(from).map_err(|error| {
-                format!("rename source removal failed; both names may exist: {error}")
-            })
+            std::fs::remove_file(from).map_err(PatchError::RenameSourceRemoval)
         }
     }
 }
