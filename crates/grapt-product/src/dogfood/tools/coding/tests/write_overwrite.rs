@@ -103,7 +103,8 @@ fn a_directory_or_symlink_target_is_refused() -> Result<(), String> {
         &input(serde_json::json!({"path":"sub","content":"x"}))?,
     )
     .err()
-    .unwrap_or_default();
+    .ok_or("directory overwrite was prepared")?
+    .to_string();
     assert!(refused.contains("not a regular file"), "{refused}");
     #[cfg(unix)]
     {
