@@ -76,14 +76,16 @@ impl Provider {
         Ok(RestoreConsequences::new(writes, deletes, bytes))
     }
 
-    fn apply(&self, plan: &SettledRestorePlan) -> Result<(), FileUndoError> {
-        let manifest = self.load(plan.checkpoint().checkpoint())?;
+    fn apply(&self, plan: &SettledRestorePlan) -> Result<(), ApplyError> {
+        let manifest = self
+            .load(plan.checkpoint().checkpoint())
+            .map_err(FileUndoError::from)?;
         let expected = manifest
             .expected
             .as_ref()
             .ok_or(FileUndoError::MissingUndoPreconditions)?;
         if !self.current_matches(expected)? {
-            return Err(FileUndoError::FilesChangedSincePreview);
+            return Err(FileUndoError::FilesChangedSincePreview.into());
         }
         // Verify every before-image before the first filesystem effect.
         let payloads = manifest
@@ -100,7 +102,7 @@ impl Provider {
             .collect::<Result<Vec<_>, _>>()?;
         for (file, bytes) in manifest.files.iter().zip(&payloads) {
             if bytes.as_ref().map(|bytes| manifest::hash(bytes)) != file.hash {
-                return Err(FileUndoError::BeforeImageMismatch);
+                return Err(FileUndoError::BeforeImageMismatch.into());
             }
         }
         for (index, ((before, expected), bytes)) in manifest
@@ -114,11 +116,11 @@ impl Provider {
                 continue;
             }
             let path = manifest::safe_path(&self.root, &before.path)?;
-            let check = || -> Result<(), FileUndoError> {
+            let check = || -> Result<(), ApplyError> {
                 if self.current_matches(std::slice::from_ref(expected))? {
                     Ok(())
                 } else {
-                    Err(FileUndoError::FileChangedDuringRestore)
+                    Err(FileUndoError::FileChangedDuringRestore.into())
                 }
             };
             match bytes {
@@ -146,7 +148,7 @@ impl Provider {
                 None => {
                     check()?;
                     manifest::safe_path(&self.root, &before.path)?;
-                    std::fs::remove_file(&path)?;
+                    std::fs::remove_file(&path).map_err(FileUndoError::from)?;
                 }
             }
             sync_parent(
@@ -404,4 +406,12 @@ fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), FileUnd
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Err(FileUndoError::UndoFixturePollsExhausted)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ApplyError {
+    #[error("{0}")]
+    Checkpoint(#[from] FileUndoError),
+    #[error("{0}")]
+    Patch(#[from] crate::dogfood::tools::coding::patch::PatchError),
 }

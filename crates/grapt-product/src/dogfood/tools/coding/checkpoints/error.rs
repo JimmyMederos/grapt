@@ -262,8 +262,6 @@ pub(in crate::dogfood) enum FileUndoError {
     #[error("{0}")]
     Product(#[from] crate::checkpoint::CheckpointProductError),
     #[error("{0}")]
-    Patch(#[from] crate::dogfood::tools::coding::patch::PatchError),
-    #[error("{0}")]
     ReceiptPayload(#[from] grapt_store::event::session_tool_terminal::PayloadError),
     #[error("{0}")]
     RecordReceipt(#[from] grapt_session::patch_receipt::PatchReceiptError),
@@ -298,7 +296,7 @@ impl From<LoadError> for FileUndoError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum LoadError {
+pub(in crate::dogfood) enum LoadError {
     #[error("WrongRoot")]
     WrongRoot,
     #[error("CheckpointUnknown")]

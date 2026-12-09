@@ -140,13 +140,10 @@ pub(super) fn prepare(
     tool: &str,
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, String> {
-    if tool == APPLY_PATCH_TOOL {
-        return patch::apply_patch::prepare(root, input)
-            .map_err(|error| error.to_string())
-            .map_err(|error| error.to_string());
-    }
-    if tool == PATCH_TOOL {
-        return patch::prepare(root, input).map_err(|error| error.to_string());
+    match tool {
+        APPLY_PATCH_TOOL => return Ok(patch::apply_patch::prepare(root, input)?),
+        PATCH_TOOL => return Ok(patch::prepare(root, input)?),
+        _ => {}
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {

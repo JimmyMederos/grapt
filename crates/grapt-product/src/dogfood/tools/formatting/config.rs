@@ -118,7 +118,7 @@ impl Settings {
                             || entry.command.iter().map(String::len).sum::<usize>() > 8192
                             || entry.command[0].contains("$FILE")
                         {
-                            return Err(ValidationError::InvalidCommand.into());
+                            return Err(ValidationError::InvalidCommand);
                         }
                     }
                     "extensions" => {

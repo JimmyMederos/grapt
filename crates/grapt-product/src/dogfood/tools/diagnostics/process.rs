@@ -1,6 +1,7 @@
 //! One contained language-server exchange, retained by its session process owner.
 use super::{config, protocol, Context, Document};
 use crate::dogfood::shell_environment::Environment;
+use crate::dogfood::tools::configured_process;
 use grapt_runtime::ToolCancellation;
 use serde_json::Value;
 #[cfg(unix)]
@@ -25,13 +26,13 @@ pub(super) async fn collect(
         deadline,
     };
     match context.process_owner {
-        Some((terminals, session)) => crate::dogfood::hooks::helper::run_owned(
-            terminals,
-            session.clone(),
-            move |control| async move { stage.run(Some(&control)).await },
-        )
-        .await
-        .map_err(|error| ProcessError::ProcessOwner(Box::new(error))),
+        Some((terminals, session)) => {
+            configured_process::run_owned(terminals, session.clone(), move |control| async move {
+                stage.run(Some(&control)).await
+            })
+            .await
+            .map_err(|error| ProcessError::ProcessOwner(Box::new(error)))
+        }
         None => stage.run(None).await,
     }
 }
@@ -154,7 +155,7 @@ pub(super) enum ProcessError {
     #[error("{0}")]
     ProgramResolution(String),
     #[error("{0}")]
-    ProcessOwner(#[source] Box<crate::dogfood::hooks::helper::OwnedError<ProcessError>>),
+    ProcessOwner(#[source] Box<configured_process::OwnedError<ProcessError>>),
     #[error("{0}")]
     Helper(#[from] crate::dogfood::hooks::helper::HelperError<ExchangeError>),
 }

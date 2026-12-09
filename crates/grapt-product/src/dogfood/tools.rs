@@ -954,3 +954,5 @@ mod tests;
 
 #[cfg(test)]
 mod sustained_tests;
+
+mod configured_process;

@@ -2,6 +2,7 @@
 use super::config::Entry;
 use super::Context;
 use crate::dogfood::shell_environment::Environment;
+use crate::dogfood::tools::configured_process;
 use crate::dogfood::tools::{coding, paths::resolve_existing_typed};
 use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_runtime::ToolCancellation;
@@ -28,13 +29,13 @@ pub(super) async fn format(
         deadline,
     };
     match context.process_owner {
-        Some((terminals, session)) => crate::dogfood::hooks::helper::run_owned(
-            terminals,
-            session.clone(),
-            move |control| async move { stage.run(Some(&control)).await },
-        )
-        .await
-        .map_err(|error| ProcessError::ProcessOwner(Box::new(error))),
+        Some((terminals, session)) => {
+            configured_process::run_owned(terminals, session.clone(), move |control| async move {
+                stage.run(Some(&control)).await
+            })
+            .await
+            .map_err(|error| ProcessError::ProcessOwner(Box::new(error)))
+        }
         None => stage.run(None).await,
     }
 }
@@ -191,7 +192,7 @@ pub(super) enum ProcessError {
     #[error("{0}")]
     ProgramResolution(String),
     #[error("{0}")]
-    ProcessOwner(#[source] Box<crate::dogfood::hooks::helper::OwnedError<ProcessError>>),
+    ProcessOwner(#[source] Box<configured_process::OwnedError<ProcessError>>),
     #[error("{0}")]
     Command(#[source] crate::dogfood::hooks::CommandError),
 }
@@ -243,7 +244,7 @@ mod tests {
             "configured helper spawn failed; check executable, directory and permissions"
         );
         assert!(
-            std::iter::successors(error.source(), |source| source.source())
+            std::iter::successors(error.source(), |&source| source.source())
                 .filter_map(|source| source.downcast_ref::<std::io::Error>())
                 .any(|source| source.kind() == std::io::ErrorKind::NotFound)
         );
