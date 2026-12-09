@@ -293,7 +293,9 @@ fn mode_change_refusal(
             "Wait for the Session to finish its current work before changing mode.",
         ),
         IdleReservationError::Permits(TryAcquireError::Closed) => {
-            return SessionLookupApplicationError::InvalidRequest(invalid(error));
+            return SessionLookupApplicationError::InvalidRequest(invalid(
+                "Session mode custody is unavailable. Retry the mode change shortly.",
+            ));
         }
     };
     SessionLookupApplicationError::InvalidRequest(static_dto(json!({

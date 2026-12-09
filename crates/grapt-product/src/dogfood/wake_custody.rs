@@ -60,13 +60,13 @@ pub(in crate::dogfood) enum WakeError {
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum IdleReservationError {
-    #[error("Service-wide Session capacity is unavailable")]
+    #[error("the Session wake capacity is unavailable")]
     ServiceCapacity,
-    #[error("The Session is stopping")]
+    #[error("Session stop is in progress; wait for its completion")]
     Stopping,
-    #[error("The Session has admitted work")]
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
     AdmittedWork,
-    #[error("The Session's idle reservation could not acquire permits")]
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
     Permits(#[source] tokio::sync::TryAcquireError),
 }
 
