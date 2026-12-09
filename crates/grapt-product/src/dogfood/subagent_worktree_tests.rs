@@ -362,7 +362,13 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
         .await
         .err()
         .ok_or("expected injected write error")?;
-    assert!(refusal.contains("fixture write refusal"));
+    assert!(refusal.to_string().contains("fixture write refusal"));
+    let mut causes = std::iter::successors(Some(&refusal as &dyn std::error::Error), |cause| {
+        cause.source()
+    });
+    assert!(causes
+        .into_iter()
+        .any(|cause| cause.is::<rusqlite::Error>()));
     let status = || {
         let session = child.session.clone();
         on_writer(&app, move |inbox| {

@@ -92,7 +92,7 @@ pub enum CleanupError {
         session: SessionId,
         tombstoned: Vec<SessionId>,
         #[source]
-        reason: grapt_session::lifecycle::SessionLifecycleError,
+        reason: Box<dyn Error + Send + Sync>,
     },
 }
 
@@ -290,7 +290,7 @@ impl CleanupCommand {
                 return Err(CleanupError::Apply {
                     session: row.session.clone(),
                     tombstoned,
-                    reason: error,
+                    reason: Box::new(error),
                 });
             }
             tombstoned.push(row.session.clone());

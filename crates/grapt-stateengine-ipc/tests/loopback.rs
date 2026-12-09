@@ -447,8 +447,9 @@ async fn an_answer_from_another_generation_breaks_the_connection() -> TestResult
 async fn a_malformed_wire_challenge_retains_the_json_cause() -> TestResult {
     let fixture = Fixture::new("bad-challenge")?;
     let (peer, mut host) = fixture.pair().await?;
+    let malformed = json!({});
     let (sent, opened) = tokio::join!(
-        send(&mut host, &json!({})),
+        send(&mut host, &malformed),
         fixture.open(peer, options(Capabilities::Omit, None)),
     );
     sent?;
