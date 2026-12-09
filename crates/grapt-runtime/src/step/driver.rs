@@ -123,18 +123,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 .watch_attempt(run, &interrupt, &progress, &provider_finished, receiver)
                 .await;
             owner = returned;
-            let decision = self
-                .fallback_decision(&report, timed_out)
-                .unwrap_or_else(|| {
-                    classify(
-                        &report,
-                        &self.policy,
-                        timed_out,
-                        self.ordinal.saturating_sub(self.rate_limit_waits),
-                        self.rebuilds,
-                        self.rate_limit_waits,
-                    )
-                });
+            let decision = self.attempt_decision(&report, timed_out);
             let attempt_salt = backoff::salt_from_str(attempt.as_str());
             self.receipts.push(AttemptReceipt {
                 attempt,
@@ -175,6 +164,20 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 compactions: self.rebuilds,
             },
         )
+    }
+
+    fn attempt_decision(&mut self, report: &AttemptReport, timed_out: bool) -> AttemptDecision {
+        self.fallback_decision(report, timed_out)
+            .unwrap_or_else(|| {
+                classify(
+                    report,
+                    &self.policy,
+                    timed_out,
+                    self.ordinal.saturating_sub(self.rate_limit_waits),
+                    self.rebuilds,
+                    self.rate_limit_waits,
+                )
+            })
     }
 
     fn fallback_decision(
