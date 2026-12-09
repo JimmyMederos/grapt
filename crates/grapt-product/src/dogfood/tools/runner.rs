@@ -567,7 +567,7 @@ impl PermissionToolRunner {
             )
         } else if tool == terminal::WRITE_STDIN {
             self.terminals
-                .prepare_stdin(&self.root, &self.session, &input)
+                .prepare_stdin(&self.root, &self.session, input)
                 .await
                 .map_err(mcp_call::EffectFailure::from)
         } else if tool == EXECUTE_TOOL {
