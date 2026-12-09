@@ -89,20 +89,6 @@ const SERVICE_ACTIONS: &[Refusal] = &[
 
 const FLAGS: &[(&str, Refusal)] = &[
     (
-        "-f",
-        Refusal {
-            surface: "--file",
-            reason: "file attachments are not part of the CLI contract",
-        },
-    ),
-    (
-        "--file",
-        Refusal {
-            surface: "--file",
-            reason: "file attachments are not part of the CLI contract",
-        },
-    ),
-    (
         "--standalone",
         Refusal {
             surface: "--standalone",

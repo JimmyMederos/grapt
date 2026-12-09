@@ -3,8 +3,12 @@ use crate::{prepare, Detail, ImageError, PreparedImage};
 use base64::Engine as _;
 use std::{fs::OpenOptions, io::Read, path::Path};
 
-const SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// Recognize a raster signature before trying to treat a file as text.
+pub fn has_image_signature(bytes: &[u8]) -> bool {
+    ::image::guess_format(bytes).is_ok()
+}
 
+pub const SOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub fn read_path(path: &Path) -> Result<PreparedImage, ImageError> {
     let mut options = OpenOptions::new();
     options.read(true);

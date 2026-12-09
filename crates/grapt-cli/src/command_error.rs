@@ -38,6 +38,10 @@ pub enum CommandError {
     SessionSelector,
     #[error("run requires exactly one prompt argument or --stdin")]
     PromptSource,
+    #[error("a run accepts at most four --file and --image attachments combined")]
+    AttachmentCount,
+    #[error("--output-schema requires a foreground run without --resident")]
+    OutputSchemaTarget,
     #[error("title must be a nonempty printable line of at most 100 characters")]
     Title,
     #[error("usage: grapt session rename <id> <title> [--service <root> | --remote <https-url> --credential <file>]")]

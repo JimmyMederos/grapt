@@ -4,7 +4,7 @@ mod input;
 mod prepare;
 mod validation;
 pub use error::ImageError;
-pub use input::read_path;
+pub use input::{has_image_signature, read_path, SOURCE_BYTES};
 pub use prepare::{prepare, validate_capture, PreparedImage};
 
 pub const PREPARED_BYTES: usize = 700 * 1024;

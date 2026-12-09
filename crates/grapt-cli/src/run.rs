@@ -164,6 +164,7 @@ pub struct Runner {
     resident: bool,
     title: Option<String>,
     images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+    output_schema: Option<std::sync::Arc<grapt_schema::JsonSchema>>,
 }
 impl std::fmt::Debug for Runner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -189,14 +190,21 @@ impl Runner {
             resident: false,
             title: None,
             images: Vec::new(),
+            output_schema: None,
         }
     }
 
     pub fn with_images(
         mut self,
         images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
+        output_schema: Option<std::sync::Arc<grapt_schema::JsonSchema>>,
     ) -> Self {
         self.images = images;
+        self
+    }
+
+    pub(crate) fn with_output_schema(mut self, schema: Option<grapt_schema::JsonSchema>) -> Self {
+        self.output_schema = schema.map(std::sync::Arc::new);
         self
     }
 
@@ -272,6 +280,7 @@ impl Runner {
             resident: self.resident,
             title: self.title.clone(),
             images: self.images.clone(),
+            output_schema: self.output_schema.clone(),
         }
     }
 
@@ -342,8 +351,25 @@ impl Runner {
                 true,
             )
             .await?;
-        if let Some(failure) = execution_failure(&run) {
+        let run = if self.output_schema.is_some() {
+            // A later admitted user input owns its own answer, even if it
+            // settles before the watcher can read this turn's durable rows.
+            run.rsplit(|row| matches!(row, SessionMessageInfoDto::User(_)))
+                .next()
+                .unwrap_or_default()
+        } else {
+            &run
+        };
+        if let Some(failure) = execution_failure(run) {
             return Err(RunError::Execution(failure));
+        }
+        if let Some(schema) = &self.output_schema {
+            let answer =
+                crate::render::final_answer(run).ok_or(RunError::MissingStructuredOutput)?;
+            let value = schema
+                .validate(answer.as_bytes())
+                .map_err(RunError::OutputSchema)?;
+            output.text(&value.to_string())?;
         }
         let receipt = RunReceipt {
             schema: "grapt.cli.run-receipt.v1",
@@ -478,7 +504,7 @@ impl Runner {
         let messages = self.client.messages(session).await?;
         let canonical = serde_json::to_vec(&messages).map_err(|_| ApiClientError::Encode)?;
         let changed = last.as_ref() != Some(&canonical);
-        let text = matches!(output.mode(), OutputMode::Text);
+        let text = self.output_schema.is_none() && matches!(output.mode(), OutputMode::Text);
         if changed {
             if matches!(output.mode(), OutputMode::Json) {
                 output.machine(&messages)?;

@@ -83,7 +83,6 @@ globset = { workspace = true }
 ignore = { version = "=0.4.33", default-features = false }
 # Image viewing: decoder stays behind an exact dependency pin.
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp"] }
-jsonschema = { version = "=0.56.0", default-features = false }
 notify = { version = "=8.2.0", default-features = false, features = ["macos_fsevent"] }
 processkit = { workspace = true, features = ["limits", "process-control"] }
 regex = { workspace = true }

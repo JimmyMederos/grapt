@@ -80,6 +80,10 @@ pub enum RunError {
     Convergence(#[from] ConvergenceError),
     #[error("the Session's execution failed: {0}")]
     Execution(String),
+    #[error("the final assistant response did not match --output-schema: {0}")]
+    OutputSchema(#[source] grapt_schema::SchemaError),
+    #[error("the run produced no completed final assistant response for --output-schema")]
+    MissingStructuredOutput,
     /// The prompt was admitted and stays queued; its turn was blocked.
     #[error("{0}")]
     NotRunYet(String),

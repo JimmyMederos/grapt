@@ -171,3 +171,35 @@ pub(crate) fn admission(rows: &[SessionMessageInfoDto], admitted: &str) -> Optio
             if user.id().get().as_inner().to_string() == admitted)
     })
 }
+
+/// Read the newest assistant message only. Tool and reasoning blocks never
+/// enter the JSON document.
+pub(crate) fn final_answer(run: &[SessionMessageInfoDto]) -> Option<String> {
+    use grapt_api::u3a::SessionMessageAssistantDtoFinish as Finish;
+    let answer = run.iter().find_map(|row| match row {
+        SessionMessageInfoDto::Assistant(assistant) => Some(assistant),
+        _ => None,
+    })?;
+    answer.time().get().completed().as_present()?;
+    match answer.finish().as_present() {
+        Some(Finish::Length | Finish::ToolCalls | Finish::ContentFilter | Finish::Error) => {
+            return None;
+        }
+        Some(Finish::Stop | Finish::Unknown) | None => {}
+    }
+    Some(
+        answer
+            .content()
+            .get()
+            .as_slice()
+            .iter()
+            .filter_map(|item| match item {
+                SessionMessageAssistantDtoContentItem::Text(text) => {
+                    Some(text.text().get().as_str())
+                }
+                SessionMessageAssistantDtoContentItem::Reasoning(_)
+                | SessionMessageAssistantDtoContentItem::Tool(_) => None,
+            })
+            .collect(),
+    )
+}

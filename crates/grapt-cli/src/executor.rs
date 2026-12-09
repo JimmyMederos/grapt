@@ -19,9 +19,9 @@ mod acp;
 mod connection_client;
 mod connections;
 mod ephemeral;
-mod images;
 pub(crate) mod import;
 pub(crate) mod import_source;
+mod inputs;
 mod login;
 mod lossy_stderr;
 mod mcp;
@@ -95,6 +95,8 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             prompt,
             input_id,
             images,
+            files,
+            output_schema,
             title,
             output,
             reasoning,
@@ -115,6 +117,8 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 prompt,
                 input_id,
                 images,
+                files,
+                output_schema,
                 title,
                 output,
                 reasoning,
@@ -176,6 +180,8 @@ struct PromptRun {
     prompt: PromptSource,
     input_id: Option<grapt_types::MessageId>,
     images: Vec<std::path::PathBuf>,
+    files: Vec<std::path::PathBuf>,
+    output_schema: Option<String>,
     title: Option<String>,
     output: OutputMode,
     reasoning: bool,
@@ -197,6 +203,8 @@ impl PromptRun {
             prompt,
             input_id,
             images,
+            files,
+            output_schema,
             title,
             output,
             reasoning,
@@ -214,7 +222,14 @@ impl PromptRun {
                     resident,
                 },
         } = self;
-        let mut sink = output_sink(output, limits);
+        let mut sink = output_sink(
+            if output_schema.is_some() {
+                OutputMode::Text
+            } else {
+                output
+            },
+            limits,
+        );
         if ephemeral
             && (!matches!(&connection, ConnectionChoice::Embedded { .. })
                 || selector != SessionSelector::New
@@ -229,6 +244,18 @@ impl PromptRun {
                 &crate::CommandError::EphemeralTarget,
             );
         }
+        let inputs = if images.is_empty() && files.is_empty() && output_schema.is_none() {
+            inputs::PreparedInputs::default()
+        } else {
+            let prepared = tokio::task::spawn_blocking(move || {
+                inputs::PreparedInputs::prepare(&images, &files, output_schema.as_deref())
+            });
+            match prepared.await {
+                Ok(Ok(inputs)) => inputs,
+                Ok(Err(error)) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
+                Err(error) => return diagnostic_exit(&mut sink, ExitClass::Child, &error),
+            }
+        };
         let prompt = match prompt {
             PromptSource::Argument(prompt) => prompt,
             PromptSource::Stdin => match read_stdin(limits).await {
@@ -236,8 +263,8 @@ impl PromptRun {
                 Err(message) => return diagnostic_exit(&mut sink, ExitClass::Usage, &message),
             },
         };
-        let images = match images::load(&images) {
-            Ok(images) => images,
+        let prompt = match inputs.prompt(prompt) {
+            Ok(prompt) => prompt,
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
@@ -252,7 +279,8 @@ impl PromptRun {
                 let ephemeral_owner = ephemeral.then(|| client.clone());
                 let runner = Runner::new(client)
                     .with_input_id(input_id)
-                    .with_images(images)
+                    .with_images(inputs.images)
+                    .with_output_schema(inputs.schema)
                     .with_title(title)
                     .with_reasoning(reasoning)
                     .with_reasoning_effort(reasoning_effort)

@@ -52,11 +52,6 @@ fn every_typescript_surface_outside_the_contract_is_refused_by_name() -> TestRes
         (&["service", "unset", "key"], "service unset"),
         (&["-c"], "grapt (interactive)"),
         (&["--standalone"], "grapt (interactive)"),
-        (&["run", "--service", "r", "-f", "a.txt", "hi"], "--file"),
-        (
-            &["run", "--service", "r", "--file", "a.txt", "hi"],
-            "--file",
-        ),
         (&["run", "--standalone", "hi"], "--standalone"),
         (
             &["run", "--server", "http://127.0.0.1:4096", "hi"],
