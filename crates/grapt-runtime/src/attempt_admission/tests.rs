@@ -394,7 +394,7 @@ impl AttemptOwner for RejectingOwner {
 
 /// Ordinary admission for a fixture attempt, with evidence naming that attempt.
 fn admitted<R>(unopened: UnopenedAttempt<R>) -> AttemptPreparation<R> {
-    let evidence = ReservedAttemptAdmission::new(unopened.attempt().clone());
+    let evidence = ReservedAttemptAdmission::new(unopened.attempt().clone(), None);
     AttemptPreparation::reserved(unopened, evidence)
 }
 

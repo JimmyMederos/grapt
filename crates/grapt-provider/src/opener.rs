@@ -347,6 +347,16 @@ impl AttemptOpener {
         self
     }
 
+    /// Enable an explicitly compatible profile route's OpenAI service tier.
+    pub fn with_service_tier_support(mut self, supported: bool) -> Self {
+        match &mut self.transport {
+            Transport::Real(adapter) => adapter.set_service_tier_support(supported),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(_) => {}
+        }
+        self
+    }
+
     /// Bind the verified connection's IBM project before any attempt is staged.
     pub fn with_watsonx_project(
         mut self,

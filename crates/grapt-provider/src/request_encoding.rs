@@ -97,7 +97,7 @@ impl RequestEncoding {
         request: &ProviderRequest,
     ) -> Result<serde_json::Value, RequestEncodingError> {
         let mut body = self.project(request)?;
-        if let Some(tier) = self.service_tier {
+        if let Some(tier) = self.service_tier.filter(|_| self.cloudflare.is_none()) {
             match request {
                 ProviderRequest::OpenAiResponses(_) | ProviderRequest::OpenAiCompatible(_) => {
                     body.as_object_mut()

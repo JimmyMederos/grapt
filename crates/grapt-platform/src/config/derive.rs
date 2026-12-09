@@ -190,6 +190,10 @@ fn primary_account(
         && credential_environment.is_none())
     .then(grapt_login::chatgpt::SignInFiles::legacy);
     Ok(AccountSpec {
+        supports_service_tier: supports_service_tier(
+            nearest(resolution, &["provider", "supports_service_tier"]),
+            "$.provider.supports_service_tier",
+        )?,
         watsonx_project: None,
         credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
         chatgpt_files,
@@ -409,6 +413,13 @@ fn parse_secondary_account(
     .transpose()?
     .unwrap_or_else(|| provider.clone());
     Ok(AccountSpec {
+        supports_service_tier: supports_service_tier(
+            fields
+                .iter()
+                .find(|(name, _)| name.value().as_str() == "supports_service_tier")
+                .map(|(_, value)| value.value()),
+            "$.provider.accounts[].supports_service_tier",
+        )?,
         watsonx_project: None,
         credential_format: grapt_connections::store::CredentialFormat::LegacyFile,
         chatgpt_files: None,
@@ -462,6 +473,18 @@ pub(super) fn secondary_accounts(
         admitted.push(parse_secondary_account(fields, primary, &admitted, index)?);
     }
     Ok(admitted)
+}
+
+fn supports_service_tier(
+    value: Option<&ConfigValue>,
+    path: &'static str,
+) -> Result<bool, ConfigPublicationError> {
+    value.map_or(Ok(false), |value| {
+        value.as_bool().ok_or(ConfigPublicationError::WrongType {
+            path,
+            expected: "a boolean",
+        })
+    })
 }
 
 /// An optional account field. Absent is absent; present-but-empty is a

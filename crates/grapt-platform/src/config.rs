@@ -294,6 +294,7 @@ pub fn composed_catalogs_advice() -> String {
 /// `$.provider.*` fields, so a single-account configuration composes to exactly
 /// one of these and keeps its prior behavior.
 struct AccountSpec {
+    supports_service_tier: bool,
     watsonx_project: Option<grapt_types::WatsonxProjectId>,
     chatgpt_files: Option<grapt_login::chatgpt::SignInFiles>,
     provider: ProviderId,
@@ -494,6 +495,14 @@ impl ProviderTargetAuthority {
             .account_for(provider)
             .and_then(|account| account.endpoint.as_deref())
     }
+    /// Explicit opt-in for an OpenAI-compatible endpoint that accepts the
+    /// OpenAI service tier field; official OpenAI is recognized on the wire.
+    pub fn supports_service_tier_for(&self, provider: &ProviderId) -> bool {
+        self.catalog
+            .account_for(provider)
+            .is_some_and(|account| account.supports_service_tier)
+    }
+
     pub fn cloudflare_for(
         &self,
         provider: &ProviderId,

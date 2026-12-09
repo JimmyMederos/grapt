@@ -130,11 +130,12 @@ impl AttemptAdmissionRefusal {
 #[derive(Debug)]
 pub struct ReservedAttemptAdmission {
     attempt: PhysicalAttemptId,
+    model: Option<grapt_types::ModelRef>,
 }
 
 impl ReservedAttemptAdmission {
-    pub(crate) fn new(attempt: PhysicalAttemptId) -> Self {
-        Self { attempt }
+    pub(crate) fn new(attempt: PhysicalAttemptId, model: Option<grapt_types::ModelRef>) -> Self {
+        Self { attempt, model }
     }
 
     pub fn attempt(&self) -> &PhysicalAttemptId {
@@ -297,7 +298,7 @@ impl AttemptProtocol {
     pub(crate) fn prepare<R, T, O>(
         preparation: AttemptPreparation<R>,
         _tools: Arc<T>,
-        owner: O,
+        mut owner: O,
         _residency: Residency,
         step: watch::Receiver<Option<InterruptionSource>>,
     ) -> Result<
@@ -330,6 +331,9 @@ impl AttemptProtocol {
                             ),
                         },
                     ));
+                }
+                if let Some(model) = evidence.model {
+                    owner.select_attempt_model(model);
                 }
                 Ok(Self::prepared(unopened, _tools, owner, _residency, step))
             }

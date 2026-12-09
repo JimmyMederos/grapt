@@ -281,6 +281,14 @@ impl ProductCompactor {
     }
 
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
+        if let Some(target) = self.call.alternate_target() {
+            self.targets = self
+                .targets
+                .fallback_target(&target)
+                .map_err(CompactionFailure::failed_source)?;
+            self.server_side = super::super::compaction_config::CompactionSettings::default()
+                .server_side_on(self.targets.protocol_family());
+        }
         self.manual_instructions = if context.trigger == CompactionTrigger::UserRequested {
             let session = self.continuation.session.clone();
             self.continuation

@@ -811,6 +811,10 @@ impl<O> ProgressOwner<O> {
 }
 
 impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
+    fn select_attempt_model(&mut self, model: grapt_types::ModelRef) {
+        self.inner.select_attempt_model(model);
+    }
+
     fn committed_output(&self) -> bool {
         self.inner.committed_output()
     }

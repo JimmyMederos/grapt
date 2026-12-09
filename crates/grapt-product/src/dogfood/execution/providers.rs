@@ -146,6 +146,7 @@ fn opener(
         .map(|opener| {
             let opener = opener
                 .with_compatible_protocol(compatible_protocol)
+                .with_service_tier_support(targets.supports_service_tier_for(target.provider()))
                 .with_child_capacity(limits.child_attempts)
                 .with_dispatch_observer(dispatch)
                 .with_error_text(error_text);

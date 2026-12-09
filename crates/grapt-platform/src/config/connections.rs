@@ -123,6 +123,7 @@ fn connection_account(
         _ => None,
     };
     let account = AccountSpec {
+        supports_service_tier: false,
         watsonx_project: connection.watsonx_project,
         chatgpt_files,
         credential_format: connection.credential_format,

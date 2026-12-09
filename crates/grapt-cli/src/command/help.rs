@@ -222,6 +222,8 @@ Output (choose at most one; default is text):
                                           Override the OpenAI tier for an ephemeral run.
                                           A user profile can set service_tier in grapt.jsonc.
                                           GRAPT_SERVICE_TIER overrides the profile at service startup.
+                                          Other compatible endpoints must opt in with
+                                          supports_service_tier: true on the provider account.
   --format json is refused; use --json or --jsonl instead.
   JSONL emits one initial history page, then session.messages.upsert records
   for changed completed messages and new notices or inputs. Partial assistant

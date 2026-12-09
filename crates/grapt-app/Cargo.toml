@@ -23,7 +23,7 @@ grapt-tui = { path = "../grapt-tui" }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 
 [dev-dependencies]
-http-body-util = "0.1"
+http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 serde_json = { workspace = true }

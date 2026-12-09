@@ -424,6 +424,62 @@ impl LiveSink {
 }
 
 impl CommittedFactSink for LiveSink {
+    fn assistant_opened(
+        &mut self,
+        selection: Option<&grapt_store::event::session_message::AssistantSelection>,
+    ) {
+        if self.message.is_some() {
+            return;
+        }
+        let model = match selection {
+            Some(selection) => {
+                let mut value = serde_json::json!({
+                    "providerID": selection.provider().as_str(),
+                    "id": selection.model().as_str(),
+                });
+                if let Some(variant) = selection.variant() {
+                    value["variant"] = serde_json::json!(variant.as_str());
+                }
+                match crate::dogfood::decode(value) {
+                    Ok(model) => model,
+                    Err(error) => {
+                        self.publication_refusal(ExecutionRefusal::Compose(error));
+                        return;
+                    }
+                }
+            }
+            None => self.model.clone(),
+        };
+        let (session, step, agent, model) =
+            (self.session.clone(), self.step, self.agent.clone(), model);
+        let result = self.access.read_blocking(move |inbox| {
+            super::super::step_events::opening(inbox, &session, step, agent, model)
+                .map_err(StepOpeningError)
+        });
+        match result {
+            Ok((message, event)) => {
+                self.message = Some(message);
+                if let Err(error) = self.hub.publish(&event) {
+                    self.hub.invalidate_session_because(
+                        &self.session,
+                        &format!(
+                            "session {}: step opening could not be published: {error}",
+                            self.session
+                        ),
+                    );
+                }
+            }
+            Err(reason) => {
+                self.hub.invalidate_session_because(
+                    &self.session,
+                    &format!("session {}: step opening refused: {reason}", self.session),
+                );
+                self.publication
+                    .refuse(self.session.clone(), reason.to_string());
+            }
+        }
+    }
+
     fn step_began(&mut self, step: StepNumber) {
         self.step = step;
         self.message = None;
@@ -542,40 +598,6 @@ impl CommittedFactSink for LiveSink {
         if let DurableFact::AttemptStarted { attempt } = fact {
             self.attempt = Some(attempt.clone());
             self.attempt_ordinals = (self.text_ordinal, self.reasoning_ordinal);
-        }
-        if matches!(fact, DurableFact::AttemptStarted { .. }) && self.message.is_none() {
-            let (session, step, agent, model) = (
-                self.session.clone(),
-                self.step,
-                self.agent.clone(),
-                self.model.clone(),
-            );
-            let result = self.access.read_blocking(move |inbox| {
-                super::super::step_events::opening(inbox, &session, step, agent, model)
-                    .map_err(StepOpeningError)
-            });
-            match result {
-                Ok((message, event)) => {
-                    self.message = Some(message);
-                    if let Err(error) = self.hub.publish(&event) {
-                        self.hub.invalidate_session_because(
-                            &self.session,
-                            &format!(
-                                "session {}: step opening could not be published: {error}",
-                                self.session
-                            ),
-                        );
-                    }
-                }
-                Err(reason) => {
-                    self.hub.invalidate_session_because(
-                        &self.session,
-                        &format!("session {}: step opening refused: {reason}", self.session),
-                    );
-                    self.publication
-                        .refuse(self.session.clone(), reason.to_string());
-                }
-            }
         }
         if let DurableFact::Fragment { fragment } = fact {
             // This fact is already durable. Bounded public notification is an

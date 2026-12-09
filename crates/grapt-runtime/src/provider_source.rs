@@ -339,6 +339,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             .fallbacks
             .as_mut()
             .map(|routes| routes.begin(planned.request.model()));
+        let model = fallback_status
+            .as_ref()
+            .map(|_| planned.authority.model().model_ref().clone());
         let opened = match self.opener.open_reserved_for_session(
             attempt.clone(),
             planned.authority,
@@ -361,11 +364,8 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
 
         // 5. Reserve the durable receipt and send permit BEFORE the stream can
         //    open. A store refusal discards the staged reader unpolled.
-        let receipt_ordinal = {
-            let binding = compaction::lock(&self.compaction);
-            ordinal.checked_add(binding.calls)
-        };
-        let Some(receipt_ordinal) = receipt_ordinal else {
+        let Some(receipt_ordinal) = ordinal.checked_add(compaction::lock(&self.compaction).calls)
+        else {
             return AttemptPreparation::refused(AttemptAdmissionRefusal::StoreRefused {
                 detail: "physical receipt ordinal overflowed".to_owned(),
             });
@@ -406,7 +406,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             reader.error_observer = observer.map(|observer| (observer, observed_attempt));
             reader
         });
-        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+        AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt, model))
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff
@@ -594,7 +594,8 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             .fallbacks
             .as_mut()?
             .advance(&mut self.planner, policy)?;
-        self.opener = opener;
+        self.opener = Arc::clone(&opener);
+        compaction::lock(&self.compaction).alternate = Some((trace.to.clone(), opener));
         self.plan_state.clear();
         Some(trace)
     }
@@ -728,6 +729,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             *binding = CompactionBinding {
                 terminal: Some(terminal.clone()),
                 epoch: binding.epoch.wrapping_add(1),
+                alternate: binding.alternate.take(),
                 ..CompactionBinding::default()
             };
         }

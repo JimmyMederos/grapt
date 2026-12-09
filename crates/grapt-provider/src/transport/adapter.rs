@@ -172,6 +172,7 @@ impl SessionRouting {
 pub struct ProviderAdapter {
     clients: ScopedClients,
     compatible_protocol: crate::CompatibleProtocol,
+    supports_service_tier: bool,
     session_routing: SessionRouting,
     deadlines: CodexDeadlines,
     active: ActiveAttempts,
@@ -202,6 +203,7 @@ impl ProviderAdapter {
         Self {
             clients: ScopedClients::new(factory, deadlines),
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
+            supports_service_tier: false,
             session_routing: SessionRouting::default(),
             deadlines,
             active,
@@ -211,6 +213,28 @@ impl ProviderAdapter {
             error_text: None,
             credential_owner: None,
         }
+    }
+
+    fn request_body(
+        &self,
+        input: &AttemptInput,
+    ) -> Result<serde_json::Value, crate::RequestEncodingError> {
+        let official = Some(input.endpoint.base())
+            == crate::family_default_endpoint(ProtocolFamily::OpenAiResponses);
+        let tier = input
+            .service_tier
+            .filter(|_| official || self.supports_service_tier);
+        crate::RequestEncoding::new(
+            self.compatible_protocol,
+            input.endpoint.cloudflare().cloned(),
+            input.endpoint.watsonx_project().cloned(),
+        )
+        .with_service_tier(tier)
+        .body(&input.request)
+    }
+
+    pub(crate) fn set_service_tier_support(&mut self, supported: bool) {
+        self.supports_service_tier = supported;
     }
 
     pub(crate) fn set_compatible_protocol(&mut self, protocol: crate::CompatibleProtocol) {
@@ -324,7 +348,8 @@ impl ProviderAdapter {
         let family = input.request.family();
 
         verify_scope(&input, family)?;
-        let projected = request_body(&input, self.compatible_protocol)
+        let projected = self
+            .request_body(&input)
             .map_err(CodexError::RequestProjection)?;
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
@@ -521,19 +546,6 @@ pub fn placement_for(family: ProtocolFamily) -> CredentialPlacement {
         ProtocolFamily::GoogleGemini => CredentialPlacement::GoogleApiKey,
         ProtocolFamily::VertexGemini => CredentialPlacement::BearerAuthorization,
     }
-}
-
-fn request_body(
-    input: &AttemptInput,
-    compatible: crate::CompatibleProtocol,
-) -> Result<serde_json::Value, crate::RequestEncodingError> {
-    crate::RequestEncoding::new(
-        compatible,
-        input.endpoint.cloudflare().cloned(),
-        input.endpoint.watsonx_project().cloned(),
-    )
-    .with_service_tier(input.service_tier)
-    .body(&input.request)
 }
 
 /// Whether the request asks for a provider compaction.

@@ -4421,7 +4421,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/provider_source/compaction.rs",
-   "line": 151,
+   "line": 152,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",
