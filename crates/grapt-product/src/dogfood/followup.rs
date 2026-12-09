@@ -156,7 +156,7 @@ pub(super) enum UnconfirmedFollowup {
     QueueReadBack {
         write: grapt_store::gateway::GatewayError,
         #[source]
-        read: FollowupError,
+        read: Box<dyn std::error::Error + Send + Sync>,
     },
     #[error("the followup is queued; reading whether it still needs a wake failed: {0}")]
     WakeRead(#[source] FollowupError),
@@ -198,7 +198,7 @@ pub(super) fn queue(
         Ok(None) => Err(FollowupError::Gateway(lost).into()),
         Err(error) => Err(UnconfirmedFollowup::QueueReadBack {
             write: lost,
-            read: error,
+            read: Box::new(error),
         }
         .into()),
     }

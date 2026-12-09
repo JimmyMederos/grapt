@@ -204,6 +204,8 @@ pub enum CredentialError {
         path: std::path::PathBuf,
         actual: usize,
         expected: usize,
+        #[source]
+        source: std::array::TryFromSliceError,
     },
 }
 

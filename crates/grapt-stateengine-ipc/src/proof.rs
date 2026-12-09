@@ -29,11 +29,12 @@ impl OwnerCredential {
         let bytes = directory
             .read("credential", CREDENTIAL_BYTES as u64)
             .map_err(|error| IpcError::Credential(error.into()))?;
-        let secret: [u8; CREDENTIAL_BYTES] = bytes.as_slice().try_into().map_err(|_| {
+        let secret: [u8; CREDENTIAL_BYTES] = bytes.as_slice().try_into().map_err(|source| {
             IpcError::Credential(CredentialError::WrongLength {
                 path: state_home.join("credential"),
                 actual: bytes.len(),
                 expected: CREDENTIAL_BYTES,
+                source,
             })
         })?;
         Ok(Self(Zeroizing::new(secret)))
