@@ -338,6 +338,13 @@ async fn assert_no_receipt(harness: &Harness, id: &str) {
     );
 }
 
+async fn assert_failed_terminal(harness: &Harness) {
+    assert_eq!(
+        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
+        1
+    );
+}
+
 fn committed_text(facts: &[DurableFact]) -> String {
     facts
         .iter()
@@ -426,10 +433,7 @@ async fn prepare_without_a_terminal_handoff_fails_closed() {
     assert!(matches!(report.result, StepResult::AdmissionRefused { .. }));
     assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
 }
 
 #[tokio::test]
@@ -554,10 +558,7 @@ async fn visible_output_then_rate_limit_fails_without_a_second_provider_call() {
         other => panic!("visible output then rate limit must fail the Step: {other:?}"),
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
     assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
 
@@ -654,51 +655,48 @@ async fn an_interrupt_during_backoff_settles_the_reserved_receipt_truthfully() {
         1,
         "the interrupt buys no second call"
     );
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
     assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
+}
+
+struct GatewayPlan(ModelRegistry);
+impl AttemptPlan for GatewayPlan {
+    fn plan(
+        &mut self,
+        _step: StepNumber,
+        _ordinal: u32,
+        _generation: HistoryGeneration,
+    ) -> Result<PlannedAttempt, PlanRefusal> {
+        let authority = authority_of(issue(&self.0));
+        let request = grapt_provider::request::OpenAiResponsesRequest {
+            model: authority.model().model_ref().clone(),
+            input: request_for(&authority).input,
+            prompt_cache_key: None,
+            max_output_tokens: None,
+            tools: Vec::new(),
+            web_search: None,
+            tool_choice: None,
+        };
+        Ok(PlannedAttempt {
+            operation_mail: None,
+            context: None,
+            authority,
+            request: ProviderRequest::OpenAiResponses(request),
+        })
+    }
 }
 
 #[tokio::test]
 async fn a_cloudflare_projection_refusal_keeps_its_cause_through_admission(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_provider::request::{OpenAiResponsesRequest, ProtocolFamily};
+    use grapt_provider::request::ProtocolFamily;
     use grapt_provider::{AttemptOpenRefusal, CodexError, RequestEncodingError};
     use grapt_types::cloudflare::{
         CloudflareAccountId, CloudflareGatewayId, CloudflareGatewayScope, CloudflareModelError,
         CloudflareProviderId,
     };
     use std::error::Error;
-
-    struct GatewayPlan(ModelRegistry);
-    impl AttemptPlan for GatewayPlan {
-        fn plan(
-            &mut self,
-            _step: StepNumber,
-            _ordinal: u32,
-            _generation: HistoryGeneration,
-        ) -> Result<PlannedAttempt, PlanRefusal> {
-            let authority = authority_of(issue(&self.0));
-            let request = OpenAiResponsesRequest {
-                model: authority.model().model_ref().clone(),
-                input: request_for(&authority).input,
-                prompt_cache_key: None,
-                max_output_tokens: None,
-                tools: Vec::new(),
-                web_search: None,
-                tool_choice: None,
-            };
-            Ok(PlannedAttempt {
-                operation_mail: None,
-                context: None,
-                authority,
-                request: ProviderRequest::OpenAiResponses(request),
-            })
-        }
-    }
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
@@ -729,16 +727,31 @@ async fn a_cloudflare_projection_refusal_keeps_its_cause_through_admission(
     )?);
     // The issued model has no gateway provider prefix, so route projection fails.
     let registry = ModelRegistry::install(catalog("gateway-projection"));
-    let harness = harness(
+    let mut harness = harness(
         "ses_u2_gateway_projection",
         opener,
         Box::new(GatewayPlan(registry)),
     );
-    let (harness, report) = run(harness, policy(Duration::from_millis(1))).await;
-    let refusal = match &report.result {
-        StepResult::AdmissionRefused { refusal, .. } => refusal,
-        other => panic!("expected projection refusal: {other:?}"),
-    };
+    let prepared = harness
+        .source
+        .admit(harness.step, 1, HistoryGeneration::new(0))
+        .await;
+    let (_handle, cancellation) = step_interrupt();
+    let (_, refusal) = crate::attempt_admission::AttemptProtocol::prepare(
+        prepared,
+        Arc::new(NoTools),
+        RecordingOwner::new(),
+        cancellation.residency(),
+        cancellation.signal(),
+    )
+    .err()
+    .ok_or("expected projection refusal")?;
+    // Read before a Step terminal could reclaim any premature reservation.
+    let pending = harness
+        .inbox
+        .read_store(|store| store.next_attempt_recovery_session(None))
+        .await??;
+    assert_eq!(pending, None, "receipt reserved before staging succeeded");
     assert_eq!(
         refusal.admission_diagnostic(),
         StepFailureDiagnostic::admission_refused(AdmissionRefusalWord::OpenRefused, None)
@@ -761,11 +774,8 @@ async fn a_cloudflare_projection_refusal_keeps_its_cause_through_admission(
             .and_then(|cause| cause.downcast_ref::<CloudflareModelError>()),
         Some(&CloudflareModelError::OutsideProvider)
     );
-    assert_no_receipt(&harness, "pat_u2_1").await;
-    assert_eq!(
-        listener.accept().err().map(|error| error.kind()),
-        Some(std::io::ErrorKind::WouldBlock)
-    );
+    let connection = listener.accept().map_err(|error| error.kind());
+    assert!(matches!(connection, Err(std::io::ErrorKind::WouldBlock)));
     Ok(())
 }
 
@@ -807,10 +817,7 @@ async fn a_stale_issuance_refuses_with_zero_durable_attempt_rows() {
         "a refused open must leave no durable receipt"
     );
     assert_eq!(harness.source.ledger().held(), 0);
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
 }
 
 #[tokio::test]
@@ -860,10 +867,7 @@ async fn a_permit_refusal_after_reserve_leaves_no_receipt_and_no_provider_call()
         0,
         "permit refusal must roll request diagnostics back with the receipt"
     );
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
 }
 
 /// U2-ETA-R1-F1: the first inner fragment MUST open the attempt, and a later
@@ -900,10 +904,7 @@ async fn a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swa
         other => panic!("a stream that never opened must fail the Step: {other:?}"),
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
-    assert_eq!(
-        terminal_rows(&first.inbox, &first.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&first).await;
     assert_eq!(receipt_row(&first.inbox, &attempt("pat_u2_1")).await, None);
     assert_eq!(first.source.ledger().held(), 0, "custody released");
     let inner = first.into_recorder();
@@ -954,10 +955,7 @@ async fn a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swa
         other => panic!("a reopened stream must fail the Step: {other:?}"),
     }
     assert_eq!(report.receipts.len(), 1, "exactly one physical attempt");
-    assert_eq!(
-        terminal_rows(&second.inbox, &second.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&second).await;
     assert_eq!(receipt_row(&second.inbox, &attempt("pat_u2_1")).await, None);
     assert_eq!(second.source.ledger().held(), 0, "custody released");
 }
@@ -1027,10 +1025,7 @@ async fn a_pre_stream_transport_failure_keeps_its_class_and_still_retries(
         ),
         other => panic!("the exhausted Step must fail: {other:?}"),
     }
-    assert_eq!(
-        terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
-        1
-    );
+    assert_failed_terminal(&harness).await;
     for receipt in &report.receipts {
         assert_eq!(
             receipt_row(&harness.inbox, &receipt.attempt).await,
