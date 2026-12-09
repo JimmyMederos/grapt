@@ -35,9 +35,12 @@ impl Cause {
                 Self::NoProgress
             }
             Err(CompactionFailure::DidNotFit { .. }) => Self::DidNotFit,
-            Ok(()) | Err(CompactionFailure::Failed(_) | CompactionFailure::CommitFailed(_)) => {
-                transport.unwrap_or(Self::Other)
-            }
+            Ok(())
+            | Err(
+                CompactionFailure::Failed(_)
+                | CompactionFailure::CommitFailed(_)
+                | CompactionFailure::SettlementFailed { .. },
+            ) => transport.unwrap_or(Self::Other),
         }
     }
 

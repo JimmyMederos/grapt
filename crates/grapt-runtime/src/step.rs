@@ -306,6 +306,13 @@ pub enum CompactionFailure {
     Failed(#[source] CompactionError),
     #[error("history compaction failed: {0}")]
     CommitFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+    /// The failure of the write that would have settled an earlier failure.
+    #[error("history compaction failed: {settlement}")]
+    SettlementFailed {
+        prior: Box<CompactionFailure>,
+        #[source]
+        settlement: crate::SharedError<dyn std::error::Error + Send + Sync>,
+    },
     #[error("{reason}")]
     NoProgress { reason: String },
     /// Every call since the last compaction repeated what it summarized.
@@ -322,10 +329,23 @@ impl CompactionFailure {
         Self::CommitFailed(crate::SharedError::erased(error))
     }
 
+    pub fn settlement_failed(
+        prior: Self,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::SettlementFailed {
+            prior: Box::new(prior),
+            settlement: crate::SharedError::erased(error),
+        }
+    }
+
     fn into_terminal(self) -> (ContextFailure, String) {
         match self {
             Self::Failed(error) => (ContextFailure::CompactionFailed, error.reason),
-            Self::CommitFailed(error) => (ContextFailure::CompactionFailed, error.to_string()),
+            Self::CommitFailed(error)
+            | Self::SettlementFailed {
+                settlement: error, ..
+            } => (ContextFailure::CompactionFailed, error.to_string()),
             Self::NoProgress { reason } => (ContextFailure::CompactionNoProgress, reason),
             Self::Repeated { reason } => (ContextFailure::CompactionRepeated, reason),
             Self::DidNotFit { reason } => (ContextFailure::CompactionDidNotFit, reason),

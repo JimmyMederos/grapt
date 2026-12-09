@@ -240,20 +240,29 @@ impl ProductCompactor {
         &self,
         settled: Result<Result<(), CompactionFailure>, InterruptionSource>,
     ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
-        let reason = match &settled {
-            Ok(Ok(())) => return settled,
-            Ok(Err(CompactionFailure::Failed(error))) => error.reason.clone(),
-            Ok(Err(CompactionFailure::CommitFailed(error))) => error.to_string(),
-            Ok(Err(
+        let failed_compaction = match settled {
+            Ok(Ok(())) => return Ok(Ok(())),
+            Ok(Err(error)) => Ok(error),
+            Err(by) => Err(by),
+        };
+        let reason = match &failed_compaction {
+            Ok(CompactionFailure::Failed(error)) => error.reason.clone(),
+            Ok(
+                CompactionFailure::CommitFailed(error)
+                | CompactionFailure::SettlementFailed {
+                    settlement: error, ..
+                },
+            ) => error.to_string(),
+            Ok(
                 CompactionFailure::NoProgress { reason }
                 | CompactionFailure::Repeated { reason }
                 | CompactionFailure::DidNotFit { reason },
-            )) => reason.clone(),
+            ) => reason.clone(),
             Err(_) => String::new(),
         };
         let session = self.continuation.session.clone();
         let clock = self.clock.clone();
-        let aborted = settled.is_err();
+        let aborted = failed_compaction.is_err();
         let event: Result<EventId, _> = format!("evt_{}", self.ids.mint().as_str()).parse();
         let written = match event {
             Ok(event) => self
@@ -279,14 +288,7 @@ impl ProductCompactor {
                 .and_then(std::convert::identity),
             Err(error) => Err(CompactionSettlementError::InvalidEvent(error)),
         };
-        match (settled, written) {
-            (Err(by), _) => Err(by),
-            (Ok(_), Ok(Some(_))) => Ok(Ok(())),
-            (Ok(failure), Ok(None)) => Ok(failure),
-            (Ok(_), Err(error)) => Ok(Err(failed(format!(
-                "requested compaction failed and could not settle: {error}"
-            )))),
-        }
+        finish_requested(failed_compaction, written)
     }
 
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
@@ -718,6 +720,25 @@ fn failed(reason: impl Into<String>) -> CompactionFailure {
     })
 }
 
+fn finish_requested(
+    failure: Result<CompactionFailure, InterruptionSource>,
+    written: Result<Option<grapt_session::inbox::PendingCompaction>, CompactionSettlementError>,
+) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+    match (failure, written) {
+        (Err(by), _) => Err(by),
+        (Ok(_), Ok(Some(_))) => Ok(Ok(())),
+        (Ok(failure), Ok(None)) => Ok(Err(failure)),
+        (Ok(failure), Err(error)) => Ok(Err(CompactionFailure::settlement_failed(
+            failure,
+            RequestedCompactionSettlementError(error),
+        ))),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("requested compaction failed and could not settle: {0}")]
+struct RequestedCompactionSettlementError(#[source] CompactionSettlementError);
+
 #[derive(Debug, thiserror::Error)]
 enum CompactionSettlementError {
     #[error("{0}")]
@@ -767,6 +788,52 @@ impl From<CompactionCommitError> for CompactionFailure {
 #[cfg(test)]
 mod settle_tests {
     use super::*;
+
+    #[test]
+    fn requested_compaction_keeps_both_write_failures() -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::inbox::InboxError;
+        use std::error::Error;
+
+        let commit = CompactionFailure::from(CompactionCommitError::from(
+            descriptor_commit::DescriptorCommitError::CommitFailed(rusqlite::Error::InvalidQuery),
+        ));
+        let write = CompactionSettlementError::WriteFailed(InboxError::Sqlite(
+            rusqlite::Error::QueryReturnedNoRows,
+        ));
+        let result = finish_requested(Ok(commit), Err(write));
+        let Ok(Err(failure)) = result else {
+            return Err("expected requested compaction to fail".into());
+        };
+        assert_eq!(
+            failure.to_string(),
+            "history compaction failed: requested compaction failed and could not settle: \
+             sqlite: Query returned no rows"
+        );
+        let CompactionFailure::SettlementFailed { ref prior, .. } = failure else {
+            return Err("runtime lost the settlement failure".into());
+        };
+        assert!(matches!(**prior, CompactionFailure::CommitFailed(_)));
+        assert!(matches!(
+            prior
+                .source()
+                .and_then(|error| error.downcast_ref::<CompactionCommitError>()),
+            Some(CompactionCommitError::DescriptorCommitFailed(
+                descriptor_commit::DescriptorCommitError::CommitFailed(
+                    rusqlite::Error::InvalidQuery
+                )
+            ))
+        ));
+        assert!(matches!(
+            failure
+                .source()
+                .and_then(|error| error.source())
+                .and_then(|error| error.downcast_ref::<CompactionSettlementError>()),
+            Some(CompactionSettlementError::WriteFailed(InboxError::Sqlite(
+                rusqlite::Error::QueryReturnedNoRows
+            )))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn compaction_commit_failure_keeps_the_exclusive_job_cause(
