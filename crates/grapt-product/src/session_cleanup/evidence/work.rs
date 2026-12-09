@@ -1,5 +1,6 @@
 //! Pure folds of the native work we can prove has settled. Unsupported event
 //! shapes remain retention evidence; a terminal execution alone is not proof.
+use crate::session_cleanup::EvidenceError;
 use std::collections::BTreeMap;
 
 use grapt_permission::{PermissionEvent, PermissionFold};
@@ -46,7 +47,7 @@ impl WorkEvidence {
         seq: u64,
         raw_kind: &str,
         data: &Value,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, EvidenceError> {
         let Ok(kind) = EventKind::parse(raw_kind) else {
             return Ok(false);
         };
@@ -56,13 +57,13 @@ impl WorkEvidence {
             .get("sessionID")
             .is_some_and(|value| value.as_str() != Some(session.as_str()))
         {
-            return Err("work payload identity differs from its aggregate".into());
+            return Err(EvidenceError::WorkIdentityMismatch);
         }
         match kind {
             EventKind::SessionInputAdmittedV1 | EventKind::SessionInputPromotedV1 => {
                 let event = InboxEvent::decode(name, version, data)
-                    .map_err(|error| error.to_string())?
-                    .ok_or("missing inbox fact")?;
+                    .map_err(EvidenceError::decoded)?
+                    .ok_or(EvidenceError::MissingInboxFact)?;
                 // Agent/operation mail has a separate capture/ack lifecycle; the
                 // pending-input fold deliberately does not settle that lifecycle.
                 if !matches!(
@@ -82,8 +83,8 @@ impl WorkEvidence {
             | EventKind::PermissionSuspendedV1
             | EventKind::PermissionCancelledV1 => {
                 let event = PermissionEvent::decode(name, version, data)
-                    .map_err(|error| error.to_string())?
-                    .ok_or("missing permission fact")?;
+                    .map_err(EvidenceError::decoded)?
+                    .ok_or(EvidenceError::MissingPermissionFact)?;
                 self.permissions.apply(event);
             }
             EventKind::FormCreatedV1
@@ -92,8 +93,8 @@ impl WorkEvidence {
             | EventKind::FormCancelledV1 => {
                 self.form(
                     FormEvent::decode(name, version, data)
-                        .map_err(|error| error.to_string())?
-                        .ok_or("missing form fact")?,
+                        .map_err(EvidenceError::decoded)?
+                        .ok_or(EvidenceError::MissingFormFact)?,
                 )?;
             }
             EventKind::SessionAssistantMessageOpenedV1
@@ -120,7 +121,7 @@ impl WorkEvidence {
                         kind_version: version,
                         data,
                     })
-                    .map_err(|error| error.to_string())?;
+                    .map_err(EvidenceError::decoded)?;
             }
             EventKind::SessionRequestCacheV1 => {
                 grapt_store::event::request_cache::decode(data)?;
@@ -135,7 +136,7 @@ impl WorkEvidence {
                     return Ok(false);
                 };
                 if status.session != session.as_str() || status.execution.is_empty() {
-                    return Err("session status identity differs from its aggregate".into());
+                    return Err(EvidenceError::StatusIdentityMismatch);
                 }
                 self.status_active = status.state.active();
                 return Ok(true);
@@ -152,7 +153,12 @@ impl WorkEvidence {
         Ok(true)
     }
 
-    fn observe_message(&mut self, kind: EventKind, seq: u64, data: &Value) -> Result<(), String> {
+    fn observe_message(
+        &mut self,
+        kind: EventKind,
+        seq: u64,
+        data: &Value,
+    ) -> Result<(), EvidenceError> {
         self.history
             .apply(HistoryRow {
                 seq,
@@ -160,7 +166,7 @@ impl WorkEvidence {
                 kind_version: kind.version().value(),
                 data,
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(EvidenceError::decoded)?;
         self.tools.message(kind, data)?;
         if kind == EventKind::SessionContentAppendedV1 {
             self.tools.content(data)?;
@@ -170,19 +176,19 @@ impl WorkEvidence {
         let reason = match kind {
             EventKind::SessionStepFailedV2 => Some(
                 grapt_store::event::session_step_failed::decode(data)
-                    .map_err(|error| error.to_string())?
+                    .map_err(EvidenceError::decoded)?
                     .reason()
                     .clone(),
             ),
             EventKind::SessionStepFailedV3 => {
                 let observed = grapt_store::event::session_step_observed::decode_failed(data)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(EvidenceError::decoded)?;
                 self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
                 Some(observed.fact().reason().clone())
             }
             EventKind::SessionStepEndedV3 => {
                 let observed = grapt_store::event::session_step_observed::decode_ended(data)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(EvidenceError::decoded)?;
                 self.observed_ms = self.observed_ms.max(observed.completed_at().as_millis());
                 None
             }
@@ -192,17 +198,17 @@ impl WorkEvidence {
         Ok(())
     }
 
-    pub(super) fn unresolved(&self) -> Result<bool, String> {
+    pub(super) fn unresolved(&self) -> Result<bool, EvidenceError> {
         if !self.inbox_fold.violations.is_empty()
             || !self.inbox_fold.unmatched_promotions.is_empty()
             || !self.permissions.violations.is_empty()
             || !self.permissions.unmatched_references.is_empty()
             || self.history.orphaned_items() != 0
         {
-            return Err("work history has missing or contradictory lifecycle evidence".into());
+            return Err(EvidenceError::IncompleteOrContradictoryWorkHistory);
         }
         let permission = self.permissions.outcome();
-        let messages = self.history.messages().map_err(|error| error.to_string())?;
+        let messages = self.history.messages().map_err(EvidenceError::decoded)?;
         Ok(self.ambiguous
             || self.status_active
             || self.tools.unresolved()
@@ -220,26 +226,26 @@ impl WorkEvidence {
             }))
     }
 
-    fn form(&mut self, event: FormEvent) -> Result<(), String> {
+    fn form(&mut self, event: FormEvent) -> Result<(), EvidenceError> {
         match event {
             FormEvent::Created { id, .. } => {
                 if self.forms.insert(id, BlockerState::Issued).is_some() {
-                    return Err("duplicate form admission".into());
+                    return Err(EvidenceError::DuplicateFormAdmission);
                 }
             }
             FormEvent::Suspended { form, reason, .. } => {
                 let state = self
                     .forms
                     .get_mut(&form)
-                    .ok_or("form suspension without admission")?;
+                    .ok_or(EvidenceError::FormSuspensionWithoutAdmission)?;
                 if !matches!(state, BlockerState::Issued) {
-                    return Err("form suspension without pending form".into());
+                    return Err(EvidenceError::FormSuspensionWithoutPendingForm);
                 }
                 *state = BlockerState::Suspended(reason);
             }
             FormEvent::Answered { form, answer, .. } => {
                 let answer = FormAnswer::new(grapt_store::event::canonical_string(&answer))
-                    .ok_or("invalid form answer")?;
+                    .ok_or(EvidenceError::InvalidFormAnswer)?;
                 self.settle_form(form, BlockerState::Settled(answer))?;
             }
             FormEvent::Cancelled { form, .. } => {
@@ -249,13 +255,17 @@ impl WorkEvidence {
         Ok(())
     }
 
-    fn settle_form(&mut self, form: FormId, terminal: FormBlockerState) -> Result<(), String> {
+    fn settle_form(
+        &mut self,
+        form: FormId,
+        terminal: FormBlockerState,
+    ) -> Result<(), EvidenceError> {
         let state = self
             .forms
             .get_mut(&form)
-            .ok_or("form terminal without admission")?;
+            .ok_or(EvidenceError::FormTerminalWithoutAdmission)?;
         if state.is_terminal() {
-            return Err("duplicate form terminal".into());
+            return Err(EvidenceError::DuplicateFormTerminal);
         }
         *state = terminal;
         Ok(())
@@ -266,29 +276,30 @@ fn validate_session_context(
     kind: EventKind,
     session: &SessionId,
     data: &Value,
-) -> Result<(), String> {
+) -> Result<(), EvidenceError> {
     if kind == EventKind::SessionConfigBoundV1 {
         let binding: Binding =
-            serde_json::from_value(data.clone()).map_err(|error| error.to_string())?;
+            serde_json::from_value(data.clone()).map_err(EvidenceError::decoded)?;
         let bound: SessionId = binding
             .session
             .parse()
-            .map_err(|error| format!("invalid config session: {error}"))?;
+            .map_err(EvidenceError::ConfigSessionId)?;
         if bound != *session {
-            return Err("config binding identity differs".into());
+            return Err(EvidenceError::ConfigBindingIdentityMismatch);
         }
     } else {
         if data.as_object().is_none_or(|object| object.len() != 2)
             || data.get("sessionID").and_then(Value::as_str) != Some(session.as_str())
         {
-            return Err("instruction delta envelope is malformed".into());
+            return Err(EvidenceError::MalformedInstructionDelta);
         }
         grapt_session::instruction::InstructionFold::default()
             .apply(
                 session.clone(),
-                data.get("delta").ok_or("missing instruction delta")?,
+                data.get("delta")
+                    .ok_or(EvidenceError::MissingInstructionDelta)?,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(EvidenceError::decoded)?;
     }
     Ok(())
 }

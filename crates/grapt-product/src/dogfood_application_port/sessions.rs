@@ -189,7 +189,7 @@ pub(super) fn session_active(
         |application| {
             application
                 .active_session_response()
-                .map_err(|detail| active_read_failure(&detail))
+                .map_err(|detail| active_read_failure(&detail.to_string()))
         },
         |detail| active_read_failure(&detail),
     )

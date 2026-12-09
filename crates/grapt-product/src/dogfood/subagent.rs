@@ -19,6 +19,7 @@ mod placement;
 #[cfg(test)]
 mod reader_tests;
 mod run_output;
+use admission::ChildAdmissionError;
 pub(super) use admission::{admit_with_options, ChildOptions};
 pub(super) use custody::{SettleOnDrop, SpawnCustody};
 pub(super) use run_output::child_output_for_execution;
@@ -96,6 +97,7 @@ pub(super) fn admit(
         tool_call,
         &ChildOptions::new(SubagentMode::Foreground),
     )
+    .map_err(String::from)
 }
 
 /// The model one child runs on.
@@ -114,31 +116,30 @@ fn child_routing(
     parent: &SessionId,
     parent_model: Option<&serde_json::Value>,
     definition_model: Option<&serde_json::Value>,
-) -> Result<ChildRouting, String> {
+) -> Result<ChildRouting, ChildAdmissionError> {
     let target = parent.clone();
     let explicit = application
         .control_gateway()
         .exclusive_blocking(move |inbox| {
             grapt_session::selection::subagent_model(inbox.store().connection(), &target)
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("the Subagent model selection is unreadable: {error}"))?;
+        })?
+        .map_err(ChildAdmissionError::ReadModelSelection)?;
     let selection = match explicit {
         Some(model) => {
-            let model = super::selection::resolve_model(application, &model).map_err(|error| {
-                format!("the selected Subagent model cannot run this child: {error}")
-            })?;
+            let model = super::selection::resolve_model(application, &model)
+                .map_err(ChildAdmissionError::ExplicitModelSelection)?;
             Some(model)
         }
         None => definition_model
             .or(parent_model)
             .map(|model| super::selection::resolve_model(application, model))
-            .transpose()?,
+            .transpose()
+            .map_err(ChildAdmissionError::ModelSelection)?,
     };
     let target = application
         .executor
         .session_target(selection.as_ref())
-        .map_err(|error| format!("the child model target cannot be resolved: {error}"))?;
+        .map_err(ChildAdmissionError::ResolveModelTarget)?;
     Ok(ChildRouting { selection, target })
 }
 
@@ -304,6 +305,15 @@ pub(super) fn settle(
     operation: &SubagentOperationId,
     terminal: &grapt_session::subagent::SubagentTerminal,
 ) -> Result<(), String> {
+    settle_checked(application, operation, terminal).map_err(|error| error.to_string())
+}
+
+pub(super) fn settle_checked(
+    application: &ServerApplication,
+    operation: &SubagentOperationId,
+    terminal: &grapt_session::subagent::SubagentTerminal,
+) -> Result<(), super::execution_types::SpawnSettlementWriteError> {
+    use super::execution_types::SpawnSettlementWriteError;
     let now = application.clock.now().as_millis();
     let operation = operation.clone();
     let terminal = terminal.clone();
@@ -311,10 +321,10 @@ pub(super) fn settle(
         .control_gateway()
         .exclusive_blocking(move |inbox| {
             subagent_service::settle_on(inbox.store_mut(), &operation, &terminal, now)
-                .map_err(|error| error.to_string())?;
-            Ok::<_, String>(())
+                .map_err(SpawnSettlementWriteError::Store)?;
+            Ok::<_, SpawnSettlementWriteError>(())
         })
-        .map_err(|error| error.to_string())??;
+        .map_err(SpawnSettlementWriteError::Gateway)??;
     application.agent_activity.send_replace(());
     Ok(())
 }

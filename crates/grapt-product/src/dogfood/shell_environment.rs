@@ -17,6 +17,88 @@ mod hooks;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum EnvironmentError {
+    #[error("{0}")]
+    CatalogDiscovery(String),
+    #[error("{0}")]
+    RepositoryAssignment(String),
+    #[error("shell_environment_policy.{0} must be an array of globs")]
+    PatternListNotArray(&'static str),
+    #[error("shell environment glob could not be compiled")]
+    GlobCompilation(#[source] regex::Error),
+    #[error("{0}")]
+    WorkspacePath(#[from] crate::dogfood::authority_path::RelativePathError),
+    #[error("{0} executable must be absolute or a PATH name")]
+    InvalidExecutableName(String),
+    #[error("{0} PATH is unavailable; configure an absolute executable")]
+    MissingPath(String),
+    #[error("{0} PATH exceeds 1024 directories")]
+    PathBudget(String),
+    #[error("{label} PATH directory is unreadable; configure an absolute executable")]
+    UnreadablePathDirectory {
+        label: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{label} PATH candidate is unreadable; configure an absolute executable")]
+    UnreadablePathCandidate {
+        label: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[cfg(not(unix))]
+    #[error("{0} PATH alias changes its dispatch name; configure an absolute user command for this alias")]
+    PathAliasDispatchMismatch(String),
+    #[error("{0} executable not found outside the workspace; install it or configure an absolute user-owned command")]
+    NoExternalExecutable(String),
+    #[error("configured command PATH directory is unreadable; fix the user PATH before retrying")]
+    UnreadableConfiguredPathDirectory(#[source] std::io::Error),
+    #[error("configured command PATH cannot be encoded; fix the user PATH before retrying")]
+    UnencodableConfiguredPath(#[source] std::env::JoinPathsError),
+    #[error("shell environment exceeds 1024 entries or 256 KiB")]
+    EnvironmentBudget,
+    #[error("parent shell environment exceeds 1024 entries or 256 KiB")]
+    ParentBudget,
+    #[error("shell environment name is not UTF-8")]
+    NonUnicodeName,
+    #[error("shell environment has an invalid name or value bound")]
+    InvalidNameOrValue,
+    #[error("config shell_environment_policy must be an object")]
+    PolicyNotObject,
+    #[error("config shell_environment_policy.inherit must be all, core or none")]
+    InvalidInheritance,
+    #[error("config shell_environment_policy.set must be an object of strings")]
+    SetNotObject,
+    #[error("shell environment set exceeds 64 entries")]
+    SetBudget,
+    #[error("shell environment set values must be strings")]
+    NonStringSetValue,
+    #[error("unsupported shell_environment_policy field; supported: inherit, exclude, include_only, set")]
+    UnknownPolicyField,
+    #[error("shell environment filters exceed 64 patterns")]
+    PatternBudget,
+    #[error("shell environment glob must contain 1..256 bytes")]
+    InvalidGlob,
+    #[error(
+        "configured command environment exceeds its entry or byte bounds after PATH resolution"
+    )]
+    ConfiguredEnvironmentBudget,
+    #[error("configured command PATH exceeds 1024 directories")]
+    ConfiguredPathBudget,
+    #[error(
+        "configured command PATH has no external directories; add installed tools to the user PATH"
+    )]
+    NoExternalPathDirectories,
+}
+
+// Existing hook and tool output boundaries still take their detail as text.
+impl From<EnvironmentError> for String {
+    fn from(error: EnvironmentError) -> Self {
+        error.to_string()
+    }
+}
+
 const MAX_ENTRIES: usize = 1024;
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_VALUE_BYTES: usize = 32 * 1024;
@@ -62,7 +144,7 @@ const SEAT_SURFACE: &str = "secode"; // grapt-rename: keep
 
 impl Environment {
     /// Stamp runtime identity after user policy and launcher credentials are removed.
-    pub(super) fn with_session(mut self, session: &SessionId) -> Result<Self, String> {
+    pub(super) fn with_session(mut self, session: &SessionId) -> Result<Self, EnvironmentError> {
         self.0.retain(|name, _| {
             !["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]
                 .iter()
@@ -112,7 +194,7 @@ impl Environment {
         if self.0.len() > MAX_ENTRIES
             || self.0.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > MAX_BYTES
         {
-            return Err("shell environment exceeds 1024 entries or 256 KiB".into());
+            return Err(EnvironmentError::EnvironmentBudget);
         }
         Ok(self)
     }
@@ -123,7 +205,7 @@ impl Environment {
         parent: impl IntoIterator<Item = (OsString, OsString)>,
         documents: &[CatalogDocument],
         credentials: &[String],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         let windows = cfg!(windows);
         let (user, repo) = config::split(documents);
         let mut policy = Policy::from_user(&user)?.for_agent(windows)?;
@@ -155,12 +237,12 @@ impl Environment {
     #[cfg(test)]
     pub(super) fn filtered_parent(
         parent: impl IntoIterator<Item = (OsString, OsString)>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         Self::from_parent(parent, &Policy::default(), cfg!(windows))
     }
 
     #[cfg(test)]
-    pub(super) fn parent() -> Result<Self, String> {
+    pub(super) fn parent() -> Result<Self, EnvironmentError> {
         Self::filtered_parent(std::env::vars_os())
     }
 
@@ -168,13 +250,13 @@ impl Environment {
         parent: impl IntoIterator<Item = (OsString, OsString)>,
         policy: &Policy,
         windows: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         let mut values = BTreeMap::new();
         let mut bytes = 0usize;
         for (index, (name, value)) in parent.into_iter().enumerate() {
             bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
             if index >= MAX_ENTRIES || bytes > MAX_BYTES {
-                return Err("parent shell environment exceeds 1024 entries or 256 KiB".into());
+                return Err(EnvironmentError::ParentBudget);
             }
             // A name that cannot be matched safely cannot bypass filtering.
             let Some(text) = name.to_str() else { continue };
@@ -202,7 +284,7 @@ impl Environment {
         if values.len() > MAX_ENTRIES
             || values.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() > MAX_BYTES
         {
-            return Err("shell environment exceeds 1024 entries or 256 KiB".into());
+            return Err(EnvironmentError::EnvironmentBudget);
         }
         Ok(Self(values))
     }
@@ -224,15 +306,15 @@ fn insert(
     name: OsString,
     value: OsString,
     windows: bool,
-) -> Result<(), String> {
-    let text = name.to_str().ok_or("shell environment name is not UTF-8")?;
+) -> Result<(), EnvironmentError> {
+    let text = name.to_str().ok_or(EnvironmentError::NonUnicodeName)?;
     if text.is_empty()
         || text.len() > MAX_NAME_BYTES
         || text.contains(['=', '\0'])
         || value.len() > MAX_VALUE_BYTES
         || value.as_encoded_bytes().contains(&0)
     {
-        return Err("shell environment has an invalid name or value bound".into());
+        return Err(EnvironmentError::InvalidNameOrValue);
     }
     if windows {
         values.retain(|existing, _| !existing.to_string_lossy().eq_ignore_ascii_case(text));

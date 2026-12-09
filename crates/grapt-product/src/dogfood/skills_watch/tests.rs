@@ -8,6 +8,27 @@ impl Drop for Scratch {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn unreadable_watch_ancestor_carries_the_filesystem_error() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::error::Error as _;
+    let file = tempfile::NamedTempFile::new()?;
+    let error = existing_directory(&file.path().join("child"))
+        .err()
+        .ok_or("watched through a file")?;
+    let cause = error
+        .source()
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .ok_or("watch refusal lost its I/O cause")?;
+    assert_eq!(cause.kind(), std::io::ErrorKind::NotADirectory);
+    assert_eq!(
+        error.to_string(),
+        format!("skill watch ancestor is unreadable: {cause}")
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn new_edited_and_recreated_skill_folders_invalidate_their_location(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -92,7 +113,9 @@ async fn directories_created_during_registration_remain_watched_after_setup(
         (location, BTreeSet::from([skills.clone()])),
     );
     let failed = watch.reconcile_with(&mut lock(&watch.state), false, &mut |_| {
-        Err("fixture registration interrupted reconciliation".into())
+        Err(WatchError::Register(notify::Error::generic(
+            "fixture registration interrupted reconciliation",
+        )))
     });
     assert!(failed.is_err());
     assert!(lock(&watch.state).registered.is_empty());
@@ -102,9 +125,9 @@ async fn directories_created_during_registration_remain_watched_after_setup(
         let mut created = false;
         watch.reconcile_with(&mut lock(&watch.state), rewatch, &mut |path| {
             if path == canonical {
-                std::fs::create_dir(&child).map_err(|error| error.to_string())?;
+                std::fs::create_dir(&child).map_err(WatchError::UnreadablePath)?;
                 std::fs::write(child.join("SKILL.md"), "Before")
-                    .map_err(|error| error.to_string())?;
+                    .map_err(WatchError::UnreadablePath)?;
                 created = true;
             }
             Ok(())
@@ -141,7 +164,7 @@ async fn directories_created_during_registration_remain_watched_after_setup(
                 skills.join("during-start/SKILL.md"),
                 "Edited during registration",
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(WatchError::UnreadablePath)?;
             edited = true;
         }
         Ok(())
@@ -224,7 +247,7 @@ fn assert_non_unicode_paths_refused(
     match std::fs::create_dir(&unsupported) {
         Ok(()) => {
             let error = watch.reconcile(&mut lock(&watch.state), false);
-            assert!(error.is_err_and(|error| error.contains("Unicode watch paths")));
+            assert!(error.is_err_and(|error| error.to_string().contains("Unicode watch paths")));
         }
         // APFS rejects a non-UTF-8 name before the watcher can encounter it.
         #[cfg(target_os = "macos")]

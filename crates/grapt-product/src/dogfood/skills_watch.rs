@@ -10,6 +10,50 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WatchError {
+    #[error("skill watch task did not finish: {0}")]
+    Task(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Location(#[from] grapt_types::LocationRefError),
+    #[error("skill watcher unavailable: {0}")]
+    Backend(#[source] notify::Error),
+    #[error("skill directory watch unavailable: {0}")]
+    Register(#[source] notify::Error),
+    #[error("skill directory unwatch unavailable: {0}")]
+    Unregister(#[source] notify::Error),
+    #[error("skill watch parent is unreadable: {0}")]
+    UnreadableParent(#[source] std::io::Error),
+    #[error("skill watch path is unreadable: {0}")]
+    UnreadablePath(#[source] std::io::Error),
+    #[error("skill watch ancestor is unreadable: {0}")]
+    UnreadableAncestor(#[source] std::io::Error),
+    #[error("skill watch ancestry changed")]
+    AncestryChanged(#[source] std::path::StripPrefixError),
+    #[error("{0}")]
+    Timestamp(&'static str),
+    #[error("{0}")]
+    Publication(#[from] grapt_api::SseError),
+    #[error("automatic skill refresh exceeds 32 locations")]
+    LocationBudget,
+    #[error("automatic skill refresh exceeds 512 sources at this location")]
+    SourceBudget,
+    #[error("skill watcher is absent")]
+    MissingBackend,
+    #[error("automatic skill refresh requires Unicode watch paths")]
+    NonUnicodeWatchPath,
+    #[error("automatic skill refresh exceeds 4096 directories")]
+    DirectoryBudget,
+    #[error("automatic skill refresh exceeds 4096 registrations")]
+    RegistrationBudget,
+    #[error("skill watch ancestry exceeds 128 directories")]
+    AncestryBudget,
+    #[error("skill watch ancestor is not a directory")]
+    AncestorNotDirectory,
+    #[error("skill refresh identity was refused")]
+    InvalidEventId,
+}
+
 const MAX_LOCATIONS: usize = 32;
 const MAX_SOURCES: usize = 512;
 const MAX_WATCHES: usize = 4096;
@@ -56,19 +100,19 @@ impl Watch {
     /// Register before reading skill files, so a change during that read also
     /// invalidates the completed response. Session-local configured roots at
     /// the same location are retained together, within the catalog's bound.
-    pub fn track(&self, directory: &str, roots: Vec<PathBuf>) -> Result<(), String> {
-        let location = LocationRef::new(directory, None).map_err(|e| e.to_string())?;
+    pub fn track(&self, directory: &str, roots: Vec<PathBuf>) -> Result<(), WatchError> {
+        let location = LocationRef::new(directory, None)?;
         let id = location.canonical_id();
         let mut state = lock(&self.state);
         if !state.sources.contains_key(&id) && state.sources.len() >= MAX_LOCATIONS {
-            return Err("automatic skill refresh exceeds 32 locations".into());
+            return Err(WatchError::LocationBudget);
         }
         let mut roots: BTreeSet<_> = roots.into_iter().collect();
         if let Some((_, previous)) = state.sources.get(&id) {
             roots.extend(previous.iter().cloned());
         }
         if roots.len() > MAX_SOURCES {
-            return Err("automatic skill refresh exceeds 512 sources at this location".into());
+            return Err(WatchError::SourceBudget);
         }
         let previous = state.sources.insert(id.clone(), (location, roots));
         match self.reconcile(&mut state, false) {
@@ -85,7 +129,7 @@ impl Watch {
         }
     }
 
-    fn reconcile(&self, state: &mut State, rewatch: bool) -> Result<(), String> {
+    fn reconcile(&self, state: &mut State, rewatch: bool) -> Result<(), WatchError> {
         self.reconcile_with(state, rewatch, &mut |_| Ok(()))
     }
 
@@ -93,8 +137,8 @@ impl Watch {
         &self,
         state: &mut State,
         rewatch: bool,
-        after_watch: &mut impl FnMut(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
+        after_watch: &mut impl FnMut(&Path) -> Result<(), WatchError>,
+    ) -> Result<(), WatchError> {
         let registrations_changed = std::cell::Cell::new(false);
         let prior_scopes = lock(&self.signals.scopes).clone();
         let mut added = Vec::new();
@@ -104,24 +148,24 @@ impl Watch {
                 let signals = Arc::clone(&self.signals);
                 state.backend = Some(
                     notify::recommended_watcher(move |event| signals.observe(event))
-                        .map_err(|e| format!("skill watcher unavailable: {e}"))?,
+                        .map_err(WatchError::Backend)?,
                 );
             }
             // Publish before installing watches; callbacks never take the state
             // mutex, including when the SDK calls one synchronously during watch.
             *lock(&self.signals.scopes) = scopes;
-            let backend = state.backend.as_mut().ok_or("skill watcher is absent")?;
+            let backend = state.backend.as_mut().ok_or(WatchError::MissingBackend)?;
             let registered = &mut state.registered;
             let mut plan = BTreeSet::new();
-            let mut install = |path: &Path| -> Result<(), String> {
+            let mut install = |path: &Path| -> Result<(), WatchError> {
                 if path.to_str().is_none() {
-                    return Err("automatic skill refresh requires Unicode watch paths".into());
+                    return Err(WatchError::NonUnicodeWatchPath);
                 }
                 if !plan.insert(path.to_path_buf()) {
                     return Ok(());
                 }
                 if plan.len() > MAX_WATCHES {
-                    return Err("automatic skill refresh exceeds 4096 directories".into());
+                    return Err(WatchError::DirectoryBudget);
                 }
                 // Re-arm one directory at a time, after its ancestors. The volume
                 // root retains its registration. Stream-wide backend gaps are
@@ -134,11 +178,11 @@ impl Watch {
                 }
                 if !registered.contains(path) {
                     if registered.len() >= MAX_WATCHES {
-                        return Err("automatic skill refresh exceeds 4096 registrations".into());
+                        return Err(WatchError::RegistrationBudget);
                     }
                     backend
                         .watch(path, RecursiveMode::NonRecursive)
-                        .map_err(|e| format!("skill directory watch unavailable: {e}"))?;
+                        .map_err(WatchError::Register)?;
                     registrations_changed.set(true);
                     registered.insert(path.to_path_buf());
                     if !known {
@@ -151,11 +195,11 @@ impl Watch {
             for (id, (_, roots)) in &state.sources {
                 for root in roots {
                     let parent = existing_directory(root.parent().unwrap_or(root))?;
-                    let parent = std::fs::canonicalize(parent)
-                        .map_err(|e| format!("skill watch parent is unreadable: {e}"))?;
+                    let parent =
+                        std::fs::canonicalize(parent).map_err(WatchError::UnreadableParent)?;
                     let ancestors = parent.ancestors().take(129).collect::<Vec<_>>();
                     if ancestors.len() > 128 {
-                        return Err("skill watch ancestry exceeds 128 directories".into());
+                        return Err(WatchError::AncestryBudget);
                     }
                     // Keep ancestor coverage for incremental backends and observe
                     // creation of an initially missing skill root.
@@ -240,11 +284,11 @@ impl Signals {
         }
     }
 
-    fn warn_once(&self, error: &str) {
+    fn warn_once(&self, error: &dyn std::fmt::Display) {
         if !self.warned.swap(true, Ordering::AcqRel) {
             crate::diagnostics::report(format!(
                 "Automatic skill refresh unavailable; reopening / completion rescans: {}",
-                error.chars().take(512).collect::<String>()
+                error.to_string().chars().take(512).collect::<String>()
             ));
         }
     }
@@ -253,7 +297,7 @@ impl Signals {
             Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
             Ok(event) => Some(event),
             Err(error) => {
-                self.warn_once(&error.to_string());
+                self.warn_once(&error);
                 None
             }
         };
@@ -297,7 +341,7 @@ impl Signals {
     }
 }
 
-fn watch_scopes(sources: &Sources) -> Result<Scopes, String> {
+fn watch_scopes(sources: &Sources) -> Result<Scopes, WatchError> {
     let mut scopes = BTreeMap::new();
     for (id, (location, roots)) in sources {
         let mut matched = BTreeSet::new();
@@ -306,9 +350,8 @@ fn watch_scopes(sources: &Sources) -> Result<Scopes, String> {
             let ancestor = existing_directory(root)?;
             let suffix = root
                 .strip_prefix(&ancestor)
-                .map_err(|_| "skill watch ancestry changed")?;
-            let canonical = std::fs::canonicalize(&ancestor)
-                .map_err(|e| format!("skill watch path is unreadable: {e}"))?;
+                .map_err(WatchError::AncestryChanged)?;
+            let canonical = std::fs::canonicalize(&ancestor).map_err(WatchError::UnreadablePath)?;
             matched.insert(canonical.join(suffix));
         }
         scopes.insert(
@@ -319,24 +362,24 @@ fn watch_scopes(sources: &Sources) -> Result<Scopes, String> {
     Ok(scopes)
 }
 
-fn unwatch(backend: &mut RecommendedWatcher, path: &Path) -> Result<(), String> {
+fn unwatch(backend: &mut RecommendedWatcher, path: &Path) -> Result<(), WatchError> {
     match backend.unwatch(path) {
         Ok(()) => Ok(()),
         Err(error) if matches!(error.kind, notify::ErrorKind::WatchNotFound) => Ok(()),
-        Err(error) => Err(format!("skill directory unwatch unavailable: {error}")),
+        Err(error) => Err(WatchError::Unregister(error)),
     }
 }
 
-fn existing_directory(path: &Path) -> Result<PathBuf, String> {
+fn existing_directory(path: &Path) -> Result<PathBuf, WatchError> {
     for ancestor in path.ancestors().take(128) {
         match std::fs::metadata(ancestor) {
             Ok(metadata) if metadata.is_dir() => return Ok(ancestor.to_path_buf()),
-            Ok(_) => return Err("skill watch ancestor is not a directory".into()),
+            Ok(_) => return Err(WatchError::AncestorNotDirectory),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("skill watch ancestor is unreadable: {error}")),
+            Err(error) => return Err(WatchError::UnreadableAncestor(error)),
         }
     }
-    Err("skill watch ancestry exceeds 128 directories".into())
+    Err(WatchError::AncestryBudget)
 }
 
 pub(super) struct Drive {
@@ -355,17 +398,17 @@ impl Drive {
             }
         }
     }
-    fn emit(&self, location: &LocationRef) -> Result<(), String> {
+    fn emit(&self, location: &LocationRef) -> Result<(), WatchError> {
         use grapt_api::u3a::{DogfoodEvent, FiniteF64, LiveEvent, SkillsChangedData, WireId};
         let id = WireId::<EventId>::parse(format!("evt_{}", self.ids.mint().as_str()))
-            .ok_or("skill refresh identity was refused")?;
-        let created =
-            FiniteF64::try_new(self.clock.now().as_millis() as f64).map_err(|e| e.to_string())?;
+            .ok_or(WatchError::InvalidEventId)?;
+        let created = FiniteF64::try_new(self.clock.now().as_millis() as f64)
+            .map_err(WatchError::Timestamp)?;
         let event = DogfoodEvent::SkillsChanged(LiveEvent::new(id, created, SkillsChangedData {}));
         self.hub
             .publish_at(&event, location)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(WatchError::from)
     }
 }
 pub(super) fn attach(

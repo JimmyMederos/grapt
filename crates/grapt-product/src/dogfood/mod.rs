@@ -288,14 +288,21 @@ enum SessionMetrics {
 
 impl ServerApplication {
     pub(crate) fn mint_execution(&self) -> Result<ExecutionId, String> {
-        ExecutionId::new(format!("exe_{}", self.ids.mint().as_str()))
+        self.mint_execution_id()
             .ok_or_else(|| "execution identity was invalid".to_owned())
     }
 
+    fn mint_execution_id(&self) -> Option<ExecutionId> {
+        ExecutionId::new(format!("exe_{}", self.ids.mint().as_str()))
+    }
+
     fn mint_event(&self) -> Result<EventId, String> {
-        format!("evt_{}", self.ids.mint().as_str())
-            .parse()
+        self.mint_event_checked()
             .map_err(|_| "event identity was invalid".to_owned())
+    }
+
+    fn mint_event_checked(&self) -> Result<EventId, grapt_types::IdError> {
+        format!("evt_{}", self.ids.mint().as_str()).parse()
     }
 
     pub(crate) fn inbox_gateway(&self) -> InboxGateway {
@@ -357,7 +364,7 @@ impl ServerApplication {
             };
             application
                 .committed_session(inbox, &created)
-                .map_err(WriterRefusal::Refused)
+                .map_err(|error| WriterRefusal::Refused(error.to_string()))
         })??;
         self.remember_launch(&created.record);
         Ok(created)
@@ -422,19 +429,14 @@ impl ServerApplication {
         &self,
         session: &SessionId,
     ) -> Result<grapt_session::SessionRecord, WriterRefusal> {
-        let (clock, ids, owner) = (
-            Arc::clone(&self.clock),
-            Arc::clone(&self.ids),
-            session.clone(),
-        );
-        let record = self.on_writer(move |inbox| {
-            let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-            SessionPorts::new(inbox, &authorities)
-                .get(&owner)
-                .map_err(|error| error.to_string())
-        })??;
-        self.remember_launch(&record);
-        Ok(record)
+        use read_projection::WriterSessionRecordError;
+        self.session_record_on_writer(session)
+            .map_err(|error| match error {
+                WriterSessionRecordError::Gateway(source) => WriterRefusal::Gateway(source),
+                WriterSessionRecordError::Record(source) => {
+                    WriterRefusal::Refused(source.to_string())
+                }
+            })
     }
 
     fn message_history(&self, session: &SessionId) -> Result<Vec<AssistantMessage>, String> {

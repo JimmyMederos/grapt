@@ -127,7 +127,7 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
                     }
                     active
                         .status_presentation(&session, snapshot)
-                        .map_err(|_| "owner confirmation failed".to_owned())
+                        .map_err(crate::dogfood::session_status::StatusError::Confirmation)
                 },
             )
         })
@@ -143,7 +143,7 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
         |snapshot| {
             let presentation = active
                 .status_presentation(&session, snapshot)
-                .map_err(|_| "owner confirmation failed".to_owned())?;
+                .map_err(crate::dogfood::session_status::StatusError::Confirmation)?;
             assert_eq!(presentation.status, SessionStatusInfo::busy());
             Ok(presentation)
         },
@@ -230,7 +230,7 @@ fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
             }
             active
                 .status_presentation(&session, snapshot)
-                .map_err(|_| "owner confirmation failed".to_owned())
+                .map_err(crate::dogfood::session_status::StatusError::Confirmation)
         },
     )?;
     let newer = racer

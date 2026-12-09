@@ -175,6 +175,27 @@ fn public_preview_refuses_missing_owner_evidence() -> Result {
 }
 
 #[test]
+fn public_preview_retains_the_sqlite_cause_for_unreadable_evidence() -> Result {
+    use std::error::Error as _;
+    let database = rusqlite::Connection::open_in_memory()?;
+    let refusal = command(&[])?
+        .preview(&database)
+        .err()
+        .ok_or("accepted a database without events")?;
+    let cause = refusal
+        .source()
+        .and_then(std::error::Error::source)
+        .and_then(|source| source.downcast_ref::<rusqlite::Error>())
+        .ok_or("SQLite cause lost from cleanup refusal")?;
+    assert!(cause.to_string().contains("no such table: event"));
+    assert_eq!(
+        refusal.to_string(),
+        format!("cleanup evidence is unavailable or incomplete: {cause}")
+    );
+    Ok(())
+}
+
+#[test]
 fn public_preview_accepts_process_loss_disconnection_before_successor_execution() -> Result {
     let mut store = store()?;
     let ids = Ids::default();

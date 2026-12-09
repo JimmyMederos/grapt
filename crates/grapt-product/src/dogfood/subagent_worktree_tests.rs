@@ -158,7 +158,7 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
         .await
         .err()
         .ok_or("a file was accepted as the worktree container")?;
-    assert!(error.contains("real directory"), "{error}");
+    assert!(error.to_string().contains("real directory"), "{error}");
     assert_eq!(count()?, before);
     assert_eq!(
         std::fs::read_to_string(root.0.join("worktrees"))?,

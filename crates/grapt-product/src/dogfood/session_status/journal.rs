@@ -3,6 +3,43 @@ use super::*;
 use grapt_session::service_state::{self, Change, Snapshot, State};
 use grapt_types::{DeterministicAuthorities, ExecutionId};
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StatusError {
+    #[error("{0}")]
+    ServiceState(#[from] service_state::ServiceStateError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Publication(#[from] grapt_api::SseError),
+    #[error("session status owner is unconfirmed")]
+    Confirmation(#[from] ConfirmationError),
+    #[error("{0}")]
+    PresentationRefused(String),
+    #[error("the status writer job did not run")]
+    WriterDidNotRun(#[source] std::sync::mpsc::RecvError),
+    #[error("the status writer thread panicked")]
+    WriterPanicked,
+    #[error("session status producer no longer owns the execution")]
+    ExecutionOwnerChanged,
+    #[error("session status identity refused")]
+    SessionId,
+    #[error("session status event identity refused")]
+    EventId,
+    #[error("{0}")]
+    Timestamp(&'static str),
+}
+
+// An older presentation callback still reports an already formatted refusal.
+impl From<String> for StatusError {
+    fn from(detail: String) -> Self {
+        Self::PresentationRefused(detail)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Presentation {
     pub status: SessionStatusInfo,
@@ -29,12 +66,11 @@ impl Journal {
 
     fn on_writer<R: Send + 'static>(
         &self,
-        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<R, String>
+        work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<R, StatusError>
             + Send
             + 'static,
-    ) -> Result<R, String> {
-        crate::dogfood::read_projection::blocking(|| self.gateway.exclusive_blocking(work))
-            .map_err(|error| error.to_string())?
+    ) -> Result<R, StatusError> {
+        crate::dogfood::read_projection::blocking(|| self.gateway.exclusive_blocking(work))?
     }
 
     /// Offer `snapshot` only while it is still the store's current status.
@@ -44,8 +80,8 @@ impl Journal {
         &self,
         session: &SessionId,
         snapshot: &Snapshot,
-        offer: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        offer: impl FnOnce() -> Result<(), StatusError>,
+    ) -> Result<(), StatusError> {
         let _ordered = self.ordered();
         let (checked_tx, checked) = std::sync::mpsc::sync_channel(1);
         let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
@@ -64,14 +100,11 @@ impl Journal {
                 let outcome = match checked.recv() {
                     Ok(Ok(current)) if current == *snapshot => offer(),
                     Ok(Ok(_)) => Ok(()),
-                    Ok(Err(error)) => Err(error.to_string()),
-                    Err(_) => Err("the status writer job did not run".to_owned()),
+                    Ok(Err(error)) => Err(error.into()),
+                    Err(error) => Err(StatusError::WriterDidNotRun(error)),
                 };
                 drop(release);
-                holder
-                    .join()
-                    .map_err(|_| "the status writer thread panicked".to_owned())?
-                    .map_err(|error| error.to_string())?;
+                holder.join().map_err(|_| StatusError::WriterPanicked)??;
                 outcome
             })
         })
@@ -100,13 +133,13 @@ impl SessionStatusEmitter {
         session: &SessionId,
         execution: &ExecutionId,
         change: Change,
-        current: impl FnOnce() -> Result<Option<State>, String>,
-        admit: impl FnOnce(&grapt_session::inbox::LentInbox<'_>) -> Result<bool, String>
+        current: impl FnOnce() -> Result<Option<State>, StatusError>,
+        admit: impl FnOnce(&grapt_session::inbox::LentInbox<'_>) -> Result<bool, StatusError>
             + Send
             + 'static,
         completed: impl FnOnce(bool),
-        present: impl Fn(&Snapshot) -> Result<Presentation, String>,
-    ) -> Result<(), String> {
+        present: impl Fn(&Snapshot) -> Result<Presentation, StatusError>,
+    ) -> Result<(), StatusError> {
         let Some(journal) = &self.journal else {
             return Ok(());
         };
@@ -138,13 +171,13 @@ impl SessionStatusEmitter {
                     change,
                 )
                 .map(Some)
-                .map_err(|error| error.to_string())
+                .map_err(StatusError::from)
             });
             let result = match recorded {
                 Ok(None) => return Ok(()),
                 Ok(Some(snapshot)) => {
                     if snapshot.state.active() && snapshot.execution.as_ref() != Some(execution) {
-                        Err("session status producer no longer owns the execution".into())
+                        Err(StatusError::ExecutionOwnerChanged)
                     } else {
                         Ok(snapshot)
                     }
@@ -157,11 +190,11 @@ impl SessionStatusEmitter {
         self.publish_snapshot(session, snapshot, present)
     }
 
-    pub(crate) fn publish_current(
+    pub(crate) fn publish_current<E: Into<StatusError>>(
         &self,
         session: &SessionId,
-        present: impl Fn(&Snapshot) -> Result<Presentation, String>,
-    ) -> Result<(), String> {
+        present: impl Fn(&Snapshot) -> Result<Presentation, E>,
+    ) -> Result<(), StatusError> {
         let Some(journal) = &self.journal else {
             return Ok(());
         };
@@ -169,21 +202,22 @@ impl SessionStatusEmitter {
             let _ordered = journal.ordered();
             let owner = session.clone();
             let snapshot = journal.on_writer(move |inbox| {
-                service_state::read(inbox.store().connection(), &owner)
-                    .map_err(|error| error.to_string())
+                service_state::read(inbox.store().connection(), &owner).map_err(StatusError::from)
             })?;
-            present(&snapshot)?;
+            present(&snapshot).map_err(Into::into)?;
             snapshot
         };
-        self.publish_snapshot(session, snapshot, present)
+        self.publish_snapshot(session, snapshot, |snapshot| {
+            present(snapshot).map_err(Into::into)
+        })
     }
 }
 
-pub(crate) fn wire(snapshot: Snapshot) -> Result<grapt_api::u3a::SessionStateDto, String> {
-    let mut value = serde_json::to_value(snapshot.state).map_err(|error| error.to_string())?;
+pub(crate) fn wire(snapshot: Snapshot) -> Result<grapt_api::u3a::SessionStateDto, StatusError> {
+    let mut value = serde_json::to_value(snapshot.state)?;
     value["revision"] = serde_json::json!(snapshot.position.seq);
     if let Some(execution) = snapshot.execution {
         value["executionID"] = serde_json::json!(execution.as_str());
     }
-    crate::dogfood::decode(value)
+    Ok(serde_json::from_value(value)?)
 }

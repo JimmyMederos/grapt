@@ -265,7 +265,7 @@ impl LiveExecutor {
     ) -> Result<(), ExecutionRefusal> {
         self.active
             .cancel_for_shutdown(session, execution, reason)
-            .map_err(ExecutionRefusal::Run)
+            .map_err(|error| ExecutionRefusal::Run(error.to_string()))
     }
     pub(in crate::dogfood) fn interrupt_target(
         &self,
@@ -285,12 +285,12 @@ impl LiveExecutor {
         if let Some(execution) = execution {
             self.active
                 .cancel_execution(session, execution)
-                .map_err(ExecutionRefusal::Run)?;
+                .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
             return Ok(grapt_runtime::InterruptOutcome::Interrupted);
         }
         self.active
             .validate(session, None)
-            .map_err(ExecutionRefusal::Run)?;
+            .map_err(|error| ExecutionRefusal::Run(error.to_string()))?;
         let outcome = self.interrupted.observe(session, || {
             // A preparing Session has no drain yet; its signal carries the
             // interrupt into the drain it starts. Once that drain exists the

@@ -8,6 +8,7 @@ use crate::proof::{owner_mac, ProofInput};
 use crate::wire::{
     Authority, ClientHello, HostEpoch, OwnerProof, Refusal, ServerChallenge, ServerHello, Version,
 };
+use crate::HandshakeOptionsError;
 use crate::{Endpoint, IpcError, API_VERSION, HELLO_TIMEOUT, MAX_ENDPOINT_BYTES, MAX_FRAME_BYTES};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -138,7 +139,7 @@ async fn host_frame<S: AsyncRead + Unpin, T: DeserializeOwned>(
 }
 
 fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, IpcError> {
-    serde_json::from_value(value).map_err(|error| IpcError::Malformed(error.to_string()))
+    serde_json::from_value(value).map_err(|error| IpcError::Malformed(error.into()))
 }
 
 fn session(
@@ -168,7 +169,7 @@ fn session(
             .capabilities
             .as_deref()
             .ok_or(IpcError::HelloMismatch("capability list"))?;
-        check_capabilities(names).map_err(|_| IpcError::HelloMismatch("capability list"))?;
+        check_capabilities(names).map_err(IpcError::HelloCapabilities)?;
         if hello.package_version.as_deref() != Some(endpoint.file().package_version.as_str()) {
             return Err(IpcError::HelloMismatch("package version"));
         }
@@ -193,9 +194,7 @@ fn session(
 
 fn check_options(options: &HandshakeOptions) -> Result<(), IpcError> {
     if options.maximum_reply_bytes == 0 || options.maximum_reply_bytes > MAX_FRAME_BYTES {
-        return Err(IpcError::Options(format!(
-            "maximum_reply_bytes must be 1..={MAX_FRAME_BYTES}"
-        )));
+        return Err(IpcError::Options(HandshakeOptionsError::ReplyBound));
     }
     match &options.capabilities {
         Capabilities::Omit => Ok(()),
@@ -204,9 +203,9 @@ fn check_options(options: &HandshakeOptions) -> Result<(), IpcError> {
 }
 
 /// At most 32 names, each 1 to 64 bytes of `[A-Za-z0-9._-]`, or the reason not.
-fn check_capabilities(names: &[String]) -> Result<(), String> {
+fn check_capabilities(names: &[String]) -> Result<(), HandshakeOptionsError> {
     if names.len() > MAX_CAPABILITIES {
-        return Err(format!("more than {MAX_CAPABILITIES} capability names"));
+        return Err(HandshakeOptionsError::CapabilityCount(MAX_CAPABILITIES));
     }
     match names.iter().find(|name| {
         !(1..=MAX_CAPABILITY_BYTES).contains(&name.len())
@@ -214,7 +213,7 @@ fn check_capabilities(names: &[String]) -> Result<(), String> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     }) {
-        Some(name) => Err(format!("capability name {name:?}")),
+        Some(name) => Err(HandshakeOptionsError::InvalidCapabilityName(name.clone())),
         None => Ok(()),
     }
 }

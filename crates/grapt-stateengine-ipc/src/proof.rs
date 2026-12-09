@@ -3,7 +3,7 @@
 //! challenge and this client's own native identity, as the host observes it.
 use crate::peer::{field, PeerBinding};
 use crate::wire::Version;
-use crate::{IpcError, Sha256Hex};
+use crate::{CredentialError, IpcError, Sha256Hex};
 use std::path::Path;
 use zeroize::Zeroizing;
 
@@ -28,13 +28,13 @@ impl OwnerCredential {
     ) -> Result<Self, IpcError> {
         let bytes = directory
             .read("credential", CREDENTIAL_BYTES as u64)
-            .map_err(IpcError::Credential)?;
+            .map_err(|error| IpcError::Credential(error.into()))?;
         let secret: [u8; CREDENTIAL_BYTES] = bytes.as_slice().try_into().map_err(|_| {
-            IpcError::Credential(format!(
-                "{} holds {} bytes, not {CREDENTIAL_BYTES}",
-                state_home.join("credential").display(),
-                bytes.len()
-            ))
+            IpcError::Credential(CredentialError::WrongLength {
+                path: state_home.join("credential"),
+                actual: bytes.len(),
+                expected: CREDENTIAL_BYTES,
+            })
         })?;
         Ok(Self(Zeroizing::new(secret)))
     }

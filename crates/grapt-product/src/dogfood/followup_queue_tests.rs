@@ -77,10 +77,10 @@ async fn a_lost_queue_answer_reads_the_followup_back_and_keeps_its_wake() -> Tes
     });
     let receipt = match queue(&fixture.app, &message) {
         Ok(receipt) => receipt,
-        Err(crate::dogfood::followup::SubmitFailure::Refused(detail)) => {
+        Err(crate::dogfood::followup::SubmissionError::Refused(detail)) => {
             return Err(format!("a committed followup was reported refused: {detail}").into())
         }
-        Err(crate::dogfood::followup::SubmitFailure::Unconfirmed(detail)) => {
+        Err(crate::dogfood::followup::SubmissionError::Unconfirmed(detail)) => {
             return Err(format!("the read-back did not confirm the followup: {detail}").into())
         }
     };

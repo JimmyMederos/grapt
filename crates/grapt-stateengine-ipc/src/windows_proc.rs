@@ -115,7 +115,10 @@ pub(crate) async fn verify(
         Ok((pipe, image))
     })
     .await
-    .map_err(|_| IpcError::Binary("the server check did not complete".into()))?
+    .map_err(|source| IpcError::BinaryTask {
+        operation: "the server check did not complete",
+        source,
+    })?
 }
 
 fn verify_blocking(
@@ -150,7 +153,10 @@ fn verify_blocking(
 /// The SHA-256 of `file` from its start, at most `max_bytes`.
 fn hashed(mut file: &File, label: &str, max_bytes: u64) -> Result<Sha256Hex, IpcError> {
     file.seek(SeekFrom::Start(0))
-        .map_err(|error| IpcError::Binary(format!("{label}: {error}")))?;
+        .map_err(|source| IpcError::BinaryAccess {
+            operation: label.to_owned(),
+            source,
+        })?;
     crate::binary::sha256_read(file, label, max_bytes)
 }
 
@@ -158,8 +164,8 @@ fn hashed(mut file: &File, label: &str, max_bytes: u64) -> Result<Sha256Hex, Ipc
 /// anything else a server that is not proved to be the host.
 fn refused(error: se_windows_ipc_client::Error) -> IpcError {
     match error.kind() {
-        ErrorKind::Absent | ErrorKind::Unreadable => IpcError::Io(std::io::Error::other(error)),
-        _ => IpcError::PeerMismatch(error.to_string()),
+        ErrorKind::Absent | ErrorKind::Unreadable => IpcError::WindowsPeerIo(error),
+        _ => IpcError::WindowsPeerRefused(error),
     }
 }
 
@@ -181,7 +187,7 @@ mod tests {
         for suffix in ['.', ' '] {
             let rejected = open(&format!("{name}{suffix}")).await;
             assert!(
-                matches!(&rejected, Err(IpcError::Endpoint(reason)) if reason.contains("local pipe name")),
+                matches!(&rejected, Err(IpcError::Endpoint(reason)) if reason.to_string().contains("local pipe name")),
                 "{rejected:?}"
             );
         }
