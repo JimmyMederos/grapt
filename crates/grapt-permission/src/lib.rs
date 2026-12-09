@@ -9,6 +9,7 @@ mod policy;
 pub mod prefix;
 pub mod preset;
 pub mod service;
+pub mod session_mode;
 mod tool_authority;
 
 /// Narrow native filesystem amendments; remembered grants are literal paths

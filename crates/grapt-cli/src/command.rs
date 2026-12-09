@@ -1,6 +1,7 @@
 //! A deliberately small, closed command grammar.
 
 mod arg_bound;
+pub mod documents;
 pub mod ephemeral;
 pub mod help;
 pub mod import;
@@ -81,6 +82,7 @@ pub enum AutoReply {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
+    Documents(documents::DocumentsCommand),
     Mcp(mcp::McpCommand),
     Plugin(plugin::PluginCommand),
     Import(import::ImportCommand),
@@ -137,6 +139,7 @@ pub enum CliCommand {
         worktree: Option<PathBuf>,
         /// The Session's permission preset, when a flag chose one.
         preset: Option<&'static str>,
+        session_mode: Option<grapt_types::SessionMode>,
         auto: AutoReply,
     },
     Acp {
@@ -169,6 +172,7 @@ impl CliCommand {
             "launch" => parse_launch(&rest),
             "attach" => parse_attach(&rest),
             "run" => parse_run(&rest),
+            "documents" => documents::parse(&rest).map(Self::Documents),
             "mcp"
                 if rest.first().is_some_and(|value| {
                     matches!(
@@ -256,6 +260,7 @@ struct Parsed {
     max_steps: Option<std::num::NonZeroU32>,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
+    session_mode: Option<grapt_types::SessionMode>,
     auto: AutoReply,
 }
 
@@ -375,6 +380,29 @@ impl Parsed {
                 path_value(arguments, index, "--worktree")?,
                 "--worktree",
             )?,
+            _ => return self.read_permission_option(option, arguments, index),
+        }
+        Ok(())
+    }
+
+    fn read_permission_option(
+        &mut self,
+        option: &str,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        match option {
+            "--plan" => assign(
+                &mut self.session_mode,
+                grapt_types::SessionMode::Plan,
+                "--mode",
+            )?,
+            "--mode" => {
+                let value = string_value(arguments, index, "--mode")?;
+                let mode = grapt_types::SessionMode::parse(&value)
+                    .ok_or(CommandError::Selection("--mode accepts plan or implement"))?;
+                assign(&mut self.session_mode, mode, "--mode")?;
+            }
             "--inspect" => self.choose_preset("inspect"),
             "--author" => self.choose_preset("author"),
             "--maintainer" => self.choose_preset("maintainer"),
@@ -418,6 +446,7 @@ impl Parsed {
             || self.has(Flag::Resident)
             || self.worktree.is_some()
             || self.preset.is_some()
+            || self.session_mode.is_some()
             || self.auto != AutoReply::Off
     }
 
@@ -563,6 +592,7 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         resident: parsed.has(Flag::Resident),
         worktree: parsed.worktree.clone(),
         preset: parsed.preset,
+        session_mode: parsed.session_mode,
         auto: parsed.auto,
     })
 }

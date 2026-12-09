@@ -69,6 +69,8 @@ string_enum! {
     }
 }
 
+string_enum! { pub enum SessionModeDto { Plan => "plan", Implement => "implement" } }
+
 closed_object! {
     named pub struct SessionInfoDto => "Session.Info" {
         required id: WireId<grapt_types::SessionId> => "id",
@@ -77,6 +79,7 @@ closed_object! {
         required project_id: WireId<grapt_types::ProjectId> => "projectID",
         optional agent: WireId<grapt_types::AgentId> => "agent",
         optional preset: DtoString => "preset",
+        optional mode: SessionModeDto => "mode",
         optional model: ModelRefDto => "model",
         // Absent is unknown. costStatus labels catalog estimates separately
         // from an independently known nonbillable zero.

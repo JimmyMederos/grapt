@@ -112,8 +112,12 @@ impl PromptGate {
         self.interrupt.lock().await
     }
 
+    pub(super) async fn reserve_admission(&self) -> MutexGuard<'_, ()> {
+        self.admission.lock().await
+    }
+
     pub(super) async fn interrupt_after_submit<T>(&self, request: impl Future<Output = T>) -> T {
-        let _admission = self.admission.lock().await;
+        let _admission = self.reserve_admission().await;
         request.await
     }
 }

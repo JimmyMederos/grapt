@@ -27,6 +27,9 @@ impl Fixture {
         Ok(fixture)
     }
     fn git(&self, args: &[&str]) -> TestResult {
+        self.git_output(args).map(drop)
+    }
+    fn git_output(&self, args: &[&str]) -> TestResult<Vec<u8>> {
         let output = std::process::Command::new("git")
             .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
             .arg("-C")
@@ -40,7 +43,7 @@ impl Fixture {
             )
             .into());
         }
-        Ok(())
+        Ok(output.stdout)
     }
     async fn read(&self) -> TestResult<(bool, String)> {
         Ok(tokio::time::timeout(DIFF_DEADLINE, snapshot(&self.repo)).await??)
@@ -236,7 +239,7 @@ async fn global_ignore_rules_survive_the_cleared_git_environment() -> TestResult
     let err = child.stderr.take().ok_or("fixture stderr")?;
     let (out, err, status) = tokio::time::timeout(Duration::from_secs(20), async {
         tokio::try_join!(read(out, 16 * 1024), read(err, 16 * 1024), async {
-            child.wait().await.map_err(|error| error.to_string())
+            child.wait().await.map_err(super::GitInspectionError::Wait)
         })
     })
     .await??;
@@ -260,5 +263,128 @@ async fn global_ignore_child() -> TestResult {
         !diff.contains("ignore-me.txt") && !diff.contains("GLOBAL_IGNORE_SENTINEL"),
         "{diff}"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_git_ignores_callbacks_added_after_inspection_is_prepared() -> TestResult {
+    let fixture = Fixture::new("plan-inert-config")?;
+    fs::write(
+        fixture.repo.join(".gitattributes"),
+        "*.txt filter=plan-fixture\n",
+    )?;
+    let prepared = plan::PreparedInspection::new(&fixture.repo).await?;
+
+    let marker = fixture.repo.join("callback-ran");
+    fixture.git(&[
+        "config",
+        "filter.plan-fixture.clean",
+        "touch callback-ran && cat",
+    ])?;
+    fs::write(fixture.repo.join("tracked.txt"), "updated in plan\n")?;
+
+    let diff = String::from_utf8(
+        prepared
+            .read(grapt_permission::session_mode::GitInspection::Diff)
+            .await?,
+    )?;
+    assert!(diff.contains("+updated in plan"), "{diff}");
+    assert!(
+        !marker.try_exists()?,
+        "Git reopened repository callback configuration"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_git_preserves_a_shallow_history_boundary() -> TestResult {
+    use grapt_permission::session_mode::GitInspection;
+
+    let fixture = Fixture::new("plan-shallow")?;
+    fixture.git(&["commit", "--allow-empty", "-qm", "shallow tip"])?;
+    fixture.git(&[
+        "clone",
+        "--quiet",
+        "--no-local",
+        "--depth=1",
+        ".",
+        "shallow",
+    ])?;
+    let checkout = fixture.repo.join("shallow");
+    let boundary = fs::read(checkout.join(".git/shallow"))?;
+    let log = inspect_git(&checkout, GitInspection::Log).await?;
+    let log = String::from_utf8(log)?;
+    assert!(log.contains("shallow tip"), "{log}");
+    assert!(!log.contains("seed"), "{log}");
+    assert_eq!(fs::read(checkout.join(".git/shallow"))?, boundary);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_git_honors_repository_excludes() -> TestResult {
+    use grapt_permission::session_mode::GitInspection;
+
+    let fixture = Fixture::new("plan-exclude")?;
+    fs::write(fixture.repo.join(".git/info/exclude"), "local-only.txt\n")?;
+    fs::write(fixture.repo.join("local-only.txt"), "")?;
+    fs::write(fixture.repo.join("visible.txt"), "")?;
+    let native = fixture.git_output(&["status", "--short"])?;
+    assert_eq!(native, b"?? visible.txt\n");
+    assert_eq!(
+        inspect_git(&fixture.repo, GitInspection::ShortStatus).await?,
+        native
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_git_reads_a_split_index_without_refreshing_the_source_base() -> TestResult {
+    use grapt_permission::session_mode::GitInspection;
+
+    let fixture = Fixture::new("plan-split")?;
+    fixture.git(&["update-index", "--split-index"])?;
+    fs::write(fixture.repo.join("tracked.txt"), "modified\n")?;
+    let native = fixture.git_output(&["status", "--short"])?;
+    assert_eq!(native, b" M tracked.txt\n");
+    let git = fixture.repo.join(".git");
+    let base = std::str::from_utf8(&fixture.git_output(&["rev-parse", "--shared-index-path"])?)?
+        .trim()
+        .to_owned();
+    assert!(base.starts_with(".git/sharedindex."), "{base}");
+    let base = fixture.repo.join(base);
+    let before = (
+        fs::read(git.join("index"))?,
+        fs::metadata(&base)?.modified()?,
+    );
+    assert_eq!(
+        inspect_git(&fixture.repo, GitInspection::ShortStatus).await?,
+        native
+    );
+    assert_eq!(
+        (
+            fs::read(git.join("index"))?,
+            fs::metadata(&base)?.modified()?
+        ),
+        before
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_git_refuses_symlinked_excludes() -> TestResult {
+    use grapt_permission::session_mode::GitInspection;
+
+    let fixture = Fixture::new("plan-exclude-symlink")?;
+    let outside = fixture.base.join("outside-excludes");
+    fs::write(&outside, "hidden.txt\n")?;
+    let exclude = fixture.repo.join(".git/info/exclude");
+    fs::remove_file(&exclude)?;
+    std::os::unix::fs::symlink(&outside, exclude)?;
+    assert!(matches!(
+        inspect_git(&fixture.repo, GitInspection::ShortStatus).await,
+        Err(GitInspectionError::Layout(_))
+    ));
     Ok(())
 }
