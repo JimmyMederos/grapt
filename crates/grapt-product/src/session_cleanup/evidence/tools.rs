@@ -1,5 +1,6 @@
 //! Tool settlement is independent of Step/execution settlement. Missing or
 //! ambiguous results must not disappear behind a successfully closed execution.
+use crate::session_cleanup::EvidenceError;
 use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_store::event::{
@@ -24,7 +25,7 @@ pub(super) struct Tools {
 }
 
 impl Tools {
-    pub(super) fn message(&mut self, kind: EventKind, data: &Value) -> Result<(), String> {
+    pub(super) fn message(&mut self, kind: EventKind, data: &Value) -> Result<(), EvidenceError> {
         let (attempt, message) = match kind {
             EventKind::SessionAssistantMessageOpenedV1
             | EventKind::SessionAssistantMessageOpenedV2 => {
@@ -33,13 +34,13 @@ impl Tools {
                 } else {
                     session_message::decode_opened(data)
                 }
-                .map_err(|error| error.to_string())?;
+                .map_err(EvidenceError::decoded)?;
                 self.messages.insert(fact.message().clone());
                 (fact.attempt().clone(), fact.message().clone())
             }
             EventKind::SessionContentBlockOpenedV1 => {
-                let fact = session_message::decode_block_opened(data)
-                    .map_err(|error| error.to_string())?;
+                let fact =
+                    session_message::decode_block_opened(data).map_err(EvidenceError::decoded)?;
                 (fact.attempt().clone(), fact.message().clone())
             }
             _ => return Ok(()),
@@ -47,13 +48,17 @@ impl Tools {
         self.bind(attempt, message)
     }
 
-    fn bind(&mut self, attempt: PhysicalAttemptId, message: MessageId) -> Result<(), String> {
+    fn bind(
+        &mut self,
+        attempt: PhysicalAttemptId,
+        message: MessageId,
+    ) -> Result<(), EvidenceError> {
         if self
             .attempts
             .get(&attempt)
             .is_some_and(|prior| prior != &message)
         {
-            return Err("tool attempt belongs to a different assistant message".into());
+            return Err(EvidenceError::ToolAttemptMessageMismatch);
         }
         self.attempts.insert(attempt, message);
         Ok(())
@@ -64,11 +69,11 @@ impl Tools {
         session: &SessionId,
         kind: EventKind,
         data: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), EvidenceError> {
         match kind {
             EventKind::SessionToolInputStartedV1 | EventKind::SessionToolInputStartedV2 => {
                 let identity = session_tool_identity::decode(kind.version().value(), data)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(EvidenceError::decoded)?;
                 if identity.session != *session
                     || !self.messages.contains(&identity.message)
                     || self
@@ -80,12 +85,12 @@ impl Tools {
                         .iter()
                         .any(|(_, call)| call == &identity.call)
                 {
-                    return Err("tool identity is duplicated or differs from its aggregate".into());
+                    return Err(EvidenceError::DuplicateOrMismatchedToolIdentity);
                 }
                 self.pending.insert(identity.call);
             }
             EventKind::SessionToolNestedStartedV1 => {
-                let fact = session_tool_nested::decode(data).map_err(|error| error.to_string())?;
+                let fact = session_tool_nested::decode(data).map_err(EvidenceError::decoded)?;
                 let key = (fact.attempt().clone(), fact.call().clone());
                 if self.local.contains_key(fact.call())
                     || !self.seen_nested.insert(key.clone())
@@ -94,26 +99,23 @@ impl Tools {
                             .nested
                             .contains(&(fact.attempt().clone(), fact.parent().clone())))
                 {
-                    return Err(
-                        "nested tool admission has no pending parent or repeats an identity".into(),
-                    );
+                    return Err(EvidenceError::NestedAdmissionWithoutParentOrDuplicate);
                 }
                 self.nested.insert(key);
             }
             EventKind::SessionToolTerminalV1 => {
-                let fact =
-                    session_tool_terminal::decode(data).map_err(|error| error.to_string())?;
+                let fact = session_tool_terminal::decode(data).map_err(EvidenceError::decoded)?;
                 let nested = self
                     .nested
                     .remove(&(fact.attempt().clone(), fact.call().clone()));
                 if !nested && !self.pending.remove(fact.call()) {
-                    return Err("tool terminal has no matching pending admission".into());
+                    return Err(EvidenceError::ToolTerminalWithoutAdmission);
                 }
                 if !nested {
                     let message = self
                         .local
                         .get(fact.call())
-                        .ok_or("tool terminal lacks input identity")?
+                        .ok_or(EvidenceError::ToolTerminalWithoutInput)?
                         .clone();
                     // Like the history owner, an otherwise unbound retry may
                     // bind through its tool terminal; an existing binding cannot
@@ -128,19 +130,19 @@ impl Tools {
                     } | ToolTerminalOutcome::ResultMissing
                 );
             }
-            _ => return Err("unsupported tool lifecycle".into()),
+            _ => return Err(EvidenceError::UnsupportedToolLifecycle),
         }
         Ok(())
     }
 
-    pub(super) fn content(&mut self, data: &Value) -> Result<(), String> {
-        let fact = session_message::decode_appended(data).map_err(|error| error.to_string())?;
+    pub(super) fn content(&mut self, data: &Value) -> Result<(), EvidenceError> {
+        let fact = session_message::decode_appended(data).map_err(EvidenceError::decoded)?;
         if let ContentKind::Tool { call } = fact.item().kind() {
             if self.local.get(call) != Some(fact.message())
                 || !self.pending.contains(call)
                 || !self.content_calls.insert(call.clone())
             {
-                return Err("tool content has no matching pending input identity".into());
+                return Err(EvidenceError::ToolContentWithoutPendingInput);
             }
         }
         Ok(())

@@ -8,86 +8,12 @@ use super::{
     RowSource,
 };
 use crate::dogfood::history_compaction::compaction_at;
-use grapt_api::u3a::WireId;
+use crate::dogfood::history_coordinates::{
+    selected, sources, unique_sequence, IndexSource, PublicRow, RecoveryPointError,
+};
 use grapt_store::commit_projection::ProjectionConnection as Connection;
 use grapt_types::{MessageId, SessionId};
 use std::collections::BTreeMap;
-
-struct PublicRow {
-    seq: u64,
-    id: String,
-    source: IndexSource,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum IndexSource {
-    Input,
-    Assistant,
-    Compaction,
-    Failure,
-    Notice,
-}
-
-fn sources(connection: &Connection, session: &SessionId) -> Result<String, String> {
-    let visible = grapt_store::history_visibility::HistoryVisibility::read(connection, session)
-        .map_err(|error| error.to_string())?
-        .sql("seq");
-    let notices = grapt_session::notice::public_notice_predicate("data");
-    Ok(format!("WITH public AS (
-        SELECT seq, CASE WHEN length(CAST(id AS BLOB))<=512 THEN id END AS id, 0 AS source
-        FROM session_message WHERE session_id=?1 AND type IN ('user','synthetic') AND {visible}
-        UNION ALL
-        SELECT seq, CASE WHEN (type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') THEN
-            CASE WHEN length(CAST(data AS BLOB))<=16384 AND json_valid(data) AND length(CAST(json_extract(data,'$.message') AS BLOB))<=512
-                 THEN json_extract(data,'$.message') END
-            ELSE CASE WHEN length(CAST(id AS BLOB))<=256 AND substr(id,1,4)='evt_'
-                 THEN 'msg_'||substr(id,5) END END,
-            CASE WHEN (type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') THEN 1
-                 WHEN type='session.compaction.ended.2' THEN 2
-                 WHEN type='session.execution.failed.1' THEN 3 ELSE 4 END
-        FROM event WHERE aggregate_family='session' AND aggregate_id=?1 AND {visible}
-        AND ((type='session.assistant-message.opened' OR type GLOB 'session.assistant-message.opened.*') OR type='session.compaction.ended.2'
-            OR type='session.execution.failed.1' OR (type='session.notice.recorded.1' AND ({notices}))))"))
-}
-
-fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, String> {
-    let (seq, id, source) = raw;
-    let seq = u64::try_from(seq).map_err(|_| "public history sequence is negative")?;
-    let source = match source {
-        0 => IndexSource::Input,
-        1 => IndexSource::Assistant,
-        2 => IndexSource::Compaction,
-        3 => IndexSource::Failure,
-        4 => IndexSource::Notice,
-        _ => return Err("public history source is invalid".into()),
-    };
-    let Some(id) = id else {
-        // An assistant opening whose own payload did not decode cannot name the
-        // message it opened, so it has no public identity to select. It is not
-        // silently lost: the page's span scan reports it as a named gap, and the
-        // rows around it still render. Only a row that SHOULD have an identity
-        // and has none is a contradiction.
-        if matches!(source, IndexSource::Assistant) {
-            return Err(UNREADABLE_OPENING.into());
-        }
-        return Err(format!(
-            "public history row at {seq} has no bounded identity"
-        ));
-    };
-    if WireId::<MessageId>::parse(id.clone()).is_none() {
-        return Err(format!(
-            "public history row at {seq} has an invalid identity"
-        ));
-    }
-    Ok(PublicRow { seq, id, source })
-}
-
-/// Marker returned by [`selected`] for an opening that cannot name itself.
-///
-/// It is recognised at the selection boundary and skipped, because the gap is
-/// already reported by the page's span scan and refusing the page would hide
-/// every other message on it.
-const UNREADABLE_OPENING: &str = "public history opening is unreadable";
 
 /// Rows beyond the requested page one read may skip while refilling it.
 ///
@@ -97,30 +23,6 @@ const UNREADABLE_OPENING: &str = "public history opening is unreadable";
 /// Past this many skipped rows the read refuses and names the bound, because an
 /// empty page with no cursor would read as "no further history".
 const MAX_PAGE_REFILL_ROWS: usize = 512;
-
-fn unique_sequence(
-    connection: &Connection,
-    sql: &str,
-    session: &SessionId,
-    sequence: u64,
-) -> Result<(), String> {
-    let sequence = i64::try_from(sequence).map_err(|error| error.to_string())?;
-    let mut query = connection
-        .prepare(&format!(
-            "{sql} SELECT seq FROM public WHERE seq=?2 LIMIT 2"
-        ))
-        .map_err(|error| error.to_string())?;
-    let count = query
-        .query_map((session.as_str(), sequence), |row| row.get::<_, i64>(0))
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?
-        .len();
-    if count > 1 {
-        return Err("two public messages claim the same durable sequence".into());
-    }
-    Ok(())
-}
 
 fn lookup(
     connection: &Connection,
@@ -143,9 +45,13 @@ fn lookup(
     if rows.len() > 1 {
         return Err("two public messages claim the same identity".into());
     }
-    let row = rows.pop().map(selected).transpose()?;
+    let row = rows
+        .pop()
+        .map(selected)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     if let Some(row) = &row {
-        unique_sequence(connection, sql, session, row.seq)?;
+        unique_sequence(connection, sql, session, row.seq).map_err(|error| error.to_string())?;
     }
     Ok(row)
 }
@@ -218,8 +124,8 @@ fn select_page_rows(
             visited.push(raw.0);
             match selected(raw) {
                 Ok(row) => rows.push(row),
-                Err(error) if error == UNREADABLE_OPENING => {}
-                Err(error) => return Err(error.into()),
+                Err(RecoveryPointError::UnreadableAssistantOpening) => {}
+                Err(error) => return Err(error.to_string().into()),
             }
         }
         cursor = Some(last);
@@ -241,7 +147,7 @@ impl History<'_, '_> {
         let selected = {
             let held = self.application.inbox();
             let connection = held.store().connection();
-            let sql = sources(connection, session)?;
+            let sql = sources(connection, session).map_err(|error| error.to_string())?;
             let anchor = page
                 .cursor
                 .as_ref()
@@ -351,7 +257,7 @@ impl History<'_, '_> {
             let connection = held.store().connection();
             lookup(
                 connection,
-                &sources(connection, session)?,
+                &sources(connection, session).map_err(|error| error.to_string())?,
                 session,
                 id.as_str(),
             )?
@@ -482,45 +388,4 @@ impl History<'_, '_> {
         }
         Ok(loaded)
     }
-}
-
-/// A bounded identity probe into visible durable history, without reading payloads.
-pub(crate) fn recovery_point<S: grapt_session::inbox::ExposedStore>(
-    inbox: &grapt_session::inbox::Inbox<S>,
-    session: &SessionId,
-    before: grapt_types::EventSeq,
-) -> Result<(Option<MessageId>, Option<u64>), String> {
-    let connection = inbox.store().connection();
-    let sql = sources(connection, session)?;
-    let stored = i64::try_from(before.value()).map_err(|error| error.to_string())?;
-    let mut query = connection
-        .prepare(&format!(
-            "{sql} SELECT seq,id,source FROM public WHERE seq<?2 ORDER BY seq DESC LIMIT 1"
-        ))
-        .map_err(|error| error.to_string())?;
-    let row = query
-        .query_map((session.as_str(), stored), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?
-        .pop()
-        .map(selected)
-        .transpose()?;
-    let message = row
-        .map(|row| {
-            unique_sequence(connection, &sql, session, row.seq)?;
-            row.id
-                .parse::<MessageId>()
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?;
-    let event = grapt_store::session_event_queries::bounds::visible_head_before(
-        inbox.store(),
-        session,
-        before,
-    )?
-    .map(grapt_types::EventSeq::value);
-    Ok((message, event))
 }

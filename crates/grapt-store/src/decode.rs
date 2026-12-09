@@ -146,7 +146,7 @@ pub fn decode_row(
             .map_err(DecodeError::MailPresented)?;
     }
     if record.kind() == crate::event::EventKind::SessionOperationMailPresentedV1 {
-        crate::operation_mail::OperationMailPresented::decode_typed(record.data())
+        crate::operation_mail::OperationMailPresented::decode(record.data())
             .map_err(DecodeError::OperationMailPresented)?;
     }
     Ok(DecodedEvent {
@@ -164,56 +164,27 @@ pub fn decode_row(
 mod tests {
     use super::*;
 
-    /// The four cases the start-of-lane checks executed against BOTH decoders.
-    /// They are permanent witnesses here rather than a scratch probe, because
-    /// the open parse they refuse is exactly what this module deleted.
     #[test]
     fn the_open_name_shapes_the_old_parse_admitted_are_now_refused() {
-        // An EMPTY event name. The old `rsplit_once('.')` parse split ".1" into
-        // ("", "1") and accepted it.
-        let empty = decode_row("evt_a", "ses_a", 0, 0, ".1", "{}");
-        assert!(
-            matches!(
-                empty,
-                Err(DecodeError::Legacy(LegacyDecodeError::Kind { .. }))
-            ),
-            "an empty event name must be refused, got {empty:?}"
-        );
-
-        // A single dot as the whole name.
-        let dot = decode_row("evt_a", "ses_a", 0, 0, "..1", "{}");
-        assert!(
-            matches!(
-                dot,
-                Err(DecodeError::Legacy(LegacyDecodeError::Kind { .. }))
-            ),
-            "\".\" is not a durable event name, got {dot:?}"
-        );
-
-        // A well-formed but UNMODELLED name. This is the passthrough the closed
-        // vocabulary exists to deny.
-        let unknown = decode_row("evt_a", "ses_a", 0, 0, "session.imaginary.7", "{}");
-        assert!(
-            matches!(
-                unknown,
-                Err(DecodeError::Legacy(LegacyDecodeError::Kind { .. }))
-            ),
-            "an unmodelled durable name must be refused, got {unknown:?}"
-        );
+        for name in [".1", "..1", "session.imaginary.7"] {
+            let result = decode_row("evt_a", "ses_a", 0, 0, name, "{}");
+            assert!(
+                matches!(
+                    result,
+                    Err(DecodeError::Legacy(LegacyDecodeError::Kind { .. }))
+                ),
+                "invalid durable event name {name:?} was expected to refuse, got {result:?}"
+            );
+        }
     }
 
     #[test]
-    fn a_real_durable_kind_still_decodes() {
-        // The tightening must not cost a legal row. Asserting the refusals alone
-        // would pass for a decoder that refuses everything.
-        let ok = decode_row("evt_a", "ses_a", 0, 0, "session.tool.success.1", "{}");
-        let event = match ok {
-            Ok(event) => event,
-            Err(error) => panic!("a real durable kind must decode: {error}"),
-        };
+    fn a_real_durable_kind_still_decodes() -> Result<(), DecodeError> {
+        let event = decode_row("evt_a", "ses_a", 0, 0, "session.tool.success.1", "{}")?;
         assert_eq!(event.kind_name(), "session.tool.success");
         assert_eq!(event.kind_version().value(), 1);
         assert_eq!(event.seq, EventSeq::FIRST);
+        Ok(())
     }
 
     #[test]
@@ -247,14 +218,8 @@ mod tests {
 
     #[test]
     fn unparseable_data_is_refused() {
-        let out = decode_row(
-            "evt_a",
-            "ses_a",
-            0,
-            0,
-            "session.tool.success.1",
-            "{not json",
-        );
+        let kind = "session.tool.success.1";
+        let out = decode_row("evt_a", "ses_a", 0, 0, kind, "{not json");
         assert!(
             matches!(
                 out,

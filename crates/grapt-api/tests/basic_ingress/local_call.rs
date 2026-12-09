@@ -359,6 +359,22 @@ async fn an_awaited_refusal_keeps_its_status_whatever_its_body_does() {
             "{target}: {unread:?}"
         );
     }
+    let error = host.send(local("/cut"), bounds, allowance).await.err();
+    let mut cause = error.as_ref().map(|error| error as &dyn std::error::Error);
+    assert_eq!(
+        cause.map(ToString::to_string).as_deref(),
+        Some("the local response with status 502 could not be read: the local response body failed: body failed")
+    );
+    while let Some(error) = cause {
+        if error.downcast_ref::<std::io::Error>().is_some() {
+            break;
+        }
+        cause = error.source();
+    }
+    assert!(
+        cause.is_some(),
+        "the refusal did not keep the actual body I/O failure"
+    );
     let stalled = host
         .send(local("/endless-success"), bounds, allowance)
         .await;

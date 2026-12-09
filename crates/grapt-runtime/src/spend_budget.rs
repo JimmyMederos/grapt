@@ -17,6 +17,9 @@ pub enum UsdBudgetError {
     Arithmetic,
 }
 
+// Monetary amounts admit only finite values and normalize signed zero.
+impl Eq for UsdBudgetError {}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SpendBudget(watch::Sender<BudgetState>);
 

@@ -6,6 +6,29 @@ mod render;
 use contract::*;
 use crossterm::event::KeyCode;
 
+/// Why a gateway read did not extend the listing.
+#[derive(Debug, thiserror::Error)]
+enum GatewayError {
+    #[error("{}: {} · F5 reload", .0.code, render::literal(&.0.message))]
+    Api(Box<ApiError>),
+    #[error("Unavailable: {}", render::literal(.0))]
+    Absent(String),
+    #[error("Unknown: {}", render::literal(.0))]
+    Unknown(String),
+    #[error("Unable to read: {}", render::literal(.0))]
+    Unreadable(String),
+    #[error("Gateway page exceeds its bounds; reload or narrow the project")]
+    OutOfBounds,
+    #[error("Invalid project record")]
+    InvalidProject,
+    #[error("Agent page does not match the selected project")]
+    AgentProjectMismatch,
+    #[error("Session page does not match the selected project")]
+    SessionProjectMismatch,
+    #[error("Unexpected gateway response")]
+    Unexpected,
+}
+
 const MAX_RETAINED: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,18 +153,14 @@ impl Gateway {
             return;
         }
         let result = match (request, reply) {
-            (_, Err(error)) => Err(format!(
-                "{}: {} · F5 reload",
-                error.code,
-                crate::gateway::render::literal(&error.message)
-            )),
+            (_, Err(error)) => Err(GatewayError::Api(Box::new(error))),
             (Request::ListProjects(_), Ok(Reply::Projects(read))) => page(read).and_then(|p| {
                 validate(&p, self.projects.len())?;
                 if p.items
                     .iter()
                     .any(|row| row.id.0.len() > 256 || row.name.len() > 256)
                 {
-                    return Err("Invalid project record".into());
+                    return Err(GatewayError::InvalidProject);
                 }
                 self.next = p.next;
                 self.complete = p.window.complete;
@@ -157,7 +176,7 @@ impl Gateway {
                             || row.name.len() > 256
                             || row.role.len() > 2048
                     }) {
-                        return Err("Agent page does not match the selected project".into());
+                        return Err(GatewayError::AgentProjectMismatch);
                     }
                     self.next = p.next;
                     self.complete = p.window.complete;
@@ -172,18 +191,18 @@ impl Gateway {
                         &row.target.binding.project != project
                             || row.target.binding.session.0.len() > 256
                     }) {
-                        return Err("Session page does not match the selected project".into());
+                        return Err(GatewayError::SessionProjectMismatch);
                     }
                     self.next = p.next;
                     self.complete = p.window.complete;
                     self.sessions.extend(p.items);
                     Ok(())
                 }),
-            _ => Err("Unexpected gateway response".into()),
+            _ => Err(GatewayError::Unexpected),
         };
         self.pending = None;
         self.status = match result {
-            Err(error) => error,
+            Err(error) => error.to_string(),
             Ok(()) if self.next.is_some() => "F8 more · F5 reload".into(),
             Ok(()) if !self.complete => "Results incomplete · F5 reload".into(),
             Ok(()) => "F5 reload".into(),
@@ -297,24 +316,22 @@ impl Gateway {
         render::draw(self, frame, area);
     }
 }
-fn page<T>(read: Read<Page<T>>) -> Result<Page<T>, String> {
+fn page<T>(read: Read<Page<T>>) -> Result<Page<T>, GatewayError> {
     match read {
         Read::Present { value } => Ok(value),
-        Read::Absent { checked } => Err(format!("Unavailable: {}", render::literal(&checked))),
-        Read::Unknown { what } => Err(format!("Unknown: {}", render::literal(&what))),
-        Read::Unreadable { reason, .. } => {
-            Err(format!("Unable to read: {}", render::literal(&reason)))
-        }
+        Read::Absent { checked } => Err(GatewayError::Absent(checked)),
+        Read::Unknown { what } => Err(GatewayError::Unknown(what)),
+        Read::Unreadable { reason, .. } => Err(GatewayError::Unreadable(reason)),
     }
 }
-fn validate<T>(page: &Page<T>, retained: usize) -> Result<(), String> {
+fn validate<T>(page: &Page<T>, retained: usize) -> Result<(), GatewayError> {
     if page.items.len() > 100
         || retained.saturating_add(page.items.len()) > MAX_RETAINED
         || page.window.bytes > 65_536
         || page.window.returned != page.items.len() as u64
         || page.next.as_ref().is_some_and(|c| c.0.len() > 256)
     {
-        return Err("Gateway page exceeds its bounds; reload or narrow the project".into());
+        return Err(GatewayError::OutOfBounds);
     }
     Ok(())
 }

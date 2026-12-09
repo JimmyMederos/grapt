@@ -287,10 +287,10 @@ fn sc_rel_07a_a_non_capacity_failure_never_compacts() -> Result<(), String> {
         .request_context("a different prompt", false, None, true)
         .err()
         .ok_or("a mismatched prompt produced a request")?;
-    assert_eq!(
+    assert!(matches!(
         error,
-        ContextError::Failed("current prompt differs from its durable input".to_owned())
-    );
+        ContextError::Failed(ref detail) if detail == "current prompt differs from its durable input"
+    ));
     assert_eq!(error.compaction_trigger(), None);
     let mut plan = product_plan(&fixture, fixture.input.clone(), "a different prompt")?;
     let Err(refused) = plan_once(&mut plan, 1)? else {

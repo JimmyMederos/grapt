@@ -70,9 +70,10 @@ impl ToolProjection {
         let reused = match ReusedCalls::read(store, session) {
             Ok(reused) => reused,
             Err(error) => {
+                let fault = BatchFault::ReusedIdentities(Arc::new(error));
                 return targets
                     .into_iter()
-                    .map(|target| (target, Err(error.clone())))
+                    .map(|target| (target, Err(fault.clone().into())))
                     .collect();
             }
         };
@@ -113,9 +114,9 @@ impl ToolProjection {
 }
 
 /// One shared kind read: each target's rows, or the error it consumes.
-type Selected = Vec<Result<batch::Rows, String>>;
+type Selected = Vec<Result<batch::Rows, ToolHistoryError>>;
 /// The group's tool-call pages, one per target.
-type Pages = Vec<Result<grapt_session::SessionToolCallPage, String>>;
+type Pages = Vec<Result<grapt_session::SessionToolCallPage, ToolHistoryError>>;
 
 /// The group's tool-call pages, plus the fault every later shared read
 /// reports instead of reading. `None` requests the individual path.
@@ -123,24 +124,50 @@ fn read_pages(
     store: &EventStore,
     session: &SessionId,
     targets: &[ToolCallId],
-) -> Option<(Pages, Option<String>)> {
+) -> Option<(Pages, Option<BatchFault>)> {
     match SessionHistoryStore::over(store).tool_call_pages_for(session, targets) {
         Ok(Some(pages)) => Some((
             pages
                 .into_iter()
-                .map(|page| {
-                    page.map_err(|error| {
-                        format!("tool continuation history is unreadable: {error}")
-                    })
-                })
+                .map(|page| page.map_err(ToolHistoryError::UnreadablePage))
                 .collect(),
             None,
         )),
         Ok(None) => None,
         Err(error) => {
-            let error = format!("tool continuation history is unreadable: {error}");
-            let pages = targets.iter().map(|_| Err(error.clone())).collect();
-            Some((pages, Some(error)))
+            let fault = BatchFault::Page(Arc::new(error));
+            let pages = targets.iter().map(|_| Err(fault.clone().into())).collect();
+            Some((pages, Some(fault)))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(in crate::dogfood) enum BatchFault {
+    Page(Arc<grapt_session::HistoryReadError>),
+    Query(Arc<grapt_store::session_event_queries::SessionQueryError>),
+    ReusedIdentities(Arc<ToolHistoryError>),
+}
+
+impl std::fmt::Display for BatchFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Page(error) => write!(
+                formatter,
+                "tool continuation history is unreadable: {error}"
+            ),
+            Self::Query(error) => error.fmt(formatter),
+            Self::ReusedIdentities(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for BatchFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Page(error) => Some(error.as_ref()),
+            Self::Query(error) => Some(error.as_ref()),
+            Self::ReusedIdentities(error) => Some(error.as_ref()),
         }
     }
 }
@@ -151,7 +178,7 @@ struct GroupSelector<'a> {
     store: &'a EventStore,
     session: &'a SessionId,
     targets: &'a [ToolCallId],
-    fault: Option<String>,
+    fault: Option<BatchFault>,
 }
 
 /// The four shared kind reads one group's projections decode.
@@ -188,7 +215,12 @@ impl GroupSelector<'_> {
 
     fn select(&mut self, kind: &str, selection: batch::Selection) -> Option<Selected> {
         if let Some(error) = &self.fault {
-            return Some(self.targets.iter().map(|_| Err(error.clone())).collect());
+            return Some(
+                self.targets
+                    .iter()
+                    .map(|_| Err(error.clone().into()))
+                    .collect(),
+            );
         }
         match batch::read(
             self.store,
@@ -201,9 +233,14 @@ impl GroupSelector<'_> {
             Ok(Some(pages)) => Some(pages.rows.into_iter().map(Ok).collect()),
             Ok(None) => None,
             Err(error) => {
-                let error = error.to_string();
-                self.fault = Some(error.clone());
-                Some(self.targets.iter().map(|_| Err(error.clone())).collect())
+                let fault = BatchFault::Query(Arc::new(error));
+                let failures = self
+                    .targets
+                    .iter()
+                    .map(|_| Err(fault.clone().into()))
+                    .collect();
+                self.fault = Some(fault);
+                Some(failures)
             }
         }
     }
@@ -211,11 +248,11 @@ impl GroupSelector<'_> {
 
 /// One target's share of its group's reads.
 struct TargetReads {
-    page: Option<Result<grapt_session::SessionToolCallPage, String>>,
-    permission: Option<Result<batch::Rows, String>>,
-    identity: Option<Result<batch::Rows, String>>,
-    hosted_identity: Option<Result<batch::Rows, String>>,
-    output: Option<Result<batch::Rows, String>>,
+    page: Option<Result<grapt_session::SessionToolCallPage, ToolHistoryError>>,
+    permission: Option<Result<batch::Rows, ToolHistoryError>>,
+    identity: Option<Result<batch::Rows, ToolHistoryError>>,
+    hosted_identity: Option<Result<batch::Rows, ToolHistoryError>>,
+    output: Option<Result<batch::Rows, ToolHistoryError>>,
 }
 
 /// Decode one target's projection from its reads with the per-call owners.
@@ -226,18 +263,20 @@ fn project_target(
     target: &ToolCallId,
     reads: TargetReads,
     reused: &ReusedCalls,
-) -> Result<ToolProjection, String> {
-    let page = reads.page.ok_or("selected tool-call page is absent")??;
+) -> Result<ToolProjection, ToolHistoryError> {
+    let page = reads.page.ok_or(ToolHistoryError::MissingCallPage)??;
     let permissions = decode_permission_calls(
         reads
             .permission
-            .ok_or("selected permission page is absent")??,
+            .ok_or(ToolHistoryError::MissingPermissionPage)??,
         reused,
     )?;
     let identities = merge_identities(
         decode_tool_identities(
             session,
-            reads.identity.ok_or("selected identity page is absent")??,
+            reads
+                .identity
+                .ok_or(ToolHistoryError::MissingIdentityPage)??,
             1,
             reused,
         )?,
@@ -245,7 +284,7 @@ fn project_target(
             session,
             reads
                 .hosted_identity
-                .ok_or("selected hosted identity page is absent")??,
+                .ok_or(ToolHistoryError::MissingHostedPage)??,
             2,
             reused,
         )?,
@@ -255,7 +294,7 @@ fn project_target(
     let outputs = assemble_raw_outputs(
         reads
             .output
-            .ok_or("selected output page is absent")??
+            .ok_or(ToolHistoryError::MissingOutputPage)??
             .into_iter()
             .map(|(seq, data)| (seq, StoredTerminal::read(data.as_bytes())))
             .collect(),
@@ -265,4 +304,31 @@ fn project_target(
         false,
     )?;
     finish_projection(store, artifacts, session, target, calls, outputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn shared_page_fault_retains_the_history_and_sqlite_causes() -> Result<(), String> {
+        let fault = BatchFault::Page(Arc::new(grapt_session::HistoryReadError::Store {
+            session: "ses_fixture".to_owned(),
+            source: rusqlite::Error::InvalidQuery,
+        }));
+        let previous = fault.to_string();
+        let error = ToolHistoryError::from(fault.clone());
+        let source = error
+            .source()
+            .and_then(Error::source)
+            .ok_or("missing shared page cause")?;
+        assert!(source.is::<grapt_session::HistoryReadError>());
+        assert!(source
+            .source()
+            .is_some_and(|cause| cause.is::<rusqlite::Error>()));
+        assert_eq!(error.to_string(), previous);
+        assert_eq!(fault.to_string(), previous);
+        Ok(())
+    }
 }

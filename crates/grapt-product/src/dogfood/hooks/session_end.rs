@@ -22,12 +22,16 @@ pub(crate) enum SessionEndError {
     Hook(#[source] HookDispatchError),
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("SessionEnd attachment limit of 256 reached; restart the service")]
+pub(in crate::dogfood) struct AttachmentLimit;
+
 impl SessionEnds {
     pub(in crate::dogfood) fn remember(
         &self,
         session: &SessionId,
         runtime: &Arc<HookRuntime>,
-    ) -> Result<(), String> {
+    ) -> Result<(), AttachmentLimit> {
         let mut held = self
             .attached
             .lock()
@@ -38,7 +42,7 @@ impl SessionEnds {
             return Ok(());
         }
         if held.len() >= MAX_ATTACHMENTS && !held.contains_key(session) {
-            return Err("SessionEnd attachment limit of 256 reached; restart the service".into());
+            return Err(AttachmentLimit);
         }
         held.insert(session.clone(), Arc::clone(runtime));
         Ok(())

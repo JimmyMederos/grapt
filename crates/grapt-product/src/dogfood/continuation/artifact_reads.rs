@@ -12,9 +12,13 @@ fn read_bytes(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<Vec<u8>, String> {
-    fetch_bytes(artifacts, reference, disposition, label)?
-        .map_err(|error| format!("{label} artifact is unavailable or corrupt: {error}"))
+) -> Result<Vec<u8>, ArtifactReadError> {
+    fetch_bytes(artifacts, reference, disposition, label)?.map_err(|source| {
+        ArtifactReadError::Unavailable {
+            label: label.to_owned(),
+            source,
+        }
+    })
 }
 
 /// What a tool output projects when the store cannot produce its artifact. Its
@@ -31,7 +35,7 @@ pub(super) fn fetch_bytes(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, String> {
+) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, ArtifactReadError> {
     fetch_bytes_bounded(
         artifacts,
         reference,
@@ -47,15 +51,18 @@ pub(super) fn fetch_bytes_bounded(
     disposition: CaptureDisposition,
     label: &str,
     max_bytes: usize,
-) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, String> {
+) -> Result<Result<Vec<u8>, grapt_store::artifact::FetchError>, ArtifactReadError> {
     if !disposition.is_complete() {
-        return Err(format!("{label} artifact is truncated"));
+        return Err(ArtifactReadError::Truncated {
+            label: label.to_owned(),
+        });
     }
     if reference.length() > max_bytes as u64 {
-        return Err(format!("{label} artifact exceeds the continuation bound"));
+        return Err(ArtifactReadError::DeclaredTooLarge {
+            label: label.to_owned(),
+        });
     }
-    let budget = ReadBudget::new(max_bytes as u64)
-        .ok_or_else(|| "continuation artifact read bound is zero".to_owned())?;
+    let budget = ReadBudget::new(max_bytes as u64).ok_or(ArtifactReadError::ZeroBudget)?;
     let mut offset = 0u64;
     let mut bytes = Vec::new();
     loop {
@@ -64,7 +71,9 @@ pub(super) fn fetch_bytes_bounded(
             Err(error) => return Ok(Err(error)),
         };
         if bytes.len().saturating_add(page.bytes().len()) > max_bytes {
-            return Err(format!("{label} artifact exceeded the continuation bound"));
+            return Err(ArtifactReadError::FetchedTooLarge {
+                label: label.to_owned(),
+            });
         }
         #[cfg(test)]
         super::tests::FETCHED_BYTES.with(|fetched| fetched.set(fetched.get() + page.bytes().len()));
@@ -75,9 +84,9 @@ pub(super) fn fetch_bytes_bounded(
         }
     }
     if bytes.len() as u64 != reference.length() {
-        return Err(format!(
-            "{label} artifact length changed during reconstruction"
-        ));
+        return Err(ArtifactReadError::LengthChanged {
+            label: label.to_owned(),
+        });
     }
     Ok(Ok(bytes))
 }
@@ -87,10 +96,13 @@ pub(in crate::dogfood) fn read_text(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<CodexToolText, String> {
+) -> Result<CodexToolText, ArtifactReadError> {
     let bytes = read_bytes(artifacts, reference, disposition, label)?;
-    let text = String::from_utf8(bytes).map_err(|_| format!("{label} artifact is not UTF-8"))?;
-    CodexToolText::try_new(text).map_err(|error| error.to_string())
+    let text = String::from_utf8(bytes).map_err(|error| ArtifactReadError::InvalidUtf8 {
+        label: label.to_owned(),
+        source: error.utf8_error(),
+    })?;
+    CodexToolText::try_new(text).map_err(ArtifactReadError::from)
 }
 
 pub(super) fn read_output_text(
@@ -98,7 +110,7 @@ pub(super) fn read_output_text(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<CodexToolText, String> {
+) -> Result<CodexToolText, ArtifactReadError> {
     OutputReads::new(artifacts).text(reference, disposition, label)
 }
 
@@ -134,7 +146,7 @@ impl<'a> OutputReads<'a> {
         reference: &grapt_types::ArtifactRef,
         disposition: CaptureDisposition,
         label: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, ArtifactReadError> {
         let max_bytes = tool_artifact_read_bound();
         let bytes =
             match fetch_bytes_bounded(self.artifacts, reference, disposition, label, max_bytes)? {
@@ -149,17 +161,19 @@ impl<'a> OutputReads<'a> {
         reference: &grapt_types::ArtifactRef,
         disposition: CaptureDisposition,
         label: &str,
-    ) -> Result<CodexToolText, String> {
+    ) -> Result<CodexToolText, ArtifactReadError> {
         let bytes = match fetch_bytes(self.artifacts, reference, disposition, label)? {
             Ok(bytes) => bytes,
-            Err(_) => return CodexToolText::try_new(self.notice(label)).map_err(|e| e.to_string()),
+            Err(_) => {
+                return CodexToolText::try_new(self.notice(label)).map_err(ArtifactReadError::from)
+            }
         };
         let text = output_string(bytes, MAX_CODEX_TOOL_TEXT_BYTES)?;
-        CodexToolText::try_new(text).map_err(|error| error.to_string())
+        CodexToolText::try_new(text).map_err(ArtifactReadError::from)
     }
 }
 
-fn output_string(bytes: Vec<u8>, max_bytes: usize) -> Result<String, String> {
+fn output_string(bytes: Vec<u8>, max_bytes: usize) -> Result<String, ArtifactReadError> {
     match String::from_utf8(bytes) {
         Ok(text) => Ok(text),
         Err(error) => {
@@ -171,11 +185,48 @@ fn output_string(bytes: Vec<u8>, max_bytes: usize) -> Result<String, String> {
             while !lossy.is_char_boundary(end) {
                 end = end
                     .checked_sub(1)
-                    .ok_or("tool output UTF-8 projection boundary underflow")?;
+                    .ok_or(ArtifactReadError::Utf8BoundaryUnderflow)?;
             }
             let mut text = lossy[..end].to_owned();
             text.push_str(MARKER);
             Ok(text)
         }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ArtifactReadError {
+    #[error("{0}")]
+    TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
+    #[error("{label} artifact is truncated")]
+    Truncated { label: String },
+    #[error("{label} artifact exceeds the continuation bound")]
+    DeclaredTooLarge { label: String },
+    #[error("{label} artifact exceeded the continuation bound")]
+    FetchedTooLarge { label: String },
+    #[error("{label} artifact length changed during reconstruction")]
+    LengthChanged { label: String },
+    #[error("continuation artifact read bound is zero")]
+    ZeroBudget,
+    #[error("tool output UTF-8 projection boundary underflow")]
+    Utf8BoundaryUnderflow,
+    #[error("{label} artifact is unavailable or corrupt: {source}")]
+    Unavailable {
+        label: String,
+        #[source]
+        source: grapt_store::artifact::FetchError,
+    },
+    #[error("{label} artifact is not UTF-8")]
+    InvalidUtf8 {
+        label: String,
+        #[source]
+        source: std::str::Utf8Error,
+    },
+}
+
+#[cfg(test)]
+impl From<ArtifactReadError> for String {
+    fn from(error: ArtifactReadError) -> Self {
+        error.to_string()
     }
 }

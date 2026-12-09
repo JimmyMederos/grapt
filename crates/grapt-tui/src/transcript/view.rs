@@ -211,7 +211,7 @@ impl Transcript {
         self.renderer.set_wake(wake);
     }
 
-    pub fn refresh_highlights(&mut self) -> Result<bool, String> {
+    pub fn refresh_highlights(&mut self) -> Result<bool, crate::transcript::HighlightError> {
         if !self.renderer.refresh()? {
             return Ok(false);
         }

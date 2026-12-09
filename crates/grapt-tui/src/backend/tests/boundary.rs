@@ -16,13 +16,44 @@ fn review_boundary_keeps_occupied_views_and_orders_failure_after_them() -> Resul
     slot.put(first)?;
     let next = fixture.take()?;
     assert!(slot.put(next).is_err());
-    slot.fail(Failure {
-        message: "fixture ended".into(),
-        unattached: false,
-    });
+    let ended = std::io::Error::other("fixture ended");
+    slot.fail(Failure::Ended(crate::backend::DriverError::ReadWorker(
+        ended,
+    )));
     assert!(matches!(slot.take(), Some(Ok(_))));
-    assert!(matches!(slot.take(), Some(Err(failure)) if failure.message == "fixture ended"));
+    assert!(matches!(
+        slot.take(),
+        Some(Err(failure)) if failure.to_string() == "fixture ended" && !failure.unattached()
+    ));
     assert!(slot.take().is_none());
+    Ok(())
+}
+
+#[test]
+fn an_unattached_failure_keeps_its_typed_cause_across_the_hand_off() -> Result {
+    use crate::bridge::OpenError;
+    use crate::service::AttachError;
+    use std::error::Error as _;
+
+    let slot = Handoff::default();
+    slot.fail(Failure::Unattached(OpenError::Attach(
+        AttachError::OtherProduct,
+    )));
+    let Some(Err(failure)) = slot.take() else {
+        return Err("the failure did not cross the hand-off".into());
+    };
+    assert!(failure.unattached());
+    assert_eq!(
+        failure.to_string(),
+        "ready service differs from the launcher-selected product"
+    );
+    let cause = failure
+        .source()
+        .and_then(|source| source.downcast_ref::<OpenError>());
+    assert!(matches!(
+        cause,
+        Some(OpenError::Attach(AttachError::OtherProduct))
+    ));
     Ok(())
 }
 
@@ -38,7 +69,7 @@ fn transcript(stalled: bool) -> Result<String> {
         fixture.frame(frame)?;
         if !stalled {
             if let Some(update) = fixture.backend.take_update() {
-                let update = update.map_err(|failure| failure.message)?;
+                let update = update?;
                 settled =
                     update.completion.is_some() && update.activity.observed_running == Some(false);
                 install(&mut transcript, update);

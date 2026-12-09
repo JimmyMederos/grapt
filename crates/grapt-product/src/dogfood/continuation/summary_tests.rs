@@ -160,7 +160,7 @@ async fn hr_c01_large_output_selection_includes_later_instruction_and_recoverabl
         selected.text.len() + super::super::summarization::SUMMARY_INSTRUCTION.len() <= 173_616
     );
     assert_eq!(
-        read_text(
+        read_artifact_text(
             fixture.artifacts()?,
             &artifact,
             CaptureDisposition::Complete,

@@ -9,6 +9,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{SyncSender, TrySendError},
 };
+pub use token::InsertError;
 use token::Token;
 use worker::{Job, Worker};
 
@@ -25,7 +26,7 @@ pub struct Mentions {
     note: String,
 }
 impl Mentions {
-    pub fn start(&mut self, wake: SyncSender<()>) -> Result<(), String> {
+    pub fn start(&mut self, wake: SyncSender<()>) -> Result<(), std::io::Error> {
         self.worker = Some(Worker::start(wake)?);
         Ok(())
     }
@@ -115,7 +116,7 @@ impl Mentions {
                         changed = true;
                     }
                     Err(error) => {
-                        self.note = error;
+                        self.note = error.to_string();
                         changed = true;
                     }
                     _ => {}
@@ -134,7 +135,11 @@ impl Mentions {
         }
         changed
     }
-    pub fn key(&mut self, key: KeyEvent, editor: &mut TextArea<'static>) -> Result<bool, String> {
+    pub fn key(
+        &mut self,
+        key: KeyEvent,
+        editor: &mut TextArea<'static>,
+    ) -> Result<bool, InsertError> {
         if !self.visible()
             || key
                 .modifiers

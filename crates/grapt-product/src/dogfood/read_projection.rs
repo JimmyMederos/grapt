@@ -12,6 +12,45 @@ use tokio::time::Instant;
 // bounded rows and bytes may take longer to hydrate and encode.
 const READ_WAIT_DEADLINE: Duration = Duration::from_millis(500);
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadProjectionError {
+    #[error("{}", ReadRefusal::Busy.detail())]
+    CancelledOrExpired,
+    #[error("read cancellation mutex is poisoned")]
+    Poisoned,
+    #[error("{0}")]
+    Snapshot(#[source] grapt_store::read_pool::ReadPoolError),
+    #[error("{}", ReadRefusal::from(.0).detail())]
+    AsyncCheckout(#[source] grapt_store::read_pool::ReadPoolError),
+    #[error("{}", writer_detail(.0))]
+    Writer(#[source] grapt_store::gateway::GatewayError),
+    #[error("history read task failed: {0}")]
+    Task(#[source] tokio::task::JoinError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum InboxDispatchError {
+    #[error("inbox writer task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+}
+
+// Older callers still report their operation through a String boundary.
+impl From<InboxDispatchError> for String {
+    fn from(error: InboxDispatchError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WriterSessionRecordError {
+    #[error("{0}")]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Record(#[source] grapt_runtime::SessionPortError),
+}
+
 #[derive(Default)]
 struct Cancellation {
     cancelled: bool,
@@ -50,23 +89,19 @@ impl Drop for ActiveRead {
     }
 }
 
-fn check_active(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), String> {
-    let state = state
-        .lock()
-        .map_err(|_| "read cancellation mutex is poisoned")?;
+fn check_active(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), ReadProjectionError> {
+    let state = state.lock().map_err(|_| ReadProjectionError::Poisoned)?;
     if state.cancelled || (!state.reading && Instant::now() >= deadline) {
-        Err(ReadRefusal::Busy.detail().to_owned())
+        Err(ReadProjectionError::CancelledOrExpired)
     } else {
         Ok(())
     }
 }
 
-fn begin_read(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), String> {
-    let mut state = state
-        .lock()
-        .map_err(|_| "read cancellation mutex is poisoned")?;
+fn begin_read(state: &Mutex<Cancellation>, deadline: Instant) -> Result<(), ReadProjectionError> {
+    let mut state = state.lock().map_err(|_| ReadProjectionError::Poisoned)?;
     if state.cancelled || Instant::now() >= deadline {
-        return Err(ReadRefusal::Busy.detail().to_owned());
+        return Err(ReadProjectionError::CancelledOrExpired);
     }
     // Share the transition with the waiting caller: once this wins the race,
     // the deadline cannot interrupt the acquired snapshot's projection.
@@ -81,7 +116,7 @@ fn begin_queued_read(
     state: &Mutex<Cancellation>,
     deadline: Instant,
     runtime: &tokio::runtime::Handle,
-) -> Result<(), String> {
+) -> Result<(), ReadProjectionError> {
     let _clock = runtime.enter();
     begin_read(state, deadline)
 }
@@ -112,19 +147,22 @@ pub(crate) fn off_worker<T: Send + 'static, E: Send + 'static>(
 
 /// Run bounded writer work off the runtime, including with the transitional
 /// shared inbox. Settlement must not queue behind WAL readers.
-pub(in crate::dogfood) async fn on_inbox_writer<T: Send + 'static>(
+pub(in crate::dogfood) async fn on_inbox_writer<
+    T: Send + 'static,
+    E: From<InboxDispatchError> + Send + 'static,
+>(
     gateway: &grapt_session::inbox::InboxGateway,
-    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, E> + Send + 'static,
+) -> Result<T, E> {
     let gateway = gateway.clone();
     tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))
         .await
-        .map_err(|error| format!("inbox writer task failed: {error}"))?
-        .map_err(|error| error.to_string())?
+        .map_err(InboxDispatchError::from)?
+        .map_err(InboxDispatchError::from)?
 }
 
 /// A full writer queue is the same retryable wait as a busy reader.
-fn writer_detail(error: grapt_store::gateway::GatewayError) -> String {
+fn writer_detail(error: &grapt_store::gateway::GatewayError) -> String {
     use grapt_store::gateway::GatewayError;
     match error {
         GatewayError::Busy | GatewayError::StorageStalled => ReadRefusal::Busy.detail().to_owned(),
@@ -143,8 +181,8 @@ fn writer_detail(error: grapt_store::gateway::GatewayError) -> String {
     }
 }
 
-impl From<grapt_store::read_pool::ReadPoolError> for ReadRefusal {
-    fn from(error: grapt_store::read_pool::ReadPoolError) -> Self {
+impl From<&grapt_store::read_pool::ReadPoolError> for ReadRefusal {
+    fn from(error: &grapt_store::read_pool::ReadPoolError) -> Self {
         use grapt_store::read_pool::ReadPoolError;
         match error {
             ReadPoolError::Busy => ReadRefusal::Busy,
@@ -159,9 +197,9 @@ impl From<grapt_store::read_pool::ReadPoolError> for ReadRefusal {
     }
 }
 
-fn finish_snapshot(inbox: Inbox, completed: bool) -> Result<(), String> {
+fn finish_snapshot(inbox: Inbox, completed: bool) -> Result<(), ReadProjectionError> {
     if completed {
-        inbox.finish_read().map_err(|error| error.to_string())
+        inbox.finish_read().map_err(ReadProjectionError::Snapshot)
     } else {
         // A failed projection cannot prove that its reader is safe to reuse.
         inbox.discard_read();
@@ -181,11 +219,14 @@ impl ServerApplication {
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> Result<T, E> {
+        let failed = |error: ReadProjectionError| failed(error.to_string());
         let Some(pool) = &self.readers else {
             return blocking(|| self.read_on_writer(project, failed));
         };
         blocking(|| {
-            let read = pool.checkout().map_err(|error| failed(error.to_string()))?;
+            let read = pool
+                .checkout()
+                .map_err(|error| failed(ReadProjectionError::Snapshot(error)))?;
             let inbox = RefCell::new(Inbox::from_read(read));
             let result = project(&ApplicationRead::pinned(self, &inbox));
             finish_snapshot(inbox.into_inner(), result.is_ok()).map_err(failed)?;
@@ -198,7 +239,7 @@ impl ServerApplication {
     pub(crate) fn read_on_writer_blocking<T: Send + 'static, E: Send + 'static>(
         &self,
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
-        failed: fn(String) -> E,
+        failed: impl FnOnce(ReadProjectionError) -> E,
     ) -> Result<T, E> {
         blocking(|| self.read_on_writer(project, failed))
     }
@@ -208,7 +249,7 @@ impl ServerApplication {
     fn read_on_writer<T: Send + 'static, E: Send + 'static>(
         &self,
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
-        failed: fn(String) -> E,
+        failed: impl FnOnce(ReadProjectionError) -> E,
     ) -> Result<T, E> {
         let application = self.clone();
         self.gateway
@@ -216,7 +257,7 @@ impl ServerApplication {
                 let inbox = RefCell::new(inbox);
                 project(&ApplicationRead::lent(&application, &inbox))
             })
-            .map_err(|error| failed(writer_detail(error)))?
+            .map_err(|error| failed(ReadProjectionError::Writer(error)))?
     }
 
     pub(crate) fn read_projection<T: Send + 'static, E: Send + 'static>(
@@ -224,6 +265,7 @@ impl ServerApplication {
         project: impl FnOnce(&ApplicationRead<'_, '_>) -> Result<T, E> + Send + 'static,
         failed: fn(String) -> E,
     ) -> ApplicationFuture<T, E> {
+        let failed = move |error: ReadProjectionError| failed(error.to_string());
         let application = self.clone();
         let deadline = Instant::now() + READ_WAIT_DEADLINE;
         Box::pin(async move {
@@ -246,12 +288,12 @@ impl ServerApplication {
                 };
                 let read = pool
                     .checkout_within(|| deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|error| failed(ReadRefusal::from(error).detail().to_owned()))?;
+                    .map_err(|error| failed(ReadProjectionError::AsyncCheckout(error)))?;
                 let interrupt = read.store().connection().get_interrupt_handle();
                 let inbox = RefCell::new(Inbox::from_read(read));
                 worker
                     .lock()
-                    .map_err(|_| failed("read cancellation mutex is poisoned".into()))?
+                    .map_err(|_| failed(ReadProjectionError::Poisoned))?
                     .interrupt = Some(interrupt);
                 let active = ActiveRead(Arc::clone(&worker));
                 begin_read(&worker, deadline).map_err(failed)?;
@@ -272,24 +314,42 @@ impl ServerApplication {
                     let reading = {
                         let mut state = state
                             .lock()
-                            .map_err(|_| failed("read cancellation mutex is poisoned".into()))?;
+                            .map_err(|_| failed(ReadProjectionError::Poisoned))?;
                         if !state.reading {
                             state.cancelled = true;
                         }
                         state.reading
                     };
                     if !reading {
-                        return Err(failed(ReadRefusal::Busy.detail().to_owned()));
+                        return Err(failed(ReadProjectionError::CancelledOrExpired));
                     }
                     task.await
                 }
             };
-            completed.map_err(|error| failed(format!("history read task failed: {error}")))?
+            completed.map_err(|error| failed(ReadProjectionError::Task(error)))?
         })
     }
 }
 
 impl ServerApplication {
+    pub(super) fn session_record_on_writer(
+        &self,
+        session: &grapt_types::SessionId,
+    ) -> Result<grapt_session::SessionRecord, WriterSessionRecordError> {
+        let owner = session.clone();
+        let record = blocking(|| {
+            self.gateway.exclusive_blocking(move |inbox| {
+                grapt_session::SessionStore::over(inbox.store()).record(&owner)
+            })
+        })
+        .map_err(WriterSessionRecordError::Gateway)?
+        .map_err(|source| {
+            WriterSessionRecordError::Record(grapt_runtime::SessionPortError::Read { source })
+        })?;
+        self.remember_launch(&record);
+        Ok(record)
+    }
+
     pub(crate) fn read_session(
         &self,
         session: grapt_types::SessionId,

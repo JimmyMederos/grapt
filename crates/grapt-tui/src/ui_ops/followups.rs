@@ -76,7 +76,7 @@ pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
         Ok(id) => ui.followups.sent(key, id),
         Err(error) => {
             ui.followups.refuse(key);
-            ui.status = error;
+            ui.status = error.to_string();
         }
     }
     true

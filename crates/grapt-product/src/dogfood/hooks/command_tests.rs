@@ -35,7 +35,7 @@ impl Fixture {
     }
 
     fn environment(&self) -> Result<Environment, String> {
-        Environment::for_hooks(&self.root, &self.root, &[])
+        Environment::for_hooks(&self.root, &self.root, &[]).map_err(String::from)
     }
 
     /// Resolve exactly the documented public JSONC declaration shape instead of
@@ -77,7 +77,8 @@ impl Fixture {
             origin: grapt_plugin::PluginOrigin::UserGlobal,
             value,
         };
-        let settings = super::super::config::HookSettings::from_sources(&[document])?;
+        let settings = super::super::config::HookSettings::from_sources(&[document])
+            .map_err(|error| error.to_string())?;
         settings
             .commands(super::super::config::Event::PreToolUse)
             .first()

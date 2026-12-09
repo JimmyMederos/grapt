@@ -158,7 +158,7 @@ async fn unborn_repository_and_blocked_destination_refuse_without_admission() ->
         .await
         .err()
         .ok_or("a file was accepted as the worktree container")?;
-    assert!(error.contains("real directory"), "{error}");
+    assert!(error.to_string().contains("real directory"), "{error}");
     assert_eq!(count()?, before);
     assert_eq!(
         std::fs::read_to_string(root.0.join("worktrees"))?,
@@ -362,7 +362,11 @@ async fn sqlite_refusal_preserves_spawn_custody_until_atomic_settlement() -> Tes
         .await
         .err()
         .ok_or("expected injected write error")?;
-    assert!(refusal.contains("fixture write refusal"));
+    assert!(refusal.to_string().contains("fixture write refusal"));
+    let mut causes = std::iter::successors(Some(&refusal as &dyn std::error::Error), |cause| {
+        cause.source()
+    });
+    assert!(causes.any(|cause| cause.is::<rusqlite::Error>()));
     let status = || {
         let session = child.session.clone();
         on_writer(&app, move |inbox| {

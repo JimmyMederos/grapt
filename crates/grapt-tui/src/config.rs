@@ -10,14 +10,11 @@ Notifications are enabled by default; --no-notifications disables them.
 Defaults: Ctrl+A connect · F7 agents · F3 model/effort · Ctrl+P commands · F1 help · F4 usage · F6 questions
 Enter sends · Shift+Enter newline · Ctrl+R recall · Esc interrupts · Ctrl+C interrupts/clears; press twice to exit · /quit exits";
 
-use crate::service::{Attached, Limits};
+use crate::record::read;
+use crate::service::{AttachError, Attached, Limits};
 use grapt_api::ProductHealth;
 use grapt_client::{wire::SessionWireId, BasicCredential, Bounds, HttpConnection};
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -46,21 +43,55 @@ struct Ready {
     observed_endpoint: String,
 }
 
-pub fn read(path: &Path, bound: u64) -> Result<String, String> {
-    let mut data = String::new();
-    File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(bound + 1)
-        .read_to_string(&mut data)
-        .map_err(|e| e.to_string())?;
-    if data.len() as u64 > bound {
-        return Err("profile record exceeds its bound".into());
-    }
-    Ok(data)
+/// A launch option the parser refused; shown with the usage pointer.
+#[derive(Debug, thiserror::Error)]
+pub enum UsageError {
+    #[error("too many launch options")]
+    TooManyOptions,
+    #[error("missing value for {0}")]
+    MissingValue(&'static str),
+    #[error("invalid value for {0}")]
+    InvalidValue(&'static str),
+    #[error("invalid --reasoning-effort level")]
+    InvalidEffort,
+    #[error("duplicate {0} option")]
+    Duplicate(String),
+    /// Only an option-shaped ASCII name is kept for display.
+    #[error("unknown launch option {0}")]
+    UnknownNamed(String),
+    #[error("unknown launch option")]
+    Unknown,
+}
+
+/// Why the launch arguments did not form a configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum LaunchError {
+    #[error("{0}\nRun `grapt-tui --help` for usage.")]
+    Usage(#[from] UsageError),
+    #[error("invalid expected product identity")]
+    ExpectedUnparsable(#[source] serde_json::Error),
+    #[error("invalid expected product identity")]
+    ExpectedInvalid(#[source] grapt_api::ProductHealthError),
+    #[error("invalid expected product identity")]
+    ExpectedNoncanonical,
+    #[error("startup prompt must be nonempty text of at most 64 KiB")]
+    InvalidPrompt,
+    #[error("--prompt requires an exact --session")]
+    PromptWithoutSession,
+    #[error("--directory is required without --session")]
+    MissingDirectory,
+    #[error("session identity exceeds its bound")]
+    SessionTooLong,
+    #[error("invalid session identity")]
+    InvalidSession(#[source] serde_json::Error),
+    #[error("--service is required")]
+    MissingService,
+    #[error("{0}")]
+    Preferences(#[from] crate::settings::PreferencesError),
 }
 
 impl Config {
-    pub fn parse_args(arguments: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn parse_args(arguments: impl IntoIterator<Item = String>) -> Result<Self, LaunchError> {
         let mut args = arguments.into_iter();
         let (mut root, mut directory, mut session, mut preset) = (None, None, None, None);
         let mut light = None;
@@ -72,7 +103,7 @@ impl Config {
         while let Some(arg) = args.next() {
             options += 1;
             if options > 12 {
-                return Err(option_error("too many launch options"));
+                return Err(UsageError::TooManyOptions.into());
             }
             match arg.as_str() {
                 "--service" if root.is_none() => {
@@ -84,33 +115,31 @@ impl Config {
                 "--session" if session.is_none() => session = Some(value(&mut args, "--session")?),
                 "--expect-health" if expected.is_none() => {
                     let raw = value(&mut args, "--expect-health")?;
-                    let health: ProductHealth = serde_json::from_str(&raw)
-                        .map_err(|_| "invalid expected product identity")?;
+                    let health: ProductHealth =
+                        serde_json::from_str(&raw).map_err(LaunchError::ExpectedUnparsable)?;
                     let checked = ProductHealth::new(
                         health.pid,
                         health.build.clone(),
                         health.environment.clone(),
                         health.service_instance.clone(),
                     )
-                    .map_err(|_| "invalid expected product identity")?;
+                    .map_err(LaunchError::ExpectedInvalid)?;
                     if checked != health {
-                        return Err("invalid expected product identity".into());
+                        return Err(LaunchError::ExpectedNoncanonical);
                     }
                     expected = Some(checked);
                 }
                 "--reasoning-effort" if reasoning_effort.is_none() => {
                     let effort = value(&mut args, "--reasoning-effort")?;
                     if grapt_client::wire::ModelVariantWireId::parse(effort.clone()).is_none() {
-                        return Err(option_error("invalid --reasoning-effort level"));
+                        return Err(UsageError::InvalidEffort.into());
                     }
                     reasoning_effort = Some(effort);
                 }
                 "--prompt" if prompt.is_none() => {
-                    let text = args
-                        .next()
-                        .ok_or_else(|| option_error("missing value for --prompt"))?;
+                    let text = args.next().ok_or(UsageError::MissingValue("--prompt"))?;
                     if !crate::transcript::prompt::valid_prompt(&text) {
-                        return Err("startup prompt must be nonempty text of at most 64 KiB".into());
+                        return Err(LaunchError::InvalidPrompt);
                     }
                     prompt = Some(text);
                 }
@@ -119,30 +148,30 @@ impl Config {
                 "--no-notifications" => notifications = false,
                 "--service" | "--directory" | "--session" | "--expect-health"
                 | "--reasoning-effort" | "--prompt" => {
-                    return Err(option_error(&format!("duplicate {arg} option")));
+                    return Err(UsageError::Duplicate(arg.clone()).into());
                 }
                 flag => match grapt_client::preset::from_flag(flag) {
                     Some(next) => preset = Some(grapt_client::preset::strictest(preset, next)),
-                    None => return Err(unknown_option(flag)),
+                    None => return Err(unknown_option(flag).into()),
                 },
             }
         }
         if prompt.is_some() && session.is_none() {
-            return Err("--prompt requires an exact --session".into());
+            return Err(LaunchError::PromptWithoutSession);
         }
         if session.is_none() && directory.is_none() {
-            return Err("--directory is required without --session".into());
+            return Err(LaunchError::MissingDirectory);
         }
         let session = session
             .map(|session: String| {
                 if session.len() > 256 {
-                    return Err("session identity exceeds its bound");
+                    return Err(LaunchError::SessionTooLong);
                 }
                 serde_json::from_value(serde_json::Value::String(session))
-                    .map_err(|_| "invalid session identity")
+                    .map_err(LaunchError::InvalidSession)
             })
             .transpose()?;
-        let root = root.ok_or("--service is required")?;
+        let root = root.ok_or(LaunchError::MissingService)?;
         let saved = crate::settings::Preferences::load(&root)?.values;
         Ok(Self {
             root,
@@ -161,7 +190,7 @@ impl Config {
     /// Open one attachment: through the injected service when there is one,
     /// otherwise to the profile's published endpoint. Either way, a launch
     /// that named its product refuses any other.
-    pub fn attach(&self, bounds: Bounds) -> Result<Attached, String> {
+    pub fn attach(&self, bounds: Bounds) -> Result<Attached, AttachError> {
         let limits = Limits::new(bounds);
         let attached = match &self.service {
             Some(service) => service.attach(limits)?,
@@ -178,13 +207,13 @@ impl Config {
         Ok(attached)
     }
 
-    fn refuse_other(&self, health: &ProductHealth) -> Result<(), String> {
+    fn refuse_other(&self, health: &ProductHealth) -> Result<(), AttachError> {
         if self
             .expected
             .as_ref()
             .is_some_and(|expected| expected != health)
         {
-            return Err("ready service differs from the launcher-selected product".into());
+            return Err(AttachError::OtherProduct);
         }
         Ok(())
     }
@@ -194,16 +223,15 @@ impl Config {
     pub fn connect(
         &self,
         limits: Limits,
-    ) -> Result<(HttpConnection, HttpConnection, ProductHealth), String> {
+    ) -> Result<(HttpConnection, HttpConnection, ProductHealth), AttachError> {
         // Same readiness/identity checks as the existing TUI startup adapter.
         let path = self.root.join("serve-ready.json");
         let receipt = read(&path, 8192)?;
-        let ready: Ready =
-            serde_json::from_str(&receipt).map_err(|_| "invalid readiness receipt")?;
+        let ready: Ready = serde_json::from_str(&receipt).map_err(AttachError::InvalidReceipt)?;
         if ready.schema != grapt_api::product_health::PRODUCT_READY_SCHEMA
             || ready.operation != "serve"
         {
-            return Err("incompatible readiness receipt".into());
+            return Err(AttachError::IncompatibleReceipt);
         }
         let health = ProductHealth::new(
             ready.pid,
@@ -211,33 +239,31 @@ impl Config {
             ready.environment,
             ready.service_instance,
         )
-        .map_err(|_| "invalid product identity")?;
+        .map_err(AttachError::InvalidIdentity)?;
         self.refuse_other(&health)?;
         let raw = read(&self.root.join("basic.credential"), 512)?;
         if raw.contains('\r') || raw.lines().count() != 1 {
-            return Err("invalid profile credential".into());
+            return Err(AttachError::MalformedCredential);
         }
         let (user, secret) = raw
             .trim_end_matches('\n')
             .split_once(':')
-            .ok_or("invalid profile credential")?;
+            .ok_or(AttachError::MalformedCredential)?;
         let credential =
-            BasicCredential::new(user, secret).map_err(|_| "invalid profile credential")?;
+            BasicCredential::new(user, secret).map_err(AttachError::InvalidCredential)?;
         let mut stream = HttpConnection::attach_endpoint(
             &ready.observed_endpoint,
             credential.clone(),
             limits.events,
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         let mut peer =
-            HttpConnection::attach_endpoint(&ready.observed_endpoint, credential, limits.commands)
-                .map_err(|e| e.to_string())?;
+            HttpConnection::attach_endpoint(&ready.observed_endpoint, credential, limits.commands)?;
         if !peer.address().ip().is_loopback() {
-            return Err("profile endpoint must be loopback".into());
+            return Err(AttachError::NotLoopback);
         }
-        peer.verify_product(&health).map_err(|e| e.to_string())?;
+        peer.verify_product(&health)?;
         if receipt != read(&path, 8192)? || raw != read(&self.root.join("basic.credential"), 512)? {
-            return Err("readiness changed during attachment".into());
+            return Err(AttachError::ReadinessChanged);
         }
         stream.pin_product(health.clone());
         peer.pin_product(health.clone());
@@ -245,11 +271,7 @@ impl Config {
     }
 }
 
-fn option_error(message: &str) -> String {
-    format!("{message}\nRun `grapt-tui --help` for usage.")
-}
-
-fn unknown_option(argument: &str) -> String {
+fn unknown_option(argument: &str) -> UsageError {
     // Only an option-shaped ASCII name may be displayed. Never echo an
     // attached value, positional text, controls, or an unbounded argument.
     let name = argument.split('=').next().unwrap_or_default();
@@ -261,18 +283,19 @@ fn unknown_option(argument: &str) -> String {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
     {
-        option_error(&format!("unknown launch option {name}"))
+        UsageError::UnknownNamed(name.to_owned())
     } else {
-        option_error("unknown launch option")
+        UsageError::Unknown
     }
 }
 
-fn value(args: &mut impl Iterator<Item = String>, option: &'static str) -> Result<String, String> {
-    let value = args
-        .next()
-        .ok_or_else(|| option_error(&format!("missing value for {option}")))?;
+fn value(
+    args: &mut impl Iterator<Item = String>,
+    option: &'static str,
+) -> Result<String, UsageError> {
+    let value = args.next().ok_or(UsageError::MissingValue(option))?;
     if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
-        return Err(option_error(&format!("invalid value for {option}")));
+        return Err(UsageError::InvalidValue(option));
     }
     Ok(value)
 }
@@ -281,7 +304,11 @@ fn value(args: &mut impl Iterator<Item = String>, option: &'static str) -> Resul
 mod tests {
     use super::*;
 
-    fn parse(extra: &[&str]) -> Result<Config, String> {
+    fn option_error(message: &str) -> String {
+        format!("{message}\nRun `grapt-tui --help` for usage.")
+    }
+
+    fn parse(extra: &[&str]) -> Result<Config, LaunchError> {
         Config::parse_args(
             ["--service", "/tmp/fixture", "--session", "ses_000000000001"]
                 .into_iter()
@@ -291,14 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn notifications_default_on_and_can_be_disabled() -> Result<(), String> {
+    fn notifications_default_on_and_can_be_disabled() -> Result<(), Box<dyn std::error::Error>> {
         assert!(parse(&[])?.notifications);
         assert!(!parse(&["--no-notifications"])?.notifications);
         Ok(())
     }
 
     #[test]
-    fn display_help_matches_parser_defaults_and_last_theme_flag() -> Result<(), String> {
+    fn display_help_matches_parser_defaults_and_last_theme_flag(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for hint in [
             "--light selects a light theme",
             "--dark selects a dark theme (default)",
@@ -324,10 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn malformed_options_name_the_option_but_never_its_value() -> Result<(), String> {
+    fn malformed_options_name_the_option_but_never_its_value(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let refusal =
             |args: Vec<&str>| match Config::parse_args(args.into_iter().map(str::to_owned)) {
-                Err(error) => Ok(error),
+                Err(error) => Ok(error.to_string()),
                 Ok(_) => Err("malformed launch arguments were accepted".to_owned()),
             };
         for option in [
@@ -383,7 +412,8 @@ mod tests {
     }
 
     #[test]
-    fn repeated_display_flags_keep_the_existing_precedence() -> Result<(), String> {
+    fn repeated_display_flags_keep_the_existing_precedence(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let config = parse(&[
             "--light",
             "--light",
@@ -396,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_is_literal_multiline_and_bounded() -> Result<(), String> {
+    fn prompt_is_literal_multiline_and_bounded() -> Result<(), Box<dyn std::error::Error>> {
         let text = "/literal\r\n第二行\tvalue\n";
         assert_eq!(parse(&["--prompt", text])?.prompt.as_deref(), Some(text));
         assert!(parse(&["--prompt", &"x".repeat(crate::MAX_DRAFT)]).is_ok());
@@ -431,6 +461,32 @@ mod tests {
         )
         .is_ok());
         assert!(parse(&["--directory", "--prompt", "text"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn attach_refusals_keep_their_typed_causes() -> Result<(), Box<dyn std::error::Error>> {
+        use std::error::Error as _;
+        let profile = crate::test_support::Profile::new()?;
+        let config = profile.config()?;
+        let Err(missing) = config.attach(Bounds::PRODUCTION) else {
+            return Err("attached without a readiness receipt".into());
+        };
+        let io = missing
+            .source()
+            .and_then(|record| record.source())
+            .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+            .ok_or("the receipt read lost its io cause")?;
+        assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(missing.to_string(), io.to_string());
+        std::fs::write(profile.0.join("serve-ready.json"), "{")?;
+        let Err(malformed) = config.attach(Bounds::PRODUCTION) else {
+            return Err("attached with a malformed readiness receipt".into());
+        };
+        assert_eq!(malformed.to_string(), "invalid readiness receipt");
+        assert!(malformed
+            .source()
+            .is_some_and(|cause| cause.is::<serde_json::Error>()));
         Ok(())
     }
 }

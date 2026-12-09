@@ -27,44 +27,43 @@ pub struct ListMetadata {
 /// The application binds this reader to one session and owns tool formatting.
 /// Reads must retain their existing durable validation and artifact bounds.
 pub trait Source {
-    fn output(&self, call: &ToolCallId) -> Result<String, String>;
+    type Error: std::error::Error + 'static;
+
+    fn output(&self, call: &ToolCallId) -> Result<String, Self::Error>;
     /// Read at most `limit` candidate rows, ordered by sequence after `cursor`.
     /// Metadata is projected only for the selected page, never its lookahead row.
-    fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, String>;
+    fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, Self::Error>;
     fn metadata(
         &self,
         seq: EventSeq,
         message: &MessageId,
         call: &ToolCallId,
-    ) -> Result<Option<ListMetadata>, String>;
+    ) -> Result<Option<ListMetadata>, Self::Error>;
 }
 
 /// Recover one output page, or list one bounded page of settled top-level calls.
 /// A listing cursor is deliberately ignored when an exact call is requested.
-pub fn page(
-    source: &impl Source,
+pub fn page<S: Source>(
+    source: &S,
     call: Option<&ToolCallId>,
     cursor: Option<u64>,
     offset: Option<u64>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, PageError<S::Error>> {
     if let Some(call) = call {
-        let output = source.output(call)?;
-        let offset = usize::try_from(offset.unwrap_or(0))
-            .map_err(|_| "history output offset exceeds this platform".to_owned())?;
+        let output = source.output(call).map_err(PageError::SourceFailed)?;
+        let offset = usize::try_from(offset.unwrap_or(0)).map_err(PageError::OffsetOutOfRange)?;
         if offset > output.len() {
-            return Err(format!(
-                "history output offset {offset} exceeds total {} bytes",
-                output.len()
-            ));
+            return Err(PageError::OffsetPastOutput {
+                offset,
+                total: output.len(),
+            });
         }
         if !output.is_char_boundary(offset) {
-            return Err("history output offset is not a UTF-8 boundary".to_owned());
+            return Err(PageError::SplitCharacter);
         }
         let mut end = offset.saturating_add(OUTPUT_PAGE_BYTES).min(output.len());
         while !output.is_char_boundary(end) {
-            end = end
-                .checked_sub(1)
-                .ok_or("history output boundary underflow")?;
+            end = end.checked_sub(1).ok_or(PageError::BoundaryUnderflow)?;
         }
         return serde_json::to_vec(&serde_json::json!({
             "call": call.as_str(),
@@ -73,24 +72,28 @@ pub fn page(
             "offset": offset,
             "nextOffset": (end < output.len()).then_some(end),
         }))
-        .map_err(|error| error.to_string());
+        .map_err(PageError::EncodeFailed);
     }
     if offset.is_some() {
-        return Err("history output offset requires a call identity".to_owned());
+        return Err(PageError::OffsetWithoutCall);
     }
-    let rows = source.calls_after(EventSeq::new(cursor.unwrap_or(0)), LIST_ROWS + 1)?;
+    let rows = source
+        .calls_after(EventSeq::new(cursor.unwrap_or(0)), LIST_ROWS + 1)
+        .map_err(PageError::SourceFailed)?;
     let has_more = rows.len() > LIST_ROWS;
     let mut calls = Vec::with_capacity(rows.len().min(LIST_ROWS));
     let mut next_cursor = None;
     for row in rows.into_iter().take(LIST_ROWS) {
-        let value = serde_json::from_str(&row.data)
-            .map_err(|error| format!("history call is not JSON: {error}"))?;
+        let value = serde_json::from_str(&row.data).map_err(PageError::InvalidJson)?;
         let fact = grapt_store::event::session_message::decode_appended(&value)
-            .map_err(|error| format!("history call is corrupt: {error}"))?;
+            .map_err(PageError::CorruptCall)?;
         let grapt_types::ContentKind::Tool { call } = fact.item().kind() else {
-            return Err("history list selected non-tool content".to_owned());
+            return Err(PageError::NonToolContent);
         };
-        if let Some(metadata) = source.metadata(row.seq, fact.message(), call)? {
+        if let Some(metadata) = source
+            .metadata(row.seq, fact.message(), call)
+            .map_err(PageError::SourceFailed)?
+        {
             calls.push(serde_json::json!({
                 "call": call.as_str(),
                 "tool": metadata.name,
@@ -104,5 +107,29 @@ pub fn page(
         "calls": calls,
         "nextCursor": has_more.then_some(next_cursor).flatten(),
     }))
-    .map_err(|error| error.to_string())
+    .map_err(PageError::EncodeFailed)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PageError<E: std::error::Error + 'static> {
+    #[error("{0}")]
+    SourceFailed(#[source] E),
+    #[error("history output offset exceeds this platform")]
+    OffsetOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history output offset {offset} exceeds total {total} bytes")]
+    OffsetPastOutput { offset: usize, total: usize },
+    #[error("history output offset is not a UTF-8 boundary")]
+    SplitCharacter,
+    #[error("history output boundary underflow")]
+    BoundaryUnderflow,
+    #[error("history output offset requires a call identity")]
+    OffsetWithoutCall,
+    #[error("history list selected non-tool content")]
+    NonToolContent,
+    #[error("{0}")]
+    EncodeFailed(#[source] serde_json::Error),
+    #[error("history call is not JSON: {0}")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("history call is corrupt: {0}")]
+    CorruptCall(#[source] grapt_store::event::session_message::PayloadError),
 }

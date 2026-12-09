@@ -31,11 +31,19 @@ impl Cause {
     ) -> Self {
         use grapt_runtime::CompactionFailure;
         match result {
-            Err(CompactionFailure::NoProgress { .. } | CompactionFailure::Repeated { .. }) => {
-                Self::NoProgress
-            }
+            Err(
+                CompactionFailure::NoProgress { .. }
+                | CompactionFailure::NoProgressSource(_)
+                | CompactionFailure::Repeated { .. },
+            ) => Self::NoProgress,
             Err(CompactionFailure::DidNotFit { .. }) => Self::DidNotFit,
-            _ => transport.unwrap_or(Self::Other),
+            Ok(())
+            | Err(
+                CompactionFailure::Failed(_)
+                | CompactionFailure::SourceFailed(_)
+                | CompactionFailure::CommitFailed(_)
+                | CompactionFailure::SettlementFailed { .. },
+            ) => transport.unwrap_or(Self::Other),
         }
     }
 

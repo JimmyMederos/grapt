@@ -300,30 +300,104 @@ pub struct CompactionError {
 
 /// Failure of the separate summary operation, preserving no-progress as a
 /// distinct context outcome without requiring legacy sources to change.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CompactionFailure {
-    Failed(CompactionError),
-    NoProgress {
-        reason: String,
+    #[error("{0}")]
+    Failed(#[source] CompactionError),
+    #[error("history compaction failed: {0}")]
+    SourceFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+    #[error("history compaction failed: {0}")]
+    CommitFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+    /// The failure of the write that would have settled an earlier failure.
+    #[error("history compaction failed: {settlement}")]
+    SettlementFailed {
+        prior: Box<CompactionFailure>,
+        #[source]
+        settlement: crate::SharedError<dyn std::error::Error + Send + Sync>,
     },
+    #[error("{reason}")]
+    NoProgress { reason: String },
+    #[error("{0}")]
+    NoProgressSource(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
     /// Every call since the last compaction repeated what it summarized.
-    Repeated {
-        reason: String,
-    },
+    #[error("{reason}")]
+    Repeated { reason: String },
     /// The compaction committed, but the context it left is still at or above
     /// the proactive ceiling.
-    DidNotFit {
-        reason: String,
-    },
+    #[error("{reason}")]
+    DidNotFit { reason: String },
 }
 
 impl CompactionFailure {
-    fn into_terminal(self) -> (ContextFailure, String) {
+    pub fn failed_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::SourceFailed(crate::SharedError::erased(error))
+    }
+
+    pub fn no_progress_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::NoProgressSource(crate::SharedError::erased(error))
+    }
+
+    pub fn commit_failed(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::CommitFailed(crate::SharedError::erased(error))
+    }
+
+    pub fn settlement_failed(
+        prior: Self,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::SettlementFailed {
+            prior: Box::new(prior),
+            settlement: crate::SharedError::erased(error),
+        }
+    }
+
+    /// Detail without the outer compaction label, for a manual settlement.
+    pub fn detail(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::Failed(error) => (ContextFailure::CompactionFailed, error.reason),
-            Self::NoProgress { reason } => (ContextFailure::CompactionNoProgress, reason),
-            Self::Repeated { reason } => (ContextFailure::CompactionRepeated, reason),
-            Self::DidNotFit { reason } => (ContextFailure::CompactionDidNotFit, reason),
+            Self::Failed(error) => std::borrow::Cow::Borrowed(&error.reason),
+            Self::SourceFailed(error)
+            | Self::CommitFailed(error)
+            | Self::NoProgressSource(error)
+            | Self::SettlementFailed {
+                settlement: error, ..
+            } => error.to_string().into(),
+            Self::NoProgress { reason }
+            | Self::Repeated { reason }
+            | Self::DidNotFit { reason } => std::borrow::Cow::Borrowed(reason),
+        }
+    }
+
+    fn into_terminal(self) -> StepFailure {
+        let (failure, retain_source) = match &self {
+            Self::Failed(_) => (ContextFailure::CompactionFailed, false),
+            Self::SourceFailed(_) | Self::CommitFailed(_) | Self::SettlementFailed { .. } => {
+                (ContextFailure::CompactionFailed, true)
+            }
+            Self::NoProgress { .. } => (ContextFailure::CompactionNoProgress, false),
+            Self::NoProgressSource(_) => (ContextFailure::CompactionNoProgress, true),
+            Self::Repeated { .. } => (ContextFailure::CompactionRepeated, false),
+            Self::DidNotFit { .. } => (ContextFailure::CompactionDidNotFit, false),
+        };
+        let detail = match &self {
+            Self::SettlementFailed { prior, settlement } => {
+                crate::failure_diagnostic::compaction_settlement_detail(
+                    &settlement.to_string(),
+                    &prior.detail(),
+                )
+            }
+            Self::Failed(_)
+            | Self::SourceFailed(_)
+            | Self::CommitFailed(_)
+            | Self::NoProgress { .. }
+            | Self::NoProgressSource(_)
+            | Self::Repeated { .. }
+            | Self::DidNotFit { .. } => self.detail().into_owned(),
+        };
+        let terminal = StepFailure::new(StepTerminalReason::ContextFailure { failure }, detail);
+        if retain_source {
+            terminal.with_compaction_source(self)
+        } else {
+            terminal
         }
     }
 }

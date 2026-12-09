@@ -242,7 +242,8 @@ async fn sc_provider_compaction_notice_states_the_fact_and_counts() -> Result<()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "descriptor".to_owned())
     })??;
-    let notice = provider_compaction_notice(fixture.artifacts()?, &descriptor)?;
+    let notice = provider_compaction_notice(fixture.artifacts()?, &descriptor)
+        .map_err(|error| error.to_string())?;
     assert!(
         notice.starts_with("[Compacted by the provider: 1 opaque item(s)"),
         "{notice}"

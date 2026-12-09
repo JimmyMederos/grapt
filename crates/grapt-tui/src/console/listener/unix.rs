@@ -72,13 +72,29 @@ impl Seen {
     }
 }
 
+/// Why the console signal owner did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum ListenerError {
+    #[error("Cannot start the console signal owner: {:?}", .0.kind())]
+    Start(#[source] std::io::Error),
+}
+
+/// Why the signal owner stopped watching; the seat keeps default handling.
+#[derive(Debug, thiserror::Error)]
+enum WatchError {
+    #[error("signal runtime refused: {:?}", .0.kind())]
+    Runtime(#[source] std::io::Error),
+    #[error("signal registration refused: {:?}", .0.kind())]
+    Register(#[source] std::io::Error),
+}
+
 #[derive(Debug)]
 pub struct Listener {
     seen: Arc<Seen>,
 }
 
 impl Listener {
-    pub fn new(wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn new(wake: SyncSender<()>) -> Result<Self, ListenerError> {
         let seen = Arc::new(Seen::default());
         let owner = Arc::clone(&seen);
         std::thread::Builder::new()
@@ -91,9 +107,7 @@ impl Listener {
                     eprintln!("console control unavailable: {reason}");
                 }
             })
-            .map_err(|error| {
-                format!("Cannot start the console signal owner: {:?}", error.kind())
-            })?;
+            .map_err(ListenerError::Start)?;
         Ok(Self { seen })
     }
 
@@ -108,16 +122,16 @@ impl Listener {
 }
 
 /// Own the runtime that Tokio's signal registration needs.
-fn watch(seen: &Seen, wake: &SyncSender<()>) -> Result<(), String> {
+fn watch(seen: &Seen, wake: &SyncSender<()>) -> Result<(), WatchError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
-        .map_err(|error| format!("signal runtime refused: {:?}", error.kind()))?;
+        .map_err(WatchError::Runtime)?;
     runtime.block_on(async move {
-        let mut interrupt = signal(SignalKind::interrupt()).map_err(io_reason)?;
-        let mut terminate = signal(SignalKind::terminate()).map_err(io_reason)?;
-        let mut hangup = signal(SignalKind::hangup()).map_err(io_reason)?;
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(WatchError::Register)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(WatchError::Register)?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(WatchError::Register)?;
         loop {
             // Biased so a hangup wins a tie: the terminal going away is never
             // an interrupt the user could answer.
@@ -139,10 +153,6 @@ fn watch(seen: &Seen, wake: &SyncSender<()>) -> Result<(), String> {
         }
         Ok(())
     })
-}
-
-fn io_reason(error: std::io::Error) -> String {
-    format!("signal registration refused: {:?}", error.kind())
 }
 
 #[cfg(test)]

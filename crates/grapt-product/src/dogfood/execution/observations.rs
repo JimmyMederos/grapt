@@ -125,10 +125,7 @@ pub(super) fn announce_start(
     }
     if let Some(status) = location.active.status_emitter() {
         if let Err(error) = status.publish_current(session, |snapshot| {
-            location
-                .active
-                .status_presentation(session, snapshot)
-                .map_err(|_| "session status owner is unconfirmed".to_owned())
+            location.active.status_presentation(session, snapshot)
         }) {
             location.hub.invalidate_session_because(
                 session,
@@ -557,9 +554,7 @@ pub(super) fn announce(
     // committed, and a failed live offer cannot swallow its lifecycle frame.
     let status_published = active.status_emitter().is_none_or(|status| {
         let result = status.publish_current(session, |snapshot| {
-            active
-                .status_presentation(session, snapshot)
-                .map_err(|_| "session status owner is unconfirmed".to_owned())
+            active.status_presentation(session, snapshot)
         });
         if let Err(error) = &result {
             hub.invalidate_session_because(

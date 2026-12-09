@@ -32,7 +32,7 @@ fn turn(body: &str, cost_usd: Option<f64>) -> PublishTurn {
 
 #[test]
 fn a_cost_that_json_cannot_carry_is_refused() {
-    assert_eq!(turn("done", Some(0.25)).check(), Ok(()));
+    assert!(turn("done", Some(0.25)).check().is_ok());
     let late = PublishTurn {
         occurred_at_us: -1,
         ..turn("done", None)
@@ -49,7 +49,7 @@ fn prose_bounds_count_the_escaped_json() {
     let quoted = "\"".repeat(MAX_PROSE_BYTES / 2 + 1);
     assert!(quoted.len() < MAX_PROSE_BYTES);
     assert!(turn(&quoted, None).check().is_err());
-    assert_eq!(turn(&"a".repeat(MAX_PROSE_BYTES / 2), None).check(), Ok(()));
+    assert!(turn(&"a".repeat(MAX_PROSE_BYTES / 2), None).check().is_ok());
 }
 
 #[test]
@@ -64,10 +64,9 @@ fn the_decision_and_paths_bound_counts_the_stored_object() {
         ..turn("done", None)
     };
     // `{"paths":["…","b"]}` takes the paths' own bytes plus 17.
-    assert_eq!(
-        with_paths(MAX_DECISION_AND_PATHS_BYTES - 17).check(),
-        Ok(())
-    );
+    assert!(with_paths(MAX_DECISION_AND_PATHS_BYTES - 17)
+        .check()
+        .is_ok());
     assert!(with_paths(MAX_DECISION_AND_PATHS_BYTES - 16)
         .check()
         .is_err());
@@ -92,9 +91,9 @@ fn absent_paths_take_no_bytes_at_either_bound() {
     // `{"decision":{"title":"","rationale":"…","scope":""}}` is 51 bytes
     // around the rationale; `,"text":"…"` adds 10 around the body.
     let full = MAX_DECISION_AND_PATHS_BYTES - 51;
-    assert_eq!(no_paths(full, 0).check(), Ok(()));
+    assert!(no_paths(full, 0).check().is_ok());
     assert!(no_paths(full + 1, 0).check().is_err());
     let body = MAX_PROSE_BYTES - MAX_DECISION_AND_PATHS_BYTES - 10;
-    assert_eq!(no_paths(full, body).check(), Ok(()));
+    assert!(no_paths(full, body).check().is_ok());
     assert!(no_paths(full, body + 1).check().is_err());
 }

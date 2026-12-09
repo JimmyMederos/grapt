@@ -63,6 +63,10 @@ pub enum SessionLifecycleError {
     Read(#[from] rusqlite::Error),
     #[error("session lifecycle state is corrupt: {0}")]
     Corrupt(String),
+    #[error("session lifecycle state is corrupt: {0}")]
+    ForkMailPresentation(#[source] grapt_store::operation_mail::OperationMailDecodeError),
+    #[error("session lifecycle state is corrupt: {0}")]
+    ForkMailQuote(#[source] grapt_store::operation_mail::QuoteMailError),
     #[error("session lifecycle write failed: {0}")]
     Write(#[from] WriteError),
     #[error("session lifecycle event identity repeated")]

@@ -305,7 +305,7 @@ fn a_wake_before_the_deadline_ends_the_wait_early() -> Result<(), String> {
 }
 
 #[test]
-fn the_earliest_deadline_ends_the_wait_without_a_wake() -> Result<(), String> {
+fn the_earliest_deadline_ends_the_wait_without_a_wake() -> crate::test_support::Result {
     let (_wake, ready) = mpsc::sync_channel(1);
     let started = tokio::time::Instant::now();
     wait(&ready, [None, Some(Duration::from_millis(50)), None, None])?;

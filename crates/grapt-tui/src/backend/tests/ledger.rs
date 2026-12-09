@@ -609,7 +609,7 @@ fn review_ledger_a_stale_view_drops_form_replies_and_still_applies_session_messa
             id: session,
             title: "New title".into(),
         },
-        result: Err("rename refused".into()),
+        result: Err(grapt_client::ClientError::InvalidInput("rename refused").into()),
         refresh_error: None,
     };
     crate::deliver(
@@ -631,11 +631,9 @@ fn review_ids_images_ignore_foreign_results_and_keep_retry_ownership() -> Result
     let (owner, _) = handoff.envelope(Command::Submit("image prompt".into()));
     let (other, _) = handoff.envelope(Command::Submit("unrelated prompt".into()));
     let mut images = crate::images::Images::default();
-    let image = |name: &str| {
-        crate::images::prepared(
-            name.into(),
-            grapt_image::prepare_rgba(2, 2, vec![255; 16]).map_err(|error| error.to_string())?,
-        )
+    let image = |name: &str| -> Result<crate::images::Attachment> {
+        let pixels = grapt_image::prepare_rgba(2, 2, vec![255; 16])?;
+        Ok(crate::images::prepared(name.into(), pixels)?)
     };
     images.add(image("original.png")?)?;
     images.submission("image prompt".into())?;

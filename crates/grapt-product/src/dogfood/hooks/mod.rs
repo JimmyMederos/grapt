@@ -12,7 +12,7 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{DeterministicAuthorities, SessionId, ToolCallId};
 
 mod command;
-pub(in crate::dogfood) use command::ConfiguredCommand;
+pub(in crate::dogfood) use command::{CommandError, ConfiguredCommand};
 mod config;
 mod decision;
 pub(in crate::dogfood) mod helper;
@@ -24,9 +24,9 @@ mod waiting;
 pub(in crate::dogfood) use decision::{HookError, HookResult, PermissionDecision};
 pub(in crate::dogfood) mod plan;
 use super::process_control::ShellRunError;
-use super::shell_environment::Environment;
+use super::shell_environment::{Environment, EnvironmentError};
 pub(in crate::dogfood) use config::Event;
-pub(in crate::dogfood) use config::HookSettings;
+pub(in crate::dogfood) use config::{HookSettings, HookSettingsError};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 const EVENT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -76,6 +76,39 @@ pub(crate) enum HookAttemptError {
     Command(#[from] HookError),
     #[error("{0}")]
     Owner(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}")]
+    Input(#[from] HookInputError),
+    #[error("{0}")]
+    Conformance(#[from] HookConformanceError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookInputError {
+    #[error("hook input encoding failed")]
+    Encode(#[source] serde_json::Error),
+    #[error("hook metadata exceeds 16384 bytes")]
+    TooLarge,
+}
+
+/// A hook decision that does not fit its event or its owner's authority.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookConformanceError {
+    #[error("hook output names a different lifecycle event")]
+    DifferentEvent,
+    #[error("PermissionRequest requires decision.behavior and cannot replace input")]
+    PermissionRequestShape,
+    #[error("project hook cannot replace tool input after user enforcement")]
+    ProjectInputReplacement,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HookLoadError {
+    #[error("{0}")]
+    Settings(#[from] HookSettingsError),
+    #[error("ephemeral runs do not support configured lifecycle hooks")]
+    Ephemeral,
+    #[error("{0}")]
+    Environment(#[from] EnvironmentError),
 }
 
 impl From<HookDispatchError> for String {
@@ -96,13 +129,13 @@ impl HookRuntime {
     pub(in crate::dogfood) fn load_ephemeral(
         workspace: &Path,
         service: &Path,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HookLoadError> {
         let settings = HookSettings::load(workspace, service)?;
         if Event::ALL
             .iter()
             .any(|event| !settings.commands(*event).is_empty())
         {
-            return Err("ephemeral runs do not support configured lifecycle hooks".into());
+            return Err(HookLoadError::Ephemeral);
         }
         Ok(Self {
             settings,
@@ -117,7 +150,7 @@ impl HookRuntime {
         workspace: &Path,
         service: &Path,
         credentials: &[String],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HookLoadError> {
         let settings = HookSettings::load(workspace, service)?;
         let environment = if Event::ALL
             .iter()
@@ -151,7 +184,7 @@ impl HookRuntime {
         event: Event,
         session: &SessionId,
         tool: Option<(&str, &ToolCallId)>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, HookDispatchError> {
         Ok(self.dispatch(event, session, tool, None, None).await?.notes)
     }
 
@@ -162,10 +195,9 @@ impl HookRuntime {
         tool: (&str, &ToolCallId),
         input: &serde_json::Value,
         alias: Option<&str>,
-    ) -> Result<HookResult, String> {
+    ) -> Result<HookResult, HookDispatchError> {
         self.dispatch(event, session, Some(tool), Some(input), alias)
             .await
-            .map_err(String::from)
     }
 
     async fn dispatch(
@@ -216,7 +248,9 @@ impl HookRuntime {
                     Ok(output) => output,
                     Err(
                         error @ (HookAttemptError::Command(HookError::Failed(_))
-                        | HookAttemptError::Owner(_)),
+                        | HookAttemptError::Owner(_)
+                        | HookAttemptError::Input(_)
+                        | HookAttemptError::Conformance(_)),
                     ) if skippable(hook) => {
                         warnings.push(format!(
                             "{} hook {} failed and was skipped: {error}",
@@ -276,8 +310,7 @@ impl HookRuntime {
         prior: Option<&serde_json::Value>,
         environment: &Environment,
     ) -> Result<HookResult, HookAttemptError> {
-        let input =
-            metadata(event, session, &self.workspace, tool, prior).map_err(HookError::Failed)?;
+        let input = metadata(event, session, &self.workspace, tool, prior)?;
         let output = if let Some(shells) = &self.process_owner {
             let hook = hook.clone();
             let environment = environment.clone();
@@ -294,7 +327,7 @@ impl HookRuntime {
         } else {
             command::run(hook, environment, &input).await
         }?;
-        Ok(conforms(event, hook, output).map_err(HookError::Failed)?)
+        Ok(conforms(event, hook, output)?)
     }
 
     /// Record the event's outcome, then each warning, as bounded notices.
@@ -326,14 +359,13 @@ impl HookRuntime {
         &self,
         session: &SessionId,
         reason: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), HookDispatchError> {
         self.record(
             session,
             Event::PreToolUse,
             bounded_notice(&format!("hook modified input rejected: {reason}")),
         )
         .await
-        .map_err(String::from)
     }
     async fn record(
         &self,
@@ -444,28 +476,28 @@ fn conforms(
     event: Event,
     hook: &config::HookCommand,
     output: HookResult,
-) -> Result<HookResult, String> {
+) -> Result<HookResult, HookConformanceError> {
     if hook.matcher.is_some()
         && output
             .event
             .as_deref()
             .is_some_and(|name| name != event.as_str())
     {
-        return Err("hook output names a different lifecycle event".into());
+        return Err(HookConformanceError::DifferentEvent);
     }
     if event == Event::PermissionRequest
         && (output.input.is_some()
             || (output.permission != PermissionDecision::Default
                 && output.event.as_deref() != Some("PermissionRequest")))
     {
-        return Err("PermissionRequest requires decision.behavior and cannot replace input".into());
+        return Err(HookConformanceError::PermissionRequestShape);
     }
     if matches!(event, Event::PreToolUse | Event::PermissionRequest)
         && hook.matcher.is_some()
         && output.input.is_some()
         && !hook.permits_allow
     {
-        return Err("project hook cannot replace tool input after user enforcement".into());
+        return Err(HookConformanceError::ProjectInputReplacement);
     }
     Ok(output)
 }
@@ -490,7 +522,7 @@ fn metadata(
     workspace: &Path,
     tool: Option<(&str, &ToolCallId)>,
     payload: Option<&serde_json::Value>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HookInputError> {
     let mut value = serde_json::json!({"hook_event_name":event.as_str(), "session_id":session.as_str(), "cwd":workspace});
     if let Some((name, call)) = tool {
         value["tool_name"] = name.into();
@@ -499,10 +531,10 @@ fn metadata(
     if let Some(payload) = payload {
         value["tool_input"] = payload.clone();
     }
-    let mut bytes = serde_json::to_vec(&value).map_err(|_| "hook input encoding failed")?;
+    let mut bytes = serde_json::to_vec(&value).map_err(HookInputError::Encode)?;
     bytes.push(b'\n');
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err("hook metadata exceeds 16384 bytes".into());
+        return Err(HookInputError::TooLarge);
     }
     Ok(bytes)
 }

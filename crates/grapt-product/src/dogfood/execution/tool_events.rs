@@ -1,6 +1,7 @@
 //! Retained tool rows derive from committed parent input and terminal facts.
 use super::inbox_access::InboxAccessError;
 use super::*;
+use crate::dogfood::continuation::progress::ProgressError;
 use grapt_api::u3a::{ToolCalledData, ToolFailedData, ToolInputStartedData, ToolSuccessData};
 use grapt_session::CommittedPosition;
 use grapt_store::event_publication::PublicationReadError;
@@ -34,7 +35,7 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Dto(&'static str),
     #[error("{0}")]
-    Called(String),
+    Called(#[source] grapt_api::u3a::ToolCalledError),
     #[error("{0}")]
     Publish(#[from] grapt_api::SseError),
     #[error("{0}")]
@@ -42,14 +43,12 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Position(#[from] InboxAccessError<PublicationReadError>),
     #[error("{0}")]
-    Progress(#[from] InboxAccessError<ToolReadError>),
+    Progress(#[from] InboxAccessError<ProgressError>),
     #[error("{0}")]
-    Read(#[from] ToolReadError),
+    Read(String),
+    #[error("{0}")]
+    History(#[from] crate::dogfood::continuation::ToolHistoryError),
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct ToolReadError(pub(super) String);
 
 use grapt_types::ToolCallId;
 
@@ -143,7 +142,7 @@ impl LiveSink {
             return Err(ToolPublicationError::Uncommitted);
         }
         let raw = crate::dogfood::history_json::tool_state_json(&projection, &self.artifacts, true)
-            .map_err(ToolReadError)?;
+            .map_err(ToolPublicationError::Read)?;
         let session = wire_session(&self.session)?;
         let message = wire_message(message)?;
         let identity =
@@ -183,7 +182,7 @@ impl LiveSink {
                 )
             })
         })?
-        .map_err(|reason| ToolPublicationError::Read(ToolReadError(reason)))
+        .map_err(ToolPublicationError::History)
     }
 
     fn tool_position(

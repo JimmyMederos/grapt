@@ -4,12 +4,13 @@
 //! decides compaction from this type and never from an error's text. Each
 //! producer names the bound it hit, in that bound's own unit, with what it
 //! observed. Any other failure (unreadable history, corruption, a broken
-//! exchange) arrives as a plain `String` and is always [`ContextError::Failed`]:
-//! nothing infers capacity from text.
+//! exchange) retains its original error where the owner provides one. Capacity
+//! is never inferred from diagnostic text.
 //!
 //! `Display` keeps every message byte-identical to the strings these
 //! producers returned before, so the refusal a user reads is unchanged.
 
+use super::*;
 use std::fmt;
 
 /// The bound a request context exceeded.
@@ -41,10 +42,62 @@ pub(in crate::dogfood) struct Capacity {
     pub limit: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum ContextError {
+    #[error("{0}")]
     Capacity(Capacity),
+    #[error("{0}")]
     Failed(String),
+    #[error("{0}")]
+    RetainedUnreadable(#[from] retained::RetainedError),
+    #[error("{0}")]
+    UnreadableInput(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    UserImageUnreadable(#[from] user_input::UserInputError),
+    #[error("{0}")]
+    StructuralReadFailed(#[from] structural::StructuralReadError),
+    #[error("{0}")]
+    ToolHistoryUnreadable(#[from] history_tool::ToolHistoryError),
+    #[error("{0}")]
+    MalformedAssistantHistory(#[from] grapt_session::HistoryError),
+    #[error("{0}")]
+    MailUnreadable(#[from] mail::MailReplayError),
+    #[error("{0}")]
+    CapturedMailUnreadable(#[from] grapt_session::inbox::operation_mail::OperationMailError),
+    #[error("{0}")]
+    RecoveryAdvisoryUnreadable(#[from] output_recovery::OutputRecoveryError),
+    #[error("{0}")]
+    RetainedUsersUnreadable(#[from] retained_users::RetainedUsersError),
+    #[error("{0}")]
+    RecoveryReferenceUnreadable(#[from] recovery_reference::RecoveryReferenceError),
+    #[error("{0}")]
+    ArtifactUnreadable(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    ReplayInvalid(#[from] grapt_provider::ReplayError),
+    #[error("{0}")]
+    OutputTextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
+    #[error("{0}")]
+    ShellPreviewFailed(#[from] shell_preview::ShellPreviewError),
+    #[error("{0}")]
+    UnknownEffectsUnreadable(#[from] unknown_effects::UnknownEffectsError),
+    #[error("{0}")]
+    ForkOriginUnreadable(#[from] grapt_session::SessionStoreError),
+    #[error("{0}")]
+    SubagentContextUnreadable(#[from] grapt_session::subagent::service::SubagentError),
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    GatewayFailed(#[from] grapt_store::gateway::GatewayError),
+    #[error("conversation user history is unreadable: {0}")]
+    UserHistoryUnreadable(#[source] grapt_session::inbox::InboxError),
+    #[error("conversation assistant history is unreadable: {0}")]
+    AssistantHistoryUnreadable(#[source] grapt_session::HistoryReadError),
+    #[error("tool input association is unreadable: {0}")]
+    ToolInputAssociationUnreadable(#[source] grapt_session::inbox::InboxError),
+    #[error("current input delivery is unreadable: {0}")]
+    CurrentInputDeliveryUnreadable(#[source] rusqlite::Error),
+    #[error("local execution has a negative sequence")]
+    NegativeExecutionSequence(#[source] std::num::TryFromIntError),
 }
 
 const CONVERSATION: &str = "conversation exceeds bounded request context; compaction required";
@@ -79,16 +132,39 @@ impl ContextError {
 
     /// The compaction this refusal asks for; `None` for every other failure.
     pub(in crate::dogfood) fn compaction_trigger(&self) -> Option<grapt_types::CompactionTrigger> {
-        match self {
-            Self::Capacity(_) => Some(grapt_types::CompactionTrigger::StructuralBound),
-            Self::Failed(_) => None,
-        }
+        self.capacity_bound()
+            .map(|_| grapt_types::CompactionTrigger::StructuralBound)
     }
 
     pub(in crate::dogfood) fn capacity_bound(&self) -> Option<Capacity> {
         match self {
             Self::Capacity(capacity) => Some(*capacity),
-            Self::Failed(_) => None,
+            Self::Failed(_)
+            | Self::RetainedUnreadable(_)
+            | Self::UnreadableInput(_)
+            | Self::UserImageUnreadable(_)
+            | Self::StructuralReadFailed(_)
+            | Self::ToolHistoryUnreadable(_)
+            | Self::MalformedAssistantHistory(_)
+            | Self::MailUnreadable(_)
+            | Self::CapturedMailUnreadable(_)
+            | Self::RecoveryAdvisoryUnreadable(_)
+            | Self::RetainedUsersUnreadable(_)
+            | Self::RecoveryReferenceUnreadable(_)
+            | Self::ArtifactUnreadable(_)
+            | Self::ReplayInvalid(_)
+            | Self::OutputTextTooLarge(_)
+            | Self::ShellPreviewFailed(_)
+            | Self::UnknownEffectsUnreadable(_)
+            | Self::ForkOriginUnreadable(_)
+            | Self::SubagentContextUnreadable(_)
+            | Self::Sqlite(_)
+            | Self::GatewayFailed(_)
+            | Self::UserHistoryUnreadable(_)
+            | Self::AssistantHistoryUnreadable(_)
+            | Self::ToolInputAssociationUnreadable(_)
+            | Self::CurrentInputDeliveryUnreadable(_)
+            | Self::NegativeExecutionSequence(_) => None,
         }
     }
 }
@@ -144,20 +220,15 @@ pub(super) fn retained_items(
         .saturating_add(summary_items)
 }
 
-impl fmt::Display for ContextError {
+impl fmt::Display for Capacity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Capacity(Capacity { bound, .. }) => match bound {
-                Bound::Conversation | Bound::CapturedMail => CONVERSATION,
-                Bound::ResponseGroups => RESPONSE_GROUPS,
-                Bound::SummaryAndRetained => SUMMARY_AND_RETAINED,
-            },
-            Self::Failed(detail) => detail,
+        formatter.write_str(match self.bound {
+            Bound::Conversation | Bound::CapturedMail => CONVERSATION,
+            Bound::ResponseGroups => RESPONSE_GROUPS,
+            Bound::SummaryAndRetained => SUMMARY_AND_RETAINED,
         })
     }
 }
-
-impl std::error::Error for ContextError {}
 
 impl From<String> for ContextError {
     fn from(detail: String) -> Self {
@@ -186,17 +257,14 @@ impl From<grapt_session::inbox::operation_mail::PresentedRowsError> for ContextE
             PresentedRowsError::SourceBytes { charge, remaining } => {
                 Self::capacity(Bound::CapturedMail, Unit::Bytes, charge, remaining)
             }
-            PresentedRowsError::Failed(error) => Self::Failed(error.to_string()),
+            PresentedRowsError::Failed(error) => Self::CapturedMailUnreadable(error),
         }
     }
 }
 
 impl From<ContextError> for String {
     fn from(error: ContextError) -> Self {
-        match error {
-            ContextError::Failed(detail) => detail,
-            capacity => capacity.to_string(),
-        }
+        error.to_string()
     }
 }
 

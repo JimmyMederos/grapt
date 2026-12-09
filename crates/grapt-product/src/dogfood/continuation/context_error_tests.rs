@@ -24,7 +24,6 @@ fn every_capacity_reads_exactly_as_its_old_refusal_and_asks_for_structural_compa
     for (bound, unit, text) in every_capacity() {
         let error = ContextError::capacity(bound, unit, 513, 512);
         assert_eq!(error.to_string(), text, "{bound:?}/{unit:?}");
-        assert_eq!(String::from(error.clone()), text, "{bound:?}/{unit:?}");
         assert_eq!(
             error.compaction_trigger(),
             Some(CompactionTrigger::StructuralBound),
@@ -39,6 +38,7 @@ fn every_capacity_reads_exactly_as_its_old_refusal_and_asks_for_structural_compa
                 limit: 512
             })
         );
+        assert_eq!(String::from(error), text, "{bound:?}/{unit:?}");
     }
 }
 
@@ -49,7 +49,7 @@ fn a_failure_never_compacts_even_when_it_spells_a_capacity_refusal() {
             ContextError::from(text),
             ContextError::from(text.to_owned()),
         ] {
-            assert_eq!(error, ContextError::Failed(text.to_owned()));
+            assert!(matches!(&error, ContextError::Failed(detail) if detail == text));
             assert_eq!(error.compaction_trigger(), None, "{text}");
             assert_eq!(error.capacity_bound(), None, "{text}");
         }
@@ -107,4 +107,7 @@ fn captured_mail_keeps_its_unit_and_its_failures() {
     ));
     assert_eq!(failed.compaction_trigger(), None);
     assert_eq!(failed.to_string(), "unknown agent mail capture version");
+    assert!(std::error::Error::source(&failed).is_some_and(|source| {
+        source.is::<grapt_session::inbox::operation_mail::OperationMailError>()
+    }));
 }

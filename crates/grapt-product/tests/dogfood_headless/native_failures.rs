@@ -32,6 +32,11 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
             "read",
             serde_json::json!({"path":"binary.rs","offset":1,"limit":60}),
         )),
+        Script::Raw(skill_activation::tool_call(
+            "call_native_grep",
+            "grep",
+            serde_json::json!({"pattern":"[","regex":true}),
+        )),
         Script::Success,
     ]);
     let mut service = layout.spawn(provider.address);
@@ -48,7 +53,7 @@ fn native_failure_causes_reach_model_and_transcript_without_stderr_credentials(
     }
     permission_residuals::wait_session_idle(address, &session);
     let bodies = locked(&provider.bodies).clone();
-    assert_eq!(bodies.len(), 4);
+    assert_eq!(bodies.len(), 5);
     let initial: serde_json::Value = serde_json::from_str(&bodies[0])?;
     let description = initial["tools"]
         .as_array()
@@ -78,6 +83,12 @@ fn assert_native_failure_evidence(
             "use a supported shell name or an absolute path",
         ),
         (3, "call_native_read", "read", "marks it binary"),
+        (
+            4,
+            "call_native_grep",
+            "grep",
+            "tool preparation failed: grep regex is invalid or exceeds its compile bound",
+        ),
     ] {
         let body: serde_json::Value = serde_json::from_str(&bodies[index])?;
         let output = body["input"]
@@ -87,8 +98,13 @@ fn assert_native_failure_evidence(
             .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
             .and_then(|item| item["output"].as_str())
             .ok_or("model diagnostic missing")?;
+        let failure = if tool == "grep" {
+            "Tool failed: EffectFailed".to_owned()
+        } else {
+            format!("{tool} failed")
+        };
         assert!(
-            output.contains(&format!("{tool} failed")) && output.contains(cause),
+            output.contains(&failure) && output.contains(cause),
             "{output}"
         );
         assert!(!output.contains("PRIVATE_STDERR_KEY"));

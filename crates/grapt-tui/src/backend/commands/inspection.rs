@@ -64,15 +64,12 @@ impl Inspection {
             (Read::Export(_), Ok(Done::Exported(history)))
                 if client.selected() != Some(&history.session) =>
             {
-                export::refused(
-                    &mut done,
-                    "the Session changed during the export; no file written",
-                );
+                export::refused(&mut done, &export::ExportError::SessionChanged);
             }
             (Read::Export(target), Ok(Done::Exported(history))) => {
                 target.publish(&history, &mut done);
             }
-            (Read::Export(_), Err(error)) => export::refused(&mut done, &error.to_string()),
+            (Read::Export(_), Err(error)) => export::refused(&mut done, &error),
             (_, Ok(_)) => {
                 done.notice = "The read settled without its result; run the command again.".into();
             }

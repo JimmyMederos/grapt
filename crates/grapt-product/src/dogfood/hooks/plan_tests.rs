@@ -76,7 +76,8 @@ impl Fixture {
             directory: self.root.clone(),
             origin: grapt_plugin::PluginOrigin::UserGlobal,
             value,
-        }])?;
+        }])
+        .map_err(|error| error.to_string())?;
         let runtime = HookRuntime {
             settings,
             environment: Some(Environment::parent()?),
@@ -105,7 +106,9 @@ impl Drop for Fixture {
 }
 
 fn context(plan: &LifecyclePlan) -> Result<Vec<String>, String> {
-    let Some(grapt_provider::CodexInputItem::Message(message)) = plan.request_context()? else {
+    let Some(grapt_provider::CodexInputItem::Message(message)) =
+        plan.request_context().map_err(|error| error.to_string())?
+    else {
         return Err("hook context was not a provider message".into());
     };
     assert_eq!(message.role, grapt_provider::MessageRole::User);
@@ -133,7 +136,7 @@ async fn promoted_prompt_context_replaces_prior_notes_while_start_context_is_ret
             plan.promoted();
         }
         plan.prepare().await;
-        plan.check()?;
+        plan.check().map_err(|error| error.to_string())?;
         let notes = context(&plan)?;
         // Every event emits exactly 4 KiB: the permanent start context plus
         // the CURRENT prompt is legal at 8 KiB, even after many promotions.
@@ -152,7 +155,7 @@ async fn promoted_prompt_context_replaces_prior_notes_while_start_context_is_ret
         // promote new input. Neither hook may repeat, nor can notes grow.
         for _ in 0..3 {
             plan.prepare().await;
-            plan.check()?;
+            plan.check().map_err(|error| error.to_string())?;
             assert_eq!(context(&plan)?, notes);
             assert_eq!(fixture.events()?, expected, "preparation repeated a hook");
         }
@@ -167,7 +170,11 @@ async fn startup_and_prompt_refusals_latch_and_never_apply_partial_context() -> 
         let fixture = Fixture::new()?;
         let mut plan = fixture.plan(Some(refused))?;
         plan.prepare().await;
-        let reason = plan.check().err().ok_or("hook refusal was not latched")?;
+        let reason = plan
+            .check()
+            .err()
+            .ok_or("hook refusal was not latched")?
+            .to_string();
         assert!(
             reason.contains(&format!("{} fixture refused", refused.as_str())),
             "{reason}"
@@ -177,13 +184,19 @@ async fn startup_and_prompt_refusals_latch_and_never_apply_partial_context() -> 
             _ => vec!["SessionStart".to_owned(), "UserPromptSubmit".to_owned()],
         };
         assert_eq!(fixture.events()?, expected);
-        assert_eq!(plan.request_context(), Err(reason.clone()));
+        assert_eq!(
+            plan.request_context().map_err(|error| error.to_string()),
+            Err(reason.clone())
+        );
         for _ in 0..2 {
             // Even a redundant promotion must not resurrect an already refused
             // response chain and run a side-effecting hook a second time.
             plan.promoted();
             plan.prepare().await;
-            assert_eq!(plan.check(), Err(reason.clone()));
+            assert_eq!(
+                plan.check().map_err(|error| error.to_string()),
+                Err(reason.clone())
+            );
             assert_eq!(fixture.events()?, expected);
         }
     }
@@ -210,14 +223,21 @@ async fn interrupted_configured_hook_cannot_be_skipped_by_preparation_retry() ->
     let reason = plan
         .check()
         .err()
-        .ok_or("cancelled hook was treated as complete")?;
+        .ok_or("cancelled hook was treated as complete")?
+        .to_string();
     assert!(
         reason.contains("did not complete before cancellation or deadline"),
         "{reason}"
     );
     plan.prepare().await;
-    assert_eq!(plan.check(), Err(reason.clone()));
-    assert_eq!(plan.request_context(), Err(reason));
+    assert_eq!(
+        plan.check().map_err(|error| error.to_string()),
+        Err(reason.clone())
+    );
+    assert_eq!(
+        plan.request_context().map_err(|error| error.to_string()),
+        Err(reason)
+    );
     Ok(())
 }
 
@@ -240,11 +260,12 @@ async fn a_failed_hook_warns_and_continues_unless_the_user_required_it() -> Resu
             let reason = plan
                 .check()
                 .err()
-                .ok_or("a required hook failure was skipped")?;
+                .ok_or("a required hook failure was skipped")?
+                .to_string();
             assert!(reason.contains("exit code 7"), "{reason}");
             continue;
         }
-        plan.check()?;
+        plan.check().map_err(|error| error.to_string())?;
         let owner = session.clone();
         let notices = inbox
             .on_writer(move |held| {
@@ -308,7 +329,8 @@ fn warning_runtime(fixture: &Fixture, value: &serde_json::Value) -> Result<Warne
         directory: fixture.root.clone(),
         origin: grapt_plugin::PluginOrigin::UserGlobal,
         value,
-    }])?;
+    }])
+    .map_err(|error| error.to_string())?;
     let store = grapt_store::EventStore::open_in_memory().map_err(|e| e.to_string())?;
     let inbox = crate::dogfood::test_gateway::TestGateway::start(store)?;
     let ids = Arc::new(grapt_store::OsRandomIds::seed().map_err(|_| "seed")?);

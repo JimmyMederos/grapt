@@ -2,6 +2,8 @@
 //! the credential ingress, bounded request and response bodies, and the
 //! `/api/event` stream with its positions, resume and cleanup.
 use std::error::Error;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +20,11 @@ use grapt_api::{
 use grapt_client::bounds::Bounds;
 use grapt_client::connection::{Connection, ResumeToken};
 use grapt_client::contract::Operation;
-use grapt_client::http::BasicCredential;
+use grapt_client::http::{BasicCredential, HttpConnection};
 use grapt_client::local::LocalConnection;
-use grapt_client::transport::{FramePoll, Transport, TransportError, WireRequest};
+use grapt_client::transport::{
+    FramePoll, ResponseFramingError, Transport, TransportError, WireRequest,
+};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -381,6 +385,46 @@ fn an_opener_queued_before_a_stream_ends_waits_for_its_release() -> TestResult {
     }
     assert_eq!(reconnected, Some(true));
     until(&mut replacement, "evt_local_hello")?;
+    Ok(())
+}
+
+#[test]
+fn a_truncated_bad_gateway_reply_keeps_the_framing_cause() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = HttpConnection::attach(
+        listener.local_addr()?,
+        BasicCredential::new("alpha", "zephyr")?,
+        Bounds::PRODUCTION,
+    );
+    let request = WireRequest::new(Operation::ModelList, None, None)?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut head = Vec::new();
+        let mut reader = BufReader::new(&mut socket).take(4096);
+        while reader.read_until(b'\n', &mut head)? != 0 && !head.ends_with(b"\r\n\r\n") {}
+        if !head.ends_with(b"\r\n\r\n") || !head.starts_with(b"GET /api/model HTTP/1.1\r\n") {
+            return Err(io::Error::other(
+                "fixture did not receive the model request",
+            ));
+        }
+        socket.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx",
+        )?;
+        socket.shutdown(Shutdown::Write)
+    });
+    let err = client
+        .call(&request)
+        .err()
+        .ok_or("body must be truncated")?;
+    assert!(err.is_after_send());
+    assert_eq!(
+        err.source()
+            .and_then(|cause| cause.downcast_ref::<ResponseFramingError>()),
+        Some(&ResponseFramingError::TruncatedBody)
+    );
+    server.join().map_err(|_| "fixture worker panicked")??;
     Ok(())
 }
 

@@ -127,9 +127,22 @@ impl Completion {
         if matches!(self.view, Some(View::NoticeText { .. })) {
             return false;
         }
-        self.view = None;
+        // A status-only notice reports the command itself, such as a refused
+        // request, never a view of the Session that ran it, so it survives.
+        if !matches!(self.view, Some(View::Notice(_))) {
+            self.view = None;
+        }
         self.notice = "Session changed after the command; draft kept.".into();
         false
+    }
+
+    /// Take the status-only notice this result carries, if it carries one.
+    pub fn take_status_notice(&mut self) -> Option<String> {
+        let Some(View::Notice(notice)) = self.view.take_if(|view| matches!(view, View::Notice(_)))
+        else {
+            return None;
+        };
+        Some(notice)
     }
 
     /// Recast a result whose effect cannot be undone, for a Session no
@@ -610,7 +623,7 @@ fn custom<C: Connection>(
                 done.replacement = Some(editable);
             }
         }
-        Err(error) => done.notice = error,
+        Err(error) => done.notice = error.to_string(),
     }
     Some(done)
 }

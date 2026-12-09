@@ -254,7 +254,7 @@ async fn missing_artifact_refuses_the_projection() -> Result<(), String> {
     .err()
     .ok_or_else(|| "the projection published despite missing artifacts".to_owned())?;
     assert!(
-        error.contains("artifact"),
+        error.to_string().contains("artifact"),
         "the refusal lost its typed artifact evidence: {error}"
     );
     Ok(())
@@ -278,7 +278,7 @@ fn negative_sequence_promoted_row_refuses_the_window() -> Result<(), String> {
     .err()
     .ok_or_else(|| "a negative promoted sequence projected instead of refusing".to_owned())?;
     assert!(
-        error.contains("negative"),
+        error.to_string().contains("negative"),
         "the refusal lost its negative-sequence evidence: {error}"
     );
     Ok(())
@@ -312,7 +312,9 @@ fn over_bound_promoted_rows_refuse_the_window() -> Result<(), String> {
     .err()
     .ok_or_else(|| "an over-bound promoted window projected instead of refusing".to_owned())?;
     assert!(
-        error.contains(&format!("exceed their {MAX_RECENT_WINDOW_ROWS} bound")),
+        error
+            .to_string()
+            .contains(&format!("exceed their {MAX_RECENT_WINDOW_ROWS} bound")),
         "the refusal lost its promoted-bound evidence: {error}"
     );
     Ok(())
@@ -343,7 +345,7 @@ async fn duplicate_terminal_refuses_the_window() -> Result<(), String> {
     .err()
     .ok_or_else(|| "a duplicate terminal projected instead of refusing".to_owned())?;
     assert!(
-        error.contains("more than one durable terminal"),
+        error.to_string().contains("more than one durable terminal"),
         "the refusal lost its duplicate-terminal evidence: {error}"
     );
     Ok(())
@@ -374,7 +376,9 @@ async fn orphan_terminal_refuses_the_window() -> Result<(), String> {
     .err()
     .ok_or_else(|| "an orphan terminal projected instead of refusing".to_owned())?;
     assert!(
-        error.contains("has no recorded call in the recent window"),
+        error
+            .to_string()
+            .contains("has no recorded call in the recent window"),
         "the refusal lost its orphan-terminal evidence: {error}"
     );
     Ok(())
@@ -440,7 +444,7 @@ fn contradictory_session_identity_refuses_the_chain() -> Result<(), String> {
     .err()
     .ok_or_else(|| "a contradictory descriptor chained instead of refusing".to_owned())?;
     assert!(
-        error.contains("names another Session"),
+        error.to_string().contains("names another Session"),
         "the refusal lost its identity-contradiction evidence: {error}"
     );
     Ok(())
@@ -474,7 +478,9 @@ fn over_bound_selection_refuses_the_chain() -> Result<(), String> {
     .err()
     .ok_or_else(|| "an over-bound selection chained instead of refusing".to_owned())?;
     assert!(
-        error.contains("retained selection exceeds its artifact bound"),
+        error
+            .to_string()
+            .contains("retained selection exceeds its artifact bound"),
         "the refusal lost its selection-bound evidence: {error}"
     );
     Ok(())
@@ -803,7 +809,7 @@ fn context_budget_is_charged_from_lengths_before_any_fetch() -> Result<(), Strin
     .err()
     .ok_or_else(|| "an over-bound single promoted row projected instead of refusing".to_owned())?;
     assert!(
-        error.contains("request context bound"),
+        error.to_string().contains("request context bound"),
         "the single-row refusal lost its context-bound evidence: {error}"
     );
 
@@ -941,7 +947,9 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
     .err()
     .ok_or_else(|| "an oversized promoted identity projected instead of refusing".to_owned())?;
     assert!(
-        error.contains("recent promoted message identity exceeds its 256-byte read bound"),
+        error
+            .to_string()
+            .contains("recent promoted message identity exceeds its 256-byte read bound"),
         "the oversized identity refusal lost its read-bound evidence: {error}"
     );
 
@@ -967,7 +975,9 @@ fn db_controlled_identity_text_refuses_its_read_bound() -> Result<(), String> {
     .err()
     .ok_or_else(|| "an oversized compaction identity walked instead of refusing".to_owned())?;
     assert!(
-        error.contains("recent compaction event identity exceeds its 256-byte read bound"),
+        error
+            .to_string()
+            .contains("recent compaction event identity exceeds its 256-byte read bound"),
         "the oversized event identity refusal lost its read-bound evidence: {error}"
     );
     Ok(())

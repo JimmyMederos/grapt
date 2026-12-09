@@ -1,15 +1,28 @@
 //! Async lifecycle preparation sits beside plugin context preparation, before
 //! synchronous request planning. It is not repeated on transport retries.
-use super::{Event, HookRuntime};
+use super::{Event, HookDispatchError, HookRuntime};
 use grapt_types::SessionId;
 use std::sync::Arc;
+
+/// Why lifecycle preparation latched a refusal for this response chain.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(in crate::dogfood) enum LifecycleError {
+    #[error("SessionStart hook preparation did not complete before cancellation or deadline")]
+    SessionStartIncomplete,
+    #[error("UserPromptSubmit hook preparation did not complete before cancellation or deadline")]
+    PromptSubmitIncomplete,
+    #[error("lifecycle context exceeds 8192 bytes")]
+    ContextBound,
+    #[error("{0}")]
+    Hook(#[source] Arc<HookDispatchError>),
+}
 
 pub(in crate::dogfood) struct LifecyclePlan {
     runtime: Arc<HookRuntime>,
     session: SessionId,
     attached: bool,
     pending_prompt: bool,
-    failure: Option<String>,
+    failure: Option<LifecycleError>,
     notes: Vec<String>,
     prompt_notes: Vec<String>,
 }
@@ -34,10 +47,7 @@ impl LifecyclePlan {
         }
         if !self.attached {
             self.attached = true;
-            self.failure = Some(
-                "SessionStart hook preparation did not complete before cancellation or deadline"
-                    .into(),
-            );
+            self.failure = Some(LifecycleError::SessionStartIncomplete);
             match self
                 .runtime
                 .fire(Event::SessionStart, &self.session, None)
@@ -48,15 +58,14 @@ impl LifecyclePlan {
                     self.notes = notes;
                 }
                 Err(reason) => {
-                    self.failure = Some(reason);
+                    self.failure = Some(LifecycleError::Hook(Arc::new(reason)));
                     return;
                 }
             }
         }
         if self.pending_prompt {
             self.pending_prompt = false;
-            self.failure =
-                Some("UserPromptSubmit hook preparation did not complete before cancellation or deadline".into());
+            self.failure = Some(LifecycleError::PromptSubmitIncomplete);
             match self
                 .runtime
                 .fire(Event::UserPromptSubmit, &self.session, None)
@@ -72,18 +81,18 @@ impl LifecyclePlan {
                         .sum::<usize>()
                         > 8192
                     {
-                        self.failure = Some("lifecycle context exceeds 8192 bytes".into());
+                        self.failure = Some(LifecycleError::ContextBound);
                     } else {
                         self.prompt_notes = notes;
                     }
                 }
-                Err(reason) => self.failure = Some(reason),
+                Err(reason) => self.failure = Some(LifecycleError::Hook(Arc::new(reason))),
             }
         }
     }
     pub(in crate::dogfood) fn request_context(
         &self,
-    ) -> Result<Option<grapt_provider::CodexInputItem>, String> {
+    ) -> Result<Option<grapt_provider::CodexInputItem>, LifecycleError> {
         self.check()?;
         Ok(
             (!self.notes.is_empty() || !self.prompt_notes.is_empty()).then(|| {
@@ -101,13 +110,13 @@ impl LifecyclePlan {
             }),
         )
     }
-    pub(in crate::dogfood) fn check(&self) -> Result<(), String> {
+    pub(in crate::dogfood) fn check(&self) -> Result<(), LifecycleError> {
         match &self.failure {
             Some(reason) => Err(reason.clone()),
             None => Ok(()),
         }
     }
-    pub(in crate::dogfood) async fn stop(&self) -> Result<(), super::HookDispatchError> {
+    pub(in crate::dogfood) async fn stop(&self) -> Result<(), HookDispatchError> {
         if !self.attached {
             return Ok(());
         }

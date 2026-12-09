@@ -75,6 +75,9 @@ impl PlanState {
                     continuity: None,
                 })
             }
+            Err(ContextAdmissionRefusal::ConfirmedUsageUnavailable(source)) => {
+                Err(AttemptAdmissionRefusal::ConfirmedUsageUnavailable(source))
+            }
         }
     }
 }

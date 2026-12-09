@@ -195,7 +195,7 @@ fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
         &mut ui,
         Message::Managed {
             request,
-            result: Err("refused".into()),
+            result: Err(grapt_client::ClientError::InvalidInput("refused").into()),
             refresh_error: None,
         },
     );

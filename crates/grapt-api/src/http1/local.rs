@@ -125,7 +125,7 @@ impl hyper::body::Body for LocalBody {
         }
         Pin::new(&mut self.body)
             .poll_frame(context)
-            .map_err(|error| LocalBodyError(error.to_string()))
+            .map_err(|error| LocalBodyError(Arc::new(error)))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -138,6 +138,14 @@ impl hyper::body::Body for LocalBody {
 }
 
 /// The route's body failed while it was being read.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("the local response body failed: {0}")]
-pub struct LocalBodyError(String);
+pub struct LocalBodyError(#[source] Arc<axum::Error>);
+
+impl PartialEq for LocalBodyError {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for LocalBodyError {}

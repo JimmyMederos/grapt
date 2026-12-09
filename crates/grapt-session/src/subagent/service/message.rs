@@ -192,7 +192,7 @@ pub(super) fn admit_message_within(
         text: request.text.to_owned(),
     };
     let data = message.encode();
-    AgentMessage::decode(&data).map_err(refused)?;
+    AgentMessage::decode(&data).map_err(SubagentError::AgentMessageDecode)?;
     let existing: Option<(Option<String>, Option<String>, i64)> = tx.query_row(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
                 CASE WHEN length(CAST(data AS BLOB))<=?2 THEN data END, seq

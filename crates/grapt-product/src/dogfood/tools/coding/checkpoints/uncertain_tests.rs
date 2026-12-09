@@ -186,7 +186,8 @@ async fn pu_incomplete_creates_make_prompt_undo_unavailable(
             .err()
             .ok_or("undo selected a turn whose create left uncertain bytes")?;
         assert!(
-            refusal.contains("file undo is unavailable") && refusal.contains("uncertain"),
+            refusal.to_string().contains("file undo is unavailable")
+                && refusal.to_string().contains("uncertain"),
             "text={text}, ordinary={ordinary}: {refusal}"
         );
     }

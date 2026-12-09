@@ -27,8 +27,9 @@ fn row(index: usize, variant: &str) -> Result<ModelRow, Box<dyn std::error::Erro
     })
 }
 
-fn press(ui: &mut Ui, backend: &Backend, key: KeyCode) -> Result<(), String> {
-    handle_key(KeyEvent::new(key, KeyModifiers::NONE), ui, backend).map(|_| ())
+fn press(ui: &mut Ui, backend: &Backend, key: KeyCode) -> crate::test_support::Result {
+    handle_key(KeyEvent::new(key, KeyModifiers::NONE), ui, backend)?;
+    Ok(())
 }
 
 /// The open model picker, when the one modal is it.

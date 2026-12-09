@@ -1,16 +1,16 @@
-use super::super::*;
+use super::ToolHistoryError;
+use crate::dogfood::continuation::*;
 
 pub(in crate::dogfood::continuation) fn permission_calls(
     rows: Vec<(u64, String)>,
     reused: &super::ReusedCalls,
-) -> Result<Vec<PermissionCall>, String> {
+) -> Result<Vec<PermissionCall>, ToolHistoryError> {
     let mut calls: Vec<PermissionCall> = Vec::new();
     for (seq, data) in rows {
-        let value = serde_json::from_str(&data)
-            .map_err(|error| format!("permission ask is not JSON: {error}"))?;
+        let value = serde_json::from_str(&data).map_err(ToolHistoryError::AskJson)?;
         let event = PermissionEvent::decode("permission.asked", 2, &value)
-            .map_err(|error| format!("permission ask is corrupt: {error}"))?
-            .ok_or_else(|| "permission.asked.2 was not decoded".to_owned())?;
+            .map_err(ToolHistoryError::AskDecode)?
+            .ok_or(ToolHistoryError::UndecodedAsk)?;
         let PermissionEvent::Asked {
             action,
             coordinates,
@@ -30,7 +30,7 @@ pub(in crate::dogfood::continuation) fn permission_calls(
         };
         let call = reused.label(&call, seq);
         if calls.iter().any(|existing| existing.call == call) {
-            return Err(format!("tool {call} has duplicate permission asks"));
+            return Err(ToolHistoryError::DuplicateAsk(call));
         }
         let tool = tool_name(&action, &call)?;
         calls.push(PermissionCall {
@@ -47,25 +47,24 @@ pub(in crate::dogfood::continuation) fn tool_identities(
     rows: Vec<(u64, String)>,
     version: u32,
     reused: &super::ReusedCalls,
-) -> Result<Vec<ToolIdentity>, String> {
+) -> Result<Vec<ToolIdentity>, ToolHistoryError> {
     let mut identities: Vec<ToolIdentity> = Vec::new();
     for (seq, raw) in rows {
-        let value = serde_json::from_str(&raw)
-            .map_err(|error| format!("tool identity is not JSON: {error}"))?;
+        let value = serde_json::from_str(&raw).map_err(ToolHistoryError::IdentityJson)?;
         let data = grapt_store::event::session_tool_identity::decode(version, &value)
-            .map_err(|error| error.to_string())?;
+            .map_err(ToolHistoryError::IdentityDecode)?;
         if data.session != *session {
-            return Err("tool identity belongs to another Session".into());
+            return Err(ToolHistoryError::ForeignIdentity);
         }
         let call = reused.label(&data.call, seq);
         if identities.iter().any(|held| held.call == call) {
-            return Err("duplicate recorded tool identity".into());
+            return Err(ToolHistoryError::DuplicateIdentity);
         }
         identities.push(ToolIdentity {
             seq,
             message: data.message,
             call,
-            tool: ToolName::new(data.tool.as_str()).ok_or("recorded tool name is invalid")?,
+            tool: ToolName::new(data.tool.as_str()).ok_or(ToolHistoryError::InvalidToolName)?,
             execution: data.execution,
             explicit_execution: version == 2,
         });
@@ -77,13 +76,13 @@ pub(in crate::dogfood::continuation) fn merge_identities(
     mut local: Vec<ToolIdentity>,
     hosted: Vec<ToolIdentity>,
     maximum: usize,
-) -> Result<Vec<ToolIdentity>, String> {
+) -> Result<Vec<ToolIdentity>, ToolHistoryError> {
     if local.len().saturating_add(hosted.len()) > maximum {
-        return Err("tool identities exceed the history row bound".into());
+        return Err(ToolHistoryError::IdentityRowBound);
     }
     for identity in hosted {
         if local.iter().any(|held| held.call == identity.call) {
-            return Err("duplicate recorded tool identity across versions".into());
+            return Err(ToolHistoryError::DuplicateVersionedIdentity);
         }
         local.push(identity);
     }

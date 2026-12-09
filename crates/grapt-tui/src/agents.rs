@@ -597,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn quit_closes_without_sending_a_command_or_prompt() -> Result<(), String> {
+    fn quit_closes_without_sending_a_command_or_prompt() -> crate::test_support::Result {
         let (tx, commands) = crate::command_channel();
         let updates = crate::backend::Handoff::default();
         let (wake, _) = mpsc::sync_channel(1);

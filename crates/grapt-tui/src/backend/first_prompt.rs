@@ -19,6 +19,11 @@ pub(super) struct Dispatch {
     pub planned: Option<commands::Completion>,
 }
 
+/// The selection moved while a first prompt waited; it stays unsent.
+#[derive(Debug, thiserror::Error)]
+#[error("Session changed; first prompt kept unsent")]
+pub(super) struct SessionMoved;
+
 struct OperatorCommand {
     done: commands::Completion,
     location: Option<grapt_client::wire::FormLocation>,
@@ -85,13 +90,13 @@ impl Submissions {
     pub fn take_ready<C: Connection>(
         &mut self,
         client: &Client<C>,
-    ) -> Option<Result<Delivery, String>> {
+    ) -> Option<Result<Delivery, SessionMoved>> {
         let ready = self.ready.take()?;
         if ready.current(client) {
             return Some(Ok(ready));
         }
         self.refuse_held(ready);
-        Some(Err("Session changed; first prompt kept unsent".into()))
+        Some(Err(SessionMoved))
     }
 
     pub fn submit<C: Connection>(
@@ -235,7 +240,8 @@ impl Submissions {
         Drafted { draft, result }: Drafted,
     ) -> String {
         match result {
-            Err(notice) => {
+            Err(error) => {
+                let notice = error.to_string();
                 self.refuse_with(draft, notice.clone());
                 notice
             }
@@ -675,7 +681,7 @@ impl Submissions {
         let ready = match self.take_ready(client) {
             None => return notice,
             Some(Ok(ready)) => ready,
-            Some(Err(notice)) => return Some(notice),
+            Some(Err(notice)) => return Some(notice.to_string()),
         };
         let first = super::delivery::begin(client, ready);
         let delivered = super::step::run(client, first, |flow, client, done| {

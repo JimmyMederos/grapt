@@ -324,9 +324,7 @@ impl ProviderAdapter {
 
         verify_scope(&input, family)?;
         let projected = request_body(&input.request, &input.endpoint, self.compatible_protocol)
-            .map_err(|reason| CodexError::RequestBuild {
-                reason: reason.to_owned(),
-            })?;
+            .map_err(CodexError::RequestProjection)?;
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
         })?;
@@ -528,7 +526,7 @@ fn request_body(
     request: &ProviderRequest,
     endpoint: &ProviderEndpoint,
     compatible: crate::CompatibleProtocol,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<serde_json::Value, crate::RequestEncodingError> {
     crate::RequestEncoding::new(
         compatible,
         endpoint.cloudflare().cloned(),

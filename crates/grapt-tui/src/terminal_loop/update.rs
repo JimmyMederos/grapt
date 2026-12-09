@@ -10,8 +10,8 @@ impl TerminalLoop<'_> {
                 Ok(update) => self.install_update(update),
                 Err(error) => {
                     self.ui.followups.disconnected();
-                    self.ui.quit.backend_failed(error.unattached);
-                    self.ui.status = error.message;
+                    self.ui.quit.backend_failed(error.unattached());
+                    self.ui.status = error.to_string();
                     self.dirty = true;
                 }
             }
@@ -188,8 +188,20 @@ pub(crate) fn deliver(ui: &mut Ui, settled: Vec<backend::Settled>, current: bool
                 crate::ui_ops::sending::submission(ui, (text, accepted, human), current)
             }
             Outcome::Command(done) if current => ui.publish_command_result(Some(*done)),
-            Outcome::Command(done) if done.sent => ui.settle_sent_command(&done.text),
-            Outcome::Command(done) => elsewhere(ui, *done),
+            // A status-only notice, such as a refused request, is no view of
+            // the Session it ran in: it reaches the footer wherever it ran.
+            Outcome::Command(mut done) => {
+                let warned = done
+                    .take_status_notice()
+                    .map(|notice| ui.service_notice(notice))
+                    .is_some();
+                let settled = if done.sent {
+                    ui.settle_sent_command(&done.text)
+                } else {
+                    elsewhere(ui, *done)
+                };
+                warned || settled
+            }
             Outcome::Model(accepted) if current => {
                 ui.model_update(ui.model.clone(), None, Some(accepted))
             }
