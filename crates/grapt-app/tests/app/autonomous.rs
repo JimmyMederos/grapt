@@ -189,6 +189,18 @@ async fn respond(
     capture: &mpsc::Sender<Value>,
     budget_calls: &AtomicUsize,
 ) -> TestResult<Response<Channel<Bytes, io::Error>>> {
+    if request.method() == hyper::Method::GET {
+        assert_eq!(request.uri().path(), "/v1/models");
+        let inventory = json!({"data":[{
+            "id": "gpt-5.6",
+            "max_model_len": 128000,
+            "supported_parameters": ["tools"],
+            "input_modalities": ["text"],
+            "output_modalities": ["text"]
+        }]});
+        return wire_response("application/json", [Bytes::from(inventory.to_string())]);
+    }
+    assert_eq!(request.method(), hyper::Method::POST);
     assert_eq!(request.uri().path(), "/v1/chat/completions");
     let bytes = Limited::new(request.into_body(), 128 * 1024)
         .collect()
