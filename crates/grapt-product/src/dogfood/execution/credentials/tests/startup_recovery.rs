@@ -67,11 +67,13 @@ fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult 
     let (mut store, targets, _, credential, _) = parts.into_components();
     grapt_store::form::FormService::initialize(&mut store)?;
     // A SQLite BLOB in the session column is unreadable as a Session ID.
-    store.connection().execute(
+    let tx = store.governed_transaction()?;
+    tx.execute(
         "INSERT INTO form_request (id, session_id, title, status)
          VALUES ('form_recovery_source', X'00', 'fixture', 'pending')",
         [],
     )?;
+    tx.commit()?.discard();
     let capacity = std::num::NonZeroUsize::new(2).ok_or("provider capacity")?;
     let error = crate::dogfood_composition::open_production_application(
         &profile.0,

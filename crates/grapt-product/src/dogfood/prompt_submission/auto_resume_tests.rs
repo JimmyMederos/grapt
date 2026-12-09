@@ -128,10 +128,13 @@ async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResul
         crate::dogfood::plugins::PluginRuntime::empty(),
     )?;
     app.inbox_gateway().exclusive_blocking(|inbox| {
-        inbox
-            .store()
-            .connection()
-            .execute("DROP TABLE pending_resume", [])
+        let tx = inbox.store_mut().governed_transaction()?;
+        tx.execute(
+            "ALTER TABLE pending_resume RENAME COLUMN turn_origin_seq TO damaged_origin",
+            [],
+        )?;
+        tx.commit()?.discard();
+        Ok::<_, grapt_store::WriteError>(())
     })??;
     let claimant = Arc::clone(&app);
     let row = PendingRow {
@@ -144,12 +147,12 @@ async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResul
         recovery::list_runnable_after(inbox.store().connection(), "", AUTO_RESUME_PAGE_SIZE)
     })
     .err()
-    .ok_or("scan accepted missing pending_resume table")?;
+    .ok_or("scan accepted malformed pending_resume schema")?;
     let claim = on_writer(&app, move |inbox| {
         claim_row(&claimant, inbox.store_mut(), &row)
     })
     .err()
-    .ok_or("claim accepted missing pending_resume table")?;
+    .ok_or("claim accepted malformed pending_resume schema")?;
     assert!(matches!(
         scan,
         ResumeWriterError::Recovery(ResumeError::ResumeListPrepare(_))
@@ -164,7 +167,9 @@ async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResul
             .and_then(Error::source)
             .and_then(|cause| cause.downcast_ref::<rusqlite::Error>())
             .ok_or("SQLite cause was lost")?;
-        assert!(sqlite.to_string().contains("no such table: pending_resume"));
+        assert!(sqlite
+            .to_string()
+            .contains("no such column: turn_origin_seq"));
     }
     Ok(())
 }
