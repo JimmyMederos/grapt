@@ -53,7 +53,8 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
         &[],
         &session,
         false,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(ordinary.action, grapt_permission::SANDBOX_MSYS_ACTION);
     arguments["path"] = serde_json::json!(target);
     for session_granted in [false, true] {
@@ -69,7 +70,9 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
         .err()
         .ok_or("A file grant escaped containment through MSYS preparation")?;
         assert!(
-            refusal.contains("Sandbox cannot enforce this file grant for an MSYS command"),
+            refusal
+                .to_string()
+                .contains("Sandbox cannot enforce this file grant for an MSYS command"),
             "{refusal}"
         );
     }
@@ -282,7 +285,8 @@ async fn agent_commands_default_to_noninteractive_and_allow_explicit_overrides(
                 &[],
                 &session,
                 false,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             let EffectTarget::TerminalExec(mut spec) = prepared.target else {
                 return Err("wrong terminal target".into());
             };

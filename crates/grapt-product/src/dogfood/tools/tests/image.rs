@@ -144,7 +144,8 @@ fn image_formats_limits_and_original_bytes_are_enforced() -> Result<(), String> 
         super::super::image::run(&scratch.0, &target, &args).map_err(|error| error.to_string())?;
     let (_, images) = super::super::image::replay(
         std::str::from_utf8(&output).map_err(|error| error.to_string())?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     use base64::Engine as _;
     assert_eq!(
         base64::engine::general_purpose::STANDARD
@@ -161,7 +162,8 @@ fn image_formats_limits_and_original_bytes_are_enforced() -> Result<(), String> 
         super::super::image::run(&scratch.0, &target, &high).map_err(|error| error.to_string())?;
     let (_, images) = super::super::image::replay(
         std::str::from_utf8(&output).map_err(|error| error.to_string())?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert!(images.items()[0].dimensions().0 <= 2048);
     assert!(super::super::image::prepare(
         &scratch.0,

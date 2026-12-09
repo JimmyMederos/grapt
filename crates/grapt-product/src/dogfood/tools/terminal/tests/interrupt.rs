@@ -41,11 +41,13 @@ async fn a_forced_interrupt_reaches_the_result_and_is_absent_otherwise() -> Resu
     let scratch = super::super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     let owner = session("ses_forced_interrupt")?;
-    let entry = registry.reserve(
-        owner,
-        operation("op_forced_interrupt")?,
-        spec(&scratch.0, "printf ok", true)?,
-    )?;
+    let entry = registry
+        .reserve(
+            owner,
+            operation("op_forced_interrupt")?,
+            spec(&scratch.0, "printf ok", true)?,
+        )
+        .map_err(|error| error.to_string())?;
     {
         let mut data = lock(&entry.observation);
         data.exit = Some(ShellTerminal::Exited(CONTROL_C_EXIT_CODE));

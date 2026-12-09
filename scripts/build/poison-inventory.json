@@ -2845,7 +2845,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 246,
+   "line": 248,
    "function": "image_normalization_rejects_truncated_containers_and_never_upscales_metadata",
    "guard": null,
    "kind": "unresolved",
@@ -2863,7 +2863,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 299,
+   "line": 301,
    "function": "image_decoders_handle_each_format_and_bound_pixels_before_full_decode",
    "guard": null,
    "kind": "unresolved",
@@ -2881,7 +2881,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 358,
+   "line": 360,
    "function": "high_detail_rotates_exif_pixels_without_enlarging",
    "guard": null,
    "kind": "unresolved",

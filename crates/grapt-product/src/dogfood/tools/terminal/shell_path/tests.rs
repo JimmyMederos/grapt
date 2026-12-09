@@ -44,7 +44,7 @@ fn decode(
     let value = serde_json::json!({"cmd":"echo fixture","shell":shell,"login":false});
     let input = BoundedToolInput::new(serde_json::to_vec(&value).map_err(|e| e.to_string())?)
         .map_err(|error| error.to_string())?;
-    arguments::decode_exec(root, &input, env)
+    arguments::decode_exec(root, &input, env).map_err(|error| error.to_string())
 }
 
 #[test]

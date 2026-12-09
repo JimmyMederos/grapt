@@ -116,7 +116,7 @@ impl Record {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RecoveryError {
+pub(in crate::dogfood) enum RecoveryError {
     #[error("terminal recovery host exceeds its bound or contains controls")]
     InvalidHost,
     #[error("terminal recovery command identity is absent")]

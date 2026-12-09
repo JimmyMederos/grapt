@@ -322,9 +322,8 @@ where
     E: std::error::Error + From<InboxWriterError> + Send + 'static,
 {
     let gateway = gateway.clone();
-    let result = tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))
+    tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))
         .await
         .map_err(InboxWriterError::Join)?
-        .map_err(InboxWriterError::Gateway)?;
-    result
+        .map_err(InboxWriterError::Gateway)?
 }

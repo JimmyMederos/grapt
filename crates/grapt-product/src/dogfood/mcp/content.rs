@@ -234,7 +234,7 @@ impl ContentServer {
         }
         ContentError::Exchange {
             server: self.name.escape_debug().to_string(),
-            source: error,
+            source: Box::new(error),
         }
     }
 }
@@ -291,7 +291,7 @@ pub(crate) enum ContentError {
     Exchange {
         server: String,
         #[source]
-        source: ChannelError,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
 }
 

@@ -152,7 +152,8 @@ async fn named_bash_and_login_false_reach_the_actual_child() -> Result<(), Strin
             &scratch.0,
             &input,
             shell_environment::Environment::parent()?,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         // A poll may report a running child. Shell selection does not promise
         // completion within that poll, so force an immediate observation.
         request.wait_ms = 0;

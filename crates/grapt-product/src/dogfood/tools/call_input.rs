@@ -55,7 +55,8 @@ mod tests {
                 ToolName::new(name).ok_or("tool")?,
                 input.clone(),
                 permission_tool,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             assert_eq!(matches!(result, CodexInputItem::TextToolCall { .. }), text);
         }
         Ok(())

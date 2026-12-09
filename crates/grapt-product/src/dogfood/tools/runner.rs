@@ -562,20 +562,8 @@ impl PermissionToolRunner {
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
-                let error = error.to_string();
-                if options.hook.input.is_some() {
-                    return self.rejected_hook_input(&tool, &error).await;
-                }
                 return self
-                    .early_failure(
-                        &tool,
-                        ToolFailureReason::EffectFailed,
-                        if sandbox::receipt(&error).is_some() {
-                            error
-                        } else {
-                            format!("tool preparation failed: {error}")
-                        },
-                    )
+                    .preparation_failure(&tool, options.hook.input.is_some(), error)
                     .await;
             }
         };
@@ -591,6 +579,25 @@ impl PermissionToolRunner {
             }
         }
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
+            .await
+    }
+
+    async fn preparation_failure(
+        &self,
+        tool: &str,
+        hook_replaced_input: bool,
+        error: PreparationError,
+    ) -> ToolTerminalOutcome {
+        let error = error.to_string();
+        if hook_replaced_input {
+            return self.rejected_hook_input(tool, &error).await;
+        }
+        let detail = if sandbox::receipt(&error).is_some() {
+            error
+        } else {
+            format!("tool preparation failed: {error}")
+        };
+        self.early_failure(tool, ToolFailureReason::EffectFailed, detail)
             .await
     }
 
