@@ -369,11 +369,7 @@ impl Parsed {
                 string_value(arguments, index, "--format")?,
                 "--format",
             )?,
-            "--service-tier" => {
-                let value = string_value(arguments, index, "--service-tier")?;
-                let tier = value.parse().map_err(CommandError::ServiceTier)?;
-                assign(&mut self.service_tier, tier, "--service-tier")?;
-            }
+            "--service-tier" => self.read_service_tier(arguments, index)?,
             "--reasoning-effort" => assign(
                 &mut self.reasoning_effort,
                 string_value(arguments, index, "--reasoning-effort")?,
@@ -411,6 +407,16 @@ impl Parsed {
             }
         }
         Ok(())
+    }
+
+    fn read_service_tier(
+        &mut self,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        let value = string_value(arguments, index, "--service-tier")?;
+        let tier = value.parse().map_err(CommandError::ServiceTier)?;
+        assign(&mut self.service_tier, tier, "--service-tier")
     }
 
     fn read_image(&mut self, arguments: &[String], index: &mut usize) -> Result<(), CommandError> {
