@@ -141,7 +141,7 @@ impl LiveExecutor {
         // could cover them truthfully. Whatever fails from here on is recorded
         // as this execution's failure (below), as for a queued admission.
         run.started.settle(Ok(()));
-        let (child_hooks, child_started) = match self.child_hooks(session, execution) {
+        let (child_hooks, child_started) = match self.child_hooks(session, execution).await {
             Ok(Some(hooks)) => {
                 let started = tokio::select! {
                     biased;

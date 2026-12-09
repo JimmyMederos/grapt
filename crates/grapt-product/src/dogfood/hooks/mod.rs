@@ -126,6 +126,16 @@ pub(in crate::dogfood) struct HookRuntime {
     process_owner: Option<Arc<super::process_control::ShellOwners>>,
 }
 impl HookRuntime {
+    pub(in crate::dogfood) fn disabled(workspace: &Path) -> Self {
+        Self {
+            settings: HookSettings::default(),
+            environment: None,
+            workspace: workspace.into(),
+            notices: None,
+            process_owner: None,
+        }
+    }
+
     pub(in crate::dogfood) fn load_ephemeral(
         workspace: &Path,
         service: &Path,

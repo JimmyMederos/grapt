@@ -2,20 +2,14 @@ use std::{env, fs, path::Path, process::Command};
 
 use serde_json::{json, Value};
 
-const CODEMODE: &[&str] = &[
-    "grapt-types",
-    "rquickjs",
-    "serde",
-    "serde_json",
-    "thiserror",
-];
+const DOCUMENTS: &[&str] = &["flate2", "serde", "serde_json", "thiserror"];
+const CODEMODE: &[&str] = &["grapt-types", "rquickjs"];
 const WEB: &[&str] = &[
     "htmd",
     "markup5ever_rcdom",
     "reqwest",
     "rustls",
     "rustls-platform-verifier",
-    "thiserror",
     "tokio",
     "url",
 ];
@@ -29,7 +23,13 @@ fn admit(edge: &Value, types: &Path) -> bool {
     if edge["kind"] == "dev" {
         return matches!(name, "serde_json" | "tempfile" | "tokio" | "toml");
     }
-    if !edge["kind"].is_null() || edge["optional"] != true {
+    if !edge["kind"].is_null() {
+        return false;
+    }
+    if DOCUMENTS.contains(&name) {
+        return edge["optional"] == false;
+    }
+    if edge["optional"] != true {
         return false;
     }
     match name {
@@ -70,12 +70,19 @@ fn exact_production_edges_and_locked_runtime_family() -> Result<(), Box<dyn std:
         .iter()
         .find(|row| row["name"] == "grapt-tools")
         .ok_or("tools missing")?;
-    let dependencies = &tools["dependencies"];
-    for edge in dependencies.as_array().ok_or("dependencies missing")? {
+    let dependencies = tools["dependencies"]
+        .as_array()
+        .ok_or("dependencies missing")?;
+    for edge in dependencies {
         assert!(
             edge["rename"].is_null() && admit(edge, &types),
             "unadmitted dependency: {edge}"
         );
+    }
+    for name in DOCUMENTS {
+        assert!(dependencies
+            .iter()
+            .any(|edge| edge["name"] == *name && edge["kind"].is_null()));
     }
     // Cargo requires every dep: entry to resolve to a declared dependency.
     let deps = |names: &[&str]| {

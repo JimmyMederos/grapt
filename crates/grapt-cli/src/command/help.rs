@@ -13,12 +13,14 @@ pub enum Topic {
     Attach,
     Acp,
     Login,
+    Documents,
 }
 
 /// Recognize only standalone help forms; never reinterpret an option value.
 pub fn parse(command: &str, rest: &[String]) -> Option<Topic> {
     let (topic, flags) = match command {
         "status" => (Topic::Status, rest),
+        "documents" => (Topic::Documents, rest),
         "run" => (Topic::Run, rest),
         "attach" => (Topic::Attach, rest),
         "acp" => (Topic::Acp, rest),
@@ -51,6 +53,7 @@ impl Topic {
             Self::Attach => ATTACH,
             Self::Acp => ACP,
             Self::Login => LOGIN,
+            Self::Documents => super::documents::HELP,
         }
     }
 }
@@ -196,6 +199,8 @@ service starts when none is running):
 
 Session (choose at most one; omitted means new):
   --new
+      --plan, --mode plan                  Plan with read-only tools.
+      --mode implement                    Approve implementation with the Session's preset.
   -m, --model <provider/model>             Select for a new session only.
   --agent <id>                            Select for a new session only.
   -s, --session <id>                       Exact existing session.

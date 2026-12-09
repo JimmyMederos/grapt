@@ -572,6 +572,14 @@ impl ApiClient {
         .await
     }
 
+    pub(crate) async fn select_session_mode(
+        &self,
+        session: &SessionId,
+        mode: grapt_types::SessionMode,
+    ) -> Result<(), ApiClientError> {
+        self.select_preset(session, mode.as_str()).await
+    }
+
     /// Answers one pending permission request: `once` or `reject`.
     pub async fn reply_permission(
         &self,

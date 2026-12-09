@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use git::{git_output, git_path};
 
 pub use error::{WorktreeEffect, WorktreeError};
-pub use lifecycle::{merge_back, remove};
+pub use lifecycle::{inspection_layout, merge_back, remove, InspectionLayout};
+pub use path::git_argument as git_process_path;
 pub use setup::create_with_setup;
 
 /// Create a new detached checkout at the source repository's current HEAD.

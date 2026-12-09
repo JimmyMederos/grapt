@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
+use grapt_permission::{preset::Preset, session_mode::Selection};
 use grapt_session::selection::{
     select_agent_committed, select_model_committed, select_preset_committed, SelectionError,
 };
 use grapt_session::{SessionListProjector, SessionStore, SessionStoreError};
-use grapt_types::{DeterministicAuthorities, SessionId};
+use grapt_types::{DeterministicAuthorities, SessionId, SessionMode};
 use serde_json::{json, Value};
 
 use super::{
@@ -220,7 +221,8 @@ pub(crate) fn preset_get(
                         .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
                 })
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-            decode(json!({"data":{"selected":selected.preset,"effective":policy.preset.name()}}))
+            let selection = Selection::read(selected.preset.as_deref());
+            decode(json!({"data":{"selected":selection.preset,"effective":policy.preset.name()}}))
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         },
         |_| SessionLookupApplicationError::Unavailable,
@@ -235,25 +237,73 @@ pub(crate) fn preset(
     session: SessionId,
     request: grapt_api::u3a::SessionPresetSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
-    use grapt_permission::preset::Preset;
     let name = request.preset().get().as_str();
-    let preset = Preset::parse(name).ok_or_else(|| {
+    let (preset, mode) = (Preset::parse(name), SessionMode::parse(name));
+    if preset.is_none() && mode.is_none() {
         let available: Vec<&str> = Preset::ALL.iter().map(|preset| preset.name()).collect();
-        SessionLookupApplicationError::InvalidRequest(invalid(format!(
-            "Unknown permission preset: {name}. Available: {}",
-            available.join(", ")
-        )))
-    })?;
+        return Err(SessionLookupApplicationError::InvalidRequest(invalid(
+            format!(
+                "Unknown permission preset: {name}. Available: {}",
+                available.join(", ")
+            ),
+        )));
+    }
+    let _idle = mode
+        .map(|_| application.wake_slots.reserve_idle(&session))
+        .transpose()
+        .map_err(mode_change_refusal)?;
     commit_selection(application, session, move |store, authorities, session| {
+        let record = SessionStore::over(store).record(session)?;
+        let mut selection = Selection::read(record.preset.as_deref());
+        if let Some(mode) = mode {
+            selection.mode = mode;
+        }
+        if let Some(preset) = preset {
+            selection.preset = Some(preset.name());
+        }
+        let encoded = selection.encode();
         select_preset_committed(
             store,
             authorities,
             session,
-            Some(preset.name()),
+            encoded.as_deref(),
             &mut [&mut SessionListProjector],
         )
         .map(|_| None)
     })
+}
+
+fn mode_change_refusal(
+    error: super::wake_custody::IdleReservationError,
+) -> SessionLookupApplicationError {
+    use super::wake_custody::IdleReservationError;
+    use super::wire_dto::static_dto;
+    use grapt_api::u3a::{SESSION_MODE_BUSY_KIND, SESSION_MODE_CAPACITY_KIND};
+    use tokio::sync::TryAcquireError;
+
+    let (kind, message) = match error {
+        IdleReservationError::ServiceCapacity => (
+            SESSION_MODE_CAPACITY_KIND,
+            "The service is at Session capacity. Retry the mode change shortly.",
+        ),
+        IdleReservationError::Stopping
+        | IdleReservationError::AdmittedWork
+        | IdleReservationError::Permits(TryAcquireError::NoPermits) => (
+            SESSION_MODE_BUSY_KIND,
+            "Wait for the Session to finish its current work before changing mode.",
+        ),
+        IdleReservationError::Permits(TryAcquireError::Closed) => {
+            return SessionLookupApplicationError::InvalidRequest(invalid(
+                "Session mode custody is unavailable. Retry the mode change shortly.",
+            ));
+        }
+    };
+    SessionLookupApplicationError::InvalidRequest(static_dto(json!({
+        "_tag": "InvalidRequestError",
+        "kind": kind,
+        "field": "mode",
+        "message": message,
+    })))
 }
 
 pub(crate) fn model(
@@ -335,4 +385,42 @@ mod agent_inventory_tests {
             "the witness agent must be present exactly in test-kit builds"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mode_refusal_distinguishes_service_capacity_from_session_activity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::wake_custody::{IdleReservationError, WakeSlots, MAX_ACTIVE_EXECUTIONS};
+
+    let slots = WakeSlots::default();
+    let mut reservations = Vec::new();
+    for index in 0..2 * MAX_ACTIVE_EXECUTIONS {
+        let session = format!("ses_mode_capacity_{index}").parse()?;
+        reservations.push(slots.reserve_idle(&session)?);
+    }
+    let idle = "ses_mode_capacity_idle".parse()?;
+    let Err(error @ IdleReservationError::ServiceCapacity) = slots.reserve_idle(&idle) else {
+        return Err("the idle session should hit service capacity".into());
+    };
+    let SessionLookupApplicationError::InvalidRequest(body) = mode_change_refusal(error) else {
+        return Err("mode refusal should use the invalid request envelope".into());
+    };
+    assert_eq!(
+        body.kind().as_value().map(|kind| kind.as_str()),
+        Some("session-mode-capacity")
+    );
+    drop(reservations);
+    let _admitted = slots.reserve(&idle)?;
+    let Err(error @ IdleReservationError::AdmittedWork) = slots.reserve_idle(&idle) else {
+        return Err("the session should now have admitted work".into());
+    };
+    let SessionLookupApplicationError::InvalidRequest(body) = mode_change_refusal(error) else {
+        return Err("mode refusal should use the invalid request envelope".into());
+    };
+    assert_eq!(
+        body.kind().as_value().map(|kind| kind.as_str()),
+        Some("session-mode-busy")
+    );
+    Ok(())
 }

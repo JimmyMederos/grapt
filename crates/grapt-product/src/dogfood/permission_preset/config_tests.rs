@@ -16,6 +16,7 @@ pub(super) fn document(raw: &str, origin: PluginOrigin) -> Result<CatalogDocumen
 pub(super) fn policy(documents: &[CatalogDocument], agent: &str) -> Result<ResolvedPolicy, String> {
     Ok(ResolvedPolicy {
         preset: Preset::Maintainer,
+        mode: grapt_types::SessionMode::Implement,
         owner_paths: Default::default(),
         workspace: "/repo".into(),
         configured: config::layers(documents, agent)?,
