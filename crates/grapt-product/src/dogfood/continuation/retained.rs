@@ -171,21 +171,22 @@ impl Selection {
         value
     }
 
-    pub(super) fn decode(text: &str) -> Result<Self, String> {
-        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let object = value.as_object().ok_or("selection is not an object")?;
+    pub(super) fn decode(text: &str) -> Result<Self, SelectionDecodeError> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(SelectionDecodeError::InvalidJson)?;
+        let object = value.as_object().ok_or(SelectionDecodeError::NotAnObject)?;
         let optional = usize::from(object.contains_key("admission"))
             + usize::from(object.contains_key("serverSide"))
             + usize::from(object.contains_key("summaryPlan"));
         if object.len() != 5 + optional {
-            return Err("selection has missing or unknown coordinates".to_owned());
+            return Err(SelectionDecodeError::InvalidCoordinates);
         }
         let string = |key| {
             object
                 .get(key)
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| value.len() <= 256)
-                .ok_or("selection identity is absent or oversized")
+                .ok_or(SelectionDecodeError::MissingOrOversizedId)
         };
         let admission = object.get("admission").map(decode_admission).transpose()?;
         let server = object.get("serverSide").map(decode_server).transpose()?;
@@ -194,26 +195,26 @@ impl Selection {
             .map(|plan| {
                 plan.as_str()
                     .and_then(SummaryPlan::parse)
-                    .ok_or("selection summary plan is invalid")
+                    .ok_or(SelectionDecodeError::InvalidPlan)
             })
             .transpose()?;
         Ok(Self {
             session: string("session")?
                 .parse::<SessionId>()
-                .map_err(|e| e.to_string())?,
+                .map_err(SelectionDecodeError::InvalidIdentity)?,
             input: string("input")?
                 .parse::<MessageId>()
-                .map_err(|e| e.to_string())?,
+                .map_err(SelectionDecodeError::InvalidIdentity)?,
             compaction: grapt_types::CompactionId::new(string("compaction")?)
-                .ok_or("selection compaction identity is invalid")?,
+                .ok_or(SelectionDecodeError::InvalidCompactionId)?,
             from: object
                 .get("from")
                 .and_then(serde_json::Value::as_u64)
-                .ok_or("selection start is invalid")?,
+                .ok_or(SelectionDecodeError::InvalidStart)?,
             source_head: object
                 .get("source_head")
                 .and_then(serde_json::Value::as_u64)
-                .ok_or("selection source head is invalid")?,
+                .ok_or(SelectionDecodeError::InvalidHead)?,
             admission,
             server,
             summary_plan,
@@ -221,16 +222,16 @@ impl Selection {
     }
 }
 
-fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, String> {
+fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, SelectionDecodeError> {
     let object = value
         .as_object()
-        .ok_or("selection server outcome is not an object")?;
+        .ok_or(SelectionDecodeError::ServerOutcomeNotAnObject)?;
     let count = |key: &str| {
         object
             .get(key)
             .and_then(serde_json::Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
-            .ok_or("selection server outcome count is invalid")
+            .ok_or(SelectionDecodeError::InvalidServerCount)
     };
     match object.get("outcome").and_then(serde_json::Value::as_str) {
         Some("committed")
@@ -241,8 +242,8 @@ fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, String> {
                 Some(value) => value
                     .as_u64()
                     .map(Some)
-                    .ok_or("selection server token count is invalid"),
-                None => Err("selection server token count is missing"),
+                    .ok_or(SelectionDecodeError::InvalidTokenCount),
+                None => Err(SelectionDecodeError::MissingTokenCount),
             };
             Ok(ServerOutcome::Committed {
                 items: count("items")?,
@@ -252,7 +253,7 @@ fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, String> {
                 ignored_text_bytes: match object.get("ignoredTextBytes") {
                     None => 0,
                     Some(_) => match count("ignoredTextBytes")? {
-                        0 => return Err("selection server ignored text is invalid".to_owned()),
+                        0 => return Err(SelectionDecodeError::InvalidIgnoredText),
                         bytes => bytes,
                     },
                 },
@@ -263,10 +264,10 @@ fn decode_server(value: &serde_json::Value) -> Result<ServerOutcome, String> {
                 .get("reason")
                 .and_then(serde_json::Value::as_str)
                 .filter(|reason| !reason.is_empty() && reason.len() <= 64)
-                .ok_or("selection server fallback reason is invalid")?
+                .ok_or(SelectionDecodeError::InvalidFallbackReason)?
                 .to_owned(),
         }),
-        _ => Err("selection server outcome is malformed".to_owned()),
+        _ => Err(SelectionDecodeError::MalformedServerOutcome),
     }
 }
 
@@ -292,10 +293,10 @@ impl RetainedContext {
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
         input: &MessageId,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, RetainedError> {
         let Some((generation, committed, descriptor)) =
             grapt_store::compaction::latest_visible_descriptor(inbox.store().connection(), session)
-                .map_err(|error| format!("committed context is unreadable: {error}"))?
+                .map_err(RetainedError::UnreadableContext)?
         else {
             return Ok(None);
         };
@@ -306,57 +307,57 @@ impl RetainedContext {
                 | "scc-completed-prefix-v2"
                 | "scc-recent-step-v1"
         ) {
-            return Err("committed context uses an unsupported retention policy".to_owned());
+            return Err(RetainedError::UnsupportedPolicy);
         }
         let RetainedHistory::DeterministicSelection {
             descriptor: selection,
         } = descriptor.retained()
         else {
-            return Err("committed context has no deterministic selection".to_owned());
+            return Err(RetainedError::MissingSelection);
         };
         if descriptor.baseline() != selection || descriptor.next_request().context() != selection {
-            return Err("retained baseline and request context disagree with selection".to_owned());
+            return Err(RetainedError::SelectionMismatch);
         }
         if selection.length() > MAX_SELECTION_BYTES {
-            return Err("retained selection exceeds its artifact bound".to_owned());
+            return Err(RetainedError::SelectionTooLarge);
         }
-        let raw = read_text(
+        let raw = read_artifact_text(
             artifacts,
             selection,
             CaptureDisposition::Complete,
             "retained selection",
         )?;
-        let selection = Selection::decode(raw.as_str())
-            .map_err(|error| format!("retained selection is malformed: {error}"))?;
+        let selection =
+            Selection::decode(raw.as_str()).map_err(RetainedError::MalformedSelection)?;
         if &selection.session != session
             || &selection.compaction != descriptor.id()
             || selection.from > selection.source_head
             || selection.source_head >= committed.value()
         {
-            return Err("retained selection does not bind the committed lineage".to_owned());
+            return Err(RetainedError::ForeignLineage);
         }
         let selected = inbox
             .promoted_input(session, &selection.input)
-            .map_err(|error| error.to_string())?;
+            .map_err(RetainedError::UnreadableInput)?;
         let current = inbox
             .promoted_input(session, input)
-            .map_err(|error| error.to_string())?;
+            .map_err(RetainedError::UnreadableInput)?;
         if selected.seq > selection.source_head || current.seq < selected.seq {
-            return Err("retained context cannot be applied to an earlier input".to_owned());
+            return Err(RetainedError::EarlierInput);
         }
         let summary = match descriptor.summary() {
             CompactionSummary::ClientReadable { artifact } => {
                 if artifact.length() > MAX_SUMMARY_BYTES {
-                    return Err("compaction summary exceeds its artifact bound".to_owned());
+                    return Err(RetainedError::SummaryTooLarge);
                 }
-                let summary = read_text(
+                let summary = read_artifact_text(
                     artifacts,
                     artifact,
                     CaptureDisposition::Complete,
                     "compaction summary",
                 )?;
                 if summary.as_str().trim().is_empty() {
-                    return Err("committed compaction summary is empty".to_owned());
+                    return Err(RetainedError::EmptySummary);
                 }
                 RetainedSummary::Text(summary.as_str().to_owned())
             }
@@ -400,7 +401,7 @@ fn provider_items(
     if artifact.length() > MAX_PROVIDER_SUMMARY_BYTES {
         return None;
     }
-    let text = read_text(
+    let text = read_artifact_text(
         artifacts,
         artifact,
         CaptureDisposition::Complete,
@@ -427,26 +428,26 @@ fn provider_items(
         .collect()
 }
 
-fn decode_admission(value: &serde_json::Value) -> Result<AdmissionDiagnosis, String> {
+fn decode_admission(value: &serde_json::Value) -> Result<AdmissionDiagnosis, SelectionDecodeError> {
     let object = value
         .as_object()
-        .ok_or("selection admission diagnosis is not an object")?;
+        .ok_or(SelectionDecodeError::AdmissionNotAnObject)?;
     if !matches!(object.len(), 6 | 7)
         || (object.len() == 7 && !object.contains_key("rebuiltEstimate"))
     {
-        return Err("selection admission diagnosis has missing or unknown fields".to_owned());
+        return Err(SelectionDecodeError::InvalidAdmissionFields);
     }
     let string = |key| {
         object
             .get(key)
             .and_then(serde_json::Value::as_str)
-            .ok_or("selection admission diagnosis string is absent")
+            .ok_or(SelectionDecodeError::MissingAdmissionString)
     };
     let number = |key| {
         object
             .get(key)
             .and_then(serde_json::Value::as_u64)
-            .ok_or("selection admission diagnosis number is absent")
+            .ok_or(SelectionDecodeError::MissingAdmissionNumber)
     };
     let trigger = match string("trigger")? {
         "contextOverflow" => grapt_types::CompactionTrigger::ContextOverflow,
@@ -454,13 +455,13 @@ fn decode_admission(value: &serde_json::Value) -> Result<AdmissionDiagnosis, Str
         "userRequested" => grapt_types::CompactionTrigger::UserRequested,
         "emergencyHeadroom" => grapt_types::CompactionTrigger::EmergencyHeadroom,
         "structuralBound" => grapt_types::CompactionTrigger::StructuralBound,
-        _ => return Err("selection admission trigger is unknown".to_owned()),
+        _ => return Err(SelectionDecodeError::UnknownTrigger),
     };
     let estimate_basis = match string("estimateBasis")? {
         "confirmed-prefix" => "confirmed-prefix",
         "estimated" => "estimated",
         "structural-window" => "structural-window",
-        _ => return Err("selection admission estimate basis is unknown".to_owned()),
+        _ => return Err(SelectionDecodeError::UnknownEstimateBasis),
     };
     Ok(AdmissionDiagnosis {
         trigger,
@@ -472,9 +473,9 @@ fn decode_admission(value: &serde_json::Value) -> Result<AdmissionDiagnosis, Str
             .transpose()?,
         budget: number("budget")?,
         removed_bytes: usize::try_from(number("removedBytes")?)
-            .map_err(|_| "selection removed byte count exceeds this platform")?,
+            .map_err(SelectionDecodeError::RemovedBytesOutOfRange)?,
         retained_bytes: usize::try_from(number("retainedBytes")?)
-            .map_err(|_| "selection retained byte count exceeds this platform")?,
+            .map_err(SelectionDecodeError::RetainedBytesOutOfRange)?,
     })
 }
 
@@ -485,6 +486,100 @@ fn trigger_name(trigger: grapt_types::CompactionTrigger) -> &'static str {
         grapt_types::CompactionTrigger::UserRequested => "userRequested",
         grapt_types::CompactionTrigger::EmergencyHeadroom => "emergencyHeadroom",
         grapt_types::CompactionTrigger::StructuralBound => "structuralBound",
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SelectionDecodeError {
+    #[error("{0}")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    InvalidIdentity(#[source] grapt_types::IdError),
+    #[error("selection is not an object")]
+    NotAnObject,
+    #[error("selection has missing or unknown coordinates")]
+    InvalidCoordinates,
+    #[error("selection identity is absent or oversized")]
+    MissingOrOversizedId,
+    #[error("selection summary plan is invalid")]
+    InvalidPlan,
+    #[error("selection compaction identity is invalid")]
+    InvalidCompactionId,
+    #[error("selection start is invalid")]
+    InvalidStart,
+    #[error("selection source head is invalid")]
+    InvalidHead,
+    #[error("selection server outcome is not an object")]
+    ServerOutcomeNotAnObject,
+    #[error("selection server outcome count is invalid")]
+    InvalidServerCount,
+    #[error("selection server token count is invalid")]
+    InvalidTokenCount,
+    #[error("selection server token count is missing")]
+    MissingTokenCount,
+    #[error("selection server ignored text is invalid")]
+    InvalidIgnoredText,
+    #[error("selection server fallback reason is invalid")]
+    InvalidFallbackReason,
+    #[error("selection server outcome is malformed")]
+    MalformedServerOutcome,
+    #[error("selection admission diagnosis is not an object")]
+    AdmissionNotAnObject,
+    #[error("selection admission diagnosis has missing or unknown fields")]
+    InvalidAdmissionFields,
+    #[error("selection admission diagnosis string is absent")]
+    MissingAdmissionString,
+    #[error("selection admission diagnosis number is absent")]
+    MissingAdmissionNumber,
+    #[error("selection admission trigger is unknown")]
+    UnknownTrigger,
+    #[error("selection admission estimate basis is unknown")]
+    UnknownEstimateBasis,
+    #[error("selection removed byte count exceeds this platform")]
+    RemovedBytesOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("selection retained byte count exceeds this platform")]
+    RetainedBytesOutOfRange(#[source] std::num::TryFromIntError),
+}
+
+#[cfg(test)]
+impl From<SelectionDecodeError> for String {
+    fn from(error: SelectionDecodeError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::continuation) enum RetainedError {
+    #[error("committed context is unreadable: {0}")]
+    UnreadableContext(#[source] grapt_store::compaction::CompactionError),
+    #[error("retained selection is malformed: {0}")]
+    MalformedSelection(#[source] SelectionDecodeError),
+    #[error("{0}")]
+    UnreadableInput(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    ArtifactUnreadable(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("committed context uses an unsupported retention policy")]
+    UnsupportedPolicy,
+    #[error("committed context has no deterministic selection")]
+    MissingSelection,
+    #[error("retained baseline and request context disagree with selection")]
+    SelectionMismatch,
+    #[error("retained selection exceeds its artifact bound")]
+    SelectionTooLarge,
+    #[error("retained selection does not bind the committed lineage")]
+    ForeignLineage,
+    #[error("retained context cannot be applied to an earlier input")]
+    EarlierInput,
+    #[error("compaction summary exceeds its artifact bound")]
+    SummaryTooLarge,
+    #[error("committed compaction summary is empty")]
+    EmptySummary,
+}
+
+#[cfg(test)]
+impl From<RetainedError> for String {
+    fn from(error: RetainedError) -> Self {
+        error.to_string()
     }
 }
 

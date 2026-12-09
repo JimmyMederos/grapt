@@ -11,6 +11,7 @@ fn notice(
     let (artifacts, session, live) = (Arc::clone(artifacts), session.clone(), Arc::clone(live));
     super::super::test_support::on_test_writer(gateway, move |inbox| {
         super::super::background::notice(inbox.store(), &artifacts, &session, &live)
+            .map_err(String::from)
     })?
 }
 

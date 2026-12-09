@@ -27,7 +27,9 @@ impl DurableContinuation {
     /// `Some(reason)` when every model-visible tool call settled since the last
     /// compaction exactly repeats a call, arguments and result that compaction
     /// already summarized, and no new user input arrived meanwhile.
-    pub(in crate::dogfood) fn repeated_since_compaction(&self) -> Result<Option<String>, String> {
+    pub(in crate::dogfood) fn repeated_since_compaction(
+        &self,
+    ) -> Result<Option<String>, RepetitionReadError> {
         self.read_projection(|reader| reader.repeated_since_compaction())
     }
 }
@@ -37,7 +39,9 @@ impl ContinuationRead<'_, '_> {
     /// besides the current input: an earlier user input or an assistant
     /// message after its source head. Without any, compacting again could only
     /// re-summarize the summary. `true` before the first compaction.
-    pub(in crate::dogfood) fn compactable_since_compaction(&self) -> Result<bool, String> {
+    pub(in crate::dogfood) fn compactable_since_compaction(
+        &self,
+    ) -> Result<bool, RepetitionReadError> {
         let inbox = self.inbox;
         let Some(retained) = retained::RetainedContext::load(
             inbox,
@@ -54,7 +58,7 @@ impl ContinuationRead<'_, '_> {
             &self.continuation.session,
             retained.source_head,
         )
-        .map_err(|error| error.to_string())?
+        .map_err(RepetitionReadError::UnreadableMail)?
         {
             return Ok(true);
         }
@@ -73,17 +77,19 @@ impl ContinuationRead<'_, '_> {
             }
             Ok(_) => {}
             Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(true),
-            Err(error) => return Err(format!("inputs since compaction are unreadable: {error}")),
+            Err(error) => return Err(RepetitionReadError::UnreadableInputs(error)),
         }
         let messages = SessionHistoryStore::over(inbox.store())
             .fold_from(&self.continuation.session, retained.from)
-            .map_err(|error| format!("history since compaction is unreadable: {error}"))?
+            .map_err(RepetitionReadError::UnreadableHistory)?
             .messages()
-            .map_err(|error| format!("history since compaction is unreadable: {error}"))?;
+            .map_err(RepetitionReadError::MalformedHistory)?;
         Ok(messages.iter().any(|message| message.opened_at_seq > head))
     }
 
-    pub(in crate::dogfood) fn repeated_since_compaction(&self) -> Result<Option<String>, String> {
+    pub(in crate::dogfood) fn repeated_since_compaction(
+        &self,
+    ) -> Result<Option<String>, RepetitionReadError> {
         let inbox = self.inbox;
         let Some(retained) = retained::RetainedContext::load(
             inbox,
@@ -100,7 +106,7 @@ impl ContinuationRead<'_, '_> {
             &self.continuation.session,
             head,
         )
-        .map_err(|error| error.to_string())?
+        .map_err(RepetitionReadError::UnreadableMail)?
         {
             return Ok(None);
         }
@@ -121,7 +127,7 @@ impl ContinuationRead<'_, '_> {
             Ok(_) => {}
             // A longer page than the continuation bound is new input as well.
             Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => return Ok(None),
-            Err(error) => return Err(format!("inputs since compaction are unreadable: {error}")),
+            Err(error) => return Err(RepetitionReadError::UnreadableInputs(error)),
         }
         let store = inbox.store();
         let open = grapt_types::EventSeq::new(i64::MAX.unsigned_abs());
@@ -144,7 +150,7 @@ impl ContinuationRead<'_, '_> {
         )?
         .iter()
         .map(|(_, fact)| self.key(store, fact, retained.from))
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, RepetitionReadError>>()?;
         let mut repeated = None;
         for (_, fact) in &since {
             let key = self.key(store, fact, open)?;
@@ -170,7 +176,7 @@ impl ContinuationRead<'_, '_> {
         store: &EventStore,
         fact: &session_tool_terminal::ToolTerminalFact,
         until: grapt_types::EventSeq,
-    ) -> Result<CallKey, String> {
+    ) -> Result<CallKey, RepetitionReadError> {
         let (tool, arguments) = called(
             store,
             &self.continuation.artifacts,
@@ -178,7 +184,7 @@ impl ContinuationRead<'_, '_> {
             fact.call(),
             until,
         )?
-        .ok_or("a settled tool call has no recorded call")?;
+        .ok_or(RepetitionReadError::MissingCall)?;
         let reference = |output: &Option<grapt_types::ToolTerminalArtifact>| {
             output.as_ref().map(|output| {
                 (
@@ -203,5 +209,40 @@ impl ContinuationRead<'_, '_> {
             outcome,
             content,
         })
+    }
+}
+
+impl ReadFailure for RepetitionReadError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::ReadFailed(error)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum RepetitionReadError {
+    #[error("{0}")]
+    UnreadableContext(#[from] retained::RetainedError),
+    #[error("{0}")]
+    UnreadableMail(#[source] grapt_session::inbox::operation_mail::OperationMailError),
+    #[error("inputs since compaction are unreadable: {0}")]
+    UnreadableInputs(#[source] grapt_session::inbox::InboxError),
+    #[error("history since compaction is unreadable: {0}")]
+    UnreadableHistory(#[source] grapt_session::HistoryReadError),
+    #[error("history since compaction is unreadable: {0}")]
+    MalformedHistory(#[source] grapt_session::HistoryError),
+    #[error("{0}")]
+    UnreadableTools(#[from] super::history_tool::ToolHistoryError),
+    #[error("{0}")]
+    UnreadableTerminals(#[from] super::retained_facts::RetainedFactsError),
+    #[error("{0}")]
+    ReadFailed(#[source] grapt_store::gateway::GatewayError),
+    #[error("a settled tool call has no recorded call")]
+    MissingCall,
+}
+
+#[cfg(test)]
+impl From<RepetitionReadError> for String {
+    fn from(error: RepetitionReadError) -> Self {
+        error.to_string()
     }
 }

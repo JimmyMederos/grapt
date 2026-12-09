@@ -1,64 +1,64 @@
 //! A summary that cannot advance differs from an unreadable summary source.
-use std::fmt;
+use super::SummaryReadError;
+use crate::dogfood::continuation::{context_error::ContextError, ReadFailure};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum PreparationError {
-    NoProgress(String),
-    Failed(String),
+    #[error("{0}")]
+    NoProgress(#[source] NoProgress),
+    #[error("{0}")]
+    Failed(#[from] SummaryReadError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum NoProgress {
+    #[error("no complete history prefix fits the summary budget")]
+    NoPrefix,
+    #[error("{0}")]
+    ContextCapacity(#[source] ContextError),
 }
 
 impl PreparationError {
     pub(super) fn no_prefix() -> Self {
-        Self::NoProgress("no complete history prefix fits the summary budget".to_owned())
+        Self::NoProgress(NoProgress::NoPrefix)
     }
 
     pub(in crate::dogfood) fn into_failure(self) -> grapt_runtime::CompactionFailure {
         match self {
-            Self::NoProgress(reason) => grapt_runtime::CompactionFailure::NoProgress { reason },
+            Self::NoProgress(reason) => grapt_runtime::CompactionFailure::NoProgress {
+                reason: reason.to_string(),
+            },
             Self::Failed(reason) => {
-                grapt_runtime::CompactionFailure::Failed(grapt_runtime::CompactionError { reason })
+                grapt_runtime::CompactionFailure::Failed(grapt_runtime::CompactionError {
+                    reason: reason.to_string(),
+                })
             }
         }
     }
 }
 
-impl From<super::super::context_error::ContextError> for PreparationError {
-    fn from(error: super::super::context_error::ContextError) -> Self {
-        use super::super::context_error::ContextError;
-        match error {
-            capacity @ ContextError::Capacity(_) => Self::NoProgress(capacity.to_string()),
-            ContextError::Failed(detail) => Self::Failed(detail),
+impl From<ContextError> for PreparationError {
+    fn from(error: ContextError) -> Self {
+        if error.capacity_bound().is_some() {
+            Self::NoProgress(NoProgress::ContextCapacity(error))
+        } else {
+            Self::Failed(SummaryReadError::WindowUnreadable(error))
         }
     }
 }
 
-impl From<String> for PreparationError {
-    fn from(detail: String) -> Self {
-        Self::Failed(detail)
+impl ReadFailure for PreparationError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::Failed(SummaryReadError::GatewayFailed(error))
     }
 }
 
-impl From<&str> for PreparationError {
-    fn from(detail: &str) -> Self {
-        Self::Failed(detail.to_owned())
-    }
-}
-
+#[cfg(test)]
 impl From<PreparationError> for String {
     fn from(error: PreparationError) -> Self {
         error.to_string()
     }
 }
-
-impl fmt::Display for PreparationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoProgress(reason) | Self::Failed(reason) => f.write_str(reason),
-        }
-    }
-}
-
-impl std::error::Error for PreparationError {}
 
 #[cfg(test)]
 mod tests {
@@ -73,7 +73,7 @@ mod tests {
             grapt_runtime::CompactionFailure::NoProgress { .. }
         ));
         assert!(matches!(
-            PreparationError::from(detail).into_failure(),
+            PreparationError::from(ContextError::from(detail)).into_failure(),
             grapt_runtime::CompactionFailure::Failed(_)
         ));
     }

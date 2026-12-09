@@ -18,8 +18,7 @@ impl DurableContinuation {
         // cannot continue it. Execution starts are never copied by the fork owner:
         // the first local start distinguishes inherited from the child's own state.
         let inherited_before = if grapt_session::SessionStore::over(inbox.store())
-            .history_fork_origin(&self.session)
-            .map_err(|error| error.to_string())?
+            .history_fork_origin(&self.session)?
             != self.session
         {
             let first: Option<i64> = inbox.store().connection().query_row(
@@ -27,20 +26,19 @@ impl DurableContinuation {
                  AND type = 'session.execution.started.1' ORDER BY seq LIMIT 1)",
                 [self.session.as_str()],
                 |row| row.get(0),
-            ).map_err(|error| error.to_string())?;
+            )?;
             Some(
                 first
                     .map(u64::try_from)
                     .transpose()
-                    .map_err(|_| "local execution has a negative sequence")?
+                    .map_err(ContextError::NegativeExecutionSequence)?
                     .unwrap_or(u64::MAX),
             )
         } else {
             None
         };
         let child = if inherited_before.is_some() {
-            grapt_session::subagent::service::child_context_on(inbox.store(), &self.session)
-                .map_err(|error| error.to_string())?
+            grapt_session::subagent::service::child_context_on(inbox.store(), &self.session)?
         } else {
             None
         };
@@ -50,13 +48,11 @@ impl DurableContinuation {
                     .original_promoted_input_before(
                         &self.session,
                         grapt_types::EventSeq::new(start),
-                    )
-                    .map_err(|error| error.to_string())?
+                    )?
                     .ok_or("forked child execution has no initial promoted input")?;
                 Some(
                     inbox
-                        .promoted_cursor(&self.session, &initial)
-                        .map_err(|error| error.to_string())?
+                        .promoted_cursor(&self.session, &initial)?
                         .ok_or("forked child's initial input has no promotion position")?,
                 )
             }

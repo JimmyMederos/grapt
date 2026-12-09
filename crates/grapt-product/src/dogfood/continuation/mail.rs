@@ -9,14 +9,12 @@ pub(super) fn rows(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
     ceiling: u64,
-) -> Result<Vec<(u64, CodexInputItem)>, String> {
+) -> Result<Vec<(u64, CodexInputItem)>, MailReplayError> {
     let from = from.map_or(Ok(i64::MIN), |seq| {
-        i64::try_from(seq.value()).map_err(|_| "mail context cut exceeds SQLite range")
+        i64::try_from(seq.value()).map_err(MailReplayError::CutOutOfRange)
     })?;
     let until = until
-        .map(|seq| {
-            i64::try_from(seq.value()).map_err(|_| "mail context window exceeds SQLite range")
-        })
+        .map(|seq| i64::try_from(seq.value()).map_err(MailReplayError::WindowOutOfRange))
         .transpose()?;
     let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
     let mut statement = store
@@ -30,32 +28,33 @@ pub(super) fn rows(
             AND (seq>=?2 OR seq<0) AND (?3 IS NULL OR seq<?3) AND seq<?6
          ORDER BY seq LIMIT ?4",
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(MailReplayError::Sqlite)?;
     let mut cursor = statement
         .query((
             session.as_str(),
             from,
             until,
-            i64::try_from(MAX_CONTINUATION_ROWS + 1).map_err(|_| "mail row bound")?,
-            i64::try_from(MAX_PRESENTATION_BYTES).map_err(|_| "mail codec bound")?,
+            i64::try_from(MAX_CONTINUATION_ROWS + 1)
+                .map_err(MailReplayError::RowBoundOutOfRange)?,
+            i64::try_from(MAX_PRESENTATION_BYTES).map_err(MailReplayError::CodecBoundOutOfRange)?,
             ceiling,
         ))
-        .map_err(|e| e.to_string())?;
+        .map_err(MailReplayError::Sqlite)?;
     let mut rows = Vec::new();
-    while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+    while let Some(row) = cursor.next().map_err(MailReplayError::Sqlite)? {
         if rows.len() == MAX_CONTINUATION_ROWS {
-            return Err("mail captures exceed the continuation row bound".into());
+            return Err(MailReplayError::TooManyCaptures);
         }
-        let seq = u64::try_from(row.get::<_, i64>(0).map_err(|e| e.to_string())?)
-            .map_err(|_| "negative mail capture sequence")?;
-        let kind: Option<String> = row.get(2).map_err(|e| e.to_string())?;
+        let seq = u64::try_from(row.get::<_, i64>(0).map_err(MailReplayError::Sqlite)?)
+            .map_err(MailReplayError::NegativeCaptureSequence)?;
+        let kind: Option<String> = row.get(2).map_err(MailReplayError::Sqlite)?;
         if kind.as_deref() != Some("session.mail.presented.1") {
-            return Err("unknown mail capture version".into());
+            return Err(MailReplayError::UnknownVersion);
         }
-        let raw: Option<String> = row.get(1).map_err(|e| e.to_string())?;
+        let raw: Option<String> = row.get(1).map_err(MailReplayError::Sqlite)?;
         let value: serde_json::Value =
-            serde_json::from_str(&raw.ok_or("mail capture exceeds its codec bound")?)
-                .map_err(|_| "mail capture is not JSON")?;
+            serde_json::from_str(&raw.ok_or(MailReplayError::CaptureTooLarge)?)
+                .map_err(MailReplayError::InvalidJson)?;
         let capture = MailPresented::decode(&value)?;
         // Only this input's canonical window is selected. Corruption within
         // it refuses continuation; a later user's mail does not enter it.
@@ -66,7 +65,7 @@ pub(super) fn rows(
         };
         let records = store
             .remote_mail_presentation(&expected, &capture)
-            .map_err(|e| format!("captured mail history is unreadable: {e}"))?;
+            .map_err(MailReplayError::UnreadableHistory)?;
         let mut content = String::new();
         for record in records {
             if !content.is_empty() {
@@ -74,7 +73,7 @@ pub(super) fn rows(
             }
             content.push_str(
                 &grapt_runtime::mailbox::presentation::render_notification(&record)
-                    .map_err(|error| error.to_string())?,
+                    .map_err(MailReplayError::NotificationTooLarge)?,
             );
         }
         rows.push((
@@ -86,4 +85,34 @@ pub(super) fn rows(
         ));
     }
     Ok(rows)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::continuation) enum MailReplayError {
+    #[error("mail context cut exceeds SQLite range")]
+    CutOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("mail context window exceeds SQLite range")]
+    WindowOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("mail row bound")]
+    RowBoundOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("mail codec bound")]
+    CodecBoundOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("negative mail capture sequence")]
+    NegativeCaptureSequence(#[source] std::num::TryFromIntError),
+    #[error("mail captures exceed the continuation row bound")]
+    TooManyCaptures,
+    #[error("unknown mail capture version")]
+    UnknownVersion,
+    #[error("mail capture exceeds its codec bound")]
+    CaptureTooLarge,
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("mail capture is not JSON")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    InvalidCapture(#[from] grapt_store::event::mail_presented::MailPresentationError),
+    #[error("captured mail history is unreadable: {0}")]
+    UnreadableHistory(#[source] grapt_store::WriteError),
+    #[error("{0}")]
+    NotificationTooLarge(#[source] grapt_runtime::mailbox::presentation::NotificationRenderError),
 }

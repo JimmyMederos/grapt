@@ -225,7 +225,7 @@ impl ContinuationRead<'_, '_> {
     /// promoted after this one, where the request's own context stops.
     pub(in crate::dogfood) fn planned_coverage(
         &self,
-    ) -> Result<Option<admission::PlannedCoverage>, String> {
+    ) -> Result<Option<admission::PlannedCoverage>, CoverageReadError> {
         let inbox = self.inbox;
         let head = grapt_store::session_event_queries::bounds::head(
             inbox.store(),
@@ -234,9 +234,7 @@ impl ContinuationRead<'_, '_> {
         let Some(head) = head else {
             return Ok(None);
         };
-        let current = inbox
-            .promoted_input(&self.continuation.session, &self.continuation.input)
-            .map_err(|error| error.to_string())?;
+        let current = inbox.promoted_input(&self.continuation.session, &self.continuation.input)?;
         let ceiling = grapt_store::session_event_queries::bounds::promoted_after(
             inbox.store(),
             &self.continuation.session,
@@ -265,7 +263,7 @@ impl DurableContinuation {
             .ok()
             .map(|budget| budget.min(MAX_CONTEXT_BYTES))
             .filter(|budget| *budget > SUMMARY_INSTRUCTION.len())
-            .ok_or("model context cannot fit the bounded summary operation")?;
+            .ok_or(SummaryReadError::OperationDoesNotFit)?;
         // A provider's item stands for the history it covered when the next
         // compaction is the provider's too, on a target that redeems it: that
         // history is neither read back nor summarized again. Grapt's own summary
@@ -274,14 +272,16 @@ impl DurableContinuation {
         let (context, until) = Self::bounded_context(reader, prompt, provider_summaries)?;
         let promoted_boundary = until
             .map(|until| reader.is_promoted_boundary(until))
-            .transpose()?
+            .transpose()
+            .map_err(SummaryReadError::from)?
             .unwrap_or(false);
         let inbox = reader.inbox;
         let previous =
             grapt_store::compaction::latest_descriptor(inbox.store().connection(), &self.session)
-                .map_err(|error| error.to_string())?;
+                .map_err(SummaryReadError::UnreadableDescriptor)?;
         let loaded =
-            retained::RetainedContext::load(inbox, &self.artifacts, &self.session, &self.input)?;
+            retained::RetainedContext::load(inbox, &self.artifacts, &self.session, &self.input)
+                .map_err(SummaryReadError::from)?;
         // A provider compaction retains from past the prior compaction's
         // cut, whichever kind that was.
         // Where the quoted history begins: the retained cut, or a later
@@ -291,16 +291,16 @@ impl DurableContinuation {
         let messages = self.summary_messages(inbox, window_from, until)?;
         let source_head =
             grapt_store::session_event_queries::bounds::head(inbox.store(), &self.session)
-                .map_err(String::from)?
-                .ok_or("summary source head is invalid")?;
+                .map_err(SummaryReadError::QueryFailed)?
+                .ok_or(SummaryReadError::MissingSourceHead)?;
         let head = source_head.value();
         let recent = recent::prepare_recent(inbox, &self.artifacts, &self.session, head)
-            .map_err(|error| format!("compaction recent projection failed: {error}"))?;
+            .map_err(SummaryReadError::UnreadableRecent)?;
         let current = inbox
             .promoted_input(&self.session, &self.input)
-            .map_err(|error| error.to_string())?;
+            .map_err(SummaryReadError::UnreadableInput)?;
         if messages.len() > MAX_CONTEXT_ITEMS {
-            return Err("summary candidate count exceeds context bound".into());
+            return Err(SummaryReadError::TooManyCandidates.into());
         }
         let bounds = CutBounds {
             until,
@@ -338,9 +338,7 @@ impl DurableContinuation {
         }
         let (from, text, removed_bytes, quote) = selected.ok_or_else(|| match coverage {
             Coverage::Text => PreparationError::no_prefix(),
-            Coverage::Provider => {
-                PreparationError::from("no history past the prior compaction's cut to compact")
-            }
+            Coverage::Provider => SummaryReadError::NoHistoryAfterCut.into(),
         })?;
         let (retained, retained_bytes) = retained_rows(&context, from, current.seq)?;
         let prefix = self.summary_prefix(inbox, compaction, from, head)?;
@@ -378,17 +376,20 @@ impl DurableContinuation {
         prompt: &str,
         provider_summaries: bool,
     ) -> Result<(RequestContext, Option<grapt_types::EventSeq>), PreparationError> {
-        let mut until = reader.summary_boundary()?;
+        let mut until = reader.summary_boundary().map_err(SummaryReadError::from)?;
         let mut shrink_attempts = 0usize;
         loop {
             match reader.request_context(prompt, false, until, provider_summaries) {
                 Ok(context) => return Ok((context, until)),
                 Err(error @ super::ContextError::Capacity(_)) if shrink_attempts < 16 => {
-                    let Some(previous) = reader.preceding_summary_cut(until)? else {
+                    let Some(previous) = reader
+                        .preceding_summary_cut(until)
+                        .map_err(SummaryReadError::from)?
+                    else {
                         return Err(error.into());
                     };
                     if Some(previous) == until {
-                        return Err("summary window did not advance to a preceding cut".into());
+                        return Err(SummaryReadError::StalledWindow.into());
                     }
                     until = Some(previous);
                     shrink_attempts += 1;
@@ -404,7 +405,7 @@ impl DurableContinuation {
         inbox: &Inbox<S>,
         window_from: Option<grapt_types::EventSeq>,
         until: Option<grapt_types::EventSeq>,
-    ) -> Result<Vec<grapt_session::AssistantMessage>, String> {
+    ) -> Result<Vec<grapt_session::AssistantMessage>, SummaryReadError> {
         let history = SessionHistoryStore::over(inbox.store());
         let history = match (window_from, until) {
             (Some(from), Some(until)) => history.fold_window_from(&self.session, from, until),
@@ -412,8 +413,10 @@ impl DurableContinuation {
             (None, Some(until)) => history.fold_window(&self.session, until),
             (None, None) => history.fold(&self.session),
         }
-        .map_err(|error| error.to_string())?;
-        history.messages().map_err(|error| error.to_string())
+        .map_err(SummaryReadError::UnreadableAssistant)?;
+        history
+            .messages()
+            .map_err(SummaryReadError::MalformedAssistant)
     }
 
     /// The safe cuts, ascending, and the opening of the exact tail Grapt's own
@@ -470,8 +473,9 @@ impl DurableContinuation {
                 .filter(|message| message.terminal.is_some())
                 .map(|message| message.opened_at_seq)
                 .filter(|cut| prior_from.is_none_or(|prior| *cut > prior)),
-            usize::try_from(tail_units).map_err(|_| "working-set budget exceeds usize")?,
-        )?;
+            usize::try_from(tail_units).map_err(SummaryReadError::WorkingSetBudgetOutOfRange)?,
+        )
+        .map_err(SummaryReadError::from)?;
         // Before the next attempt opens, a fully settled history has a safe
         // final cut too. Otherwise the newest oversized tool result would
         // remain in the suffix until another provider call had already opened.
@@ -514,7 +518,7 @@ impl DurableContinuation {
     fn coverage_bound<S: grapt_session::inbox::ExposedStore>(
         &self,
         inbox: &Inbox<S>,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<Option<u64>, SummaryReadError> {
         Ok(
             match self
                 .coverage
@@ -538,7 +542,7 @@ impl DurableContinuation {
         compaction: &grapt_types::CompactionId,
         from: u64,
         head: u64,
-    ) -> Result<Vec<CodexInputItem>, String> {
+    ) -> Result<Vec<CodexInputItem>, SummaryReadError> {
         let mut prefix = super::retained_users::prefix(
             inbox,
             &self.artifacts,
@@ -585,7 +589,7 @@ struct CutChoice<'a> {
 
 impl CutChoice<'_> {
     /// The newest admissible cut at or below `bound`.
-    fn select(&self, bound: Option<u64>) -> Result<Option<Selected>, String> {
+    fn select(&self, bound: Option<u64>) -> Result<Option<Selected>, SummaryReadError> {
         let mut selected = None;
         for &cut in self.cuts.iter().rev() {
             if self.coverage == Coverage::Text && self.exact_tail.is_some_and(|tail| cut > tail) {
@@ -638,11 +642,15 @@ fn kept_rows(
         .map(|(_, item)| item)
 }
 
-fn retained_bytes(context: &RequestContext, from: u64, current_seq: u64) -> Result<usize, String> {
+fn retained_bytes(
+    context: &RequestContext,
+    from: u64,
+    current_seq: u64,
+) -> Result<usize, SummaryReadError> {
     kept_rows(context, from, current_seq).try_fold(0usize, |bytes, item| {
         bytes
             .checked_add(context_item_bytes(item))
-            .ok_or_else(|| "retained byte count overflowed".to_owned())
+            .ok_or(SummaryReadError::RetainedByteOverflow)
     })
 }
 
@@ -650,7 +658,7 @@ fn retained_rows(
     context: &RequestContext,
     from: u64,
     current_seq: u64,
-) -> Result<(Vec<CodexInputItem>, usize), String> {
+) -> Result<(Vec<CodexInputItem>, usize), SummaryReadError> {
     let bytes = retained_bytes(context, from, current_seq)?;
     Ok((
         kept_rows(context, from, current_seq).cloned().collect(),
@@ -661,7 +669,7 @@ fn retained_rows(
 impl SummaryPreparation {
     /// Quote less of the oldest history: the same rows, a smaller budget. Whether
     /// anything fits.
-    pub(super) fn requote(&mut self, budget: usize) -> Result<bool, String> {
+    pub(super) fn requote(&mut self, budget: usize) -> Result<bool, SummaryReadError> {
         let Some(quote) = &self.quote else {
             return Ok(false);
         };
@@ -694,14 +702,14 @@ fn first_content_after<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
     head: u64,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, SummaryReadError> {
     grapt_store::session_event_queries::bounds::first_content_after(
         inbox.store(),
         session,
         grapt_types::EventSeq::new(head),
     )
     .map(|seq| seq.map(grapt_types::EventSeq::value))
-    .map_err(String::from)
+    .map_err(SummaryReadError::QueryFailed)
 }
 
 /// A cut selected for a summary: where it cuts, the quote's text, the bytes it
@@ -730,24 +738,24 @@ impl Quote {
     /// unquotable, and the older cut chosen instead keeps it verbatim, so
     /// the compaction removes almost nothing and the session never fits
     /// again. Only then is prose quoted by bounded prefix, as outputs are.
-    fn text(&self, budget: usize) -> Result<Option<String>, String> {
+    fn text(&self, budget: usize) -> Result<Option<String>, SummaryReadError> {
         match self.text_as(budget, Prose::Whole)? {
             Some(text) => Ok(Some(text)),
             None => self.text_as(budget, Prose::Prefix),
         }
     }
 
-    fn text_as(&self, budget: usize, prose: Prose) -> Result<Option<String>, String> {
+    fn text_as(&self, budget: usize, prose: Prose) -> Result<Option<String>, SummaryReadError> {
         let available = budget
             .checked_sub(SUMMARY_INSTRUCTION.len())
-            .ok_or("summary instruction exceeds its operation budget")?;
+            .ok_or(SummaryReadError::InstructionTooLarge)?;
         let all: Vec<_> = self.rows.iter().map(|(seq, item)| (*seq, item)).collect();
         let previous = self.previous.as_deref();
         let encode = |skip: usize, quoted: &[usize]| {
             let rows = &all[skip..];
             encode_summary_payload(previous, &self.session, &self.prompt, rows, quoted, prose)
         };
-        let fits = |skip: usize| -> Result<bool, String> {
+        let fits = |skip: usize| -> Result<bool, SummaryReadError> {
             Ok(encode(skip, &vec![0usize; all.len() - skip])?.len() <= available)
         };
         let Some(skip) = quote_start(&all, fits)? else {
@@ -779,7 +787,7 @@ fn summary_payload(
     prompt: &str,
     cut: u64,
     budget: usize,
-) -> Result<Option<(String, usize, Quote)>, String> {
+) -> Result<Option<(String, usize, Quote)>, SummaryReadError> {
     let removed_bytes = removed_bytes(context, current_seq, cut)?;
     if removed_bytes == 0 {
         return Ok(None);
@@ -801,8 +809,8 @@ fn summary_payload(
 /// that fits can be quoted.
 fn quote_start(
     rows: &[(u64, &CodexInputItem)],
-    fits: impl Fn(usize) -> Result<bool, String>,
-) -> Result<Option<usize>, String> {
+    fits: impl Fn(usize) -> Result<bool, SummaryReadError>,
+) -> Result<Option<usize>, SummaryReadError> {
     if fits(0)? {
         return Ok(Some(0));
     }
@@ -893,12 +901,12 @@ fn allocate_outputs(
     quoted: &mut [usize],
     mut spare: usize,
     prose: Prose,
-) -> Result<(), String> {
-    let encoded = |index: usize, bytes: usize| -> Result<usize, String> {
+) -> Result<(), SummaryReadError> {
+    let encoded = |index: usize, bytes: usize| -> Result<usize, SummaryReadError> {
         let (seq, item) = rows[index];
         serde_json::to_string(&summary_item(item, session, seq, bytes, prose)?)
             .map(|text| text.len())
-            .map_err(|error| error.to_string())
+            .map_err(SummaryReadError::EncodeHistory)
     };
     for ceiling in [OUTPUT_FLOOR, OUTPUT_CEILING] {
         for index in (0..rows.len()).rev() {
@@ -957,7 +965,11 @@ fn summarised(
 
 /// The bytes a cut at `cut` removes from the request: the summary in force
 /// and every row before the cut except the current instruction, which stays.
-fn removed_bytes(context: &RequestContext, current_seq: u64, cut: u64) -> Result<usize, String> {
+fn removed_bytes(
+    context: &RequestContext,
+    current_seq: u64,
+    cut: u64,
+) -> Result<usize, SummaryReadError> {
     context
         .rows
         .iter()
@@ -966,7 +978,7 @@ fn removed_bytes(context: &RequestContext, current_seq: u64, cut: u64) -> Result
             context.summary.as_ref().map_or(0, String::len),
             |bytes, (_, item)| bytes.checked_add(context_item_bytes(item)),
         )
-        .ok_or_else(|| "summary byte count overflowed".to_owned())
+        .ok_or(SummaryReadError::SummaryByteOverflow)
 }
 
 /// The summary request for the history before `cut`. The current admitted
@@ -981,12 +993,12 @@ fn encode_summary_payload(
     rows: &[(u64, &CodexInputItem)],
     quoted: &[usize],
     prose: Prose,
-) -> Result<String, String> {
+) -> Result<String, SummaryReadError> {
     let mut items = Vec::with_capacity(rows.len());
     for (&(seq, item), &bytes) in rows.iter().zip(quoted) {
         items.push(summary_item(item, session, seq, bytes, prose)?);
     }
-    let history = serde_json::to_string(&items).map_err(|error| error.to_string())?;
+    let history = serde_json::to_string(&items).map_err(SummaryReadError::EncodeHistory)?;
     Ok(summary_prompt(previous, prompt, &history))
 }
 
@@ -996,7 +1008,7 @@ fn summary_item(
     seq: u64,
     output_budget: usize,
     prose: Prose,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SummaryReadError> {
     if let CodexInputItem::Message(InputMessage {
         role: MessageRole::Assistant,
         content,
@@ -1042,10 +1054,12 @@ fn summary_item(
 }
 
 /// The longest char-aligned prefix of `text` within `bytes`.
-fn prefix_end(text: &str, bytes: usize) -> Result<usize, String> {
+fn prefix_end(text: &str, bytes: usize) -> Result<usize, SummaryReadError> {
     let mut end = bytes.min(text.len());
     while !text.is_char_boundary(end) {
-        end = end.checked_sub(1).ok_or("projection boundary underflow")?;
+        end = end
+            .checked_sub(1)
+            .ok_or(SummaryReadError::ProjectionBoundaryUnderflow)?;
     }
     Ok(end)
 }
@@ -1104,6 +1118,79 @@ fn item_data(item: &CodexInputItem) -> serde_json::Value {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum CoverageReadError {
+    #[error("{0}")]
+    UnreadableHistory(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    UnreadableInput(#[from] grapt_session::inbox::InboxError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SummaryReadError {
+    #[error("{0}")]
+    UnreadableAssistant(#[source] grapt_session::HistoryReadError),
+    #[error("{0}")]
+    MalformedAssistant(#[source] grapt_session::HistoryError),
+    #[error("{0}")]
+    EncodeHistory(#[source] serde_json::Error),
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    UnreadableInput(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    UnreadableDescriptor(#[from] grapt_store::compaction::CompactionError),
+    #[error("{0}")]
+    BoundaryUnreadable(#[from] super::structural::StructuralReadError),
+    #[error("{0}")]
+    RetainedUnreadable(#[from] retained::RetainedError),
+    #[error("{0}")]
+    UserPrefixUnreadable(#[from] super::retained_users::RetainedUsersError),
+    #[error("{0}")]
+    RecoveryReferenceUnreadable(#[from] super::recovery_reference::RecoveryReferenceError),
+    #[error("{0}")]
+    WindowUnreadable(#[from] ContextError),
+    #[error("{0}")]
+    GatewayFailed(#[from] grapt_store::gateway::GatewayError),
+    #[error("compaction recent projection failed: {0}")]
+    UnreadableRecent(#[source] recent::RecentPreparationError),
+    #[error("model context cannot fit the bounded summary operation")]
+    OperationDoesNotFit,
+    #[error("summary source head is invalid")]
+    MissingSourceHead,
+    #[error("summary candidate count exceeds context bound")]
+    TooManyCandidates,
+    #[error("summary window did not advance to a preceding cut")]
+    StalledWindow,
+    #[error("no history past the prior compaction's cut to compact")]
+    NoHistoryAfterCut,
+    #[error("retained byte count overflowed")]
+    RetainedByteOverflow,
+    #[error("summary instruction exceeds its operation budget")]
+    InstructionTooLarge,
+    #[error("summary byte count overflowed")]
+    SummaryByteOverflow,
+    #[error("projection boundary underflow")]
+    ProjectionBoundaryUnderflow,
+    #[error("working-set budget exceeds usize")]
+    WorkingSetBudgetOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("{0}")]
+    WorkingSetUnreadable(#[from] working_set::WorkingSetError),
+}
+
+#[cfg(test)]
+impl From<SummaryReadError> for String {
+    fn from(error: SummaryReadError) -> Self {
+        error.to_string()
+    }
+}
+
 #[cfg(test)]
 #[path = "summarization/payload_tests.rs"]
 mod payload_tests;
+
+impl From<CoverageReadError> for grapt_runtime::PlanRefusal {
+    fn from(error: CoverageReadError) -> Self {
+        Self::from(error.to_string())
+    }
+}

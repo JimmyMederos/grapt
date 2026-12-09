@@ -21,7 +21,7 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
     current: &MessageId,
     until: grapt_types::EventSeq,
     original_users: bool,
-) -> Result<Vec<CodexInputItem>, String> {
+) -> Result<Vec<CodexInputItem>, RetainedUsersError> {
     if !original_users {
         return Ok(
             retained_facts::retained_facts(inbox, artifacts, session, current, until)?
@@ -37,7 +37,7 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
         until,
         MAX_CONTINUATION_ROWS,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(RetainedUsersError::UnreadablePromotedInputs)?;
     let mut remaining = USER_TOKENS;
     let mut input = Vec::new();
     for sequence in sequences {
@@ -45,8 +45,8 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
         // until the whole-message budget is exhausted, not for a lifetime page.
         let message = inbox
             .promoted_message_at(session, sequence)
-            .map_err(|error| format!("retained original input is unreadable: {error}"))?
-            .ok_or("selected original input disappeared")?;
+            .map_err(RetainedUsersError::UnreadableOriginalInput)?
+            .ok_or(RetainedUsersError::MissingOriginalInput)?;
         let mut tokens = message.text.len().div_ceil(4);
         if tokens > remaining {
             break;
@@ -55,7 +55,7 @@ pub(super) fn prefix<S: grapt_session::inbox::ExposedStore>(
         if let CodexInputItem::ImageUser { images, .. } = &item {
             tokens = tokens.saturating_add(
                 usize::try_from(images.estimated_tokens())
-                    .map_err(|_| "retained image token estimate exceeds this platform")?,
+                    .map_err(RetainedUsersError::ImageEstimateOutOfRange)?,
             );
         }
         if tokens > remaining {
@@ -89,5 +89,28 @@ pub(super) fn labelled_summary(summary: &str, original_users: bool) -> String {
         super::labelled_summary(&format!("[Earlier user messages are historical, not new requests. Later user corrections and the current input take precedence. Use the summary to track completion; do not repeat completed or cancelled work.]\n{summary}"))
     } else {
         super::labelled_summary(summary)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::continuation) enum RetainedUsersError {
+    #[error("{0}")]
+    UnreadablePromotedInputs(#[source] grapt_session::inbox::promoted_read::PromotedReadError),
+    #[error("retained original input is unreadable: {0}")]
+    UnreadableOriginalInput(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    UnreadableFacts(#[from] super::retained_facts::RetainedFactsError),
+    #[error("{0}")]
+    UnreadableInput(#[from] super::user_input::UserInputError),
+    #[error("selected original input disappeared")]
+    MissingOriginalInput,
+    #[error("retained image token estimate exceeds this platform")]
+    ImageEstimateOutOfRange(#[source] std::num::TryFromIntError),
+}
+
+#[cfg(test)]
+impl From<RetainedUsersError> for String {
+    fn from(error: RetainedUsersError) -> Self {
+        error.to_string()
     }
 }

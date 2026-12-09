@@ -6,7 +6,7 @@ pub(in crate::dogfood) fn parent(
     store: &EventStore,
     session: &SessionId,
     call: &ToolCallId,
-) -> Result<Option<ToolCallId>, String> {
+) -> Result<Option<ToolCallId>, ProgressError> {
     let mut parent = None;
     for (_, data) in scoped_rows(
         store,
@@ -17,12 +17,12 @@ pub(in crate::dogfood) fn parent(
         Scope::Call(Some(call), "$.call"),
         MAX_CONTINUATION_ROWS,
     )? {
-        let value = serde_json::from_str(&data).map_err(|_| "nested admission is not JSON")?;
+        let value = serde_json::from_str(&data).map_err(ProgressError::InvalidAdmissionJson)?;
         let fact = grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(|_| "nested admission corrupt")?;
+            .map_err(ProgressError::CorruptAdmission)?;
         if fact.call() == call {
             if parent.is_some() {
-                return Err("nested call identity repeated".into());
+                return Err(ProgressError::DuplicateCall);
             }
             parent = Some(fact.parent().clone());
         }
@@ -35,15 +35,15 @@ pub(in crate::dogfood) fn owner(
     store: &EventStore,
     session: &SessionId,
     call: &ToolCallId,
-) -> Result<Option<(ToolCallId, MessageId)>, String> {
+) -> Result<Option<(ToolCallId, MessageId)>, ProgressError> {
     let display = parent(store, session, call)?.unwrap_or_else(|| call.clone());
     let page = grapt_session::SessionHistoryStore::over(store)
         .tool_call_page_for(session, &display)
-        .map_err(|error| error.to_string())?;
+        .map_err(ProgressError::UnreadableHistory)?;
     match page.rows() {
         [row] if row.call() == &display => Ok(Some((display, row.message().clone()))),
         [] => Ok(None),
-        _ => Err("progress call ownership is ambiguous".into()),
+        _ => Err(ProgressError::AmbiguousOwnership),
     }
 }
 
@@ -52,7 +52,7 @@ pub(in crate::dogfood) fn snapshot(
     session: &SessionId,
     parent: &ToolCallId,
     live: bool,
-) -> Result<Option<ToolProgressMetadata>, String> {
+) -> Result<Option<ToolProgressMetadata>, ProgressError> {
     let mut calls = Vec::new();
     for (_, data) in scoped_rows(
         store,
@@ -63,12 +63,12 @@ pub(in crate::dogfood) fn snapshot(
         Scope::Call(Some(parent), "$.parent"),
         MAX_CONTINUATION_ROWS,
     )? {
-        let value = serde_json::from_str(&data).map_err(|_| "nested admission is not JSON")?;
+        let value = serde_json::from_str(&data).map_err(ProgressError::InvalidAdmissionJson)?;
         let fact = grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(|_| "nested admission corrupt")?;
+            .map_err(ProgressError::CorruptAdmission)?;
         if fact.parent() == parent {
             if calls.len() >= 64 || calls.iter().any(|(call, _, _)| call == fact.call()) {
-                return Err("nested progress admission bound or duplicate".into());
+                return Err(ProgressError::AdmissionBoundOrDuplicate);
             }
             calls.push((
                 fact.call().clone(),
@@ -98,7 +98,7 @@ pub(in crate::dogfood) fn snapshot(
         }
         if let Some((_, _, status)) = calls.iter_mut().find(|(call, _, _)| call == fact.call()) {
             if !closed.insert(fact.call().clone()) {
-                return Err("nested terminal duplicated".into());
+                return Err(ProgressError::DuplicateTerminal);
             }
             *status = if matches!(fact.outcome(), ToolTerminalOutcome::Completed { .. }) {
                 ToolProgressStatus::Completed
@@ -122,8 +122,38 @@ pub(in crate::dogfood) fn snapshot(
                 },
             )
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ProgressError::InvalidMetadata)?;
     ToolProgressMetadata::new(entries)
         .map(Some)
-        .map_err(Into::into)
+        .map_err(ProgressError::InvalidMetadata)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ProgressError {
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("nested admission is not JSON")]
+    InvalidAdmissionJson(#[source] serde_json::Error),
+    #[error("nested admission corrupt")]
+    CorruptAdmission(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+    #[error("nested call identity repeated")]
+    DuplicateCall,
+    #[error("progress call ownership is ambiguous")]
+    AmbiguousOwnership,
+    #[error("nested progress admission bound or duplicate")]
+    AdmissionBoundOrDuplicate,
+    #[error("nested terminal duplicated")]
+    DuplicateTerminal,
+    #[error("{0}")]
+    UnreadableHistory(#[source] grapt_session::HistoryReadError),
+    #[error("{0}")]
+    InvalidMetadata(&'static str),
+}
+
+// Live publication reports progress failures as diagnostic text.
+impl From<ProgressError> for String {
+    fn from(error: ProgressError) -> Self {
+        error.to_string()
+    }
 }

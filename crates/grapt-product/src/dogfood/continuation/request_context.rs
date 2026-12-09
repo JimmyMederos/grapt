@@ -222,7 +222,7 @@ impl DurableContinuation {
             }
             (None, None) => inbox.promoted_messages(&self.session, MAX_CONTINUATION_ROWS),
         }
-        .map_err(|error| format!("conversation user history is unreadable: {error}"))?)
+        .map_err(ContextError::UserHistoryUnreadable)?)
     }
 
     /// Permissions, calls and terminals since the read start, then the
@@ -250,8 +250,8 @@ impl DurableContinuation {
             (None, Some(until)) => reader.fold_window(&self.session, until),
             (None, None) => reader.fold(&self.session),
         }
-        .map_err(|error| format!("conversation assistant history is unreadable: {error}"))?;
-        let messages = history.messages().map_err(|error| error.to_string())?;
+        .map_err(ContextError::AssistantHistoryUnreadable)?;
+        let messages = history.messages()?;
         Ok(DurableHistory {
             permissions,
             calls,
@@ -443,9 +443,7 @@ impl DurableContinuation {
             .chain(std::iter::once(&self.input))
         {
             if !users.iter().any(|user| &user.input == input) {
-                let current = inbox
-                    .promoted_input(&self.session, input)
-                    .map_err(|error| error.to_string())?;
+                let current = inbox.promoted_input(&self.session, input)?;
                 users.push(grapt_session::inbox::PromotedMessage {
                     input: input.clone(),
                     kind: grapt_session::inbox::PromotedInputKind::User,

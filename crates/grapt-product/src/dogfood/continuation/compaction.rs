@@ -271,12 +271,12 @@ impl ProductCompactor {
                             failure,
                             created_ms: clock.now().as_millis(),
                         })
-                        .map_err(|error| error.to_string())
+                        .map_err(CompactionSettlementError::WriteFailed)
                 })
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(CompactionSettlementError::WriterUnavailable)
                 .and_then(std::convert::identity),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(CompactionSettlementError::InvalidEvent(error)),
         };
         match (settled, written) {
             (Err(by), _) => Err(by),
@@ -314,7 +314,7 @@ impl ProductCompactor {
             if let Some(reason) = self
                 .continuation
                 .repeated_since_compaction()
-                .map_err(failed)?
+                .map_err(|error| failed(error.to_string()))?
             {
                 return Err(CompactionFailure::Repeated { reason });
             }
@@ -333,7 +333,10 @@ impl ProductCompactor {
         };
         // History since the retained cut that is past the read bounds is
         // summarized from its newest bounded window; the oldest is dropped.
-        let floor = self.continuation.summary_window_floor().map_err(failed)?;
+        let floor = self
+            .continuation
+            .summary_window_floor()
+            .map_err(|error| failed(error.to_string()))?;
         self.continuation.set_summary_floor(floor);
         if let Some(floor) = floor {
             crate::diagnostics::report(format!(
@@ -365,7 +368,7 @@ impl ProductCompactor {
             rebuilt.map(|(estimate, _)| estimate),
             server,
         )
-        .map_err(failed)?;
+        .map_err(|error| failed(error.to_string()))?;
         // The one guard: the descriptor is committed. If the context it left
         // is still at or above the proactive ceiling, or does not fit, the Step
         // stops with that error instead of compacting again at the next Step.
@@ -439,7 +442,7 @@ impl ProductCompactor {
                     history -= history / 8;
                     let quoted = prepared
                         .requote(usize::try_from(history).unwrap_or(usize::MAX))
-                        .map_err(failed)?;
+                        .map_err(|error| failed(error.to_string()))?;
                     if !quoted {
                         return Err(failed(
                             "the provider refused the summary as a context overflow and it cannot be made smaller",
@@ -502,9 +505,9 @@ impl ProductCompactor {
         }
     }
 
-    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, String> {
+    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
         let bound = CaptureBound::new(retained::MAX_SUMMARY_BYTES, 4096)
-            .ok_or("summary capture bound invalid")?;
+            .ok_or(CompactionCommitError::InvalidCaptureBound)?;
         let artifact = self
             .continuation
             .artifacts
@@ -514,18 +517,21 @@ impl ProductCompactor {
                 ArtifactKind::CapturedOutput,
                 Sensitivity::Ordinary,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(CompactionCommitError::CaptureFailed)?;
         if !artifact.disposition().is_complete() {
-            return Err("summary capture was truncated".to_owned());
+            return Err(CompactionCommitError::TruncatedSummary);
         }
         Ok(artifact.reference().clone())
     }
 
     /// A provider compaction's retained item states: secret-bearing, never
     /// displayed, and bounded like the items they carry.
-    fn capture_provider(&self, text: &str) -> Result<grapt_types::ArtifactRef, String> {
+    fn capture_provider(
+        &self,
+        text: &str,
+    ) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
         let bound = CaptureBound::new(retained::MAX_PROVIDER_SUMMARY_BYTES, 4096)
-            .ok_or("provider compaction capture bound invalid")?;
+            .ok_or(CompactionCommitError::InvalidProviderCaptureBound)?;
         let artifact = self
             .continuation
             .artifacts
@@ -535,9 +541,9 @@ impl ProductCompactor {
                 ArtifactKind::CapturedOutput,
                 Sensitivity::SecretBearing,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(CompactionCommitError::CaptureFailed)?;
         if !artifact.disposition().is_complete() {
-            return Err("provider compaction capture was truncated".to_owned());
+            return Err(CompactionCommitError::TruncatedProviderSummary);
         }
         Ok(artifact.reference().clone())
     }
@@ -555,7 +561,7 @@ impl ProductCompactor {
         trigger: CompactionTrigger,
         rebuilt_estimate: Option<u64>,
         server: Option<retained::ServerOutcome>,
-    ) -> Result<(), String> {
+    ) -> Result<(), CompactionCommitError> {
         let (summary, text, summary_bytes) = match summary {
             CommittedSummary::Text(text) => (
                 CompactionSummary::ClientReadable {
@@ -589,7 +595,7 @@ impl ProductCompactor {
         let retained_bytes = prepared
             .retained_bytes
             .checked_add(summary_bytes)
-            .ok_or("retained byte count overflowed")?;
+            .ok_or(CompactionCommitError::RetainedByteOverflow)?;
         prepared.selection.admission =
             self.admission_diagnosis.matching(trigger).map(|diagnosis| {
                 retained::AdmissionDiagnosis {
@@ -604,11 +610,11 @@ impl ProductCompactor {
             });
         let selection = self.capture(&prepared.selection.encode().to_string())?;
         let window = ContextWindowId::new(self.ids.mint().as_str())
-            .ok_or("context window identity invalid")?;
+            .ok_or(CompactionCommitError::InvalidWindowId)?;
         let target_epoch = prepared
             .source_epoch
             .next()
-            .ok_or("context epoch exhausted")?;
+            .ok_or(CompactionCommitError::EpochExhausted)?;
         let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
             id,
             source_session: self.continuation.session.clone(),
@@ -617,7 +623,7 @@ impl ProductCompactor {
             target_epoch,
             trigger,
             retention_policy: RetentionPolicyVersion::new(retained::RETENTION_POLICY)
-                .ok_or("retention policy invalid")?,
+                .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
             summary,
             retained: RetainedHistory::DeterministicSelection {
                 descriptor: selection.clone(),
@@ -625,10 +631,10 @@ impl ProductCompactor {
             baseline: selection.clone(),
             next_request: NextRequestRef::new(step, selection),
         })
-        .map_err(|error| format!("compaction descriptor refused: {error:?}"))?;
+        .map_err(CompactionCommitError::DescriptorRefused)?;
         let event: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
-            .map_err(|error| format!("descriptor event identity: {error}"))?;
+            .map_err(CompactionCommitError::InvalidDescriptorEvent)?;
         let commit = DescriptorCommit {
             session: self.continuation.session.clone(),
             event,
@@ -640,11 +646,11 @@ impl ProductCompactor {
             hub: self.hub.clone(),
         };
         crate::dogfood::read_projection::blocking(|| {
-            self.continuation
-                .gateway
-                .exclusive_blocking(move |inbox| commit.record(inbox))
+            self.continuation.gateway.exclusive_blocking(move |inbox| {
+                commit.record(inbox).map_err(CompactionCommitError::from)
+            })
         })
-        .map_err(|error| error.to_string())?
+        .map_err(CompactionCommitError::WriterUnavailable)?
     }
 }
 
@@ -711,6 +717,53 @@ fn failed(reason: impl Into<String>) -> CompactionFailure {
     CompactionFailure::Failed(CompactionError {
         reason: reason.into(),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CompactionSettlementError {
+    #[error("{0}")]
+    WriteFailed(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    WriterUnavailable(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    InvalidEvent(#[source] grapt_types::IdError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CompactionCommitError {
+    #[error("{0}")]
+    CaptureFailed(#[source] grapt_store::artifact::CaptureError),
+    #[error("{0}")]
+    WriterUnavailable(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    DescriptorCommitFailed(#[from] descriptor_commit::DescriptorCommitError),
+    #[error("summary capture bound invalid")]
+    InvalidCaptureBound,
+    #[error("summary capture was truncated")]
+    TruncatedSummary,
+    #[error("provider compaction capture bound invalid")]
+    InvalidProviderCaptureBound,
+    #[error("provider compaction capture was truncated")]
+    TruncatedProviderSummary,
+    #[error("retained byte count overflowed")]
+    RetainedByteOverflow,
+    #[error("context window identity invalid")]
+    InvalidWindowId,
+    #[error("context epoch exhausted")]
+    EpochExhausted,
+    #[error("retention policy invalid")]
+    InvalidRetentionPolicy,
+    #[error("compaction descriptor refused: {0:?}")]
+    DescriptorRefused(grapt_types::ContextFailure),
+    #[error("descriptor event identity: {0}")]
+    InvalidDescriptorEvent(#[source] grapt_types::IdError),
+}
+
+#[cfg(test)]
+impl From<CompactionCommitError> for String {
+    fn from(error: CompactionCommitError) -> Self {
+        error.to_string()
+    }
 }
 
 #[cfg(test)]

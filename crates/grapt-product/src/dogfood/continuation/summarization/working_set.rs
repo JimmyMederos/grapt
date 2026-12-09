@@ -12,10 +12,10 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
     (current, head): (u64, u64),
     candidates: impl Iterator<Item = u64>,
     max_units: usize,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, WorkingSetError> {
     // One indexed probe replaces a COUNT for every candidate. A tail opening
     // at or before the 1251st newest event would exceed the existing ceiling.
-    let head = i64::try_from(head).map_err(|_| "tail head exceeds SQLite range")?;
+    let head = i64::try_from(head).map_err(WorkingSetError::HeadOutOfRange)?;
     let event_floor: Option<i64> = inbox
         .store()
         .connection()
@@ -26,7 +26,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
             (session.as_str(), head),
             |row| row.get(0),
         )
-        .map_err(|error| format!("tail event bound is unreadable: {error}"))?;
+        .map_err(WorkingSetError::UnreadableTail)?;
     let mut removable = context
         .rows
         .iter()
@@ -36,7 +36,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
             |bytes, (_, item)| {
                 bytes
                     .checked_add(context_item_bytes(item))
-                    .ok_or("working-set size overflowed")
+                    .ok_or(WorkingSetError::SizeOverflow)
             },
         )?;
     let mut rows = context.rows.iter().rev().peekable();
@@ -44,7 +44,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
         (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut selected = None;
     for cut in candidates {
-        let sql_cut = i64::try_from(cut).map_err(|_| "tail cut exceeds SQLite range")?;
+        let sql_cut = i64::try_from(cut).map_err(WorkingSetError::CutOutOfRange)?;
         if event_floor.is_some_and(|floor| sql_cut <= floor) {
             break;
         }
@@ -54,10 +54,9 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
             };
             let size = context_item_bytes(item);
             bytes = bytes.saturating_add(size);
-            let charge = admission::item_charge(item)
-                .map_err(|failure| format!("working-set charge failed: {failure:?}"))?;
+            let charge = admission::item_charge(item).map_err(WorkingSetError::ChargeFailed)?;
             units = units.saturating_add(
-                usize::try_from(charge).map_err(|_| "working-set charge exceeds usize")?,
+                usize::try_from(charge).map_err(WorkingSetError::ChargeOutOfRange)?,
             );
             items += 1;
             calls += usize::from(matches!(
@@ -74,7 +73,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
             if *seq != current {
                 removable = removable
                     .checked_sub(size)
-                    .ok_or("working-set size regressed")?;
+                    .ok_or(WorkingSetError::SizeRegressed)?;
             }
         }
         if units > max_units
@@ -93,4 +92,22 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
         selected = Some(cut);
     }
     Ok(selected)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WorkingSetError {
+    #[error("tail head exceeds SQLite range")]
+    HeadOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("tail cut exceeds SQLite range")]
+    CutOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("working-set charge exceeds usize")]
+    ChargeOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("tail event bound is unreadable: {0}")]
+    UnreadableTail(#[source] rusqlite::Error),
+    #[error("working-set charge failed: {0:?}")]
+    ChargeFailed(grapt_types::ContextFailure),
+    #[error("working-set size overflowed")]
+    SizeOverflow,
+    #[error("working-set size regressed")]
+    SizeRegressed,
 }

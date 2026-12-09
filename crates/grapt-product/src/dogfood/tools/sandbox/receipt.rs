@@ -165,3 +165,14 @@ pub(in crate::dogfood) fn project(raw: &str, bound: usize) -> Option<Result<Stri
             .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string())),
     )
 }
+
+/// Read a command's captured receipt for the execution diagnostic interface.
+pub(in crate::dogfood) fn command_artifact_text(
+    artifacts: &grapt_store::artifact::FilesystemArtifactStore,
+    reference: &grapt_types::ArtifactRef,
+    disposition: grapt_types::CaptureDisposition,
+    label: &str,
+) -> Result<grapt_provider::CodexToolText, String> {
+    crate::dogfood::continuation::read_artifact_text(artifacts, reference, disposition, label)
+        .map_err(|error| error.to_string())
+}

@@ -18,7 +18,9 @@ impl ProductCompactor {
     /// Extend the last coding request with a summary task. Local calls have
     /// no executor during summaries. Hosted search would execute upstream,
     /// so a request that enables it needs a cold, tool-free summary.
-    pub(super) fn warm_plan(&self) -> Result<Result<PlannedAttempt, SummaryPlan>, String> {
+    pub(super) fn warm_plan(
+        &self,
+    ) -> Result<Result<PlannedAttempt, SummaryPlan>, SummaryPlanError> {
         let Some(mut request) = self.admission_diagnosis.coding_request() else {
             return Ok(Err(SummaryPlan::ColdNoCodingRequest));
         };
@@ -37,12 +39,12 @@ impl ProductCompactor {
                 return Ok(Err(SummaryPlan::ColdHostedToolOffered));
             }
         }
-        let mut task = super::super::summarization::warm_task_item();
+        let mut task = crate::dogfood::continuation::summarization::warm_task_item();
         if let CodexInputItem::Message(message) = &mut task {
             message.content = self.with_manual_instructions(&message.content);
         }
         let bound = || {
-            grapt_provider::MaxOutputTokens::new(8192).ok_or("summary output token bound invalid")
+            grapt_provider::MaxOutputTokens::new(8192).ok_or(SummaryPlanError::InvalidOutputBound)
         };
         match &mut request {
             ProviderRequest::OpenAiResponses(request) => {
@@ -63,14 +65,18 @@ impl ProductCompactor {
             ProviderRequest::CohereChat(request) => {
                 request.messages.push(task);
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
-                request.max_tokens = Some(self.targets.output_bound(8192)?);
+                request.max_tokens = Some(
+                    self.targets
+                        .output_bound(8192)
+                        .map_err(SummaryPlanError::OutputBudgetUnavailable)?,
+                );
             }
             ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
                 request.messages.push(task);
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
                 request.max_tokens = Some(
                     grapt_provider::request::MaxOutputTokens::new(8192)
-                        .ok_or("summary output token bound invalid")?,
+                        .ok_or(SummaryPlanError::InvalidOutputBound)?,
                 );
             }
             // tool_choice stays the coding request's: Anthropic documents a
@@ -81,9 +87,13 @@ impl ProductCompactor {
                 request.messages.push(CodexInputItem::UserTurnStart);
                 request.messages.push(task);
                 request.max_tokens = grapt_provider::MaxOutputTokens::new(
-                    self.targets.anthropic_max_tokens()?.value().min(8192),
+                    self.targets
+                        .anthropic_max_tokens()
+                        .map_err(SummaryPlanError::AnthropicBudgetUnavailable)?
+                        .value()
+                        .min(8192),
                 )
-                .ok_or("summary output token bound invalid")?;
+                .ok_or(SummaryPlanError::InvalidOutputBound)?;
                 if let Some(grapt_provider::ThinkingConfig::Enabled { budget_tokens }) =
                     request.thinking
                 {
@@ -99,19 +109,24 @@ impl ProductCompactor {
     fn bind_summary(
         &self,
         request: ProviderRequest,
-    ) -> Result<Result<PlannedAttempt, SummaryPlan>, String> {
-        let target = self.targets.issue()?;
+    ) -> Result<Result<PlannedAttempt, SummaryPlan>, SummaryPlanError> {
+        let target = self
+            .targets
+            .issue()
+            .map_err(SummaryPlanError::TargetUnavailable)?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-        builder.model(target).map_err(|error| error.to_string())?;
-        for visibility in super::super::super::production::tool_visibilities(request.tools())
-            .map_err(|error| format!("{error:?}"))?
+        builder
+            .model(target)
+            .map_err(SummaryPlanError::InvalidAuthority)?;
+        for visibility in crate::dogfood::production::tool_visibilities(request.tools())
+            .map_err(SummaryPlanError::InvalidToolVisibility)?
         {
             builder
                 .tool(visibility)
-                .map_err(|error| error.to_string())?;
+                .map_err(SummaryPlanError::InvalidAuthority)?;
         }
         // An already disabled hosted tool can stay in the request's prefix.
-        if let Some(visibility) = super::super::super::production::hosted_visibility(&request) {
+        if let Some(visibility) = crate::dogfood::production::hosted_visibility(&request) {
             if visibility
                 .ok()
                 .and_then(|visibility| builder.tool(visibility).ok())
@@ -120,7 +135,9 @@ impl ProductCompactor {
                 return Ok(Err(SummaryPlan::ColdHostedToolOffered));
             }
         }
-        let authority = builder.build().map_err(|error| error.to_string())?;
+        let authority = builder
+            .build()
+            .map_err(SummaryPlanError::InvalidAuthority)?;
         if authority.model().model_ref() != request.model() {
             return Ok(Err(SummaryPlan::ColdIssuedModelChanged));
         }
@@ -132,11 +149,18 @@ impl ProductCompactor {
         }))
     }
 
-    pub(super) fn plan(&self, text: &str) -> Result<PlannedAttempt, String> {
-        let target = self.targets.issue()?;
+    pub(super) fn plan(&self, text: &str) -> Result<PlannedAttempt, SummaryPlanError> {
+        let target = self
+            .targets
+            .issue()
+            .map_err(SummaryPlanError::TargetUnavailable)?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-        builder.model(target).map_err(|error| error.to_string())?;
-        let authority = builder.build().map_err(|error| error.to_string())?;
+        builder
+            .model(target)
+            .map_err(SummaryPlanError::InvalidAuthority)?;
+        let authority = builder
+            .build()
+            .map_err(SummaryPlanError::InvalidAuthority)?;
         let input = vec![
             CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,
@@ -162,14 +186,14 @@ impl ProductCompactor {
         &self,
         model: grapt_types::ModelRef,
         input: Vec<CodexInputItem>,
-    ) -> Result<ProviderRequest, String> {
+    ) -> Result<ProviderRequest, SummaryPlanError> {
         Ok(match self.targets.protocol_family() {
             ProtocolFamily::BedrockConverse => {
                 ProviderRequest::BedrockConverse(grapt_provider::BedrockConverseRequest {
                     model,
                     messages: input,
                     max_tokens: grapt_provider::MaxOutputTokens::new(8192)
-                        .ok_or("summary output token bound invalid")?,
+                        .ok_or(SummaryPlanError::InvalidOutputBound)?,
                     tools: Vec::new(),
                     tool_choice: None,
                 })
@@ -181,7 +205,7 @@ impl ProductCompactor {
                     prompt_cache_key: self.routing_session.clone(),
                     max_output_tokens: Some(
                         grapt_provider::MaxOutputTokens::new(8192)
-                            .ok_or("summary output token bound invalid")?,
+                            .ok_or(SummaryPlanError::InvalidOutputBound)?,
                     ),
                     tools: Vec::new(),
                     web_search: None,
@@ -190,9 +214,13 @@ impl ProductCompactor {
             }
             family @ (ProtocolFamily::AnthropicMessages | ProtocolFamily::VertexAnthropic) => {
                 let max_tokens = grapt_provider::MaxOutputTokens::new(
-                    self.targets.anthropic_max_tokens()?.value().min(8192),
+                    self.targets
+                        .anthropic_max_tokens()
+                        .map_err(SummaryPlanError::AnthropicBudgetUnavailable)?
+                        .value()
+                        .min(8192),
                 )
-                .ok_or("summary output token bound invalid")?;
+                .ok_or(SummaryPlanError::InvalidOutputBound)?;
                 anthropic_summary_request(family, model, input, max_tokens)
             }
             ProtocolFamily::ChatGptCodex => {
@@ -220,7 +248,11 @@ impl ProductCompactor {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
                     model,
                     messages: input,
-                    max_tokens: Some(self.targets.output_bound(8192)?),
+                    max_tokens: Some(
+                        self.targets
+                            .output_bound(8192)
+                            .map_err(SummaryPlanError::OutputBudgetUnavailable)?,
+                    ),
                     tools: Vec::new(),
                     tool_choice: None,
                 })
@@ -277,7 +309,7 @@ fn compatible_summary_request(
     model: grapt_types::ModelRef,
     input: Vec<CodexInputItem>,
     routing_session: Option<grapt_provider::PromptCacheKey>,
-) -> Result<ProviderRequest, String> {
+) -> Result<ProviderRequest, SummaryPlanError> {
     let request = grapt_provider::OpenAiCompatibleRequest {
         reasoning_replay: Default::default(),
         prompt_cache: grapt_provider::CompatiblePromptCache::Off,
@@ -285,7 +317,7 @@ fn compatible_summary_request(
         messages: input,
         max_tokens: Some(
             grapt_provider::request::MaxOutputTokens::new(8192)
-                .ok_or("summary output token bound invalid")?,
+                .ok_or(SummaryPlanError::InvalidOutputBound)?,
         ),
         tools: Vec::new(),
         tool_choice: None,
@@ -355,7 +387,10 @@ impl ProductCompactor {
                 // quoted as data) does. Rejecting a provider response does not
                 // invalidate the coding prefix. The fallback still offers the
                 // same tools, with effects withheld.
-                let (warm, plan, why) = match self.warm_plan().map_err(failed)? {
+                let (warm, plan, why) = match self
+                    .warm_plan()
+                    .map_err(|error| failed(error.to_string()))?
+                {
                     Ok(warm) => match overflow(&warm, true)? {
                         None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
                         Some(why) => (
@@ -379,7 +414,9 @@ impl ProductCompactor {
         };
         let mut shrinks = 0;
         loop {
-            let cold = self.plan(&prepared.text).map_err(failed)?;
+            let cold = self
+                .plan(&prepared.text)
+                .map_err(|error| failed(error.to_string()))?;
             let Some(why) = overflow(&cold, false)? else {
                 return Ok((prepared, cold, plan));
             };
@@ -387,7 +424,7 @@ impl ProductCompactor {
             let quoted = shrinks < MAX_OVERFLOW_TRIES
                 && prepared
                     .requote(usize::try_from(*history).unwrap_or(usize::MAX))
-                    .map_err(failed)?;
+                    .map_err(|error| failed(error.to_string()))?;
             if !quoted {
                 self.failure_cause = Some(Cause::Context);
                 return Err(CompactionFailure::NoProgress {
@@ -402,5 +439,28 @@ impl ProductCompactor {
                 self.continuation.session
             ));
         }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum SummaryPlanError {
+    #[error("summary output token bound invalid")]
+    InvalidOutputBound,
+    #[error("{0}")]
+    InvalidAuthority(#[source] grapt_config::policy::PolicyError),
+    #[error("{0:?}")]
+    InvalidToolVisibility(String),
+    #[error("{0}")]
+    TargetUnavailable(String),
+    #[error("{0}")]
+    OutputBudgetUnavailable(String),
+    #[error("{0}")]
+    AnthropicBudgetUnavailable(String),
+}
+
+#[cfg(test)]
+impl From<SummaryPlanError> for String {
+    fn from(error: SummaryPlanError) -> Self {
+        error.to_string()
     }
 }

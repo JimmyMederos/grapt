@@ -8,7 +8,7 @@ pub(super) fn public_ended(
     descriptor: &CompactionDescriptor,
     text: &str,
     recent: &grapt_api::u3a::Utf16Text,
-) -> Result<grapt_api::u3a::DogfoodEvent, String> {
+) -> Result<grapt_api::u3a::DogfoodEvent, CompactionEventError> {
     use grapt_api::u3a::{
         AggregateIdDto, CompactionEndedData, CompactionReason, DogfoodEvent, DurableEvent,
         DurableEventRef, FiniteF64, WireId,
@@ -16,21 +16,37 @@ pub(super) fn public_ended(
     let session = descriptor.source_session();
     let reason = match descriptor.trigger() {
         CompactionTrigger::UserRequested => CompactionReason::Manual,
-        _ => CompactionReason::Auto,
+        CompactionTrigger::ContextOverflow
+        | CompactionTrigger::PolicyThreshold
+        | CompactionTrigger::EmergencyHeadroom
+        | CompactionTrigger::StructuralBound => CompactionReason::Auto,
     };
     Ok(DogfoodEvent::CompactionEnded(DurableEvent::new(
-        WireId::parse(event.as_str().to_owned()).ok_or("compaction event identity is invalid")?,
-        FiniteF64::try_new(created as f64).map_err(str::to_owned)?,
+        WireId::parse(event.as_str().to_owned()).ok_or(CompactionEventError::InvalidEventId)?,
+        FiniteF64::try_new(created as f64).map_err(CompactionEventError::InvalidTimestamp)?,
         DurableEventRef::new(
-            AggregateIdDto::try_new(session.as_str()).map_err(str::to_owned)?,
+            AggregateIdDto::try_new(session.as_str())
+                .map_err(CompactionEventError::InvalidAggregateId)?,
             seq.into(),
         ),
         CompactionEndedData::new(
             WireId::parse(session.as_str().to_owned())
-                .ok_or("compaction session identity is invalid")?,
+                .ok_or(CompactionEventError::InvalidSessionId)?,
             reason,
             text.to_owned(),
             recent.to_owned(),
         ),
     )))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CompactionEventError {
+    #[error("compaction event identity is invalid")]
+    InvalidEventId,
+    #[error("compaction session identity is invalid")]
+    InvalidSessionId,
+    #[error("{0}")]
+    InvalidTimestamp(&'static str),
+    #[error("{0}")]
+    InvalidAggregateId(&'static str),
 }

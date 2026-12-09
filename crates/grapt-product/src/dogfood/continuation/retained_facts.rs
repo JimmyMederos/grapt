@@ -27,7 +27,7 @@ pub(super) fn retained_facts<S: grapt_session::inbox::ExposedStore>(
     session: &SessionId,
     current: &MessageId,
     until: grapt_types::EventSeq,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, RetainedFactsError> {
     let mut facts = String::new();
     user_inputs(inbox, session, current, until, &mut facts)?;
     tool_ledger(inbox.store(), artifacts, session, until, &mut facts)?;
@@ -40,7 +40,7 @@ fn user_inputs<S: grapt_session::inbox::ExposedStore>(
     current: &MessageId,
     until: grapt_types::EventSeq,
     facts: &mut String,
-) -> Result<(), String> {
+) -> Result<(), RetainedFactsError> {
     let users = match inbox.promoted_messages_window(session, until, MAX_CONTINUATION_ROWS) {
         Ok(users) => users,
         Err(grapt_session::inbox::InboxError::PromotedPageTooLong { .. }) => {
@@ -49,7 +49,7 @@ fn user_inputs<S: grapt_session::inbox::ExposedStore>(
             );
             return Ok(());
         }
-        Err(error) => return Err(format!("earlier user inputs are unreadable: {error}")),
+        Err(error) => return Err(RetainedFactsError::EarlierInputsUnreadable(error)),
     };
     let users = users
         .iter()
@@ -100,8 +100,8 @@ fn user_inputs<S: grapt_session::inbox::ExposedStore>(
 
 /// A JSON string literal of `text`, cut at a character boundary when it does
 /// not fit `limit` bytes, or `None` when not even a marker fits.
-fn quote(text: &str, limit: usize) -> Result<Option<String>, String> {
-    let encode = |text: &str| serde_json::to_string(text).map_err(|error| error.to_string());
+fn quote(text: &str, limit: usize) -> Result<Option<String>, RetainedFactsError> {
+    let encode = |text: &str| serde_json::to_string(text).map_err(RetainedFactsError::EncodeQuote);
     let whole = encode(text)?;
     if whole.len() <= limit {
         return Ok(Some(whole));
@@ -149,7 +149,7 @@ pub(super) fn tool_ledger(
     session: &SessionId,
     until: grapt_types::EventSeq,
     facts: &mut String,
-) -> Result<(), String> {
+) -> Result<(), RetainedFactsError> {
     let terminals = model_terminals(store, session, None, until, MAX_LEDGER_CALLS + 1)?;
     if terminals.is_empty() {
         return Ok(());
@@ -182,7 +182,7 @@ pub(super) fn called(
     session: &SessionId,
     call: &ToolCallId,
     until: grapt_types::EventSeq,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<Option<(String, String)>, RetainedFactsError> {
     let window = BoundedWindow {
         from: None,
         until: Some(until),
@@ -242,14 +242,14 @@ pub(super) fn model_terminals(
     after: Option<grapt_types::EventSeq>,
     until: grapt_types::EventSeq,
     limit: usize,
-) -> Result<Vec<(u64, session_tool_terminal::ToolTerminalFact)>, String> {
+) -> Result<Vec<(u64, session_tool_terminal::ToolTerminalFact)>, RetainedFactsError> {
     let after = after
         .map(|after| i64::try_from(after.value()))
         .transpose()
-        .map_err(|_| "tool window exceeds SQLite range")?
+        .map_err(RetainedFactsError::WindowOutOfRange)?
         .unwrap_or(-1);
-    let until = i64::try_from(until.value()).map_err(|_| "retained cut exceeds SQLite range")?;
-    let limit = i64::try_from(limit).map_err(|_| "invalid ledger bound")?;
+    let until = i64::try_from(until.value()).map_err(RetainedFactsError::CutOutOfRange)?;
+    let limit = i64::try_from(limit).map_err(RetainedFactsError::LedgerBoundOutOfRange)?;
     let data = grapt_store::stored_terminal::bounded_column("e.data");
     let mut statement = store
         .connection()
@@ -264,7 +264,7 @@ pub(super) fn model_terminals(
                    AND json_extract(n.data, '$.call') = json_extract(e.data, '$.call'))
              ORDER BY e.seq DESC LIMIT ?3"
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(RetainedFactsError::Sqlite)?;
     let rows = statement
         .query_map((session.as_str(), until, limit, after), |row| {
             Ok((
@@ -272,17 +272,48 @@ pub(super) fn model_terminals(
                 grapt_store::stored_terminal::classify(row, 1)?,
             ))
         })
-        .map_err(|error| format!("tool ledger query failed: {error}"))?;
+        .map_err(RetainedFactsError::UnreadableLedger)?;
     let mut terminals = Vec::new();
     for row in rows {
-        let (seq, data) = row.map_err(|error| error.to_string())?;
-        let seq = u64::try_from(seq).map_err(|_| "tool terminal has negative sequence")?;
+        let (seq, data) = row.map_err(RetainedFactsError::Sqlite)?;
+        let seq = u64::try_from(seq).map_err(RetainedFactsError::NegativeTerminalSequence)?;
         let StoredTerminal::Readable(fact) = data else {
             continue;
         };
         terminals.push((seq, fact));
     }
     Ok(terminals)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::continuation) enum RetainedFactsError {
+    #[error("{0}")]
+    EncodeQuote(#[source] serde_json::Error),
+    #[error("{0}")]
+    Sqlite(#[source] rusqlite::Error),
+    #[error("tool ledger query failed: {0}")]
+    UnreadableLedger(#[source] rusqlite::Error),
+    #[error("earlier user inputs are unreadable: {0}")]
+    EarlierInputsUnreadable(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
+    #[error("{0}")]
+    UnreadableWindow(#[from] super::recent::WindowError),
+    #[error("tool window exceeds SQLite range")]
+    WindowOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("retained cut exceeds SQLite range")]
+    CutOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("invalid ledger bound")]
+    LedgerBoundOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("tool terminal has negative sequence")]
+    NegativeTerminalSequence(#[source] std::num::TryFromIntError),
+}
+
+#[cfg(test)]
+impl From<RetainedFactsError> for String {
+    fn from(error: RetainedFactsError) -> Self {
+        error.to_string()
+    }
 }
 
 #[cfg(test)]

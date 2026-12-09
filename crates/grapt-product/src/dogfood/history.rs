@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use super::ServerApplication;
 mod index;
-pub(crate) use index::recovery_point;
+pub(crate) use index::{recovery_point, RecoveryPointError};
 mod omitted;
 mod page_bytes;
 pub(crate) use omitted::OmittedItems;
@@ -45,15 +45,24 @@ pub(crate) struct MessagePage {
 }
 
 /// Resume older history directly from a trusted compaction recovery anchor.
-pub(crate) fn older_cursor(message: &MessageId) -> Result<String, String> {
-    let id = WireId::parse(message.as_str().to_owned()).ok_or("invalid recovery identity")?;
+pub(crate) fn older_cursor(message: &MessageId) -> Result<String, RecoveryCursorError> {
+    let id =
+        WireId::parse(message.as_str().to_owned()).ok_or(RecoveryCursorError::InvalidIdentity)?;
     serde_json::to_vec(&Cursor {
         id,
         order: Order::Desc,
         direction: Direction::Next,
     })
     .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
-    .map_err(|error| error.to_string())
+    .map_err(RecoveryCursorError::EncodingFailed)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecoveryCursorError {
+    #[error("invalid recovery identity")]
+    InvalidIdentity,
+    #[error("{0}")]
+    EncodingFailed(#[source] serde_json::Error),
 }
 
 fn invalid_cursor() -> SessionMessagesApplicationError {
