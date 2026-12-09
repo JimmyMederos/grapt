@@ -4,7 +4,9 @@
 use super::draft::DraftFile;
 use crate::external_editor::EditorError;
 use rustix::{
-    process::{kill_process_group, waitpid, Pid, Signal, WaitOptions},
+    process::{
+        kill_process_group, waitid, waitpid, Pid, Signal, WaitId, WaitIdOptions, WaitOptions,
+    },
     termios::{tcgetattr, tcgetpgrp, tcsetattr, tcsetpgrp, OptionalActions, Termios},
 };
 use std::{
@@ -61,11 +63,12 @@ pub(super) enum Ended {
     Cancelled,
 }
 
-/// The editor's process group. Dropping it kills every member still alive and
-/// reaps the leader if the wait did not.
+/// The editor's process group. The wait only observes the leader's exit and
+/// leaves it unreaped, so the group id stays owned: dropping it kills every
+/// member still alive while no other group can hold that id, then reaps the
+/// leader.
 pub(super) struct Job {
     group: Pid,
-    reaped: bool,
 }
 
 impl Job {
@@ -90,7 +93,6 @@ impl Job {
             .map_err(EditorError::Spawn)?;
         let job = Self {
             group: Pid::from_child(&child),
-            reaped: false,
         };
         job.foreground(terminal).map_err(EditorError::Spawn)?;
         Ok(job)
@@ -104,25 +106,29 @@ impl Job {
         Ok(())
     }
 
-    pub(super) fn wait(
-        &mut self,
-        cancel: &AtomicBool,
-        terminal: &File,
-    ) -> Result<Ended, EditorError> {
+    pub(super) fn wait(&self, cancel: &AtomicBool, terminal: &File) -> Result<Ended, EditorError> {
         loop {
-            match waitpid(
-                Some(self.group),
-                WaitOptions::NOHANG | WaitOptions::UNTRACED,
+            // One query sees an exit or a stop without consuming either: a
+            // stop-only query fails once the leader has exited.
+            let changed = waitid(
+                WaitId::Pid(self.group),
+                WaitIdOptions::EXITED
+                    | WaitIdOptions::STOPPED
+                    | WaitIdOptions::NOHANG
+                    | WaitIdOptions::NOWAIT,
             )
-            .map_err(|error| EditorError::Wait(error.into()))?
-            {
+            .map_err(|error| EditorError::Wait(error.into()))?;
+            match changed {
                 // The interface has no job control to resume a suspended
-                // editor from, so a suspension is refused by continuing it.
-                Some((_, status)) if status.stopped() => {
+                // editor from: consume the stop and refuse it by continuing.
+                Some(status) if status.stopped() => {
+                    let _ = waitid(
+                        WaitId::Pid(self.group),
+                        WaitIdOptions::STOPPED | WaitIdOptions::NOHANG,
+                    );
                     let _ = self.foreground(terminal);
                 }
-                Some((_, status)) => {
-                    self.reaped = true;
+                Some(status) => {
                     if let Some(code) = status.exit_status() {
                         return Ok(Ended::Exited(code));
                     }
@@ -140,14 +146,11 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // A group lives while any member does, so its id cannot be reused here.
+        // The leader is not reaped yet, so this id still names only this job.
         let _ = kill_process_group(self.group, Signal::KILL);
         for _ in 0..REAP_POLLS {
-            if self.reaped {
-                return;
-            }
             match waitpid(Some(self.group), WaitOptions::NOHANG) {
-                Ok(Some(_)) | Err(_) => self.reaped = true,
+                Ok(Some(_)) | Err(_) => return,
                 Ok(None) => std::thread::sleep(POLL),
             }
         }

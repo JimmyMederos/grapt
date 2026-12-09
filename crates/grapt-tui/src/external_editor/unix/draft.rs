@@ -13,14 +13,11 @@ use std::{
 pub(super) struct DraftFile {
     directory: PathBuf,
     path: PathBuf,
-    /// The draft already ended in `\r`, so the newline written after it made
-    /// a CRLF that belongs to the draft.
-    carriage_return: bool,
 }
 
 impl DraftFile {
-    /// Editors expect a file to end in a newline, so one is written after the
-    /// draft and only that one is removed again on the way back.
+    /// The file holds the draft's exact bytes, and its exact bytes come back:
+    /// whatever line endings the editor saves are the user's.
     pub(super) fn create(draft: &str) -> io::Result<Self> {
         let base = std::env::temp_dir();
         for attempt in 0..64_u32 {
@@ -33,7 +30,6 @@ impl DraftFile {
             let file = Self {
                 path: directory.join("draft.md"),
                 directory,
-                carriage_return: draft.ends_with('\r'),
             };
             let mut out = OpenOptions::new()
                 .write(true)
@@ -41,7 +37,6 @@ impl DraftFile {
                 .mode(0o600)
                 .open(&file.path)?;
             out.write_all(draft.as_bytes())?;
-            out.write_all(b"\n")?;
             return Ok(file);
         }
         Err(io::Error::new(
@@ -66,21 +61,15 @@ impl DraftFile {
         if !file.metadata().map_err(EditorError::Read)?.is_file() {
             return Err(EditorError::NotRegular);
         }
-        // Room for the draft and one CRLF, plus one byte that proves overflow.
-        let ceiling = crate::MAX_DRAFT + 2;
+        // One byte past the limit proves overflow without reading further.
         let mut bytes = Vec::new();
-        file.take(ceiling as u64 + 1)
+        file.take(crate::MAX_DRAFT as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(EditorError::Read)?;
-        if bytes.len() > ceiling {
+        if bytes.len() > crate::MAX_DRAFT {
             return Err(EditorError::TooLarge);
         }
-        let text = String::from_utf8(bytes).map_err(EditorError::NotText)?;
-        let text = drop_written_newline(text, self.carriage_return);
-        if text.len() > crate::MAX_DRAFT {
-            return Err(EditorError::TooLarge);
-        }
-        Ok(text)
+        String::from_utf8(bytes).map_err(EditorError::NotText)
     }
 }
 
@@ -90,20 +79,9 @@ impl Drop for DraftFile {
     }
 }
 
-/// Remove the line ending this file gained, keeping every one the draft had.
-/// An editor that saves with CRLF endings turns the written `\n` into `\r\n`.
-fn drop_written_newline(mut text: String, carriage_return: bool) -> String {
-    if text.ends_with("\r\n") && !carriage_return {
-        text.truncate(text.len() - 2);
-    } else if text.ends_with('\n') {
-        text.pop();
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{drop_written_newline, DraftFile};
+    use super::DraftFile;
     use crate::external_editor::EditorError;
 
     #[test]
@@ -119,15 +97,5 @@ mod tests {
         drop(draft);
         assert!(!directory.exists());
         Ok(())
-    }
-
-    #[test]
-    fn only_the_written_line_ending_is_removed() {
-        assert_eq!(drop_written_newline("a\n".into(), false), "a");
-        assert_eq!(drop_written_newline("a\n\n".into(), false), "a\n");
-        assert_eq!(drop_written_newline("a\r\n".into(), false), "a");
-        assert_eq!(drop_written_newline("a\r\n".into(), true), "a\r");
-        assert_eq!(drop_written_newline("a".into(), false), "a");
-        assert_eq!(drop_written_newline(String::new(), false), "");
     }
 }

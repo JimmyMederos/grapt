@@ -25,7 +25,7 @@ if mode in ('raw', 'wrapped'):
     while True: time.sleep(1)
 if mode == 'same': sys.exit(0)
 line = sys.stdin.readline().strip()
-with open(path, 'w') as out: out.write(draft[:-1] + ' ' + line + '\\n')
+with open(path, 'w') as out: out.write(draft + ' ' + line)
 sys.exit(3 if mode == 'fail' else 0)
 '''
 # A wrapper whose shell outlives SIGHUP and SIGTERM, with the editor as its
@@ -53,8 +53,13 @@ def open_editor():
     report = json.load(open(marks))
     os.unlink(marks)
     return report
+def state(pid):
+    try:
+        with open('/proc/%d/stat' % pid) as stat: return stat.read().split(')')[-1].split()[0]
+    except OSError: return 'gone'
 def taken_back():
-    assert pump(10, lambda: b'\x1b[?1049h' in output and not cooked(slave)), 'terminal not taken back'
+    assert pump(10, lambda: b'\x1b[?1049h' in output and not cooked(slave)), \
+        'terminal not taken back; interface state %s, output %r' % (state(child.pid), bytes(output[-300:]))
 def exits_with_launcher_modes():
     child.send_signal(signal.SIGTERM)
     assert pump(5, lambda: child.poll() is not None), 'did not exit'
@@ -97,17 +102,20 @@ try:
         assert termios.tcgetattr(slave) == launcher, "terminal modes differ from the launcher's"
         assert not os.path.exists(os.path.dirname(report['path'])), 'draft directory left behind'
     elif mode == 'same':
-        assert report['draft'] == 'draft-before\n\n', report
+        assert report['draft'] == 'draft-before\n', report
         assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
         taken_back()
+        assert pump(5, lambda: b'Draft updated from the editor' in output), 'the draft did not come back'
+        output.clear()
         # An unchanged draft survives a second round trip byte for byte.
         again = open_editor()
         assert again['draft'] == report['draft'], (report['draft'], again['draft'])
         assert pump(10, lambda: not alive(again['pid'])), 'editor never finished'
         taken_back()
+        assert pump(5, lambda: b'Draft updated from the editor' in output), 'the draft did not come back'
         exits_with_launcher_modes()
     else:
-        assert report['draft'] == 'draft-before\n', report
+        assert report['draft'] == 'draft-before', report
         # Keystrokes reach the editor, never the parked interface.
         os.write(master, b'typed-in-editor\n')
         assert pump(10, lambda: not alive(report['pid'])), 'editor never finished'
@@ -116,8 +124,10 @@ try:
             assert sequence in output, 'missing %r after the editor' % sequence
         # The cooked terminal echoed the editor's input; only the repaint counts.
         repaint = lambda: bytes(output[output.rfind(b'\x1b[?1049h'):])
-        expected = b'draft-before typed-in-editor' if mode == 'edit' else b'draft kept'
+        expected = b'draft-before typed-in-editor' if mode == 'edit' else b'exited with status 3; draft kept'
         assert pump(10, lambda: expected in repaint()), 'missing %r in %r' % (expected, repaint()[-600:])
+        if mode == 'edit':
+            assert b'Draft updated from the editor' in repaint(), repaint()[-600:]
         if mode == 'fail':
             assert b'draft-before' in repaint(), 'the kept draft is not shown'
             assert b'typed-in-editor' not in repaint(), 'a failed edit replaced the draft'

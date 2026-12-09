@@ -127,9 +127,9 @@ fn editor_command() -> Option<String> {
         .find(|value| !value.is_empty())
 }
 
-/// Guards drop in reverse order: the job is stopped and reaped, then the
-/// terminal's foreground group and modes are restored, then the draft
-/// directory is removed. Each runs on success, refusal and cancel alike.
+/// The job is stopped and reaped, then the terminal's foreground group and
+/// modes are restored, before the draft is read back; the draft directory is
+/// removed last. Each step runs on success, refusal and cancel alike.
 fn edit(editor: &str, draft: &str, cancel: &AtomicBool) -> Result<String, EditorError> {
     job::block_terminal_stop().map_err(EditorError::Spawn)?;
     let file = draft::DraftFile::create(draft).map_err(EditorError::Draft)?;
@@ -138,11 +138,11 @@ fn edit(editor: &str, draft: &str, cancel: &AtomicBool) -> Result<String, Editor
         .write(true)
         .open("/dev/tty")
         .map_err(EditorError::Spawn)?;
-    let _launcher = job::Launcher::capture(&terminal).map_err(EditorError::Spawn)?;
-    let mut editor = job::Job::start(editor, &file, &terminal)?;
-    let ended = editor.wait(cancel, &terminal)?;
-    drop(editor);
-    match ended {
+    let launcher = job::Launcher::capture(&terminal).map_err(EditorError::Spawn)?;
+    let ended =
+        job::Job::start(editor, &file, &terminal).and_then(|editor| editor.wait(cancel, &terminal));
+    drop(launcher);
+    match ended? {
         job::Ended::Exited(0) => file.read(),
         job::Ended::Exited(code) => Err(EditorError::ExitCode(code)),
         job::Ended::Signaled(signal) => Err(EditorError::Signaled(signal)),
