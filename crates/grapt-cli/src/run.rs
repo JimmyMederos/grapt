@@ -200,7 +200,6 @@ impl Runner {
     pub fn with_images(
         mut self,
         images: Vec<grapt_api::u3a::PromptInputFileAttachmentDto>,
-        output_schema: Option<std::sync::Arc<grapt_schema::JsonSchema>>,
     ) -> Self {
         self.images = images;
         self
