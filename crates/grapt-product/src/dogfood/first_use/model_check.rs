@@ -31,7 +31,7 @@ pub(crate) enum ModelCheckError {
     #[error("model snapshot exceeds its byte bound")]
     SnapshotBound,
     #[error("{0}")]
-    Inventory(String),
+    Inventory(#[source] grapt_platform::InventoryError),
     #[error("chosen first-run model is not issuable")]
     ModelNotIssuable,
     #[error("chosen first-run model inventory is missing a positive context limit")]
@@ -94,6 +94,23 @@ mod tests {
             .and_then(|cause| cause.downcast_ref::<serde_json::Error>());
         assert!(source.is_some_and(serde_json::Error::is_eof));
         assert_eq!(error.to_string(), "model preflight input is malformed");
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_refusals_keep_their_typed_cause() -> Result<(), String> {
+        use std::error::Error;
+        let request = json!({"catalog": {}, "listing": {}, "model": "m",
+            "provider": "unknown-provider", "source": "unknown-source",
+            "family": "unknown-family"});
+        let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+        let Err(error) = check(&mut bytes.as_slice()) else {
+            panic!("an unsupported composition was accepted");
+        };
+        assert!(matches!(error, ModelCheckError::Inventory(_)));
+        assert!(Error::source(&error).is_some_and(|cause| cause
+            .downcast_ref::<grapt_platform::InventoryError>()
+            .is_some()));
         Ok(())
     }
 

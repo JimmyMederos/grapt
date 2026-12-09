@@ -1,14 +1,19 @@
 //! Effective image modality: explicit account data precedes catalog metadata.
 use serde_json::Value;
 
-pub(super) fn supports_images(metadata: &Value, account: Option<&Value>) -> Result<bool, String> {
+use super::InventoryError;
+
+pub(super) fn supports_images(
+    metadata: &Value,
+    account: Option<&Value>,
+) -> Result<bool, InventoryError> {
     let input = match account {
         Some(input) => Some(input),
         None => match metadata.get("modalities") {
             None => None,
             Some(modalities) => modalities
                 .as_object()
-                .ok_or("model modalities is not an object")?
+                .ok_or(InventoryError::ModalitiesNotObject)?
                 .get("input"),
         },
     };
@@ -19,7 +24,7 @@ pub(super) fn supports_images(metadata: &Value, account: Option<&Value>) -> Resu
         .as_array()
         .filter(|input| !input.is_empty() && input.len() <= super::MAX_MODALITIES)
         .and_then(|input| input.iter().map(Value::as_str).collect())
-        .ok_or("model input modalities is not a bounded string array")?;
+        .ok_or(InventoryError::InputModalitiesUnreadable)?;
     Ok(modalities.contains(&"image"))
 }
 
@@ -29,7 +34,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn explicit_account_modalities_override_stale_public_metadata() -> Result<(), String> {
+    fn explicit_account_modalities_override_stale_public_metadata(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let public = json!({"modalities":{"input":["text","image"]}});
         assert!(supports_images(&public, None)?);
         assert!(!supports_images(&public, Some(&json!(["text"])))?);

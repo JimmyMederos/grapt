@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-fn inventory(models: Value, rows: Value) -> Result<ModelInventory, String> {
+fn inventory(models: Value, rows: Value) -> Result<ModelInventory, InventoryError> {
     ModelInventory::first_run(
         json!({"openai":{"id":"openai","models":models}}),
         json!({"data":rows}),
@@ -12,7 +12,8 @@ fn inventory(models: Value, rows: Value) -> Result<ModelInventory, String> {
 }
 
 #[test]
-fn sc_fr01_live_context_admits_a_model_without_public_catalog_metadata() -> Result<(), String> {
+fn sc_fr01_live_context_admits_a_model_without_public_catalog_metadata(
+) -> Result<(), Box<dyn std::error::Error>> {
     let inventory = inventory(
         json!({}),
         json!([{"id":"qwen3.8-27b","max_model_len":200000}]),
@@ -34,7 +35,7 @@ fn sc_fr01_live_context_admits_a_model_without_public_catalog_metadata() -> Resu
 
 #[test]
 fn sc_fr01_unknown_context_remains_unknown_instead_of_zero_or_a_guessed_window(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let inventory = inventory(json!({}), json!([{"id":"unannounced-model"}]))?;
     let row = inventory
         .available()
@@ -48,7 +49,7 @@ fn sc_fr01_unknown_context_remains_unknown_instead_of_zero_or_a_guessed_window(
 
 #[test]
 fn sc_fr01_public_image_models_without_context_do_not_hide_other_listed_models(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let inventory = inventory(
         json!({"image-model":{"id":"image-model","limit":{"context":0,"output":0}}}),
         json!([{"id":"image-model"},{"id":"chat-model","max_model_len":16000}]),
@@ -60,7 +61,8 @@ fn sc_fr01_public_image_models_without_context_do_not_hide_other_listed_models(
 }
 
 #[test]
-fn sc_fr01_provider_context_cannot_expand_the_public_context_ceiling() -> Result<(), String> {
+fn sc_fr01_provider_context_cannot_expand_the_public_context_ceiling(
+) -> Result<(), Box<dyn std::error::Error>> {
     let models = json!({"model-a":{"id":"model-a","limit":{"context":32000,"output":1024}}});
     for (advertised, expected) in [(16000, 16000), (64000, 32000)] {
         let inventory = inventory(
@@ -90,7 +92,7 @@ fn sc_fr01_unreadable_limits_are_refused_without_becoming_unknown() {
 
 #[test]
 fn sc_fr01_endpoint_reported_fields_fill_metadata_without_inventing_absent_ones(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let listed = inventory(
         json!({}),
         json!([{"id":"vendor/model","max_model_len":500000,
@@ -128,7 +130,8 @@ fn sc_fr01_endpoint_reported_fields_fill_metadata_without_inventing_absent_ones(
 }
 
 #[test]
-fn sc_fr01_listed_models_never_borrow_another_providers_metadata() -> Result<(), String> {
+fn sc_fr01_listed_models_never_borrow_another_providers_metadata(
+) -> Result<(), Box<dyn std::error::Error>> {
     let inventory = ModelInventory::first_run(
         json!({
             "openai":{"id":"openai","models":{}},
@@ -150,7 +153,8 @@ fn sc_fr01_listed_models_never_borrow_another_providers_metadata() -> Result<(),
 }
 
 #[test]
-fn review_existing_provider_listing_accepts_an_unrelated_null_field() -> Result<(), String> {
+fn review_existing_provider_listing_accepts_an_unrelated_null_field(
+) -> Result<(), Box<dyn std::error::Error>> {
     let listed = inventory(
         json!({}),
         json!([{"id":"model-a","max_model_len":16000,"supported_parameters":null}]),
@@ -161,7 +165,8 @@ fn review_existing_provider_listing_accepts_an_unrelated_null_field() -> Result<
 }
 
 #[test]
-fn review_endpoint_input_modalities_preserve_existing_output_modalities() -> Result<(), String> {
+fn review_endpoint_input_modalities_preserve_existing_output_modalities(
+) -> Result<(), Box<dyn std::error::Error>> {
     let listed = inventory(
         json!({"model-a":{"id":"model-a","limit":{"context":32000,"output":1024},
             "modalities":{"input":["text"],"output":["text"]}}}),
@@ -180,11 +185,17 @@ fn review_invalid_catalog_limit_remains_a_named_refusal() {
         json!({"model-a":{"id":"model-a","limit":"unreadable"}}),
         json!([{"id":"model-a","max_completion_tokens":1024}]),
     );
-    assert!(matches!(result, Err(error) if error == "model limits is not an object"));
+    let error = match result {
+        Err(error) => error,
+        Ok(_) => panic!("an unreadable catalog limit was admitted"),
+    };
+    assert!(matches!(error, InventoryError::LimitsNotObject));
+    assert_eq!(error.to_string(), "model limits is not an object");
 }
 
 #[test]
-fn review_a_malformed_remote_context_is_unknown_not_a_refusal() -> Result<(), String> {
+fn review_a_malformed_remote_context_is_unknown_not_a_refusal(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Drives the same function provider_listing uses for that field: a remote
     // report it cannot read must leave the field unknown, never refuse a
     // listing that was valid before enrichment.
@@ -203,7 +214,8 @@ fn review_a_malformed_remote_context_is_unknown_not_a_refusal() -> Result<(), St
 }
 
 #[test]
-fn a_listing_refusal_never_repeats_a_model_identity_the_provider_returned() -> Result<(), String> {
+fn a_listing_refusal_never_repeats_a_model_identity_the_provider_returned(
+) -> Result<(), Box<dyn std::error::Error>> {
     for rows in [
         json!([{"id":"provider-chosen-name"},{"id":"provider-chosen-name"}]),
         json!([{"id":"provider-chosen-name","max_model_len":0}]),
@@ -211,7 +223,10 @@ fn a_listing_refusal_never_repeats_a_model_identity_the_provider_returned() -> R
         let Err(refusal) = inventory(json!({}), rows) else {
             return Err("an invalid listing was admitted".into());
         };
-        assert!(!refusal.contains("provider-chosen-name"), "{refusal}");
+        assert!(
+            !refusal.to_string().contains("provider-chosen-name"),
+            "{refusal}"
+        );
     }
     Ok(())
 }

@@ -1,6 +1,8 @@
 //! Standard context windows; extended windows require an explicit override.
 use serde_json::Value;
 
+use super::InventoryError;
+
 const FRESH_MS: i64 = 300_000;
 
 fn bundled(model: &str) -> Option<(u64, u64)> {
@@ -23,7 +25,7 @@ fn bundled(model: &str) -> Option<(u64, u64)> {
     })
 }
 
-fn positive(value: Option<&Value>) -> Result<Option<u64>, String> {
+fn positive(value: Option<&Value>) -> Result<Option<u64>, InventoryError> {
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -31,7 +33,7 @@ fn positive(value: Option<&Value>) -> Result<Option<u64>, String> {
             .filter(|value| *value > 0)
             .filter(|value| value.checked_mul(100).is_some())
             .map(Some)
-            .ok_or_else(|| "ChatGPT context window must be a bounded positive integer".into()),
+            .ok_or(InventoryError::ChatGptWindowInvalid),
     }
 }
 
@@ -39,7 +41,7 @@ pub(super) fn prepare(
     listing: &mut Value,
     now_ms: i64,
     requested: Option<u64>,
-) -> Result<(), String> {
+) -> Result<(), InventoryError> {
     let fresh = listing
         .get("secode_fetched_at_ms")
         .and_then(Value::as_i64)
@@ -50,9 +52,9 @@ pub(super) fn prepare(
     } else {
         listing.get_mut("models").and_then(Value::as_array_mut)
     }
-    .ok_or("ChatGPT discovery must contain a model array")?;
+    .ok_or(InventoryError::ChatGptDiscoveryWithoutModels)?;
     if rows.len() > super::MAX_ACCOUNT_MODELS {
-        return Err("account model count exceeds its bound".into());
+        return Err(InventoryError::AccountModelCountBound);
     }
     for row in rows {
         // Hidden entries need no runnable capacity, as in the inventory owner.
@@ -66,7 +68,7 @@ pub(super) fn prepare(
             .get("slug")
             .or_else(|| row.get("id"))
             .and_then(Value::as_str)
-            .ok_or("account model has no identity")?;
+            .ok_or(InventoryError::ModelWithoutIdentity)?;
         let fallback = bundled(model);
         let declared = positive(row.get("context_window"))?;
         let declared_max = positive(row.get("max_context_window"))?;
@@ -82,14 +84,12 @@ pub(super) fn prepare(
         }
         .or(standard);
         let context = match requested {
-            Some(value) => {
-                value.min(maximum.ok_or("ChatGPT model has no declared maximum for an override")?)
-            }
-            None => standard.ok_or("ChatGPT model has no declared standard context window")?,
+            Some(value) => value.min(maximum.ok_or(InventoryError::ChatGptOverrideWithoutMaximum)?),
+            None => standard.ok_or(InventoryError::ChatGptWithoutStandard)?,
         };
         let fields = row
             .as_object_mut()
-            .ok_or("account model is not an object")?;
+            .ok_or(InventoryError::ModelRowNotObject)?;
         fields.insert("context_window".into(), context.into());
     }
     Ok(())

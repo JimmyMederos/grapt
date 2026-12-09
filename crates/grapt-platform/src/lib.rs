@@ -18,6 +18,9 @@ pub mod profile_configuration;
 mod provider_inputs;
 mod store;
 
+#[cfg(test)]
+mod scratch_root;
+
 use std::path::Path;
 
 use grapt_types::{ClockAuthority, IdAuthority, ResolvedModelTarget};
@@ -36,7 +39,8 @@ pub use integration::{
     IntegrationCredentialRefusal, IntegrationOAuthWrite, ResolvedIntegrationCredential,
 };
 pub use model_inventory::{
-    catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, ModelInventory,
+    catalog_model, offered_variants, AnthropicThinkingMode, ConnectedModel, InventoryError,
+    ModelInventory,
 };
 pub use provider_inputs::{PreparedProviderInputs, ProviderInputParts};
 pub use store::{FirstContactKind, PlatformFirstContact, PlatformStoreRefusal};

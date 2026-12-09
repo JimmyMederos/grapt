@@ -266,11 +266,17 @@ fn p2_a_paged_empty_or_malformed_listing_refuses() -> TestResult {
             "claude-sonnet-4-5",
             listing,
         )?;
+        let error = PublishedConfig::load(&root).err().ok_or(listing)?;
         assert!(
-            matches!(
-                PublishedConfig::load(&root),
-                Err(ConfigPublicationError::Load(_))
-            ),
+            matches!(error, ConfigPublicationError::Load(_)),
+            "{listing}"
+        );
+        // The publication boundary keeps the typed inventory refusal behind
+        // `Error::source` instead of folding it into the message.
+        assert!(
+            std::error::Error::source(&error).is_some_and(|cause| cause
+                .downcast_ref::<grapt_platform::InventoryError>()
+                .is_some()),
             "{listing}"
         );
         std::fs::remove_dir_all(root)?;

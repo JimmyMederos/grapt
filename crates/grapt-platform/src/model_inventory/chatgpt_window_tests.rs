@@ -2,7 +2,8 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn chatgpt_uses_the_standard_window_instead_of_a_stale_extended_listing() -> Result<(), String> {
+fn chatgpt_uses_the_standard_window_instead_of_a_stale_extended_listing(
+) -> Result<(), Box<dyn std::error::Error>> {
     let catalog = json!({"openai":{"id":"openai","models":{
         "gpt-6.1-sol":{"id":"gpt-6.1-sol","family":"gpt","limit":{"context":1050000}}
     }}});

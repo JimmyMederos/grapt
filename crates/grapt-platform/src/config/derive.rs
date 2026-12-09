@@ -690,7 +690,9 @@ pub(super) fn records(
     spec: &CatalogSpec,
 ) -> Result<Vec<ModelCatalogRecord>, ConfigPublicationError> {
     if let Some(inventory) = &spec.inventory {
-        return inventory.records().map_err(ConfigPublicationError::Load);
+        return inventory
+            .records()
+            .map_err(|error| ConfigPublicationError::Load(Box::new(error)));
     }
     let count = spec.variants.len().max(1);
     require_catalog_rows(count)?;
@@ -777,7 +779,7 @@ pub(super) fn load_inventory(
                     &spec.catalog.family,
                     context_window_override(&spec.catalog, resolution)?,
                 )
-                .map_err(ConfigPublicationError::Load)?,
+                .map_err(|error| ConfigPublicationError::Load(Box::new(error)))?,
             ));
         }
         return Ok(());
@@ -796,7 +798,7 @@ pub(super) fn load_inventory(
     let window = context_window_override(&spec.catalog, resolution)?;
     spec.catalog.inventory = Some(Arc::new(
         crate::ModelInventory::load(root, &accounts, window)
-            .map_err(ConfigPublicationError::Load)?,
+            .map_err(|error| ConfigPublicationError::Load(Box::new(error)))?,
     ));
     Ok(())
 }

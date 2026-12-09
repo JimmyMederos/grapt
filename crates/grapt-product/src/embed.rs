@@ -45,9 +45,10 @@ pub enum EmbedError {
     /// Another running host owns this profile.
     #[error("{0}")]
     Contended(String),
-    /// Startup or shutdown was refused.
+    /// Startup or shutdown was refused. The typed refusal, when there is
+    /// one, stays reachable through [`std::error::Error::source`].
     #[error("{0}")]
-    Refused(String),
+    Refused(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The host's records have no file to go to.
     #[error("the embedded host's records need a log file, or they would reach the terminal the interface draws on; install one with grapt_product::install_log_file before anything is logged")]
     Log,
@@ -146,7 +147,8 @@ pub fn start(mode: EmbedMode, ready_allowance: Duration) -> Result<EmbeddedHost,
 /// just made for the profile at `root`, before a host serves it. Serve the
 /// returned root: the canonical one the decision covers.
 pub fn approve(root: &Path, approval: &str) -> Result<PathBuf, EmbedError> {
-    crate::server::install_approval(root, approval).map_err(EmbedError::Refused)
+    crate::server::install_approval(root, approval)
+        .map_err(|error| EmbedError::Refused(Box::new(error)))
 }
 
 impl EmbeddedHost {
@@ -204,7 +206,7 @@ fn failure(error: Failure) -> EmbedError {
             contended: true,
             reason,
         }) => EmbedError::Contended(reason),
-        Failure::Refused(Refusal { reason, .. }) => EmbedError::Refused(reason),
+        Failure::Refused(Refusal { reason, .. }) => EmbedError::Refused(reason.into()),
         Failure::Early => EmbedError::Host(
             "embedded host stopped before it was ready; see its log and retry".to_owned(),
         ),

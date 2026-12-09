@@ -60,15 +60,35 @@ impl ProfileApproval {
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
     }
-    pub fn encoded(&self) -> Result<String, String> {
-        serde_json::to_string(self).map_err(|_| "profile approval cannot be encoded".into())
+    pub fn encoded(&self) -> Result<String, ProfileApprovalError> {
+        serde_json::to_string(self).map_err(ProfileApprovalError::Encode)
     }
-    pub fn decode(text: &str) -> Result<Self, String> {
+    pub fn decode(text: &str) -> Result<Self, ProfileApprovalError> {
         if text.len() > 32 * 1024 {
-            return Err("profile approval exceeds its bound".into());
+            return Err(ProfileApprovalError::ExceedsBound);
         }
-        serde_json::from_str(text).map_err(|_| "profile approval is malformed".into())
+        serde_json::from_str(text).map_err(ProfileApprovalError::Malformed)
     }
+}
+
+/// Why an approved profile's encoding, decoding or installation was refused.
+/// The exact diagnostics the profile-trust rules produced are preserved, and
+/// the causal JSON or filesystem failure stays reachable through
+/// [`std::error::Error::source`] instead of being folded into the message.
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileApprovalError {
+    #[error("profile approval cannot be encoded")]
+    Encode(#[source] serde_json::Error),
+    #[error("profile approval exceeds its bound")]
+    ExceedsBound,
+    #[error("profile approval is malformed")]
+    Malformed(#[source] serde_json::Error),
+    #[error("approved profile capture refused: {:?}", .0.kind())]
+    CaptureRefused(#[source] std::io::Error),
+    #[error("profile changed between authorization and consumption")]
+    Changed,
+    #[error("profile configuration was already installed")]
+    AlreadyInstalled,
 }
 
 pub struct ProfileConfiguration {
@@ -412,15 +432,15 @@ impl ConnectionSource {
 
 /// Install before any configuration, store or service startup. A changed input
 /// refuses; a successful install never consults those mutable files again.
-pub fn install(profile: &Path, approval: &ProfileApproval) -> Result<(), String> {
-    let captured = ProfileConfiguration::capture(profile)
-        .map_err(|error| format!("approved profile capture refused: {:?}", error.kind()))?;
+pub fn install(profile: &Path, approval: &ProfileApproval) -> Result<(), ProfileApprovalError> {
+    let captured =
+        ProfileConfiguration::capture(profile).map_err(ProfileApprovalError::CaptureRefused)?;
     if captured.approval() != approval {
-        return Err("profile changed between authorization and consumption".into());
+        return Err(ProfileApprovalError::Changed);
     }
     ACTIVE
         .set(captured)
-        .map_err(|_| "profile configuration was already installed".into())
+        .map_err(|_| ProfileApprovalError::AlreadyInstalled)
 }
 
 #[derive(Debug)]
@@ -676,6 +696,84 @@ mod command_trust_tests {
             assert!(!approved_source(&approved, &repository, &linked));
         }
         std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod approval_error_tests {
+    use super::*;
+    use crate::scratch_root::ScratchRoot;
+
+    #[test]
+    fn oversized_approvals_refuse_before_decoding() {
+        let error = match ProfileApproval::decode(&" ".repeat(32 * 1024 + 1)) {
+            Err(error) => error,
+            Ok(_) => panic!("an oversized approval was accepted"),
+        };
+        assert!(matches!(error, ProfileApprovalError::ExceedsBound));
+        assert_eq!(error.to_string(), "profile approval exceeds its bound");
+    }
+
+    #[test]
+    fn malformed_approvals_keep_their_json_cause() {
+        let error = match ProfileApproval::decode("{\"canonical\":") {
+            Err(error) => error,
+            Ok(_) => panic!("malformed approval bytes were accepted"),
+        };
+        assert!(matches!(error, ProfileApprovalError::Malformed(_)));
+        assert_eq!(error.to_string(), "profile approval is malformed");
+        assert!(std::error::Error::source(&error)
+            .is_some_and(|cause| cause.downcast_ref::<serde_json::Error>().is_some()));
+    }
+
+    #[test]
+    fn approvals_round_trip_through_their_exact_encoding() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let scratch = ScratchRoot::new("approval-round-trip")?;
+        std::fs::write(scratch.path().join("grapt.jsonc"), b"{}")?;
+        let approval = ProfileConfiguration::capture(scratch.path())?
+            .approval()
+            .clone();
+        let encoded = approval.encoded()?;
+        assert_eq!(ProfileApproval::decode(&encoded)?, approval);
+        Ok(())
+    }
+
+    #[test]
+    fn install_refusals_keep_their_exact_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
+        let approved = ScratchRoot::new("approval-source")?;
+        std::fs::write(approved.path().join("grapt.jsonc"), b"{}")?;
+        let approval = ProfileConfiguration::capture(approved.path())?
+            .approval()
+            .clone();
+
+        // The absent profile is a child this test never created inside its
+        // own owned root: the NotFound refusal needs no deletion of a path
+        // this test does not own.
+        let owned = ScratchRoot::new("approval-missing")?;
+        let error = match install(&owned.path().join("absent-profile"), &approval) {
+            Err(error) => error,
+            Ok(_) => panic!("a missing profile was installed"),
+        };
+        assert!(matches!(error, ProfileApprovalError::CaptureRefused(_)));
+        assert_eq!(
+            error.to_string(),
+            "approved profile capture refused: NotFound"
+        );
+        assert!(std::error::Error::source(&error)
+            .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some()));
+
+        let other = ScratchRoot::new("approval-changed")?;
+        let error = match install(other.path(), &approval) {
+            Err(error) => error,
+            Ok(_) => panic!("changed profile bytes were installed"),
+        };
+        assert!(matches!(error, ProfileApprovalError::Changed));
+        assert_eq!(
+            error.to_string(),
+            "profile changed between authorization and consumption"
+        );
         Ok(())
     }
 }

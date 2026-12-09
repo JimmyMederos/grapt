@@ -86,6 +86,7 @@ mod tests {
             "models.dev-anthropic",
             "anthropic-messages",
         )
+        .map_err(|error| error.to_string())
     }
 
     #[test]

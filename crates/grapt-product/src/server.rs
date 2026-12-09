@@ -359,8 +359,8 @@ fn approved_terminal(
     notify_ready: bool,
 ) -> Result<LaunchReceipt, compose::ProductRefusal> {
     if let Some(encoded) = approval {
-        let root =
-            install_approval(service_root, encoded).map_err(compose::ProductRefusal::Input)?;
+        let root = install_approval(service_root, encoded)
+            .map_err(|error| compose::ProductRefusal::Input(error.to_string()))?;
         compose::run_terminal(&root, notify_ready)
     } else {
         compose::run_terminal(service_root, notify_ready)
@@ -373,7 +373,7 @@ fn approved_terminal(
 pub(crate) fn install_approval(
     service_root: &std::path::Path,
     encoded: &str,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<std::path::PathBuf, grapt_platform::profile_configuration::ProfileApprovalError> {
     use grapt_platform::profile_configuration::{install, ProfileApproval};
     let decision = ProfileApproval::decode(encoded)?;
     install(service_root, &decision)?;

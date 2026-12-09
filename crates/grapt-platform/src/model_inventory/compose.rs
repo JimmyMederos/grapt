@@ -8,12 +8,11 @@ impl ModelInventory {
         window: Option<u64>,
         aliases: &BTreeMap<ProviderId, CatalogAlias>,
         refreshed: BTreeMap<String, serde_json::Map<String, Value>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         // A profile's catalog is written once; newer public records still
         // describe models its providers have started listing since.
-        grapt_connections::catalog::merge_supplement(&mut public)
-            .map_err(|error| error.to_string())?;
+        grapt_connections::catalog::merge_supplement(&mut public)?;
         use grapt_types::ClockAuthority;
         let now = grapt_store::SystemClock.now().as_millis();
         for (provider, listing, metadata, shape) in &mut accounts {
@@ -27,24 +26,22 @@ impl ModelInventory {
                 chatgpt_window::prepare(listing, now, window)?;
             }
         }
-        let providers = public
-            .as_object()
-            .ok_or("model catalog must be an object")?;
+        let providers = public.as_object().ok_or(InventoryError::CatalogNotObject)?;
         if providers.is_empty() || providers.len() > MAX_PROVIDERS {
-            return Err("model catalog provider count is outside its bound".into());
+            return Err(InventoryError::ProviderCountBound);
         }
         let mut count = 0usize;
         for (id, row) in providers {
             if row.get("id").and_then(Value::as_str) != Some(id.as_str()) {
-                return Err(format!("catalog provider identity disagrees with key {id}"));
+                return Err(InventoryError::ProviderIdentityDisagrees { id: id.clone() });
             }
             let models = row
                 .get("models")
                 .and_then(Value::as_object)
-                .ok_or_else(|| format!("provider {id} has no model object"))?;
+                .ok_or_else(|| InventoryError::ProviderWithoutModels { id: id.clone() })?;
             count = count.saturating_add(models.len());
             if count > MAX_MODELS {
-                return Err("model catalog exceeds its model bound".into());
+                return Err(InventoryError::CatalogModelBound);
             }
         }
         let mut projected = providers.clone();
@@ -52,7 +49,7 @@ impl ModelInventory {
             let models = projected
                 .get_mut(&provider)
                 .and_then(|row| row["models"].as_object_mut())
-                .ok_or("refreshed provider is absent from catalog")?;
+                .ok_or(InventoryError::RefreshedProviderAbsent)?;
             models.extend(added);
         }
         let mut codex_connections = BTreeSet::new();
@@ -60,10 +57,7 @@ impl ModelInventory {
         let mut available = Vec::new();
         for (provider, account, metadata, shape) in &accounts {
             if connected.contains(provider) {
-                return Err(format!(
-                    "two configured accounts both claim provider {}",
-                    provider.as_str()
-                ));
+                return Err(InventoryError::DuplicateProviderClaim(provider.clone()));
             }
             connected.push(provider.clone());
             let catalog = aliases
@@ -79,7 +73,7 @@ impl ModelInventory {
                 .get(catalog.as_str())
                 .and_then(|row| row.get("models"))
                 .and_then(Value::as_object)
-                .ok_or("connected provider is absent from catalog")?;
+                .ok_or(InventoryError::ConnectedProviderAbsent)?;
             let first = available.len();
             match shape {
                 DiscoveryShape::Codex => {
@@ -119,7 +113,7 @@ fn display_aliases(
     codex_connections: &BTreeSet<&str>,
     profile: &serde_json::Map<String, Value>,
     refreshed: &serde_json::Map<String, Value>,
-) -> Result<Vec<(String, Value)>, String> {
+) -> Result<Vec<(String, Value)>, InventoryError> {
     let mut rows = Vec::with_capacity(aliases.len());
     for (connection, alias) in aliases {
         let catalogs = if codex_connections.contains(connection.as_str()) {
@@ -129,12 +123,12 @@ fn display_aliases(
         };
         let mut row = catalogs
             .get(alias.provider.as_str())
-            .ok_or("connection catalog provider is absent")?
+            .ok_or(InventoryError::AliasCatalogProviderAbsent)?
             .clone();
         row["id"] = connection.as_str().into();
         if let Some(label) = &alias.label {
             if label.is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
-                return Err("connection label is invalid".into());
+                return Err(InventoryError::LabelInvalid);
             }
             row["name"] = label.as_str().into();
         }
