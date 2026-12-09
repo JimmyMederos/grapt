@@ -35,7 +35,7 @@ pub enum CellSelector<'a> {
     Id(&'a str),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellKind {
     Code,
     Markdown,
@@ -53,7 +53,7 @@ impl CellKind {
 }
 
 /// A borrowed cell. Its fields include metadata, outputs, and extension fields.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct NotebookCell<'a> {
     pub index: usize,
     pub id: Option<&'a str>,

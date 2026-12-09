@@ -1,6 +1,7 @@
 //! A deliberately small, closed command grammar.
 
 mod arg_bound;
+pub mod documents;
 pub mod ephemeral;
 pub mod help;
 pub mod import;
@@ -81,6 +82,7 @@ pub enum AutoReply {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
+    Documents(documents::DocumentsCommand),
     Mcp(mcp::McpCommand),
     Plugin(plugin::PluginCommand),
     Import(import::ImportCommand),
@@ -169,6 +171,7 @@ impl CliCommand {
             "launch" => parse_launch(&rest),
             "attach" => parse_attach(&rest),
             "run" => parse_run(&rest),
+            "documents" => documents::parse(&rest).map(Self::Documents),
             "mcp"
                 if rest.first().is_some_and(|value| {
                     matches!(

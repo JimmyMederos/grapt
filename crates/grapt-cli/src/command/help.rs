@@ -13,12 +13,14 @@ pub enum Topic {
     Attach,
     Acp,
     Login,
+    Documents,
 }
 
 /// Recognize only standalone help forms; never reinterpret an option value.
 pub fn parse(command: &str, rest: &[String]) -> Option<Topic> {
     let (topic, flags) = match command {
         "status" => (Topic::Status, rest),
+        "documents" => (Topic::Documents, rest),
         "run" => (Topic::Run, rest),
         "attach" => (Topic::Attach, rest),
         "acp" => (Topic::Acp, rest),
@@ -51,6 +53,7 @@ impl Topic {
             Self::Attach => ATTACH,
             Self::Acp => ACP,
             Self::Login => LOGIN,
+            Self::Documents => super::documents::HELP,
         }
     }
 }

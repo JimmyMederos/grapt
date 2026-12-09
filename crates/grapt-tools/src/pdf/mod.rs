@@ -85,7 +85,7 @@ fn page_number(input: &str) -> Result<usize, PdfError> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PdfPage {
     pub number: usize,
     pub text: String,
