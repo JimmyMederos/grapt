@@ -101,9 +101,8 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
         .await?;
     drop(held);
 
-    let (read_session, read_execution) = (session.clone(), execution.clone());
     let events = app.on_writer(move |inbox| {
-        grapt_session::execution::read(inbox.store().connection(), &read_session, &read_execution)
+        grapt_session::execution::read(inbox.store().connection(), &session, &execution)
     })??;
     assert_eq!(events.len(), 1, "promoted input did not open an execution");
     assert!(events[0].outcome.is_none());
