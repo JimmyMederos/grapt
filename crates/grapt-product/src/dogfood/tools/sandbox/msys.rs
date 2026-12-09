@@ -29,6 +29,17 @@ pub(in crate::dogfood::tools) struct Mode {
     pub session_granted: bool,
 }
 
+/// Why an MSYS launch could not be pinned to its executable.
+#[cfg(any(windows, test))]
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum MsysError {
+    #[error("MSYS executable identity unavailable: {0}")]
+    Identity(#[source] std::io::Error),
+    /// A refusal receipt: the fallback needs one literal command.
+    #[error("{0}")]
+    CompoundCommand(serde_json::Value),
+}
+
 #[cfg(any(windows, test))]
 pub(in crate::dogfood::tools) fn prepare(
     command: &str,
@@ -36,14 +47,13 @@ pub(in crate::dogfood::tools) fn prepare(
     arguments: &[String],
     cmd_shell: bool,
     environment: &super::super::shell_environment::Environment,
-) -> Result<Option<Launch>, String> {
+) -> Result<Option<Launch>, MsysError> {
     // An explicitly selected MSYS shell is the root of all the approved
     // source. A command-only grant covers its children; Session command-tree
     // consent is applied before this detector by the permission runner.
     if requires_namespace(program) {
         return Ok(Some(Launch {
-            program: std::fs::canonicalize(program)
-                .map_err(|e| format!("MSYS executable identity unavailable: {e}"))?,
+            program: std::fs::canonicalize(program).map_err(MsysError::Identity)?,
             arguments: arguments.to_vec(),
         }));
     }
@@ -54,8 +64,7 @@ pub(in crate::dogfood::tools) fn prepare(
         if let Some(path) = words.first().and_then(|name| resolve(name, environment)) {
             if requires_namespace(&path) {
                 return Ok(Some(Launch {
-                    program: std::fs::canonicalize(path)
-                        .map_err(|e| format!("MSYS executable identity unavailable: {e}"))?,
+                    program: std::fs::canonicalize(path).map_err(MsysError::Identity)?,
                     arguments: words.into_iter().skip(1).collect(),
                 }));
             }
@@ -69,8 +78,11 @@ pub(in crate::dogfood::tools) fn prepare(
             .and_then(|name| resolve(name, environment))
             .is_some_and(|path| requires_namespace(&path))
     }) {
-        return Err(super::refusal(&super::degraded(REASON),
-            "MSYS fallback needs one literal command; split the commands or select its shell explicitly"));
+        return Err(MsysError::CompoundCommand(super::failure_value(
+            &super::degraded(REASON),
+            "MSYS fallback needs one literal command; split the commands or select its shell explicitly",
+            Some(false),
+        )));
     }
     Ok(None)
 }

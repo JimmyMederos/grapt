@@ -184,7 +184,9 @@ fn shell_command(
         }
         ShellLaunch::Exec { program, arguments } => {
             let mut built = windows_spawn::Command::new(program);
-            match super::super::sandbox::windows::forwarded_command(program, arguments)? {
+            match super::super::sandbox::windows::forwarded_command(program, arguments)
+                .map_err(|error| error.to_string())?
+            {
                 Some(command) => {
                     job.observe_msys();
                     command

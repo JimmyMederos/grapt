@@ -15,8 +15,9 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
             std::fs::create_dir(path).map_err(|e| e.to_string())?;
         }
         let sources = || CatalogSources::read(&workspace, CatalogEnvironment::isolated(&root));
-        let default_plan =
-            Plan::read(&workspace, &sources()?)?.ok_or("sandbox did not default on")?;
+        let default_plan = Plan::read(&workspace, &sources()?)
+            .map_err(|e| e.to_string())?
+            .ok_or("sandbox did not default on")?;
         assert!(default_plan.network);
         // When `workspace` lives under `std::env::temp_dir()`, the shared
         // ancestor temp directory must NOT be added to `writable`, so Linux
@@ -34,7 +35,9 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         assert!(
-            Plan::read(&workspace, &sources()?)?.is_some(),
+            Plan::read(&workspace, &sources()?)
+                .map_err(|e| e.to_string())?
+                .is_some(),
             "repository config disabled default sandbox"
         );
         std::fs::write(
@@ -42,7 +45,9 @@ fn isolation_defaults_on_and_user_disable_turns_it_off() -> Result<(), String> {
             br#"{"sandbox":{"enabled":false}}"#,
         )
         .map_err(|e| e.to_string())?;
-        assert!(Plan::read(&workspace, &sources()?)?.is_none());
+        assert!(Plan::read(&workspace, &sources()?)
+            .map_err(|e| e.to_string())?
+            .is_none());
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&root);
@@ -67,7 +72,9 @@ fn isolation_defaults_off_and_repository_settings_cannot_widen_a_user_policy() -
         for path in [&layout.workspace, &granted, &root.join("config")] {
             std::fs::create_dir(path).map_err(|e| e.to_string())?;
         }
-        assert!(Plan::read(&layout.workspace, &layout.sources()?)?.is_some());
+        assert!(Plan::read(&layout.workspace, &layout.sources()?)
+            .map_err(|e| e.to_string())?
+            .is_some());
         user_policy_bounds_repository_settings(&layout, &granted)?;
         let nested = layout.workspace.join("nested");
         std::fs::create_dir(&nested).map_err(|e| e.to_string())?;
@@ -111,8 +118,9 @@ fn user_policy_bounds_repository_settings(layout: &Layout, granted: &Path) -> Re
             .to_string(),
     )
     .map_err(|e| e.to_string())?;
-    let plan =
-        Plan::read(workspace, &layout.sources()?)?.ok_or("user sandbox policy disappeared")?;
+    let plan = Plan::read(workspace, &layout.sources()?)
+        .map_err(|e| e.to_string())?
+        .ok_or("user sandbox policy disappeared")?;
     let workspace_root = std::fs::canonicalize(workspace).map_err(|e| e.to_string())?;
     assert!(!workspace.join(".git").exists());
     for control in ["config", "config.worktree", "hooks"] {
@@ -164,12 +172,16 @@ fn user_policy_bounds_repository_settings(layout: &Layout, granted: &Path) -> Re
 fn repository_controls_are_protected(layout: &Layout, nested: &Path) -> Result<(), String> {
     let workspace = &layout.workspace;
     std::fs::create_dir(workspace.join(".git")).map_err(|e| e.to_string())?;
-    let plan = Plan::read(workspace, &layout.sources()?)?.ok_or("repository-root policy absent")?;
+    let plan = Plan::read(workspace, &layout.sources()?)
+        .map_err(|e| e.to_string())?
+        .ok_or("repository-root policy absent")?;
     let controls = std::fs::canonicalize(workspace.join(".git")).map_err(|e| e.to_string())?;
     for control in ["config", "config.worktree", "hooks"] {
         assert!(plan.protected.contains(&controls.join(control)));
     }
-    let plan = Plan::read(nested, &layout.sources()?)?.ok_or("nested repository policy absent")?;
+    let plan = Plan::read(nested, &layout.sources()?)
+        .map_err(|e| e.to_string())?
+        .ok_or("nested repository policy absent")?;
     let nested_root = std::fs::canonicalize(nested).map_err(|e| e.to_string())?;
     for control in ["config", "config.worktree", "hooks"] {
         assert!(
@@ -199,7 +211,9 @@ fn linked_worktree_controls_are_protected(layout: &Layout, nested: &Path) -> Res
         format!("gitdir: {}\n", gitdir.display()),
     )
     .map_err(|e| e.to_string())?;
-    let plan = Plan::read(nested, &layout.sources()?)?.ok_or("nested worktree policy absent")?;
+    let plan = Plan::read(nested, &layout.sources()?)
+        .map_err(|e| e.to_string())?
+        .ok_or("nested worktree policy absent")?;
     assert!(
         plan.protected.contains(&gitdir.join("config"))
             || plan
@@ -213,7 +227,9 @@ fn linked_worktree_controls_are_protected(layout: &Layout, nested: &Path) -> Res
             "linked worktree common control is not protected: {control}"
         );
     }
-    let plan = Plan::read(workspace, &layout.sources()?)?.ok_or("worktree-root policy absent")?;
+    let plan = Plan::read(workspace, &layout.sources()?)
+        .map_err(|e| e.to_string())?
+        .ok_or("worktree-root policy absent")?;
     let pointer =
         std::fs::canonicalize(workspace.join(".git")).map_err(|error| error.to_string())?;
     assert!(plan.protected.contains(&pointer));
@@ -257,7 +273,9 @@ fn default_policy_denies_ssh_and_protects_agents_md_and_git_controls() -> Result
         )
         .map_err(|e| e.to_string())?;
         let sources = CatalogSources::read(&nested, CatalogEnvironment::isolated(&root))?;
-        let plan = Plan::read(&nested, &sources)?.ok_or("sandbox plan absent")?;
+        let plan = Plan::read(&nested, &sources)
+            .map_err(|e| e.to_string())?
+            .ok_or("sandbox plan absent")?;
         let workspace_root = std::fs::canonicalize(&workspace).map_err(|e| e.to_string())?;
         let nested_root = std::fs::canonicalize(&nested).map_err(|e| e.to_string())?;
         let expected_ssh = PathBuf::from(crate::dogfood::permission_preset::resolved_path(
@@ -280,7 +298,7 @@ fn default_policy_denies_ssh_and_protects_agents_md_and_git_controls() -> Result
 
 #[test]
 fn callback_output_cannot_replace_native_receipts_or_change_interpolation_bytes(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let actual = Receipt::started(RealizedEnforcement::PlatformSandbox {
         backend: "mxc".into(),
     });
@@ -368,7 +386,9 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         std::fs::create_dir(path).map_err(|e| e.to_string())?;
     }
     let sources_a = CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
-    let plan = Plan::read(&workspace, &sources_a)?.ok_or("sandbox plan absent")?;
+    let plan = Plan::read(&workspace, &sources_a)
+        .map_err(|e| e.to_string())?
+        .ok_or("sandbox plan absent")?;
     let canonical_temp = std::fs::canonicalize(std::env::temp_dir()).map_err(|e| e.to_string())?;
     let canonical_sibling = std::fs::canonicalize(&sibling).map_err(|e| e.to_string())?;
     assert!(
@@ -410,7 +430,9 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         .map_err(|e| e.to_string())?;
         let sources_temp =
             CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
-        let temp_plan = Plan::read(&workspace, &sources_temp)?.ok_or("sandbox plan absent")?;
+        let temp_plan = Plan::read(&workspace, &sources_temp)
+            .map_err(|e| e.to_string())?
+            .ok_or("sandbox plan absent")?;
         let anchor =
             canonical_temp.join(format!("grapt-scratch-{}", nix::unistd::geteuid().as_raw()));
         assert!(
@@ -435,14 +457,15 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         std::fs::set_permissions(&isolated_temp, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         let mut isolated_protected = Vec::new();
-        config::protect_unix_scratch_anchor(&mut isolated_protected, &isolated_temp)?;
+        config::protect_unix_scratch_anchor(&mut isolated_protected, &isolated_temp)
+            .map_err(|e| e.to_string())?;
         let isolated_anchor = scratch::unix_scratch_anchor_path(&isolated_temp);
         assert!(isolated_protected.contains(&isolated_anchor));
         assert!(
             !isolated_anchor.exists(),
             "read-only planning must not create the Unix scratch anchor on disk"
         );
-        scratch::ensure_unix_scratch_anchor(&isolated_temp)?;
+        scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
         let anchor_mode = std::fs::symlink_metadata(&isolated_anchor)
             .map_err(|e| e.to_string())?
             .permissions()
@@ -454,7 +477,9 @@ fn workspace_under_temp_dir_never_exposes_ancestor_or_obstructs_sibling() -> Res
         // the Unix scratch anchor must also disable private_temp_parent and
         // protect the anchor.
         let mut late_plan = plan.clone();
-        late_plan.add_write_target(&anchor.join("nested-grant"))?;
+        late_plan
+            .add_write_target(&anchor.join("nested-grant"))
+            .map_err(|e| e.to_string())?;
         assert!(
             late_plan.private_temp_parent().is_none(),
             "late write target below anchor must disable private_temp_parent"
@@ -482,12 +507,15 @@ fn scoped_grant_preview_rejects_target_inside_unix_scratch_anchor() -> Result<()
     std::fs::create_dir(&isolated_temp).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&isolated_temp, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
-    let isolated_anchor = scratch::ensure_unix_scratch_anchor(&isolated_temp)?;
+    let isolated_anchor =
+        scratch::ensure_unix_scratch_anchor(&isolated_temp).map_err(|e| e.to_string())?;
     let nested_in_anchor = isolated_anchor.join("nested-grant-target");
     std::fs::create_dir(&nested_in_anchor).map_err(|e| e.to_string())?;
 
     let sources = CatalogSources::read(&workspace, CatalogEnvironment::isolated(dir.path()))?;
-    let mut plan = Plan::read(&workspace, &sources)?.ok_or("sandbox plan absent")?;
+    let mut plan = Plan::read(&workspace, &sources)
+        .map_err(|e| e.to_string())?
+        .ok_or("sandbox plan absent")?;
     plan.private_temp_parent = Some(isolated_temp);
     let preview_error =
         grapt_sandbox::WriteTarget::resolve(&plan.preview_policy(), &nested_in_anchor)
@@ -525,7 +553,7 @@ fn unrelated_protected_path_sharing_anchor_basename_is_not_touched() -> Result<(
         .map_err(|e| e.to_string())?;
 
     // When no scratch anchor is planned, helper precreation does nothing.
-    posix::ensure_protected_scratch_anchor(None)?;
+    posix::ensure_protected_scratch_anchor(None).map_err(|e| e.to_string())?;
     let mode_after_none = std::fs::symlink_metadata(&unrelated_entry)
         .map_err(|e| e.to_string())?
         .permissions()
@@ -535,7 +563,7 @@ fn unrelated_protected_path_sharing_anchor_basename_is_not_touched() -> Result<(
 
     // When a specific scratch anchor is planned, ONLY that exact path is created/verified.
     let planned_anchor = scratch::unix_scratch_anchor_path(&planned_parent);
-    posix::ensure_protected_scratch_anchor(Some(&planned_anchor))?;
+    posix::ensure_protected_scratch_anchor(Some(&planned_anchor)).map_err(|e| e.to_string())?;
     assert!(planned_anchor.is_dir());
     let mode_after_planned = std::fs::symlink_metadata(&unrelated_entry)
         .map_err(|e| e.to_string())?
@@ -576,7 +604,9 @@ fn instruction_slots_targets_and_denied_ssh_enter_policy_and_fingerprint() -> Re
         #[cfg(windows)]
         std::fs::write(subdir.join("AGENTS.md"), "rules").map_err(|e| e.to_string())?;
         let sources = CatalogSources::read(&subdir, CatalogEnvironment::isolated(&root))?;
-        let plan = Plan::read(&subdir, &sources)?.ok_or("sandbox plan absent")?;
+        let plan = Plan::read(&subdir, &sources)
+            .map_err(|e| e.to_string())?
+            .ok_or("sandbox plan absent")?;
         let repo_root = std::fs::canonicalize(&repo).map_err(|e| e.to_string())?;
         let subdir_root = std::fs::canonicalize(&subdir).map_err(|e| e.to_string())?;
         for expected in [
