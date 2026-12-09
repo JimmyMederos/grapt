@@ -305,22 +305,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             Err(refusal) => return AttemptPreparation::refused(refusal),
         };
 
-        let spend = match self
-            .terminal
-            .as_ref()
-            .and_then(StepTerminalHandoff::spend_budget)
-        {
-            Some(budget) => {
-                match budget.attempt(planned.authority.model(), planned.request.family()) {
-                    Ok(spend) => Some(spend),
-                    Err(error) => {
-                        return AttemptPreparation::refused(AttemptAdmissionRefusal::PlanRefused {
-                            detail: error.to_string(),
-                        })
-                    }
-                }
-            }
-            None => None,
+        let spend = match self.admit_spend(&planned) {
+            Ok(spend) => spend,
+            Err(refusal) => return AttemptPreparation::refused(refusal),
         };
 
         // 3. Mint the attempt identity from the injected authority.
@@ -405,6 +392,20 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             reader
         });
         AttemptPreparation::reserved(unopened, ReservedAttemptAdmission::new(attempt))
+    }
+
+    fn admit_spend(
+        &self,
+        planned: &PlannedAttempt,
+    ) -> Result<Option<crate::spend_budget::ProviderCallSpend>, AttemptAdmissionRefusal> {
+        self.terminal
+            .as_ref()
+            .and_then(StepTerminalHandoff::spend_budget)
+            .map(|budget| budget.attempt(planned.authority.model(), planned.request.family()))
+            .transpose()
+            .map_err(|error| AttemptAdmissionRefusal::PlanRefused {
+                detail: error.to_string(),
+            })
     }
 
     /// The terminal coordinates of `step`'s handoff, refused when the handoff
