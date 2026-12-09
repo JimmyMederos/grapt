@@ -2,6 +2,8 @@
 //! the credential ingress, bounded request and response bodies, and the
 //! `/api/event` stream with its positions, resume and cleanup.
 use std::error::Error;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +20,11 @@ use grapt_api::{
 use grapt_client::bounds::Bounds;
 use grapt_client::connection::{Connection, ResumeToken};
 use grapt_client::contract::Operation;
-use grapt_client::http::BasicCredential;
+use grapt_client::http::{BasicCredential, HttpConnection};
 use grapt_client::local::LocalConnection;
-use grapt_client::transport::{FramePoll, Transport, TransportError, WireRequest};
+use grapt_client::transport::{
+    FramePoll, ResponseFramingError, Transport, TransportError, WireRequest,
+};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -32,20 +36,6 @@ const BUSY: Duration = Duration::from_secs(2);
 const STUCK: Duration = Duration::from_secs(6);
 
 type Fixture = (LocalHost, Arc<DogfoodEventHub>, Receiver<()>);
-
-struct BrokenBody;
-
-impl http_body::Body for BrokenBody {
-    type Data = axum::body::Bytes;
-    type Error = std::io::Error;
-
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::task::Poll::Ready(Some(Err(std::io::Error::other("fixture body broke"))))
-    }
-}
 
 #[derive(Debug)]
 struct FixedClock;
@@ -133,16 +123,6 @@ fn host_with(subscribers: usize) -> Result<Fixture, Box<dyn Error>> {
             }
         })?;
     }
-    builder.register(
-        RouteMethod::Get,
-        RoutePath::try_new("/api/model")?,
-        || async {
-            (
-                axum::http::StatusCode::BAD_GATEWAY,
-                axum::body::Body::new(BrokenBody),
-            )
-        },
-    )?;
     register_dogfood_event_route(&mut builder, Arc::clone(&hub))?;
     let service = AuthenticatedApiService::new(
         builder.seal(),
@@ -409,26 +389,42 @@ fn an_opener_queued_before_a_stream_ends_waits_for_its_release() -> TestResult {
 }
 
 #[test]
-fn an_unreadable_local_refusal_keeps_its_status_and_body_cause() -> TestResult {
-    let (host, _, _) = host()?;
-    let mut client = connection(&host, "zephyr")?;
-    let request = WireRequest::new(Operation::ModelList, None, None)?;
-    let err = client.call(&request).err().ok_or("body must fail")?;
-    assert_eq!(
-        err.to_string(),
-        TransportError::Status { status: 502 }.to_string()
+fn a_truncated_bad_gateway_reply_keeps_the_framing_cause() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = HttpConnection::attach(
+        listener.local_addr()?,
+        BasicCredential::new("alpha", "zephyr")?,
+        Bounds::PRODUCTION,
     );
-    assert!(err.is_transient());
-    assert!(!err.is_after_send());
-    assert!(matches!(
+    let request = WireRequest::new(Operation::ModelList, None, None)?;
+    let server = std::thread::spawn(move || -> io::Result<()> {
+        let (mut socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut head = Vec::new();
+        let mut reader = BufReader::new(&mut socket).take(4096);
+        while reader.read_until(b'\n', &mut head)? != 0 && !head.ends_with(b"\r\n\r\n") {}
+        if !head.ends_with(b"\r\n\r\n") || !head.starts_with(b"GET /api/model HTTP/1.1\r\n") {
+            return Err(io::Error::other(
+                "fixture did not receive the model request",
+            ));
+        }
+        socket.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx",
+        )?;
+        socket.shutdown(Shutdown::Write)
+    });
+    let err = client
+        .call(&request)
+        .err()
+        .ok_or("body must be truncated")?;
+    assert!(err.is_after_send());
+    assert_eq!(
         err.source()
-            .and_then(|cause| cause.downcast_ref::<grapt_api::LocalError>()),
-        Some(grapt_api::LocalError::Failed(_))
-    ));
-    let io = std::iter::successors(err.source(), |&cause| cause.source())
-        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
-        .ok_or("missing I/O cause")?;
-    assert_eq!(io.to_string(), "fixture body broke");
+            .and_then(|cause| cause.downcast_ref::<ResponseFramingError>()),
+        Some(&ResponseFramingError::TruncatedBody)
+    );
+    server.join().map_err(|_| "fixture worker panicked")??;
     Ok(())
 }
 

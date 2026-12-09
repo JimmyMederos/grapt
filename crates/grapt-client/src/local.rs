@@ -637,3 +637,27 @@ impl Connection for LocalConnection {
         self.pending_tools = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    #[test]
+    fn an_unreadable_local_refusal_keeps_its_status_and_cause() {
+        let err = failure(LocalError::RefusalUnread {
+            status: 502,
+            source: Box::new(LocalError::TimedOut),
+        });
+        let status = TransportError::Status { status: 502 };
+        assert_eq!(err.to_string(), status.to_string());
+        assert_eq!(err.is_transient(), status.is_transient());
+        assert_eq!(err.is_after_send(), status.is_after_send());
+        assert_eq!(
+            err.source()
+                .and_then(|cause| cause.downcast_ref::<LocalError>()),
+            Some(&LocalError::TimedOut)
+        );
+    }
+}
