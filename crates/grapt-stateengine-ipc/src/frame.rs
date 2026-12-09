@@ -58,13 +58,13 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
 /// A frame's value, after the depth and repeated-key checks.
 pub(crate) fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, IpcError> {
     crate::strict::check(payload)?;
-    serde_json::from_slice(payload).map_err(|error| IpcError::Malformed(error.to_string()))
+    serde_json::from_slice(payload).map_err(|error| IpcError::Malformed(error.into()))
 }
 
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     serde_json::to_vec(value)
         .map(Zeroizing::new)
-        .map_err(|error| IpcError::Malformed(error.to_string()))
+        .map_err(|error| IpcError::Malformed(error.into()))
 }
 
 #[cfg(test)]

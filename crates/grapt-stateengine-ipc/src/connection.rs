@@ -78,7 +78,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         key: &IdempotencyKey,
     ) -> Result<Output, IpcError> {
         if key.0.is_empty() {
-            return Err(IpcError::Malformed("an idempotency key is empty".into()));
+            return Err(IpcError::Malformed(crate::FrameError::EmptyIdempotencyKey));
         }
         self.call(name, arguments, Some(key.0.clone())).await
     }
@@ -92,14 +92,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         turn: &PublishTurn,
     ) -> Result<PublishTurnReceipt, IpcError> {
         self.require(PUBLISH_TURN_CAPABILITY)?;
-        turn.check().map_err(IpcError::Invalid)?;
+        turn.check()
+            .map_err(|error| IpcError::Invalid(error.into()))?;
         if turn.target_agent_id.is_none() || turn.session_id.is_none() {
             return Err(IpcError::Invalid(
-                "an owner connection names the seat's agent and session".into(),
+                crate::RequestError::OwnerTurnTargetMissing,
             ));
         }
         let arguments =
-            serde_json::to_value(turn).map_err(|error| IpcError::Malformed(error.to_string()))?;
+            serde_json::to_value(turn).map_err(|error| IpcError::Malformed(error.into()))?;
         let operation = Operation {
             name: crate::turn::PUBLISH_TURN_OPERATION.to_owned(),
             arguments,
@@ -125,7 +126,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.require(ACTIVITY_CAPABILITY)?;
         if agent.is_empty() {
             return Err(IpcError::Invalid(
-                "an owner report names the seat's agent".into(),
+                crate::RequestError::OwnerReportAgentMissing,
             ));
         }
         let output = self
@@ -155,9 +156,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             .max_batch_bytes
             .min(self.session.maximum_reply_bytes);
         if limit < MIN_BATCH_BYTES {
-            return Err(IpcError::Invalid(format!(
-                "a subscription's batch bound is {limit} bytes, under {MIN_BATCH_BYTES}"
-            )));
+            return Err(IpcError::Invalid(
+                crate::RequestError::SubscriptionBatchTooSmall(limit),
+            ));
         }
         let resume = request.after_cursor.clone();
         let request_id = self.send(Request::Subscribe(request), None).await?;
@@ -261,10 +262,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 /// An output's value under the schema its request expects.
 fn receipt<T: DeserializeOwned>(output: Output, schema: &str) -> Result<T, IpcError> {
     if output.schema != schema {
-        return Err(IpcError::Malformed(format!(
-            "an answer has schema {:?}, not {schema:?}",
-            output.schema
-        )));
+        return Err(IpcError::Malformed(crate::FrameError::AnswerSchema {
+            actual: output.schema,
+            expected: schema.to_owned(),
+        }));
     }
-    serde_json::from_value(output.value).map_err(|error| IpcError::Malformed(error.to_string()))
+    serde_json::from_value(output.value).map_err(|error| IpcError::Malformed(error.into()))
 }

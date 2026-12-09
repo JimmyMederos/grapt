@@ -288,29 +288,58 @@ pub(super) fn scan(
         }
         Err(error) => return Err(format!("catalog containment cannot be resolved: {error}")),
     };
-    scan_tree(root, skills, containment.as_deref(), &mut |_| Ok(()))
+    scan_tree::<CatalogWalkError>(root, skills, containment.as_deref(), &mut |_| Ok(()))
+        .map_err(|error| error.to_string())
 }
 
-pub(super) fn watch_directories(
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CatalogWalkError {
+    #[error("{}", escaped(.0))]
+    Escaped(PathBuf),
+    #[error("catalog directory resolution failed: {0}")]
+    DirectoryResolution(#[source] std::io::Error),
+    #[error("catalog directory scan failed: {0}")]
+    DirectoryScan(#[source] std::io::Error),
+    #[error("catalog directory entry unreadable: {0}")]
+    DirectoryEntry(#[source] std::io::Error),
+    #[error("catalog entry probe failed: {0}")]
+    EntryProbe(#[source] std::io::Error),
+    #[error("catalog entry resolution failed: {0}")]
+    EntryResolution(#[source] std::io::Error),
+    #[error("catalog scan exceeds 2048 entries")]
+    EntryBudget,
+    #[error("catalog scan path exceeds its bound")]
+    PathBudget,
+    #[error("catalog scan depth exceeds 16")]
+    DepthBudget,
+}
+
+pub(super) fn watch_directories<E: From<CatalogWalkError>>(
     root: &Path,
-    before_scan: &mut impl FnMut(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+    before_scan: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<(), E> {
     scan_tree(root, true, None, before_scan).map(|_| ())
 }
 
-fn contained(path: &Path, canonical: &Path, containment: Option<&Path>) -> Result<(), String> {
+fn contained(
+    path: &Path,
+    canonical: &Path,
+    containment: Option<&Path>,
+) -> Result<(), CatalogWalkError> {
     match containment {
-        Some(root) if !canonical.starts_with(root) => Err(escaped(path)),
+        Some(root) if !canonical.starts_with(root) => {
+            Err(CatalogWalkError::Escaped(path.to_path_buf()))
+        }
         _ => Ok(()),
     }
 }
 
-fn scan_tree(
+fn scan_tree<E: From<CatalogWalkError>>(
     root: &Path,
     skills: bool,
     containment: Option<&Path>,
-    before_scan: &mut impl FnMut(&Path) -> Result<(), String>,
-) -> Result<Vec<PathBuf>, String> {
+    before_scan: &mut impl FnMut(&Path) -> Result<(), E>,
+) -> Result<Vec<PathBuf>, E> {
     let mut pending = vec![(root.to_path_buf(), 0)];
     let mut visited = BTreeSet::new();
     let mut files = Vec::new();
@@ -319,7 +348,7 @@ fn scan_tree(
         let canonical = match std::fs::canonicalize(&path) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && depth == 0 => continue,
-            Err(error) => return Err(format!("catalog directory resolution failed: {error}")),
+            Err(error) => return Err(CatalogWalkError::DirectoryResolution(error).into()),
         };
         contained(&path, &canonical, containment)?;
         if !visited.insert(canonical.clone()) {
@@ -328,24 +357,21 @@ fn scan_tree(
         // Install native coverage before enumerating. A child created during
         // registration is then either in this scan or in the watched events.
         before_scan(&canonical)?;
-        let directory = std::fs::read_dir(&path)
-            .map_err(|error| format!("catalog directory scan failed: {error}"))?;
+        let directory = std::fs::read_dir(&path).map_err(CatalogWalkError::DirectoryScan)?;
         for entry in directory {
             entries += 1;
             if entries > MAX_SCAN_ENTRIES {
-                return Err("catalog scan exceeds 2048 entries".to_owned());
+                return Err(CatalogWalkError::EntryBudget.into());
             }
-            let entry =
-                entry.map_err(|error| format!("catalog directory entry unreadable: {error}"))?;
+            let entry = entry.map_err(CatalogWalkError::DirectoryEntry)?;
             let child = entry.path();
             if child.as_os_str().len() > 4096 {
-                return Err("catalog scan path exceeds its bound".to_owned());
+                return Err(CatalogWalkError::PathBudget.into());
             }
-            let metadata = std::fs::metadata(&child)
-                .map_err(|error| format!("catalog entry probe failed: {error}"))?;
+            let metadata = std::fs::metadata(&child).map_err(CatalogWalkError::EntryProbe)?;
             if metadata.is_dir() {
                 if depth == MAX_SCAN_DEPTH {
-                    return Err("catalog scan depth exceeds 16".to_owned());
+                    return Err(CatalogWalkError::DepthBudget.into());
                 }
                 pending.push((child, depth + 1));
             } else if metadata.is_file()
@@ -355,8 +381,8 @@ fn scan_tree(
                     || child.file_name().is_some_and(|name| name == "SKILL.md"))
             {
                 if containment.is_some() {
-                    let canonical = std::fs::canonicalize(&child)
-                        .map_err(|error| format!("catalog entry resolution failed: {error}"))?;
+                    let canonical =
+                        std::fs::canonicalize(&child).map_err(CatalogWalkError::EntryResolution)?;
                     contained(&child, &canonical, containment)?;
                 }
                 files.push(child);

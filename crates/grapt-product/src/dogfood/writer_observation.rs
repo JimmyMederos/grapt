@@ -8,6 +8,20 @@ use std::sync::{
 };
 use tokio::{sync::Semaphore, time::Instant};
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WriterObservationError<E> {
+    #[error("{0}")]
+    Admission(#[from] tokio::sync::AcquireError),
+    #[error("inbox observation task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Work(#[source] E),
+    #[error("inbox observation was abandoned")]
+    Abandoned,
+}
+
 #[derive(Clone)]
 pub(super) struct WriterObservations(Arc<Semaphore>);
 
@@ -18,21 +32,18 @@ impl WriterObservations {
         Self(Arc::new(Semaphore::new(1)))
     }
 
-    pub(super) async fn observe<T: Send + 'static>(
+    pub(super) async fn observe<T: Send + 'static, E: Send + 'static>(
         &self,
         gateway: &InboxGateway,
         limit: &ObservationLimit,
-        work: impl FnOnce(&mut LentInbox<'_>, &dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
-    ) -> Result<Observation<T>, String> {
+        work: impl FnOnce(&mut LentInbox<'_>, &dyn Fn() -> bool) -> Result<T, E> + Send + 'static,
+    ) -> Result<Observation<T>, WriterObservationError<E>> {
         let admission = Arc::new(ObservationAdmission::default());
         let worker = Arc::clone(&admission);
         let gateway = gateway.clone();
         let worker_limit = limit.clone();
         let job = async {
-            let permit = Arc::clone(&self.0)
-                .acquire_owned()
-                .await
-                .map_err(|error| error.to_string())?;
+            let permit = Arc::clone(&self.0).acquire_owned().await?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 gateway.exclusive_blocking(move |inbox| {
@@ -45,19 +56,20 @@ impl WriterObservations {
                     let cancelled = || {
                         worker.cancelled.load(Ordering::Acquire) || worker_limit.reached().is_some()
                     };
-                    work(inbox, &cancelled).map(Observation::Ready).map(Some)
+                    work(inbox, &cancelled)
+                        .map(Observation::Ready)
+                        .map(Some)
+                        .map_err(WriterObservationError::Work)
                 })
             })
-            .await
-            .map_err(|error| format!("inbox observation task failed: {error}"))?
-            .map_err(|error| error.to_string())?
+            .await??
         };
         tokio::pin!(job);
         let pending = Pending(admission);
         let stop = tokio::select! {
             biased;
             stop = limit.wait() => stop,
-            result = &mut job => return result?.ok_or_else(|| "inbox observation was abandoned".into()),
+            result = &mut job => return result?.ok_or(WriterObservationError::Abandoned),
         };
         if pending.cancel() {
             // An admitted callback may reconcile mail. Join it before

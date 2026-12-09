@@ -19,7 +19,7 @@ enum StopRequestError {
     #[error("{0}")]
     Admission(#[from] super::prompt_driver::PromptAdmissionError),
     #[error("{0}")]
-    Interrupt(String),
+    Interrupt(#[source] crate::dogfood::session_status::ActiveExecutionError),
 }
 
 impl ServerApplication {

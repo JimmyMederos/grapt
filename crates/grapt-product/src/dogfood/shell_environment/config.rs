@@ -2,6 +2,7 @@
 //! Only a document the user wrote for themselves can set values or widen what a
 //! command inherits; a repository document can only remove names. The two are
 //! separate types, so repository values cannot reach a command's environment.
+use super::EnvironmentError;
 use super::{core_name, insert, secret_name, CatalogDocument, ConfigValue, Inherit, Policy};
 use crate::dogfood::catalog_config::user_owned;
 
@@ -35,7 +36,10 @@ pub(super) struct Narrowing {
 impl Narrowing {
     /// One narrowing per repository document, in fold order. A document that
     /// sets a value is refused with `refusal`, naming the document.
-    pub(super) fn from_repo(config: &RepoConfig<'_>, refusal: &str) -> Result<Vec<Self>, String> {
+    pub(super) fn from_repo(
+        config: &RepoConfig<'_>,
+        refusal: &str,
+    ) -> Result<Vec<Self>, EnvironmentError> {
         config
             .0
             .iter()
@@ -48,7 +52,9 @@ impl Narrowing {
                     credentials,
                 } = Policy::fold([&document.value])?;
                 if !set.is_empty() {
-                    return Err(document.refusal(refusal));
+                    return Err(EnvironmentError::RepositoryAssignment(
+                        document.refusal(refusal),
+                    ));
                 }
                 Ok(Self {
                     inherit,
@@ -76,18 +82,20 @@ impl Narrowing {
 
 impl Policy {
     /// The policy the user's own documents declare, values included.
-    pub(super) fn from_user(config: &UserOwnedConfig<'_>) -> Result<Self, String> {
+    pub(super) fn from_user(config: &UserOwnedConfig<'_>) -> Result<Self, EnvironmentError> {
         Self::fold(config.0.iter().map(|document| &document.value))
     }
 
     #[cfg(test)]
     pub(super) fn from_user_values<'a>(
         documents: impl IntoIterator<Item = &'a ConfigValue>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         Self::fold(documents)
     }
 
-    fn fold<'a>(documents: impl IntoIterator<Item = &'a ConfigValue>) -> Result<Self, String> {
+    fn fold<'a>(
+        documents: impl IntoIterator<Item = &'a ConfigValue>,
+    ) -> Result<Self, EnvironmentError> {
         let mut policy = Self::default();
         for document in documents {
             if let Some(name) = document
@@ -104,29 +112,48 @@ impl Policy {
             let fields = value
                 .value()
                 .as_object()
-                .ok_or("config shell_environment_policy must be an object")?;
+                .ok_or(EnvironmentError::PolicyNotObject)?;
             for (key, value) in fields {
                 match key.value().as_str() {
-                    "inherit" => policy.inherit = match value.value().as_str() {
-                        Some("all") => Inherit::All,
-                        Some("core") => Inherit::Core,
-                        Some("none") => Inherit::None,
-                        _ => return Err("config shell_environment_policy.inherit must be all, core or none".into()),
-                    },
+                    "inherit" => {
+                        policy.inherit = match value.value().as_str() {
+                            Some("all") => Inherit::All,
+                            Some("core") => Inherit::Core,
+                            Some("none") => Inherit::None,
+                            _ => return Err(EnvironmentError::InvalidInheritance),
+                        }
+                    }
                     "exclude" => policy.exclude = patterns(value.value(), "exclude")?,
-                    "include_only" => policy.include_only = patterns(value.value(), "include_only")?,
+                    "include_only" => {
+                        policy.include_only = patterns(value.value(), "include_only")?
+                    }
                     "set" => {
-                        let pairs = value.value().as_object().ok_or("config shell_environment_policy.set must be an object of strings")?;
-                        if pairs.len() > MAX_SET { return Err("shell environment set exceeds 64 entries".into()); }
+                        let pairs = value
+                            .value()
+                            .as_object()
+                            .ok_or(EnvironmentError::SetNotObject)?;
+                        if pairs.len() > MAX_SET {
+                            return Err(EnvironmentError::SetBudget);
+                        }
                         for (name, value) in pairs {
-                            let value = value.value().as_str().ok_or("shell environment set values must be strings")?;
+                            let value = value
+                                .value()
+                                .as_str()
+                                .ok_or(EnvironmentError::NonStringSetValue)?;
                             // Configuration overrides names case-insensitively on
                             // Windows, just as the actual process environment does.
-                            insert(&mut policy.set, name.value().as_str().into(), value.into(), cfg!(windows))?;
+                            insert(
+                                &mut policy.set,
+                                name.value().as_str().into(),
+                                value.into(),
+                                cfg!(windows),
+                            )?;
                         }
-                        if policy.set.len() > MAX_SET { return Err("shell environment set exceeds 64 entries".into()); }
-                    },
-                    _ => return Err("unsupported shell_environment_policy field; supported: inherit, exclude, include_only, set".into()),
+                        if policy.set.len() > MAX_SET {
+                            return Err(EnvironmentError::SetBudget);
+                        }
+                    }
+                    _ => return Err(EnvironmentError::UnknownPolicyField),
                 }
             }
         }
@@ -134,12 +161,15 @@ impl Policy {
     }
 }
 
-fn patterns(value: &ConfigValue, field: &str) -> Result<Vec<regex::Regex>, String> {
+fn patterns(
+    value: &ConfigValue,
+    field: &'static str,
+) -> Result<Vec<regex::Regex>, EnvironmentError> {
     let entries = value
         .as_array()
-        .ok_or_else(|| format!("shell_environment_policy.{field} must be an array of globs"))?;
+        .ok_or(EnvironmentError::PatternListNotArray(field))?;
     if entries.len() > MAX_PATTERNS {
-        return Err("shell environment filters exceed 64 patterns".into());
+        return Err(EnvironmentError::PatternBudget);
     }
     entries
         .iter()
@@ -148,13 +178,13 @@ fn patterns(value: &ConfigValue, field: &str) -> Result<Vec<regex::Regex>, Strin
                 .value()
                 .as_str()
                 .filter(|s| !s.is_empty() && s.len() <= MAX_PATTERN_BYTES && !s.contains('\0'))
-                .ok_or("shell environment glob must contain 1..256 bytes")?;
+                .ok_or(EnvironmentError::InvalidGlob)?;
             let source = regex::escape(text).replace(r"\*", ".*").replace(r"\?", ".");
             regex::RegexBuilder::new(&format!("\\A{source}\\z"))
                 .case_insensitive(true)
                 .dot_matches_new_line(true)
                 .build()
-                .map_err(|_| "shell environment glob could not be compiled".to_owned())
+                .map_err(EnvironmentError::GlobCompilation)
         })
         .collect()
 }

@@ -5,17 +5,37 @@ use grapt_api::u3a::{
 };
 use grapt_session::execution::{Observation, Outcome};
 
-pub(crate) fn project(observation: Observation) -> Result<DogfoodEvent, String> {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LifecycleProjectionError {
+    #[error("execution event identity is invalid")]
+    EventId,
+    #[error("execution session identity is invalid")]
+    SessionId,
+    #[error("execution wire identity is invalid")]
+    ExecutionId,
+    #[error("failed execution has no public failure")]
+    MissingFailure,
+    #[error("{0}")]
+    Timestamp(&'static str),
+    #[error("{0}")]
+    AggregateId(&'static str),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub(crate) fn project(observation: Observation) -> Result<DogfoodEvent, LifecycleProjectionError> {
     let id = WireId::parse(observation.position.event.as_str().to_owned())
-        .ok_or("execution event identity is invalid")?;
-    let created = FiniteF64::try_new(observation.position.created_ms as f64)?;
-    let aggregate = AggregateIdDto::try_new(observation.session.as_str().to_owned())?;
+        .ok_or(LifecycleProjectionError::EventId)?;
+    let created = FiniteF64::try_new(observation.position.created_ms as f64)
+        .map_err(LifecycleProjectionError::Timestamp)?;
+    let aggregate = AggregateIdDto::try_new(observation.session.as_str().to_owned())
+        .map_err(LifecycleProjectionError::AggregateId)?;
     let durable = DurableEventRef::new(aggregate, observation.position.seq.into());
     let session = WireId::parse(observation.session.as_str().to_owned())
-        .ok_or("execution session identity is invalid")?;
+        .ok_or(LifecycleProjectionError::SessionId)?;
     let execution = Some(
         WireId::parse(observation.execution.as_str().to_owned())
-            .ok_or_else(|| "execution wire identity is invalid".to_owned())?,
+            .ok_or(LifecycleProjectionError::ExecutionId)?,
     );
     Ok(match observation.outcome {
         None => DogfoodEvent::ExecutionStarted(DurableEvent::new(
@@ -34,8 +54,8 @@ pub(crate) fn project(observation: Observation) -> Result<DogfoodEvent, String> 
             let failure = observation
                 .failure
                 .as_ref()
-                .ok_or_else(|| "failed execution has no public failure".to_owned())?;
-            let error = crate::dogfood::decode(
+                .ok_or(LifecycleProjectionError::MissingFailure)?;
+            let error = serde_json::from_value(
                 serde_json::json!({"type": failure.name, "message": failure.message}),
             )?;
             DogfoodEvent::ExecutionFailed(DurableEvent::new(

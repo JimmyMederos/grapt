@@ -1,5 +1,6 @@
 //! Read-only unresolved-work guards. Historical rows are retained in the store,
 //! but do not themselves prevent session tombstones. Never initialize owners here.
+use crate::session_cleanup::EvidenceError;
 use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_types::SessionId;
@@ -50,12 +51,13 @@ const OPTIONAL_KNOWN: &[&str] = &[
     "pending_resume",
 ];
 
-fn validate_schema_tables(source: &Source<'_>, tables: &BTreeSet<String>) -> Result<(), String> {
+fn validate_schema_tables(
+    source: &Source<'_>,
+    tables: &BTreeSet<String>,
+) -> Result<(), EvidenceError> {
     for table in REQUIRED {
         if !tables.contains(*table) {
-            return Err(format!(
-                "required evidence table {table} is absent; cleanup does not repair schemas"
-            ));
+            return Err(EvidenceError::MissingRequiredTable(table));
         }
     }
     for table in tables {
@@ -67,7 +69,7 @@ fn validate_schema_tables(source: &Source<'_>, tables: &BTreeSet<String>) -> Res
             .iter()
             .any(|column| column.to_ascii_lowercase().contains("session"))
         {
-            return Err(format!("unfamiliar session-bearing evidence table {table}"));
+            return Err(EvidenceError::UnfamiliarSessionTable(table.to_owned()));
         }
     }
     Ok(())
@@ -77,7 +79,7 @@ pub(super) fn protect(
     source: &Source<'_>,
     sessions: &mut Sessions,
     cutoff: i64,
-) -> Result<(), String> {
+) -> Result<(), EvidenceError> {
     let mut tables = BTreeSet::new();
     source.select(
         "SELECT CASE WHEN length(CAST(name AS BLOB))<=128 THEN name END
@@ -88,11 +90,11 @@ pub(super) fn protect(
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
             {
-                return Err("unfamiliar SQL object name prevents evidence inspection".into());
+                return Err(EvidenceError::UnfamiliarSqlObject);
             }
             tables.insert(name);
             if tables.len() > 128 {
-                return Err("cleanup schema budget exceeded".into());
+                return Err(EvidenceError::SchemaBudget);
             }
             Ok(())
         },
@@ -130,7 +132,7 @@ pub(super) fn protect(
         source.select(
             "SELECT 'orphan' FROM permission_http_request h WHERE NOT EXISTS(
             SELECT 1 FROM permission_request p WHERE p.id=h.id) LIMIT 1",
-            |[_]| Err("permission HTTP evidence has no owning request".into()),
+            |[_]| Err(EvidenceError::HttpPermissionWithoutRequest),
         )?;
     }
     lineage(source, sessions, &tables)?;
@@ -156,10 +158,8 @@ pub(super) fn protect(
     mailbox(source, sessions)
 }
 
-fn family(sessions: &mut Sessions, raw: String) -> Result<(), String> {
-    let session: SessionId = raw
-        .parse()
-        .map_err(|error| format!("invalid lineage identity: {error}"))?;
+fn family(sessions: &mut Sessions, raw: String) -> Result<(), EvidenceError> {
+    let session: SessionId = raw.parse().map_err(EvidenceError::LineageId)?;
     if let Some(state) = sessions.get_mut(&session) {
         state.retain(RetentionReason::Family);
     }
@@ -170,7 +170,7 @@ fn lineage(
     source: &Source<'_>,
     sessions: &mut Sessions,
     tables: &BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<(), EvidenceError> {
     if tables.contains("session_list_legacy_baseline") {
         // A baseline carries identity/age but not parent identity. Never infer
         // leafhood from a missing/tombstoned live-list row.
@@ -180,9 +180,7 @@ fn lineage(
         } else {
             "SELECT 'missing' FROM session_list_legacy_baseline LIMIT 1"
         };
-        source.select(query, |[_]| {
-            Err("legacy baseline lacks its lineage source".into())
-        })?;
+        source.select(query, |[_]| Err(EvidenceError::MissingLegacyLineage))?;
     }
     // Operation existence proves a child relation even after settlement. Do not
     // rely on the live session list or discard tombstoned descendants.
@@ -223,7 +221,7 @@ fn shells(
     sessions: &mut Sessions,
     has_binding: bool,
     cutoff: i64,
-) -> Result<(), String> {
+) -> Result<(), EvidenceError> {
     // Process exit, pipe drain and cleanup are independent owner facts.
     // Only unresolved operations need attribution; settled bindings are history.
     let (metadata, join) = if has_binding {
@@ -263,7 +261,7 @@ fn shells(
     )
 }
 
-fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), String> {
+fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), EvidenceError> {
     // Safe limitation: consumed/acknowledged rows can still owe metadata repair
     // (mailbox/remote.rs::RemoteMailboxRecord::repair_pending). That state lives
     // inside a private binary codec with no read-only owner seam available here.
@@ -289,9 +287,9 @@ fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), String> {
         |[session, raw]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(|error| format!("invalid mail session: {error}"))?;
-            let value: Value = serde_json::from_str(&required(raw)?)
-                .map_err(|_| "unreadable native mail binding")?;
+                .map_err(EvidenceError::MailSessionId)?;
+            let value: Value =
+                serde_json::from_str(&required(raw)?).map_err(EvidenceError::MailBindingJson)?;
             if value.get("scope").and_then(Value::as_str) == Some("incognito") {
                 return Ok(());
             }
@@ -299,13 +297,13 @@ fn mailbox(source: &Source<'_>, sessions: &mut Sessions) -> Result<(), String> {
                 .get("agent_id")
                 .and_then(Value::as_str)
                 .filter(|value| !value.is_empty())
-                .ok_or("native mail binding lacks recipient")?;
+                .ok_or(EvidenceError::MissingMailRecipient)?;
             if value
                 .get("project_id")
                 .and_then(Value::as_str)
                 .is_none_or(str::is_empty)
             {
-                return Err("native mail binding lacks project".into());
+                return Err(EvidenceError::MissingMailProject);
             }
             bindings
                 .entry(agent.to_owned())
