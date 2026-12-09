@@ -31,6 +31,28 @@ fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
 }
 
 #[test]
+fn checkpoint_annotation_preserves_the_json_cause_and_recovery_guidance() -> Result<(), String> {
+    use std::error::Error;
+
+    let failure = checkpoints::without_undo(b"[".to_vec())
+        .err()
+        .ok_or("malformed checkpoint output was annotated")?;
+    let cause = failure
+        .source()
+        .and_then(Error::source)
+        .and_then(Error::source)
+        .and_then(|error| error.downcast_ref::<serde_json::Error>())
+        .ok_or("checkpoint annotation lost its JSON source")?;
+    assert!(cause.is_eof());
+    assert_eq!(failure.reason, ToolFailureReason::EffectUnknown);
+    assert_eq!(
+        failure.detail,
+        format!("File effect completed, but its undo-unavailable annotation failed: {cause}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.")
+    );
+    Ok(())
+}
+
+#[test]
 fn tool01b_binary_and_oversized_files_do_not_erase_text_matches() -> Result<(), String> {
     let scratch = Scratch::new("tool-errors-binary")?;
     let root = &scratch.0;

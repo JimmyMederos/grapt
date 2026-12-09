@@ -52,15 +52,21 @@ pub(in crate::dogfood::tools) fn without_undo(output: Vec<u8>) -> Result<Vec<u8>
             );
         serde_json::to_vec(&value).map_err(FileUndoError::from)
     };
-    annotate().map_err(|error| {
-        EffectFailure::new(
-            ToolFailureReason::EffectUnknown,
-            format!(
-                "File effect completed, but its undo-unavailable annotation failed: {error}. \
-                 Inspect files before retrying; file undo is unavailable in ephemeral sessions."
-            ),
-        )
-    })
+    annotate()
+        .map_err(CheckpointCompletionError::EphemeralAnnotation)
+        .map_err(file_effect_unknown)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CheckpointCompletionError {
+    #[error("File effect completed, but its undo-unavailable annotation failed: {0}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.")]
+    EphemeralAnnotation(#[source] FileUndoError),
+    #[error("File effects may have applied, but their original receipt could not commit: {0}. Inspect files before continuing.")]
+    ReceiptCommit(#[source] FileUndoError),
+}
+
+fn file_effect_unknown(error: impl std::error::Error + Send + Sync + 'static) -> EffectFailure {
+    EffectFailure::from_source(ToolFailureReason::EffectUnknown, error)
 }
 
 #[cfg(test)]
@@ -361,19 +367,17 @@ async fn finish(
         unavailable,
     };
     // The original receipt commits before any plugin presentation hook runs.
-    if let Err(error) = receipts::record(&context, &receipt, publication).await {
-        return Err(EffectFailure::new(
-            ToolFailureReason::EffectUnknown,
-            format!("File effects may have applied, but their original receipt could not commit: {error}. Inspect files before continuing."),
-        ));
-    }
+    receipts::record(&context, &receipt, publication)
+        .await
+        .map_err(CheckpointCompletionError::ReceiptCommit)
+        .map_err(file_effect_unknown)?;
     let output = execution.output.map_err(EffectFailure::from)?;
     match receipt.unavailable {
         Some(reason) => {
-            let mut value: serde_json::Value = serde_json::from_slice(&output)
-                .map_err(|error| EffectFailure::from(error.to_string()))?;
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&output).map_err(file_effect_unknown)?;
             value["undoUnavailable"] = reason.into();
-            serde_json::to_vec(&value).map_err(|error| error.to_string().into())
+            serde_json::to_vec(&value).map_err(file_effect_unknown)
         }
         None => Ok(output),
     }
