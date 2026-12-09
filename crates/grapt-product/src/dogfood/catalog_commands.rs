@@ -8,6 +8,7 @@ use super::{check_catalog, skill_sources, skills_from_sources, yaml_json};
 use crate::dogfood::{
     catalog_config::{config_json, CatalogSources, CommandSource},
     catalog_markdown,
+    claude_plugins::CatalogError,
 };
 
 // Built-ins retain their meaning on every frontend, including commands R handles locally.
@@ -75,7 +76,7 @@ pub(in crate::dogfood) fn strip_source(mut row: Value) -> Value {
 pub(in crate::dogfood) fn commands_with_source(
     sources: &CatalogSources,
     project: &str,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, CatalogError> {
     let mut entries = BTreeMap::from([
         (
             "init".to_owned(),
@@ -168,10 +169,12 @@ pub(in crate::dogfood) fn commands_with_source(
     for row in super::super::claude_plugins::commands(sources)? {
         let name = row["name"]
             .as_str()
-            .ok_or("plugin command has no name")?
+            .ok_or_else(|| "plugin command has no name".to_owned())?
             .to_owned();
         if entries.insert(name, row).is_some() {
-            return Err("plugin command namespace collides with an existing command".into());
+            return Err("plugin command namespace collides with an existing command"
+                .to_owned()
+                .into());
         }
     }
     check_catalog(&entries)?;
@@ -185,7 +188,7 @@ fn skill_commands(
     sources: &CatalogSources,
     project: &str,
     entries: &mut BTreeMap<String, Value>,
-) -> Result<(), String> {
+) -> Result<(), CatalogError> {
     let source_values: Vec<_> = skill_sources(sources, &sources.directory)?
         .into_iter()
         .filter(|source| source.get("claude").is_none())
@@ -225,9 +228,8 @@ fn skill_commands(
             .ok_or_else(|| "skill command source has no directory".to_owned())?;
         // Metadata is not an argument template. A dollar in a directory name
         // must not be expanded by the command's single-pass argument expander.
-        let directory = serde_json::to_string(&directory.to_string_lossy())
-            .map_err(|error| error.to_string())?
-            .replace('$', "\\u0024");
+        let directory =
+            serde_json::to_string(&directory.to_string_lossy())?.replace('$', "\\u0024");
         // Hint decoration belongs to command presentation, not model discovery:
         // a hint alone must not make an undescribed skill model-invocable.
         let hint = skill

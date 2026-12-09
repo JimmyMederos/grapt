@@ -121,7 +121,8 @@ impl Discovery {
         if self.bytes > MAX_INSTRUCTION_BYTES {
             return Err("rule source input exceeds 1 MiB".into());
         }
-        let rule = super::super::catalog_markdown::parse(&source.text)?;
+        let rule = crate::dogfood::catalog_markdown::parse(&source.text)
+            .map_err(|error| error.to_string())?;
         let metadata = match (&rule.metadata["paths"], &rule.metadata["globs"]) {
             (paths, Yaml::BadValue) => paths,
             (Yaml::BadValue, globs) => globs,

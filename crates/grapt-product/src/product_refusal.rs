@@ -4,6 +4,10 @@ use thiserror::Error;
 pub(super) const STORE_RECOVERY: &str = "this build cannot read the profile store; start or revert refused. Keep the current installation. Inspect recovery with `grapt-migrate disposition --run-root <existing-run> --served <current-database>`. Restore into a NEW file with `grapt-migrate restore --source <original-database> --backup <matching-backup> --restored <new-database>`. These commands need the actual recorded migration run and matching source/backup; this check creates none.";
 
 #[derive(Debug, Error)]
+#[error("plugin application binding is poisoned")]
+pub struct PluginBindingError;
+
+#[derive(Debug, Error)]
 pub enum ProductRefusal {
     #[error("platform bootstrap refused before bind: {0}")]
     Platform(String),
@@ -15,6 +19,8 @@ pub enum ProductRefusal {
     Input(String),
     #[error("product composition refused: {0}")]
     Compose(String),
+    #[error("product composition refused: {0}")]
+    PluginBinding(#[from] PluginBindingError),
     #[error("listener bind refused: {0}")]
     Bind(String),
     #[error("authenticated self-probe refused: {0}")]

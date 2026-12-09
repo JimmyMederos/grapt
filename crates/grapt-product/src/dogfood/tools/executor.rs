@@ -372,7 +372,7 @@ impl Dispatch {
         generation: &grapt_plugin::PluginGeneration,
         call: &ToolCallId,
         event: serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, String> {
+    ) -> Result<Option<serde_json::Value>, crate::dogfood::plugins::PluginRuntimeError> {
         self.plugins
             .apply_callbacks(
                 (generation, "tool", "hook.execute.after"),
@@ -439,7 +439,7 @@ impl Dispatch {
     }
 }
 
-fn after_hook_failure(error: &str) -> String {
+fn after_hook_failure(error: &dyn std::fmt::Display) -> String {
     format!("Plugin tool after hook failed after dispatch: {error}")
 }
 
@@ -673,10 +673,10 @@ mod lifecycle_output_tests {
 
     #[test]
     fn lifecycle_failure_annotations_preserve_uncertainty_and_original_detail() {
-        let failure = mcp_call::EffectFailure {
-            reason: ToolFailureReason::EffectUnknown,
-            detail: "dispatch result unknown".to_owned(),
-        };
+        let failure = mcp_call::EffectFailure::new(
+            ToolFailureReason::EffectUnknown,
+            "dispatch result unknown".to_owned(),
+        );
         let Err(failure) = annotate_result(
             Err(failure),
             &["PostToolUse hook failed after dispatch".to_owned()],
@@ -689,6 +689,31 @@ mod lifecycle_output_tests {
         assert!(failure
             .detail
             .contains("PostToolUse hook failed after dispatch"));
+    }
+
+    #[test]
+    fn settlement_annotations_keep_the_plugin_error_source() {
+        use std::error::Error as _;
+
+        let error = grapt_plugin::PluginError::Invocation("fixture refused".into());
+        let runtime = crate::dogfood::plugins::PluginRuntimeError::from(error);
+        let Err(failure) = annotate_result(
+            Err(mcp_call::EffectFailure::from(runtime)),
+            &["policy context".into()],
+            false,
+        ) else {
+            panic!("a plugin failure became successful");
+        };
+        assert_eq!(failure.reason, ToolFailureReason::EffectFailed);
+        assert_eq!(
+            failure.detail,
+            "plugin invocation failed: fixture refused\n\n[Lifecycle hook annotations]\n[\"policy context\"]"
+        );
+        let source = failure.source().and_then(std::error::Error::source);
+        assert!(matches!(
+            source.and_then(|source| source.downcast_ref::<grapt_plugin::PluginError>()),
+            Some(grapt_plugin::PluginError::Invocation(message)) if message == "fixture refused"
+        ));
     }
 
     #[test]

@@ -2072,7 +2072,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/plugins/integration.rs",
-   "line": 347,
+   "line": 356,
    "function": "integration_credentials",
    "guard": null,
    "kind": "unresolved",

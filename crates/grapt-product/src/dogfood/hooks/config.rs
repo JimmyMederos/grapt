@@ -90,11 +90,17 @@ impl HookSettings {
     }
 
     pub(in crate::dogfood) fn from_catalog(sources: &CatalogSources) -> Result<Self, String> {
+        Self::from_catalog_typed(sources).map_err(|error| error.to_string())
+    }
+
+    pub(in crate::dogfood) fn from_catalog_typed(
+        sources: &CatalogSources,
+    ) -> Result<Self, crate::dogfood::claude_plugins::CatalogError> {
         let plugins = crate::dogfood::claude_plugins::hooks::load(sources)?;
         if plugins.is_empty() {
-            Self::from_sources(&sources.documents)
+            Ok(Self::from_sources(&sources.documents)?)
         } else {
-            Self::compose(&sources.documents, &plugins)
+            Ok(Self::compose(&sources.documents, &plugins)?)
         }
     }
 

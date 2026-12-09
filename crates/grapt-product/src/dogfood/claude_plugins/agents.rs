@@ -1,6 +1,7 @@
 //! Captured agent files feed the existing role catalog, never a second runtime.
 use super::super::agent_definitions::{claude_plugin, Definition};
 use super::*;
+use components::ComponentError;
 use std::collections::BTreeSet;
 
 pub(in crate::dogfood) struct Layer {
@@ -13,7 +14,7 @@ fn definitions(
     manifest: &Manifest,
     aliases: &BTreeMap<String, String>,
     paths: Option<&Value>,
-) -> Result<BTreeMap<String, (Definition, Vec<String>)>, String> {
+) -> Result<BTreeMap<String, (Definition, Vec<String>)>, ComponentError> {
     let paths_to_read: BTreeSet<_> = match &manifest.agents {
         Some(paths) => paths
             .iter()
@@ -27,18 +28,16 @@ fn definitions(
             .collect(),
     };
     if paths_to_read.len() > 64 {
-        return Err("plugin exceeds 64 agents".into());
+        return Err(ComponentError::AgentLimit);
     }
     let mut definitions = BTreeMap::new();
     for path in paths_to_read {
-        let bytes = snapshot
-            .bytes(&path)
-            .ok_or("declared plugin agent is not a file")?;
+        let bytes = snapshot.bytes(&path).ok_or(ComponentError::AgentMissing)?;
         if bytes.len() > 256 * 1024 {
-            return Err("plugin agent Markdown exceeds 256 KiB".into());
+            return Err(ComponentError::AgentSize);
         }
-        let text = std::str::from_utf8(bytes).map_err(|_| "plugin agent Markdown is not UTF-8")?;
-        let document = super::super::catalog_markdown::parse(text)?;
+        let text = std::str::from_utf8(bytes).map_err(ComponentError::AgentEncoding)?;
+        let document = crate::dogfood::catalog_markdown::parse(text)?;
         components::validate_body(&document.content)?;
         let body = match paths {
             Some(paths) => components::expand(&document.content, paths)?,
@@ -50,7 +49,8 @@ fn definitions(
             Path::new(&path),
             manifest.name.as_str(),
             aliases,
-        )?;
+        )
+        .map_err(ComponentError::Agent)?;
         if manifest.agents.is_none() {
             if let Some((folders, _)) = path
                 .strip_prefix("agents/")
@@ -59,16 +59,14 @@ fn definitions(
                 let leaf = definition
                     .name
                     .strip_prefix(&format!("{}:", manifest.name.as_str()))
-                    .ok_or("plugin agent namespace is missing")?;
+                    .ok_or(ComponentError::AgentNamespace)?;
                 definition.name = format!(
                     "{}:{}:{leaf}",
                     manifest.name.as_str(),
                     folders.replace('/', ":")
                 );
                 if !super::super::agent_definitions::valid_name(&definition.name) {
-                    return Err(
-                        "plugin agent scoped name exceeds its bounded identifier contract".into(),
-                    );
+                    return Err(ComponentError::AgentNameBound);
                 }
             }
         }
@@ -76,22 +74,23 @@ fn definitions(
             .insert(definition.name.clone(), (definition, notes))
             .is_some()
         {
-            return Err("plugin contains duplicate agent names".into());
+            return Err(ComponentError::DuplicateAgent);
         }
     }
     Ok(definitions)
 }
 
-pub(super) fn validate(snapshot: &Snapshot, manifest: &Manifest) -> Result<(), String> {
+pub(super) fn validate(snapshot: &Snapshot, manifest: &Manifest) -> Result<(), ComponentError> {
     definitions(snapshot, manifest, &BTreeMap::new(), None).map(|_| ())
 }
 
 pub(in crate::dogfood) fn load(
     sources: &CatalogSources,
     aliases: &BTreeMap<String, String>,
-) -> Result<Vec<Layer>, String> {
-    let project =
-        super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
+) -> Result<Vec<Layer>, CatalogError> {
+    let project = super::super::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory);
     let mut layers = Vec::new();
     for plugin in loaded(sources)? {
         let paths = components::paths(&plugin, project);

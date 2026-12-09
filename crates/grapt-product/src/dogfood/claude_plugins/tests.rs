@@ -2,33 +2,27 @@
 use super::*;
 use grapt_api::u3a::ClaudePluginRequestDto;
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture {
-    root: PathBuf,
+    root: tempfile::TempDir,
     environment: CatalogEnvironment,
     workspace: PathBuf,
     market: PathBuf,
 }
 impl Fixture {
-    fn new() -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!(
-            "secode-plugin-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let environment = CatalogEnvironment::isolated(&root);
-        destination::Parent::open(&environment.config.join(".fixture-probe"), true).map_err(io)?;
-        let workspace = root.join("work $1 ${CLAUDE_PLUGIN_ROOT}");
-        let market = root.join("market");
+    fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let root = tempfile::tempdir()?;
+        let environment = CatalogEnvironment::isolated(root.path());
+        destination::Parent::open(&environment.config.join(".fixture-probe"), true)?;
+        let workspace = root.path().join("work $1 ${CLAUDE_PLUGIN_ROOT}");
+        let market = root.path().join("market");
         for path in [
             &workspace,
             &environment.home,
             &environment.service_root().to_path_buf(),
             &market,
         ] {
-            std::fs::create_dir_all(path).map_err(io)?;
+            std::fs::create_dir_all(path)?;
         }
         write(&market.join(".claude-plugin/marketplace.json"),&json!({"name":"local","owner":{"name":"test"},"plugins":[{"name":"one","source":"./one"},{"name":"two","source":"./two"}]}).to_string())?;
         for name in ["one", "two"] {
@@ -49,7 +43,7 @@ impl Fixture {
             market,
         })
     }
-    fn operation(&self, value: Value) -> Result<String, String> {
+    fn operation(&self, value: Value) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let request = serde_json::from_value(value).map_err(|_| "fixture request is invalid")?;
         operation::perform_with(
             self.environment.clone(),
@@ -57,8 +51,9 @@ impl Fixture {
             request,
         )
         .map(|r| r.message.as_str().to_owned())
+        .map_err(Into::into)
     }
-    fn add(&self) -> Result<(), String> {
+    fn add(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.operation(json!({"action":"marketplace-add","source":self.market}))?;
         Ok(())
     }
@@ -73,7 +68,7 @@ impl Fixture {
         kind: remote::Kind,
         tree: &Path,
         commit: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         operation::publish_with(
             self.environment.clone(),
             self.workspace.to_str().ok_or("fixture path is not UTF-8")?,
@@ -87,11 +82,7 @@ impl Fixture {
             }),
         )
         .map(|_| ())
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        .map_err(Into::into)
     }
 }
 fn install_request(name: &str) -> Result<ClaudePluginRequestDto, String> {
@@ -102,12 +93,13 @@ fn install_request(name: &str) -> Result<ClaudePluginRequestDto, String> {
 }
 
 /// Nobody holds the user configuration lock.
-fn assert_config_unlocked(environment: &CatalogEnvironment) -> Result<(), String> {
+fn assert_config_unlocked(
+    environment: &CatalogEnvironment,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let lock = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(environment.config.join(".mcp-config.lock"))
-        .map_err(io)?;
+        .open(environment.config.join(".mcp-config.lock"))?;
     lock.try_lock()
         .map_err(|_| "remote preflight retained the user configuration lock")?;
     drop(lock);
@@ -115,7 +107,9 @@ fn assert_config_unlocked(environment: &CatalogEnvironment) -> Result<(), String
 }
 
 /// Rewrite the recorded remote commit of the `local` marketplace.
-fn change_recorded_commit(environment: &CatalogEnvironment) -> Result<(), String> {
+fn change_recorded_commit(
+    environment: &CatalogEnvironment,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     super::super::mcp_config::file::publish(environment.clone(), |before, _, _| {
         let mut document: Value =
             serde_json::from_slice(before).map_err(|_| "fixture config is invalid")?;
@@ -129,14 +123,14 @@ fn change_recorded_commit(environment: &CatalogEnvironment) -> Result<(), String
     Ok(())
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
-    std::fs::create_dir_all(path.parent().ok_or("fixture path has no parent")?).map_err(io)?;
-    std::fs::write(path, text).map_err(io)
+fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(path.parent().ok_or("fixture path has no parent")?)?;
+    Ok(std::fs::write(path, text)?)
 }
 
 #[test]
-fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree() -> Result<(), String>
-{
+fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     write(
         &fixture.market.join("one/commands/hidden.md"),
@@ -188,16 +182,89 @@ fn local_install_is_idempotent_and_concurrent_requests_keep_one_complete_tree() 
         Some("one:hidden" | "one:internal")
     )));
     assert_eq!(
-        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))
-            .map_err(io)?
-            .count(),
+        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))?.count(),
         1
     );
     Ok(())
 }
 
 #[test]
-fn unusable_command_names_and_metadata_fail_before_activation() -> Result<(), String> {
+fn install_preserves_the_manifest_decoder_as_a_source(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use std::error::Error as _;
+
+    let fixture = Fixture::new()?;
+    fixture.add()?;
+    write(&fixture.market.join("one/.claude-plugin/plugin.json"), "{")?;
+    let error = operation::perform_with(
+        fixture.environment.clone(),
+        fixture
+            .workspace
+            .to_str()
+            .ok_or("fixture path is not UTF-8")?,
+        install_request("one")?,
+    )
+    .err()
+    .ok_or("malformed plugin manifest was installed")?;
+    assert_eq!(error.to_string(), "Claude plugin JSON is malformed");
+    let claude = error
+        .source()
+        .and_then(std::error::Error::source)
+        .and_then(|source| source.downcast_ref::<grapt_plugin::ClaudeError>())
+        .ok_or("manifest error lost its Claude decoder cause")?;
+    assert!(claude
+        .source()
+        .is_some_and(|source| source.is::<serde_json::Error>()));
+    Ok(())
+}
+
+#[test]
+fn install_preserves_yaml_decoder_sources() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+{
+    use std::error::Error as _;
+
+    let fixture = Fixture::new()?;
+    fixture.add()?;
+    let root = fixture
+        .workspace
+        .to_str()
+        .ok_or("fixture path is not UTF-8")?;
+    for (frontmatter, message) in [
+        ("description: [one", "catalog frontmatter is malformed"),
+        (
+            "description: one\ndescription: two",
+            "catalog frontmatter is malformed or has duplicate keys",
+        ),
+    ] {
+        write(
+            &fixture.market.join("one/commands/hello.md"),
+            &format!("---\n{frontmatter}\n---\nHello"),
+        )?;
+        let error =
+            operation::perform_with(fixture.environment.clone(), root, install_request("one")?)
+                .err()
+                .ok_or("malformed plugin frontmatter was installed")?;
+        assert_eq!(error.to_string(), message);
+        let component = error
+            .source()
+            .and_then(|source| source.downcast_ref::<components::ComponentError>())
+            .ok_or("component cause is absent")?;
+        let markdown = component
+            .source()
+            .and_then(|source| {
+                source.downcast_ref::<crate::dogfood::catalog_markdown::ParseError>()
+            })
+            .ok_or("Markdown cause is absent")?;
+        assert!(markdown
+            .source()
+            .is_some_and(|source| source.is::<yaml_rust2::scanner::ScanError>()));
+    }
+    Ok(())
+}
+
+#[test]
+fn unusable_command_names_and_metadata_fail_before_activation(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     fixture.add()?;
     let nested = std::iter::repeat_n("x".repeat(100), 6)
@@ -224,16 +291,19 @@ fn unusable_command_names_and_metadata_fail_before_activation() -> Result<(), St
             .operation(json!({"action":"install","plugin":"one@local"}))
             .err()
             .ok_or("unusable command catalog activated")?;
-        assert!(error.contains("command catalog contract"), "{error}");
+        assert!(
+            error.to_string().contains("command catalog contract"),
+            "{error}"
+        );
         assert!(loaded(&fixture.sources()?)?.is_empty());
-        std::fs::remove_file(path).map_err(io)?;
+        std::fs::remove_file(path)?;
     }
     Ok(())
 }
 
 #[test]
 fn failed_config_publication_retains_unbound_and_live_trees_without_activation(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     fixture.add()?;
     fixture.operation(json!({"action":"install","plugin":"one@local"}))?;
@@ -245,45 +315,47 @@ fn failed_config_publication_retains_unbound_and_live_trees_without_activation(
         .root
         .clone();
     let config = fixture.environment.config.join("grapt.jsonc");
-    let mut value: Value = serde_json::from_slice(&std::fs::read(&config).map_err(io)?)
-        .map_err(|_| "config is invalid")?;
+    let mut value: Value =
+        serde_json::from_slice(&std::fs::read(&config)?).map_err(|_| "config is invalid")?;
     let length = serde_json::to_vec(&value)
         .map_err(|_| "fixture encoding failed")?
         .len();
     value["padding"] = json!("x".repeat(65_500usize.saturating_sub(length + 14)));
     let before = serde_json::to_vec(&value).map_err(|_| "fixture encoding failed")?;
-    std::fs::write(&config, &before).map_err(io)?;
+    std::fs::write(&config, &before)?;
     let error = fixture
         .operation(json!({"action":"install","plugin":"two@local"}))
         .err()
         .ok_or("oversized publication succeeded")?;
-    assert!(error.contains("configuration bound"), "{error}");
-    assert_eq!(std::fs::read(&config).map_err(io)?, before);
+    assert!(error.to_string().contains("configuration bound"), "{error}");
+    assert_eq!(std::fs::read(&config)?, before);
     assert!(old.join("skills/review/SKILL.md").is_file());
     assert_eq!(Snapshot::capture(&old)?.digest, live[0].snapshot.digest);
     assert_eq!(loaded(&fixture.sources()?)?.len(), 1);
     assert_eq!(
-        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))
-            .map_err(io)?
-            .count(),
+        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))?.count(),
         2
     );
     Ok(())
 }
 
 #[test]
-fn unsupported_implicit_components_and_untrusted_registry_never_activate() -> Result<(), String> {
+fn unsupported_implicit_components_and_untrusted_registry_never_activate(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     fixture.add()?;
     for name in ["output-styles", "themes", "monitors", "bin", "workflows"] {
         let directory = fixture.market.join("one").join(name);
-        std::fs::create_dir(&directory).map_err(io)?;
+        std::fs::create_dir(&directory)?;
         let error = fixture
             .operation(json!({"action":"install","plugin":"one@local"}))
             .err()
             .ok_or("implicit component activated")?;
-        assert!(error.contains("is not supported by Grapt"), "{error}");
-        std::fs::remove_dir(directory).map_err(io)?;
+        assert!(
+            error.to_string().contains("is not supported by Grapt"),
+            "{error}"
+        );
+        std::fs::remove_dir(directory)?;
     }
     for name in ["settings.json", ".mcp.json", ".lsp.json"] {
         let path = fixture.market.join("one").join(name);
@@ -291,7 +363,7 @@ fn unsupported_implicit_components_and_untrusted_registry_never_activate() -> Re
         assert!(fixture
             .operation(json!({"action":"install","plugin":"one@local"}))
             .is_err());
-        std::fs::remove_file(path).map_err(io)?;
+        std::fs::remove_file(path)?;
     }
     assert!(loaded(&fixture.sources()?)?.is_empty());
     write(
@@ -306,28 +378,28 @@ fn unsupported_implicit_components_and_untrusted_registry_never_activate() -> Re
 }
 
 #[test]
-fn changed_installed_content_and_source_links_refuse_activation() -> Result<(), String> {
+fn changed_installed_content_and_source_links_refuse_activation(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     fixture.add()?;
     let link = fixture.market.join("one/linked.md");
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(fixture.market.join("two/commands/hello.md"), &link)
-            .map_err(io)?;
+        std::os::unix::fs::symlink(fixture.market.join("two/commands/hello.md"), &link)?;
         assert!(fixture
             .operation(json!({"action":"install","plugin":"one@local"}))
             .is_err());
-        std::fs::remove_file(&link).map_err(io)?;
+        std::fs::remove_file(&link)?;
     }
-    std::fs::hard_link(fixture.market.join("two/commands/hello.md"), &link).map_err(io)?;
+    std::fs::hard_link(fixture.market.join("two/commands/hello.md"), &link)?;
     assert!(fixture
         .operation(json!({"action":"install","plugin":"one@local"}))
         .is_err());
-    std::fs::remove_file(link).map_err(io)?;
+    std::fs::remove_file(link)?;
     fixture.operation(json!({"action":"install","plugin":"one@local"}))?;
     let loaded = loaded(&fixture.sources()?)?;
     let path = loaded[0].installation.root.join("commands/hello.md");
-    let mut permissions = std::fs::metadata(&path).map_err(io)?.permissions();
+    let mut permissions = std::fs::metadata(&path)?.permissions();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -339,24 +411,24 @@ fn changed_installed_content_and_source_links_refuse_activation() -> Result<(), 
         reason = "Windows-only tamper fixture; Unix uses an explicit private mode above"
     )]
     permissions.set_readonly(false);
-    std::fs::set_permissions(&path, permissions).map_err(io)?;
-    std::fs::write(path, "changed").map_err(io)?;
+    std::fs::set_permissions(&path, permissions)?;
+    std::fs::write(path, "changed")?;
     assert!(super::loaded(&fixture.sources()?).is_err());
     Ok(())
 }
 
 #[test]
-fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Result<(), String> {
+fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     let directory = fixture
         .workspace
         .to_str()
         .ok_or("fixture path is not UTF-8")?;
-    let catalog_root = fixture.root.join("catalog-only");
+    let catalog_root = fixture.root.path().join("catalog-only");
     write(
         &catalog_root.join(".claude-plugin/marketplace.json"),
-        &std::fs::read_to_string(fixture.market.join(".claude-plugin/marketplace.json"))
-            .map_err(io)?,
+        &std::fs::read_to_string(fixture.market.join(".claude-plugin/marketplace.json"))?,
     )?;
     let source = grapt_plugin::claude::GitSource::marketplace("team/plugins#release")
         .map_err(|error| error.to_string())?;
@@ -376,7 +448,8 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         )?;
     }
     let read_registry = || {
-        let bytes = std::fs::read(fixture.environment.config.join("grapt.jsonc")).map_err(io)?;
+        let bytes = std::fs::read(fixture.environment.config.join("grapt.jsonc"))
+            .map_err(SnapshotError::Io)?;
         operation::decode_registry(&bytes)
     };
     let market_name = Name::new("local").map_err(|error| error.to_string())?;
@@ -394,9 +467,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         commit
     );
     assert_eq!(
-        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))
-            .map_err(io)?
-            .count(),
+        std::fs::read_dir(fixture.environment.config.join("claude-plugins/cache"))?.count(),
         1
     );
     let prepared = remote::preflight(
@@ -436,7 +507,10 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
         )
         .err()
         .ok_or("changed remote provenance activated")?;
-    assert!(refusal.contains("provenance changed"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("provenance changed"),
+        "{refusal}"
+    );
     assert!(!read_registry()?
         .installed
         .contains_key(&PluginId::new("two@local").map_err(|error| error.to_string())?));
@@ -448,7 +522,7 @@ fn remote_catalog_pins_relative_installs_and_refuses_changed_provenance() -> Res
 fn assert_embedded_credentials_refused(
     environment: &CatalogEnvironment,
     directory: &str,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let credential_source = serde_json::from_value::<ClaudePluginRequestDto>(json!({
         "action":"marketplace-add", "source":"https://user:private-secret@example.test/plugins"
     }))
@@ -457,7 +531,7 @@ fn assert_embedded_credentials_refused(
         .err()
         .ok_or("embedded remote credentials were admitted")?;
     assert!(
-        refusal.contains(
+        refusal.to_string().contains(
             if cfg!(any(windows, target_os = "linux", target_os = "android")) {
                 "without embedded credentials"
             } else {
@@ -466,12 +540,13 @@ fn assert_embedded_credentials_refused(
         ),
         "{refusal}"
     );
-    assert!(!refusal.contains("private-secret"));
+    assert!(!refusal.to_string().contains("private-secret"));
     Ok(())
 }
 
 #[test]
-fn installed_agents_keep_namespace_tool_ceilings_and_declared_selection() -> Result<(), String> {
+fn installed_agents_keep_namespace_tool_ceilings_and_declared_selection(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use super::super::agent_definitions::Catalog;
     let fixture = Fixture::new()?;
     write(
@@ -546,7 +621,7 @@ fn installed_agents_keep_namespace_tool_ceilings_and_declared_selection() -> Res
             .operation(json!({"action":"install","plugin":"two@local"}))
             .err()
             .ok_or("unsupported agent activated")?;
-        assert!(refusal.contains("not supported"), "{refusal}");
+        assert!(refusal.to_string().contains("not supported"), "{refusal}");
         assert_eq!(loaded(&fixture.sources()?)?.len(), 1);
     }
     // Explicit agent files replace the default scan; unrelated default files
@@ -567,7 +642,8 @@ fn installed_agents_keep_namespace_tool_ceilings_and_declared_selection() -> Res
 }
 
 #[tokio::test]
-async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
+async fn remote_refs_cannot_be_fetch_refspecs(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     let directory = fixture
         .workspace
@@ -583,7 +659,9 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
             .err()
             .ok_or("unavailable directory anchoring was admitted")?;
         assert!(
-            refusal.contains("not supported on this platform"),
+            refusal
+                .to_string()
+                .contains("not supported on this platform"),
             "{refusal}"
         );
         assert!(loaded(&fixture.sources()?)?.is_empty());
@@ -596,17 +674,18 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
         .await
         .err()
         .ok_or("fetch refspec was admitted")?;
-    assert!(refusal.contains("literal branch or tag"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("literal branch or tag"),
+        "{refusal}"
+    );
     assert!(loaded(&fixture.sources()?)?.is_empty());
     let retained = std::fs::read_dir(
         fixture
             .environment
             .config
             .join("claude-plugins/acquisition"),
-    )
-    .map_err(io)?
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(io)?;
+    )?
+    .collect::<Result<Vec<_>, _>>()?;
     assert!(
         retained.is_empty(),
         "ordinary ref refusal retained acquisition scratch"
@@ -614,34 +693,30 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let root = acquisition::scratch(&fixture.environment.config)?;
-        let held = super::acquisition_guard::Guard::open(&root).map_err(io)?;
+        let held = super::acquisition_guard::Guard::open(&root)?;
         let moved = root.with_extension("retained");
-        let outside = fixture.root.join("outside");
-        std::fs::create_dir(&outside).map_err(io)?;
+        let outside = fixture.root.path().join("outside");
+        std::fs::create_dir(&outside)?;
         write(&outside.join("keep"), "outside bytes must survive")?;
-        std::fs::rename(&root, &moved).map_err(io)?;
-        std::os::unix::fs::symlink(&outside, &root).map_err(io)?;
+        std::fs::rename(&root, &moved)?;
+        std::os::unix::fs::symlink(&outside, &root)?;
         super::git_command::run(
             std::ffi::OsStr::new("git"),
             held.path(),
             &["init", "--bare", "--quiet"],
             4096,
         )
-        .await
-        .map_err(|error| error.message)?;
+        .await?;
         assert!(moved.join("config").is_file());
         assert!(!outside.join("config").exists());
         assert!(held.cleanup(&root).is_err());
         assert_eq!(
-            std::fs::read_to_string(outside.join("keep")).map_err(io)?,
+            std::fs::read_to_string(outside.join("keep"))?,
             "outside bytes must survive"
         );
-        std::fs::remove_file(&root).map_err(io)?;
-        std::fs::rename(&moved, &root).map_err(io)?;
-        super::acquisition_guard::Guard::open(&root)
-            .map_err(io)?
-            .cleanup(&root)
-            .map_err(io)?;
+        std::fs::remove_file(&root)?;
+        std::fs::rename(&moved, &root)?;
+        super::acquisition_guard::Guard::open(&root)?.cleanup(&root)?;
         assert!(!root.exists());
     }
     Ok(())
@@ -649,7 +724,7 @@ async fn remote_refs_cannot_be_fetch_refspecs() -> Result<(), String> {
 
 #[test]
 fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activation(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use crate::dogfood::hooks::{Event, HookSettings};
     let fixture = Fixture::new()?;
     let group = json!([{"hooks":[{"type":"command","command":"echo plugin"}]}]);
@@ -665,7 +740,7 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
         &fixture.market.join("one/.claude-plugin/plugin.json"),
         &json!({"name":"one","hooks":["./extra.json",{"SessionEnd":group}]}).to_string(),
     )?;
-    let program = std::env::current_exe().map_err(io)?;
+    let program = std::env::current_exe()?;
     write(
         &fixture.environment.config.join("grapt.json"),
         &json!({"hook_commands":{
@@ -722,7 +797,8 @@ fn installed_hook_sources_merge_and_refuse_unsupported_execution_before_activati
 }
 
 #[tokio::test]
-async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(), String> {
+async fn remote_acquisition_refuses_internal_hosts_before_git_runs(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let fixture = Fixture::new()?;
     let directory = fixture
         .workspace
@@ -745,8 +821,10 @@ async fn remote_acquisition_refuses_internal_hosts_before_git_runs() -> Result<(
             .err()
             .ok_or_else(|| format!("internal plugin source {source} was admitted"))?;
         assert!(
-            refusal.contains("public HTTPS host")
-                || refusal.contains("not supported on this platform"),
+            refusal.to_string().contains("public HTTPS host")
+                || refusal
+                    .to_string()
+                    .contains("not supported on this platform"),
             "{source}: {refusal}"
         );
     }

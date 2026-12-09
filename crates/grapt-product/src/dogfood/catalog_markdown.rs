@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::ScanError;
 use yaml_rust2::{Yaml, YamlLoader};
 
 const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -16,6 +17,32 @@ const MAX_SCAN_DEPTH: usize = 16;
 pub(super) struct Markdown {
     pub metadata: Yaml,
     pub content: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ParseError {
+    #[error("catalog frontmatter exceeds 32 KiB")]
+    ByteLimit,
+    #[error("catalog frontmatter has no closing delimiter")]
+    ClosingDelimiter,
+    #[error("catalog frontmatter is malformed")]
+    Events(#[source] ScanError),
+    #[error("catalog frontmatter aliases are not admitted")]
+    Alias,
+    #[error("catalog frontmatter nesting exceeds 16")]
+    Nesting,
+    #[error("catalog frontmatter depth is invalid")]
+    InvalidDepth,
+    #[error("catalog frontmatter exceeds 2048 parser events")]
+    EventLimit,
+    #[error("catalog frontmatter is malformed or has duplicate keys")]
+    Document(#[source] ScanError),
+    #[error("catalog frontmatter must contain exactly one document")]
+    DocumentCount,
+    #[error("catalog frontmatter document is absent")]
+    MissingDocument,
+    #[error("catalog frontmatter root must be a mapping")]
+    RootMapping,
 }
 
 /// Read one catalog Markdown file. With a `containment`, the file is opened
@@ -37,7 +64,7 @@ pub(super) fn read(path: &Path, containment: Option<&Path>) -> Result<Markdown, 
     }
     let text =
         std::str::from_utf8(&bytes).map_err(|_| "catalog Markdown is not UTF-8".to_owned())?;
-    parse(text)
+    parse(text).map_err(|error| error.to_string())
 }
 
 fn escaped(path: &Path) -> String {
@@ -168,7 +195,7 @@ fn regular(file: File) -> Result<File, String> {
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Markdown, String> {
+pub(super) fn parse(text: &str) -> Result<Markdown, ParseError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().unwrap_or("");
@@ -188,11 +215,10 @@ pub(super) fn parse(text: &str) -> Result<Markdown, String> {
         }
         end += line.len();
         if end - start > MAX_FRONTMATTER_BYTES {
-            return Err("catalog frontmatter exceeds 32 KiB".to_owned());
+            return Err(ParseError::ByteLimit);
         }
     }
-    let (end, content) =
-        boundary.ok_or_else(|| "catalog frontmatter has no closing delimiter".to_owned())?;
+    let (end, content) = boundary.ok_or(ParseError::ClosingDelimiter)?;
     let raw = &text[start..end];
     if raw.trim().is_empty() {
         return Ok(Markdown {
@@ -206,44 +232,35 @@ pub(super) fn parse(text: &str) -> Result<Markdown, String> {
     let mut depth = 0usize;
     let mut ended = false;
     for _ in 0..2048 {
-        let (event, _) = parser
-            .next_token()
-            .map_err(|_| "catalog frontmatter is malformed".to_owned())?;
+        let (event, _) = parser.next_token().map_err(ParseError::Events)?;
         match event {
             Event::StreamEnd => {
                 ended = true;
                 break;
             }
-            Event::Alias(_) => {
-                return Err("catalog frontmatter aliases are not admitted".to_owned())
-            }
+            Event::Alias(_) => return Err(ParseError::Alias),
             Event::MappingStart(_, _) | Event::SequenceStart(_, _) => {
                 depth += 1;
                 if depth > MAX_SCAN_DEPTH {
-                    return Err("catalog frontmatter nesting exceeds 16".to_owned());
+                    return Err(ParseError::Nesting);
                 }
             }
             Event::MappingEnd | Event::SequenceEnd => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| "catalog frontmatter depth is invalid".to_owned())?;
+                depth = depth.checked_sub(1).ok_or(ParseError::InvalidDepth)?;
             }
             _ => {}
         }
     }
     if !ended {
-        return Err("catalog frontmatter exceeds 2048 parser events".to_owned());
+        return Err(ParseError::EventLimit);
     }
-    let mut docs = YamlLoader::load_from_str(raw)
-        .map_err(|_| "catalog frontmatter is malformed or has duplicate keys".to_owned())?;
+    let mut docs = YamlLoader::load_from_str(raw).map_err(ParseError::Document)?;
     if docs.len() != 1 {
-        return Err("catalog frontmatter must contain exactly one document".to_owned());
+        return Err(ParseError::DocumentCount);
     }
-    let metadata = docs
-        .pop()
-        .ok_or_else(|| "catalog frontmatter document is absent".to_owned())?;
+    let metadata = docs.pop().ok_or(ParseError::MissingDocument)?;
     if metadata.as_hash().is_none() {
-        return Err("catalog frontmatter root must be a mapping".to_owned());
+        return Err(ParseError::RootMapping);
     }
     Ok(Markdown {
         metadata,

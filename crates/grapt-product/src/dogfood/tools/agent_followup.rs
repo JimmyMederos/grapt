@@ -70,10 +70,9 @@ impl From<SubmitFailure> for mcp_call::EffectFailure {
         match failure {
             SubmitFailure::Refused(detail) => detail.into(),
             // A followup that may be queued is never reported as failed.
-            SubmitFailure::Unconfirmed(detail) => Self {
-                reason: ToolFailureReason::EffectUnknown,
-                detail,
-            },
+            SubmitFailure::Unconfirmed(detail) => {
+                Self::new(ToolFailureReason::EffectUnknown, detail)
+            }
         }
     }
 }

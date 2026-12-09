@@ -478,10 +478,7 @@ pub(in crate::dogfood::tools) async fn run(
 }
 
 fn failure(reason: ToolFailureReason, detail: impl Into<String>) -> mcp_call::EffectFailure {
-    mcp_call::EffectFailure {
-        reason,
-        detail: detail.into(),
-    }
+    mcp_call::EffectFailure::new(reason, detail.into())
 }
 
 async fn exchange(

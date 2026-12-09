@@ -7,11 +7,16 @@ fn write_echo_plugin(path: &Path) {
         r#"export default {
   id: "cpk.fixture.echo",
   async setup(ctx) {
+    await ctx.tool.hook("execute.after", (event) => {
+      if (event.status === "error" && event.tool === "cpk_fixture_echo")
+        event.error.message += " (after hook)"
+    })
     await ctx.tool.transform((draft) => draft.add({
       name: "cpk_fixture_echo",
       description: "Fixture echo",
       args: {type:"object",additionalProperties:false,properties:{text:{type:"string"}},required:["text"]},
       async execute(input) {
+        if (input.text === "refuse") throw new Error("fixture refused")
         return {title:"cpk witness",output:`cpk:${input.text}`,metadata:{}}
       }
     }))
@@ -65,6 +70,11 @@ fn provider_calls_a_declared_plugin_tool() -> Result<(), Box<dyn std::error::Err
             tool: "cpk_fixture_echo",
             arguments: serde_json::json!({"text":"fixture"}),
         },
+        Script::ToolInput {
+            call: "call_refused",
+            tool: "cpk_fixture_echo",
+            arguments: serde_json::json!({"text":"refuse"}),
+        },
         Script::Success,
     ]);
     let mut child = spawn_with(&root, provider.address, &pairs);
@@ -106,8 +116,57 @@ fn provider_calls_a_declared_plugin_tool() -> Result<(), Box<dyn std::error::Err
                     && part["state"]["status"] == "completed")))),
         "plugin call did not complete: {history}"
     );
+    let refused = history["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .find(|part| part["id"] == "call_refused")
+        .ok_or("plugin refusal did not settle")?;
+    assert_eq!(refused["state"]["status"], "error");
     child.stop_after_witness(&root);
+    assert_refusal_artifact(&root, &session)?;
     process_fixture::cleanup(&root);
+    Ok(())
+}
+
+fn assert_refusal_artifact(root: &Path, session: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::{ToolFailureReason, ToolTerminalOutcome};
+
+    let database = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let data: String = database.query_row(
+        "SELECT data FROM event WHERE aggregate_id = ?1 AND type = 'session.tool.terminal.1'
+         AND json_extract(data, '$.outcome.kind') = 'failed'",
+        [session],
+        |row| row.get(0),
+    )?;
+    let terminal =
+        grapt_store::event::session_tool_terminal::decode(&serde_json::from_str(&data)?)?;
+    let ToolTerminalOutcome::Failed {
+        reason: ToolFailureReason::EffectFailed,
+        detail: Some(detail),
+    } = terminal.outcome()
+    else {
+        return Err("plugin refusal lacks its failure detail".into());
+    };
+    assert!(detail.disposition().is_complete());
+    let artifacts = FilesystemArtifactStore::open(
+        root.join("dogfood-artifacts"),
+        b"secode-live-headless1-artifacts-v1".to_vec(),
+        Box::new(SystemClock),
+    )?;
+    let page = artifacts.fetch(
+        detail.reference(),
+        0,
+        ReadBudget::new(1024).ok_or("read bound")?,
+    )?;
+    assert_eq!(
+        page.bytes(),
+        b"plugin invocation failed: fixture refused (after hook)"
+    );
     Ok(())
 }
 

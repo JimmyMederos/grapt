@@ -173,7 +173,7 @@ pub(in crate::compose) fn redact(error: ProductRefusal) -> ProductRefusal {
             "service configuration was rejected; repair service.conf and basic.credential"
                 .to_owned()
         }
-        ProductRefusal::Compose(_) => {
+        ProductRefusal::Compose(_) | ProductRefusal::PluginBinding(_) => {
             "product could not compose; repair the installation and configured provider".to_owned()
         }
         ProductRefusal::Bind(_) => {

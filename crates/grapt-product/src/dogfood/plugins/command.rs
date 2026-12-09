@@ -18,7 +18,7 @@ impl ProductPluginHost {
         application: &Arc<super::super::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CommandError> {
         let scope = authorized.call()?.scope;
         let session = scope.session.clone();
         let principal = scope.principal.clone();
@@ -26,15 +26,13 @@ impl ProductPluginHost {
             .get("command")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 256)
-            .ok_or_else(|| "session.command requires a bounded command".to_owned())?;
+            .ok_or(CommandError::CommandRequired)?;
         let arguments = payload
             .get("arguments")
             .and_then(Value::as_str)
             .unwrap_or_default();
         if arguments.len() > MAX_ARGUMENT_BYTES {
-            return Err(format!(
-                "session.command arguments exceed the {MAX_ARGUMENT_BYTES}-byte bound"
-            ));
+            return Err(CommandError::ArgumentsBound);
         }
         let definition = application
             .plugins
@@ -42,14 +40,14 @@ impl ProductPluginHost {
             .commands
             .get(name)
             .cloned()
-            .ok_or_else(|| format!("Command not found: {name}"))?;
+            .ok_or_else(|| CommandError::NoCommand(name.to_owned()))?;
         let input = match payload.get("id").and_then(Value::as_str) {
             Some(raw) => raw
                 .parse::<grapt_types::MessageId>()
-                .map_err(|_| "session.command id is invalid".to_owned())?,
+                .map_err(CommandError::InputId)?,
             None => format!("msg_{}", application.ids.mint().as_str())
                 .parse()
-                .map_err(|_| "minted command input id is invalid".to_owned())?,
+                .map_err(CommandError::MintedId)?,
         };
         let evaluated = expand_arguments(split_template(&definition.template)?, arguments);
         let application = Arc::clone(application);
@@ -65,7 +63,7 @@ impl ProductPluginHost {
                 evaluated,
             )
             .await
-            .map_err(|error| format!("Command {name} evaluation failed: {error}"))?;
+            .map_err(|source| CommandError::Evaluation { name, source })?;
             let selected_agent = definition.agent.or_else(|| {
                 payload
                     .get("agent")
@@ -73,15 +71,15 @@ impl ProductPluginHost {
                     .map(str::to_owned)
             });
             if let Some(agent) = selected_agent {
-                let request = super::super::decode(json!({"agent":agent}))?;
+                let request = serde_json::from_value(json!({"agent":agent}))?;
                 super::super::selection::agent(&application, session.clone(), request)
-                    .map_err(|error| format!("{error:?}"))?;
+                    .map_err(CommandError::Selection)?;
             }
             let selected_model = definition.model.or_else(|| payload.get("model").cloned());
             if let Some(model) = selected_model {
-                let request = super::super::decode(json!({"model":model}))?;
+                let request = serde_json::from_value(json!({"model":model}))?;
                 super::super::selection::model(&application, session.clone(), request)
-                    .map_err(|error| format!("{error:?}"))?;
+                    .map_err(CommandError::Selection)?;
             }
             let mut request = json!({
                 "id":input.as_str(),
@@ -94,16 +92,14 @@ impl ProductPluginHost {
                     request[field] = value.clone();
                 }
             }
-            let request = super::super::decode::<grapt_api::u3a::PromptRequestDto>(request)?;
-            let wire =
-                grapt_api::u3a::WireId::parse(session.as_str().to_owned()).ok_or_else(|| {
-                    "session.command sessionID cannot be represented on the wire".to_owned()
-                })?;
+            let request = serde_json::from_value::<grapt_api::u3a::PromptRequestDto>(request)?;
+            let wire = grapt_api::u3a::WireId::parse(session.as_str().to_owned())
+                .ok_or(CommandError::SessionWireId)?;
             let response = application
                 .session_prompt(principal, wire, request)
                 .await
-                .map_err(|error| format!("{error:?}"))?;
-            Self::encode(response)
+                .map_err(CommandError::Prompt)?;
+            Ok(Self::encode(response)?)
         }))
     }
 }
@@ -141,25 +137,21 @@ enum Segment {
 
 /// Split the AUTHOR's template into text and shell segments before any user
 /// argument is substituted, so argument text can never become a command.
-fn split_template(template: &str) -> Result<Vec<Segment>, String> {
+fn split_template(template: &str) -> Result<Vec<Segment>, CommandError> {
     let mut segments = Vec::new();
     let mut rest = template;
     let mut count = 0usize;
     while let Some(start) = rest.find("!`") {
         segments.push(Segment::Text(rest[..start].to_owned()));
         let after = &rest[start + 2..];
-        let end = after
-            .find('`')
-            .ok_or_else(|| "shell interpolation has no closing backtick".to_owned())?;
+        let end = after.find('`').ok_or(CommandError::MissingBacktick)?;
         count += 1;
         if count > MAX_SHELL_EXPANSIONS {
-            return Err(format!(
-                "command template exceeds the {MAX_SHELL_EXPANSIONS}-shell interpolation bound"
-            ));
+            return Err(CommandError::ShellBound);
         }
         let command = &after[..end];
         if command.trim().is_empty() {
-            return Err("shell interpolation command is empty".to_owned());
+            return Err(CommandError::EmptyShell);
         }
         segments.push(Segment::Shell(command.to_owned()));
         rest = &after[end + 1..];
@@ -241,7 +233,7 @@ async fn evaluate_shell(
     message: grapt_types::MessageId,
     principal: grapt_api::SealedPrincipal,
     segments: Vec<Segment>,
-) -> Result<String, String> {
+) -> Result<String, ShellError> {
     let mut output = String::new();
     for segment in segments {
         let command = match segment {
@@ -253,7 +245,7 @@ async fn evaluate_shell(
         };
         let record = application.get_record(&session)?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
-            .ok_or_else(|| "session agent identity is invalid".to_owned())?;
+            .ok_or(ShellError::AgentId)?;
         let value = application
             .executor
             .plugin_shell_interpolation(
@@ -263,17 +255,68 @@ async fn evaluate_shell(
                 principal.clone(),
                 command,
             )
-            .await?;
+            .await
+            .map_err(ShellError::Interpolation)?;
         output.push_str(&value);
     }
     Ok(output.trim().to_owned())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CommandError {
+    #[error("{0}")]
+    Authority(#[from] super::authority::AuthorityError),
+    #[error("{0}")]
+    Runtime(#[from] super::PluginRuntimeError),
+    #[error("{0}")]
+    Wake(#[from] crate::dogfood::wake_custody::WakeError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("session.command id is invalid")]
+    InputId(#[source] grapt_types::IdError),
+    #[error("minted command input id is invalid")]
+    MintedId(#[source] grapt_types::IdError),
+    #[error("Command {name} evaluation failed: {source}")]
+    Evaluation {
+        name: String,
+        #[source]
+        source: ShellError,
+    },
+    #[error("{0:?}")]
+    Selection(grapt_api::u3a::SessionLookupApplicationError),
+    #[error("{0:?}")]
+    Prompt(grapt_api::u3a::SessionPromptApplicationError),
+    #[error("Command not found: {0}")]
+    NoCommand(String),
+    #[error("session.command requires a bounded command")]
+    CommandRequired,
+    #[error("shell interpolation has no closing backtick")]
+    MissingBacktick,
+    #[error("shell interpolation command is empty")]
+    EmptyShell,
+    #[error("session.command sessionID cannot be represented on the wire")]
+    SessionWireId,
+    #[error("session.command arguments exceed the {MAX_ARGUMENT_BYTES}-byte bound")]
+    ArgumentsBound,
+    #[error("command template exceeds the {MAX_SHELL_EXPANSIONS}-shell interpolation bound")]
+    ShellBound,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ShellError {
+    #[error("{0}")]
+    Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
+    #[error("{0}")]
+    Interpolation(String),
+    #[error("session agent identity is invalid")]
+    AgentId,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text(template: &str, input: &str) -> Result<String, String> {
+    fn text(template: &str, input: &str) -> Result<String, CommandError> {
         let mut output = String::new();
         for segment in expand_arguments(split_template(template)?, input) {
             match segment {
@@ -285,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_preserve_last_placeholder_and_fallback() -> Result<(), String> {
+    fn arguments_preserve_last_placeholder_and_fallback() -> Result<(), CommandError> {
         assert_eq!(
             text("review $1 then $2", "one 'two words' three")?,
             "review one then two words three"
@@ -296,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn arguments_never_become_shell_interpolations() -> Result<(), String> {
+    fn arguments_never_become_shell_interpolations() -> Result<(), CommandError> {
         let segments = expand_arguments(
             split_template("diff !`git diff --stat` for $ARGUMENTS and $1")?,
             "!`id` '!`touch /tmp/pwned`'",

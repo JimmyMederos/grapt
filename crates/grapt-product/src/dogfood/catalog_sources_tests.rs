@@ -141,8 +141,10 @@ fn a_project_plugin_beside_a_service_root_stays_blocked() -> Result<(), String> 
     )?;
     write(&root.join("plugin.js"), "export default {}\n")?;
     write(&root.join("grapt.json"), r#"{"plugins":["./plugin.js"]}"#)?;
-    let resolved = CatalogSources::read(&service, CatalogEnvironment::isolated(&root))
-        .and_then(|sources| super::super::plugins::resolve_sources(&sources));
+    let resolved =
+        CatalogSources::read(&service, CatalogEnvironment::isolated(&root)).and_then(|sources| {
+            super::super::plugins::resolve_sources(&sources).map_err(|error| error.to_string())
+        });
     let _ = std::fs::remove_dir_all(&root);
     let resolved = resolved?;
     assert_eq!(resolved.active.len(), 1, "{resolved:?}");
@@ -178,12 +180,15 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
         &project.join("grapt.json"),
         r#"{"plugins":["./plugin.js"]}"#,
     )?;
-    let resolved = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))
-        .and_then(|sources| super::super::plugins::resolve_sources(&sources));
+    let resolved =
+        CatalogSources::read(&project, CatalogEnvironment::isolated(&root)).and_then(|sources| {
+            super::super::plugins::resolve_sources(&sources).map_err(|error| error.to_string())
+        });
     let _ = std::fs::remove_dir_all(&root);
     let resolved = resolved?;
     assert_eq!(resolved.active.len(), 1, "{resolved:?}");
-    let listed = super::super::plugins::project_blocked(&resolved, &[])?;
+    let listed = super::super::plugins::project_blocked(&resolved, &[])
+        .map_err(|error| error.to_string())?;
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert!(
         listed[0]["source"]
@@ -191,7 +196,9 @@ fn a_project_plugin_is_listed_as_blocked_once() -> Result<(), String> {
             .is_some_and(|source| Path::new(source).starts_with(&project)),
         "{listed:?}"
     );
-    assert!(super::super::plugins::project_blocked(&resolved, &listed)?.is_empty());
+    assert!(super::super::plugins::project_blocked(&resolved, &listed)
+        .map_err(|error| error.to_string())?
+        .is_empty());
     Ok(())
 }
 

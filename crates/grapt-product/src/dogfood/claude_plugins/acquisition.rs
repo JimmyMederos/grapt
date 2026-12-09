@@ -2,7 +2,7 @@
 use super::destination::Parent;
 use super::git_command;
 use super::git_tree::Inventory;
-use super::snapshot::{io, Snapshot};
+use super::snapshot::{Snapshot, SnapshotError};
 use grapt_plugin::claude::GitSource;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -26,9 +26,9 @@ pub(super) async fn git(
     scratch: PathBuf,
     source: &GitSource,
     selection: Selection,
-) -> Result<Acquired, String> {
+) -> Result<Acquired, AcquisitionError> {
     validate(source)?;
-    let guard = super::acquisition_guard::Guard::open(&scratch).map_err(io)?;
+    let guard = super::acquisition_guard::Guard::open(&scratch).map_err(SnapshotError::Io)?;
     let result = tokio::time::timeout(
         Duration::from_secs(240),
         acquire(guard.path(), source, selection),
@@ -36,24 +36,19 @@ pub(super) async fn git(
     .await;
     // Every normal subprocess return has stopped its group and joined its leader.
     // A dropped outer deadline has only requested cleanup, so preserve that scratch.
-    let result = match result {
-        Ok(result) => result,
-        Err(_) => {
-            return Err("plugin acquisition exceeded 240 seconds; private scratch retained".into())
-        }
-    };
-    if result.as_ref().is_err_and(|error| error.unreaped) {
-        return result.map_err(|error| format!("{}; private scratch retained", error.message));
+    let result = result.map_err(AcquisitionError::Deadline)?;
+    if result.as_ref().is_err_and(AcquisitionError::unreaped) {
+        return result;
     }
-    guard.cleanup(&scratch).map_err(io)?;
-    result.map_err(|error| error.message)
+    guard.cleanup(&scratch).map_err(SnapshotError::Io)?;
+    result
 }
 
-pub(super) fn validate(source: &GitSource) -> Result<(), String> {
+pub(super) fn validate(source: &GitSource) -> Result<(), AcquisitionError> {
     if !cfg!(any(windows, target_os = "linux", target_os = "android")) {
-        return Err("anchored plugin Git acquisition is not supported on this platform yet".into());
+        return Err(AcquisitionError::UnsupportedPlatform);
     }
-    let url = url::Url::parse(&source.url).map_err(|_| "plugin Git URL is malformed")?;
+    let url = url::Url::parse(&source.url).map_err(AcquisitionError::Url)?;
     if source.url.len() > 4096
         || source.url.chars().any(char::is_control)
         || url.scheme() != "https"
@@ -63,34 +58,34 @@ pub(super) fn validate(source: &GitSource) -> Result<(), String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment".into());
+        return Err(AcquisitionError::HttpsOnly);
     }
-    grapt_tools::web::validate_public_host(&url, false).map_err(|_| PRIVATE_HOST)?;
+    grapt_tools::web::validate_public_host(&url, false)
+        .map_err(|source| AcquisitionError::PublicHost(Some(source)))?;
     if let Some(revision) = &source.git_ref {
         if revision.is_empty()
             || revision.len() > 4096
             || revision.starts_with('-')
             || revision.chars().any(char::is_control)
         {
-            return Err("plugin Git ref must be a bounded operand".into());
+            return Err(AcquisitionError::RefBound);
         }
     }
     if let Some(sha) = &source.git_sha {
         if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("plugin Git sha must be a complete commit identity".into());
+            return Err(AcquisitionError::ShaInvalid);
         }
     }
     let subdir = source
         .subdir
         .to_str()
-        .ok_or("plugin Git subdirectory is not UTF-8")?;
+        .ok_or(AcquisitionError::DirectoryEncoding)?;
     if subdir.chars().any(char::is_control) {
-        return Err("plugin Git subdirectory contains a control character".into());
+        return Err(AcquisitionError::DirectoryControls);
     }
-    grapt_plugin::claude::relative(&format!("./{subdir}")).map_err(|error| error.to_string())?;
+    grapt_plugin::claude::relative(&format!("./{subdir}"))?;
     Ok(())
 }
-const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused";
 
 /// Resolve the host once, refuse any non-public answer, and pin Git's
 /// connections to those addresses so a later DNS answer cannot redirect the
@@ -99,12 +94,16 @@ const PRIVATE_HOST: &str = "plugin Git acquisition requires a public HTTPS host;
 async fn public_resolution(
     source: &GitSource,
     curl: Option<(u32, u32)>,
-) -> Result<Vec<String>, String> {
-    let url = grapt_tools::web::WebUrl::parse(&source.url).map_err(|_| PRIVATE_HOST)?;
-    let addresses = url.resolve().await.map_err(|_| PRIVATE_HOST)?;
+) -> Result<Vec<String>, AcquisitionError> {
+    let url = grapt_tools::web::WebUrl::parse(&source.url)
+        .map_err(|source| AcquisitionError::PublicHost(Some(source)))?;
+    let addresses = url
+        .resolve()
+        .await
+        .map_err(|source| AcquisitionError::PublicHost(Some(source)))?;
     let pins = resolve_pins(url.host(), url.port(), &addresses, curl);
     if pins.is_empty() {
-        return Err("Git could not pin an IPv6 address for this source; use an IPv4-capable source or upgrade Git and libcurl".into());
+        return Err(AcquisitionError::AddressPin);
     }
     Ok(pins)
 }
@@ -144,45 +143,47 @@ async fn pinned(
     pins: &[String],
     arguments: &[&str],
     output_bytes: usize,
-) -> Result<Vec<u8>, git_command::Error> {
-    let mut failure = git_command::Error::from(PRIVATE_HOST);
+) -> Result<Vec<u8>, AcquisitionError> {
+    let mut failure = AcquisitionError::PublicHost(None);
     for pin in pins {
         let mut pinned_arguments = vec!["-c", pin.as_str()];
         pinned_arguments.extend_from_slice(arguments);
         match git_command::run(program, scratch, &pinned_arguments, output_bytes).await {
             Ok(output) => return Ok(output),
-            Err(error) if error.unreaped => return Err(error),
-            Err(error) => failure = error,
+            Err(error) if error.unreaped() => return Err(AcquisitionError::Git(error)),
+            Err(error) => failure = AcquisitionError::Git(error),
         }
     }
     Err(failure)
 }
 
-pub(super) fn scratch(config: &Path) -> Result<PathBuf, String> {
+pub(super) fn scratch(config: &Path) -> Result<PathBuf, AcquisitionError> {
     let staging = config.join("claude-plugins/acquisition");
-    Parent::open(&staging.join(".probe"), true).map_err(io)?;
+    Parent::open(&staging.join(".probe"), true).map_err(SnapshotError::Io)?;
     // This check is under the installer's existing publication lock. Four retained
     // attempts bound cancellation/crash residue; cleanup is an explicit later action.
     let retained = std::fs::read_dir(&staging)
-        .map_err(io)?
+        .map_err(SnapshotError::Io)?
         .take(5)
-        .try_fold(0usize, |count, entry| entry.map_err(io).map(|_| count + 1))?;
+        .try_fold(0usize, |count, entry| {
+            entry.map_err(SnapshotError::Io).map(|_| count + 1)
+        })?;
     if retained >= 4 {
-        return Err("plugin acquisition has four retained attempts; restart the service to release retained handles, then remove only abandoned private acquisition directories before retrying".into());
+        return Err(AcquisitionError::ScratchLimit);
     }
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
     let root = staging.join(format!("{}-{serial}", std::process::id()));
     Parent::open(&root, false)
-        .map_err(io)?
+        .map_err(SnapshotError::Io)?
         .create_directory()
-        .map_err(io)?;
+        .map_err(SnapshotError::Io)?;
     Ok(root)
 }
 async fn acquire(
     scratch: &Path,
     source: &GitSource,
     selection: Selection,
-) -> Result<Acquired, git_command::Error> {
+) -> Result<Acquired, AcquisitionError> {
     let program = std::ffi::OsStr::new("git");
     let mut init = vec!["init", "--bare", "--quiet"];
     if source.git_sha.as_ref().is_some_and(|sha| sha.len() == 64) {
@@ -219,23 +220,23 @@ async fn acquire(
     )
     .await?;
     let commit = std::str::from_utf8(&commit)
-        .map_err(|_| "plugin Git commit is not UTF-8")?
+        .map_err(AcquisitionError::CommitEncoding)?
         .trim()
         .to_owned();
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("plugin Git did not resolve one complete commit identity".into());
+        return Err(AcquisitionError::CommitInvalid);
     }
     if source
         .git_sha
         .as_ref()
         .is_some_and(|sha| !sha.eq_ignore_ascii_case(&commit))
     {
-        return Err("plugin Git revision does not match its declared commit identity".into());
+        return Err(AcquisitionError::CommitMismatch);
     }
     let subdir = source
         .subdir
         .to_str()
-        .ok_or("plugin Git subdirectory is not UTF-8")?
+        .ok_or(AcquisitionError::DirectoryEncoding)?
         .replace('\\', "/");
     let tree = if subdir.is_empty() {
         format!("{commit}^{{tree}}")
@@ -243,7 +244,7 @@ async fn acquire(
         format!("{commit}:{subdir}")
     };
     if git_command::run(program, scratch, &["cat-file", "-t", &tree], 16).await? != b"tree\n" {
-        return Err("plugin Git subdirectory must be a tree, not a file or submodule".into());
+        return Err(AcquisitionError::DirectoryType);
     }
     let mut arguments = vec!["ls-tree", "-r", "-l", "-z", &tree, "--"];
     if matches!(selection, Selection::Marketplace) {
@@ -274,13 +275,13 @@ async fn acquire(
 async fn pinning_supported(
     program: &std::ffi::OsStr,
     scratch: &Path,
-) -> Result<Option<(u32, u32)>, git_command::Error> {
+) -> Result<Option<(u32, u32)>, AcquisitionError> {
     let output = git_command::run(program, scratch, &["version", "--build-options"], 4096).await?;
-    let text = std::str::from_utf8(&output).map_err(|_| "plugin Git version is not UTF-8")?;
+    let text = std::str::from_utf8(&output).map_err(AcquisitionError::VersionEncoding)?;
     if pins_addresses(text) {
         Ok(curl_version(text))
     } else {
-        Err("plugin Git acquisition requires Git 2.37 or newer to pin the resolved address; upgrade Git and retry".into())
+        Err(AcquisitionError::GitVersion)
     }
 }
 
@@ -311,7 +312,7 @@ async fn literal_reference(
     program: &std::ffi::OsStr,
     scratch: &Path,
     source: &GitSource,
-) -> Result<(), git_command::Error> {
+) -> Result<(), AcquisitionError> {
     let Some(reference) = source.git_ref.as_deref() else {
         return Ok(());
     };
@@ -322,12 +323,12 @@ async fn literal_reference(
         4096,
     )
     .await
-    .map_err(|mut error| {
-        if !error.unreaped {
-            error.message =
-                "plugin Git ref must be a literal branch or tag, not a fetch refspec".into();
+    .map_err(|source| {
+        if source.unreaped() {
+            AcquisitionError::Git(source)
+        } else {
+            AcquisitionError::LiteralRef(source)
         }
-        error
     })?;
     Ok(())
 }
@@ -339,7 +340,7 @@ async fn revision(
     scratch: &Path,
     source: &GitSource,
     pins: &[String],
-) -> Result<String, git_command::Error> {
+) -> Result<String, AcquisitionError> {
     let Some(reference) = source.git_ref.as_deref() else {
         return Ok(source.git_sha.as_deref().unwrap_or("HEAD").to_owned());
     };
@@ -357,18 +358,16 @@ async fn revision(
     let mut arguments = vec!["ls-remote", "--refs", "--", source.url.as_str()];
     arguments.extend(names.iter().map(String::as_str));
     let output = pinned(program, scratch, pins, &arguments, 16 * 1024).await?;
-    let output = std::str::from_utf8(&output).map_err(|_| "plugin Git refs are not UTF-8")?;
+    let output = std::str::from_utf8(&output).map_err(AcquisitionError::RefEncoding)?;
     let mut found = std::collections::BTreeMap::new();
     for line in output.lines() {
-        let (oid, name) = line
-            .split_once('\t')
-            .ok_or("plugin Git ref has no identity")?;
+        let (oid, name) = line.split_once('\t').ok_or(AcquisitionError::RefIdentity)?;
         if !matches!(oid.len(), 40 | 64)
             || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
             || !names.iter().any(|expected| expected == name)
             || found.insert(name, oid).is_some()
         {
-            return Err("plugin Git advertised a malformed or duplicate ref".into());
+            return Err(AcquisitionError::MalformedRef);
         }
     }
     for name in names {
@@ -380,5 +379,94 @@ async fn revision(
     {
         return Ok(reference.to_owned());
     }
-    Err("plugin Git branch or tag was not found".into())
+    Err(AcquisitionError::RefMissing)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AcquisitionError {
+    #[error("plugin acquisition exceeded 240 seconds; private scratch retained")]
+    Deadline(#[source] tokio::time::error::Elapsed),
+    #[error("{}{}", .0, if .0.unreaped() { "; private scratch retained" } else { "" })]
+    Git(#[from] git_command::Error),
+    #[error("{0}")]
+    Snapshot(#[from] SnapshotError),
+    #[error("{0}")]
+    Inventory(#[from] super::git_tree::InventoryError),
+    #[error("{0}")]
+    Claude(#[from] grapt_plugin::ClaudeError),
+    #[error("plugin Git URL is malformed")]
+    Url(#[source] url::ParseError),
+    #[error("plugin Git acquisition requires a public HTTPS host; loopback, private, link-local and reserved addresses are refused")]
+    PublicHost(#[source] Option<grapt_tools::web::FetchError>),
+    #[error("plugin Git commit is not UTF-8")]
+    CommitEncoding(#[source] std::str::Utf8Error),
+    #[error("plugin Git version is not UTF-8")]
+    VersionEncoding(#[source] std::str::Utf8Error),
+    #[error("plugin Git refs are not UTF-8")]
+    RefEncoding(#[source] std::str::Utf8Error),
+    #[error("plugin Git ref must be a literal branch or tag, not a fetch refspec")]
+    LiteralRef(#[source] git_command::Error),
+    #[error("anchored plugin Git acquisition is not supported on this platform yet")]
+    UnsupportedPlatform,
+    #[error("plugin Git acquisition requires an HTTPS URL without embedded credentials, query or fragment")]
+    HttpsOnly,
+    #[error("plugin Git ref must be a bounded operand")]
+    RefBound,
+    #[error("plugin Git sha must be a complete commit identity")]
+    ShaInvalid,
+    #[error("plugin Git subdirectory is not UTF-8")]
+    DirectoryEncoding,
+    #[error("plugin Git subdirectory contains a control character")]
+    DirectoryControls,
+    #[error("Git could not pin an IPv6 address for this source; use an IPv4-capable source or upgrade Git and libcurl")]
+    AddressPin,
+    #[error("plugin acquisition has four retained attempts; restart the service to release retained handles, then remove only abandoned private acquisition directories before retrying")]
+    ScratchLimit,
+    #[error("plugin Git did not resolve one complete commit identity")]
+    CommitInvalid,
+    #[error("plugin Git revision does not match its declared commit identity")]
+    CommitMismatch,
+    #[error("plugin Git subdirectory must be a tree, not a file or submodule")]
+    DirectoryType,
+    #[error("plugin Git acquisition requires Git 2.37 or newer to pin the resolved address; upgrade Git and retry")]
+    GitVersion,
+    #[error("plugin Git ref has no identity")]
+    RefIdentity,
+    #[error("plugin Git advertised a malformed or duplicate ref")]
+    MalformedRef,
+    #[error("plugin Git branch or tag was not found")]
+    RefMissing,
+}
+
+impl AcquisitionError {
+    fn unreaped(&self) -> bool {
+        match self {
+            Self::Git(source) => source.unreaped(),
+            Self::Deadline(_)
+            | Self::Snapshot(_)
+            | Self::Inventory(_)
+            | Self::Claude(_)
+            | Self::Url(_)
+            | Self::PublicHost(_)
+            | Self::CommitEncoding(_)
+            | Self::VersionEncoding(_)
+            | Self::RefEncoding(_)
+            | Self::LiteralRef(_)
+            | Self::UnsupportedPlatform
+            | Self::HttpsOnly
+            | Self::RefBound
+            | Self::ShaInvalid
+            | Self::DirectoryEncoding
+            | Self::DirectoryControls
+            | Self::AddressPin
+            | Self::ScratchLimit
+            | Self::CommitInvalid
+            | Self::CommitMismatch
+            | Self::DirectoryType
+            | Self::GitVersion
+            | Self::RefIdentity
+            | Self::MalformedRef
+            | Self::RefMissing => false,
+        }
+    }
 }

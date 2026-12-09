@@ -1,5 +1,6 @@
 //! Interpret only the accepted prompt capability set from captured package bytes.
 use super::*;
+use crate::dogfood::catalog_markdown;
 use crate::dogfood::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use grapt_plugin::claude::CommandSource;
 use serde_json::json;
@@ -14,23 +15,19 @@ struct Prompt {
     slash: bool,
     autoinvoke: bool,
 }
-pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, String> {
+pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, ComponentError> {
     for path in snapshot.files.keys().chain(snapshot.directories.iter()) {
         let first = path.split('/').next().unwrap_or("");
         if ["output-styles", "themes", "monitors", "bin", "workflows"].contains(&first)
             || ["settings.json", ".mcp.json", ".lsp.json"].contains(&path.as_str())
         {
-            return Err(format!(
-                "Claude plugin component {} is not supported by Grapt",
-                first.escape_debug()
-            ));
+            return Err(ComponentError::UnsupportedComponent(first.to_owned()));
         }
     }
-    let manifest = Manifest::parse(snapshot.bytes(".claude-plugin/plugin.json"), entry)
-        .map_err(|error| error.to_string())?;
+    let manifest = Manifest::parse(snapshot.bytes(".claude-plugin/plugin.json"), entry)?;
     for path in &manifest.required_paths {
         if !snapshot.contains(path) {
-            return Err("declared plugin component path does not exist".into());
+            return Err(ComponentError::DeclaredPathMissing);
         }
     }
     let _ = super::hooks::documents(snapshot, &manifest)?;
@@ -39,28 +36,31 @@ pub(super) fn validate(snapshot: &Snapshot, entry: &Value) -> Result<Manifest, S
     super::agents::validate(snapshot, &manifest)?;
     Ok(manifest)
 }
-fn markdown(snapshot: &Snapshot, path: &str, name: String) -> Result<Prompt, String> {
+fn markdown(snapshot: &Snapshot, path: &str, name: String) -> Result<Prompt, ComponentError> {
     let bytes = snapshot
         .bytes(path)
-        .ok_or("plugin Markdown source is missing")?;
+        .ok_or(ComponentError::MarkdownMissing)?;
     if bytes.len() > 256 * 1024 {
-        return Err("plugin Markdown exceeds 256 KiB".into());
+        return Err(ComponentError::MarkdownSize);
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "plugin Markdown is not UTF-8")?;
-    let document = super::super::catalog_markdown::parse(text)?;
+    let text = std::str::from_utf8(bytes).map_err(ComponentError::MarkdownEncoding)?;
+    let document = catalog_markdown::parse(text)?;
     prompt(document.metadata, document.content, path, name)
 }
-fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prompt, String> {
+fn prompt(
+    metadata: Yaml,
+    body: String,
+    path: &str,
+    name: String,
+) -> Result<Prompt, ComponentError> {
     if body.len() > 65536 {
-        return Err("plugin prompt exceeds 64 KiB".into());
+        return Err(ComponentError::PromptSize);
     }
     let fields = metadata
         .as_hash()
-        .ok_or("plugin frontmatter must be an object")?;
+        .ok_or(ComponentError::FrontmatterObject)?;
     for key in fields.keys() {
-        let key = key
-            .as_str()
-            .ok_or("plugin frontmatter key must be a string")?;
+        let key = key.as_str().ok_or(ComponentError::FrontmatterKey)?;
         if ![
             "name",
             "description",
@@ -72,25 +72,19 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
         ]
         .contains(&key)
         {
-            return Err(format!(
-                "Claude plugin frontmatter {} is not supported yet",
-                key.escape_debug()
-            ));
+            return Err(ComponentError::UnsupportedFrontmatter(key.to_owned()));
         }
     }
     validate_body(&body)?;
     let field = |name| super::super::catalogs::yaml_field(&metadata, name);
     let text = |name| {
         field(name)
-            .map(|v| {
-                v.as_str()
-                    .ok_or("plugin frontmatter text has the wrong type")
-            })
+            .map(|v| v.as_str().ok_or(ComponentError::FrontmatterText))
             .transpose()
     };
     let boolean = |name, default| {
         field(name)
-            .map(|v| v.as_bool().ok_or("plugin invocation flag must be boolean"))
+            .map(|v| v.as_bool().ok_or(ComponentError::InvocationFlag))
             .transpose()
             .map(|v| v.unwrap_or(default))
     };
@@ -98,12 +92,12 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
     let hint = text("argument-hint")?.unwrap_or("").to_owned();
     let _ = text("license")?;
     if description.len() > 8192 || hint.len() > 8192 {
-        return Err("plugin prompt metadata exceeds 8192 bytes".into());
+        return Err(ComponentError::MetadataSize);
     }
     let mut slash = true;
     let mut autoinvoke = true;
     if let Some(value) = field("metadata") {
-        let map = value.as_hash().ok_or("skill metadata must be an object")?;
+        let map = value.as_hash().ok_or(ComponentError::MetadataObject)?;
         // A skill written before the rename keeps its legacy key; the current
         // key wins when both are present.
         for (name, legacy, target) in [
@@ -118,7 +112,7 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
                     Yaml::Boolean(v) => *v,
                     Yaml::String(v) if v == "true" => true,
                     Yaml::String(v) if v == "false" => false,
-                    _ => return Err("plugin invocation metadata must be boolean".into()),
+                    _ => return Err(ComponentError::InvocationMetadata),
                 };
             }
         }
@@ -126,7 +120,7 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
     slash = boolean("user-invocable", slash)?;
     autoinvoke = !boolean("disable-model-invocation", !autoinvoke)?;
     let name = text("name")?.unwrap_or(&name).to_owned();
-    Name::new(&name).map_err(|error| error.to_string())?;
+    Name::new(&name)?;
     Ok(Prompt {
         name,
         path: path.to_owned(),
@@ -137,20 +131,20 @@ fn prompt(metadata: Yaml, body: String, path: &str, name: String) -> Result<Prom
         autoinvoke,
     })
 }
-pub(super) fn validate_body(body: &str) -> Result<(), String> {
+pub(super) fn validate_body(body: &str) -> Result<(), ComponentError> {
     if body.contains("!`")
         || body
             .lines()
             .any(|line| line.trim_start().starts_with("```!"))
     {
-        return Err("plugin shell interpolation is not supported yet".into());
+        return Err(ComponentError::ShellInterpolation);
     }
     let mut rest = body;
     while let Some(start) = rest.find("${") {
         let after = &rest[start + 2..];
         let Some(end) = after.find('}') else {
             if after.starts_with("CLAUDE_") || after.starts_with("user_config.") {
-                return Err("plugin body has an unclosed runtime variable".into());
+                return Err(ComponentError::UnclosedVariable);
             }
             break;
         };
@@ -163,13 +157,13 @@ pub(super) fn validate_body(body: &str) -> Result<(), String> {
             ]
             .contains(&key)
         {
-            return Err("plugin body requires an unsupported runtime variable".into());
+            return Err(ComponentError::UnsupportedVariable);
         }
         rest = &after[end + 1..];
     }
     Ok(())
 }
-fn skill_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Prompt>, String> {
+fn skill_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Prompt>, ComponentError> {
     let mut result = BTreeMap::new();
     let mut selected = std::collections::BTreeSet::new();
     for root in &manifest.skills {
@@ -199,15 +193,18 @@ fn skill_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Prompt>
             .unwrap_or(manifest.name.as_str());
         let prompt = markdown(snapshot, &path, fallback.to_owned())?;
         if result.insert(prompt.name.clone(), prompt).is_some() {
-            return Err("plugin contains duplicate skill names".into());
+            return Err(ComponentError::DuplicateSkill);
         }
     }
     if result.len() > 128 {
-        return Err("plugin exceeds 128 skills".into());
+        return Err(ComponentError::SkillLimit);
     }
     Ok(result.into_values().collect())
 }
-fn command_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Prompt>, String> {
+fn command_prompts(
+    snapshot: &Snapshot,
+    manifest: &Manifest,
+) -> Result<Vec<Prompt>, ComponentError> {
     let mut result = BTreeMap::new();
     for source in &manifest.commands {
         let prompts = match source {
@@ -223,12 +220,12 @@ fn command_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Promp
                             Path::new(key)
                                 .file_stem()
                                 .and_then(|v| v.to_str())
-                                .ok_or("command has no name")?
+                                .ok_or(ComponentError::CommandNameMissing)?
                         } else {
                             key.strip_prefix(&format!("{prefix}/"))
-                                .ok_or("command path escaped its root")?
+                                .ok_or(ComponentError::CommandOutsideRoot)?
                                 .strip_suffix(".md")
-                                .ok_or("command is not Markdown")?
+                                .ok_or(ComponentError::CommandNotMarkdown)?
                         };
                         let mut value = markdown(snapshot, key, "command".into())?;
                         // Command paths determine identity; a skill-style name is presentation only.
@@ -277,11 +274,11 @@ fn command_prompts(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<Promp
         };
         for prompt in prompts {
             if result.insert(prompt.name.clone(), prompt).is_some() {
-                return Err("plugin contains duplicate command names".into());
+                return Err(ComponentError::DuplicateCommand);
             }
         }
         if result.len() > 128 {
-            return Err("plugin exceeds 128 commands".into());
+            return Err(ComponentError::CommandLimit);
         }
     }
     Ok(result.into_values().collect())
@@ -290,7 +287,7 @@ pub(super) fn paths(plugin: &Loaded, project: &Path) -> Value {
     let text = |path: &Path| path.to_string_lossy().replace('\\', "/");
     json!({"root":text(&plugin.installation.root),"data":text(&plugin.data),"project":text(project)})
 }
-pub(super) fn expand(body: &str, paths: &Value) -> Result<String, String> {
+pub(super) fn expand(body: &str, paths: &Value) -> Result<String, ComponentError> {
     let mut rest = body;
     let mut output = String::new();
     while let Some(start) = rest.find("${") {
@@ -308,32 +305,120 @@ pub(super) fn expand(body: &str, paths: &Value) -> Result<String, String> {
             _ => None,
         };
         if let Some(key) = key {
-            output.push_str(
-                paths[key]
-                    .as_str()
-                    .ok_or("plugin path context is malformed")?,
-            );
+            output.push_str(paths[key].as_str().ok_or(ComponentError::MalformedPaths)?);
         } else {
             output.push_str(&rest[start..start + end + 3]);
         }
         rest = &after[end + 1..];
         if output.len() > 65536 {
-            return Err("expanded plugin content exceeds 64 KiB".into());
+            return Err(ComponentError::ExpandedSize);
         }
     }
     output.push_str(rest);
     if output.len() > 65536 {
-        return Err("expanded plugin content exceeds 64 KiB".into());
+        return Err(ComponentError::ExpandedSize);
     }
     Ok(output)
 }
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ComponentError {
+    #[error("{0}")]
+    Claude(#[from] grapt_plugin::ClaudeError),
+    #[error("plugin Markdown is not UTF-8")]
+    MarkdownEncoding(#[source] std::str::Utf8Error),
+    #[error("plugin agent Markdown is not UTF-8")]
+    AgentEncoding(#[source] std::str::Utf8Error),
+    #[error("{0}")]
+    Markdown(#[from] catalog_markdown::ParseError),
+    #[error("{0}")]
+    Agent(String),
+    #[error("Claude plugin component {} is not supported by Grapt", .0.escape_debug())]
+    UnsupportedComponent(String),
+    #[error("Claude plugin frontmatter {} is not supported yet", .0.escape_debug())]
+    UnsupportedFrontmatter(String),
+    #[error("declared plugin component path does not exist")]
+    DeclaredPathMissing,
+    #[error("plugin Markdown source is missing")]
+    MarkdownMissing,
+    #[error("plugin Markdown exceeds 256 KiB")]
+    MarkdownSize,
+    #[error("plugin prompt exceeds 64 KiB")]
+    PromptSize,
+    #[error("plugin frontmatter must be an object")]
+    FrontmatterObject,
+    #[error("plugin frontmatter key must be a string")]
+    FrontmatterKey,
+    #[error("plugin frontmatter text has the wrong type")]
+    FrontmatterText,
+    #[error("plugin invocation flag must be boolean")]
+    InvocationFlag,
+    #[error("plugin prompt metadata exceeds 8192 bytes")]
+    MetadataSize,
+    #[error("skill metadata must be an object")]
+    MetadataObject,
+    #[error("plugin invocation metadata must be boolean")]
+    InvocationMetadata,
+    #[error("plugin shell interpolation is not supported yet")]
+    ShellInterpolation,
+    #[error("plugin body has an unclosed runtime variable")]
+    UnclosedVariable,
+    #[error("plugin body requires an unsupported runtime variable")]
+    UnsupportedVariable,
+    #[error("plugin contains duplicate skill names")]
+    DuplicateSkill,
+    #[error("plugin exceeds 128 skills")]
+    SkillLimit,
+    #[error("command has no name")]
+    CommandNameMissing,
+    #[error("command path escaped its root")]
+    CommandOutsideRoot,
+    #[error("command is not Markdown")]
+    CommandNotMarkdown,
+    #[error("plugin contains duplicate command names")]
+    DuplicateCommand,
+    #[error("plugin exceeds 128 commands")]
+    CommandLimit,
+    #[error("plugin path context is malformed")]
+    MalformedPaths,
+    #[error("expanded plugin content exceeds 64 KiB")]
+    ExpandedSize,
+    #[error("plugin exceeds 64 agents")]
+    AgentLimit,
+    #[error("declared plugin agent is not a file")]
+    AgentMissing,
+    #[error("plugin agent Markdown exceeds 256 KiB")]
+    AgentSize,
+    #[error("plugin agent namespace is missing")]
+    AgentNamespace,
+    #[error("plugin agent scoped name exceeds its bounded identifier contract")]
+    AgentNameBound,
+    #[error("plugin contains duplicate agent names")]
+    DuplicateAgent,
+    #[error("declared plugin hooks file is absent")]
+    HookFileMissing,
+    #[error("plugin hook file must be an object")]
+    HookFileObject,
+    #[error("plugin hook file contains an unsupported field")]
+    HookFileField,
+    #[error("plugin hook file requires a hooks wrapper")]
+    HookWrapper,
+    #[error("plugin hooks must be an event object")]
+    HookEventObject,
+    #[error("plugin tool hooks require a Claude tool payload adapter in a later slice")]
+    ToolHook,
+    #[error("plugin lifecycle matchers are not supported yet")]
+    LifecycleMatcher,
+}
+
 pub(in crate::dogfood) fn skills(
     sources: &CatalogSources,
-) -> Result<(Vec<Value>, Vec<PathBuf>), String> {
+) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
     let mut result = Vec::new();
     let mut roots = Vec::new();
-    let project =
-        super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
+    let project = super::super::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         let paths = paths(&plugin, project);
         for prompt in skill_prompts(&plugin.snapshot, &plugin.manifest)? {
@@ -344,10 +429,11 @@ pub(in crate::dogfood) fn skills(
     }
     Ok((result, roots))
 }
-pub(in crate::dogfood) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, String> {
+pub(in crate::dogfood) fn commands(sources: &CatalogSources) -> Result<Vec<Value>, CatalogError> {
     let mut result = Vec::new();
-    let project =
-        super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
+    let project = super::super::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         let paths = paths(&plugin, project);
         let mut prompts = BTreeMap::new();
@@ -370,10 +456,7 @@ pub(in crate::dogfood) fn commands(sources: &CatalogSources) -> Result<Vec<Value
                 || name.split(':').any(str::is_empty)
                 || description.len() > 8192
             {
-                return Err(
-                    "plugin command name or description exceeds the command catalog contract"
-                        .into(),
-                );
+                return Err(CatalogError::CommandContract);
             }
             result.push(json!({"name":name,"template":prompt.body,"description":description,"_origin":"user","_source":plugin.installation.root.join(&prompt.path),"_claude":paths}));
         }
@@ -386,20 +469,23 @@ pub(in crate::dogfood) fn activate_skill(
     directory: &Path,
     id: &str,
     arguments: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, CatalogError> {
     if !id.contains(':') {
         return Ok(None);
     }
-    let sources = CatalogSources::read(directory, CatalogEnvironment::read(service)?)?;
+    let sources = CatalogEnvironment::read(service)
+        .and_then(|environment| CatalogSources::read(directory, environment))
+        .map_err(CatalogError::Configuration)?;
     activate_skill_from_sources(&sources, id, arguments)
 }
 pub(super) fn activate_skill_from_sources(
     sources: &CatalogSources,
     id: &str,
     arguments: &str,
-) -> Result<Option<String>, String> {
-    let project =
-        super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
+) -> Result<Option<String>, CatalogError> {
+    let project = super::super::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory);
     for plugin in loaded(sources)? {
         if !id.starts_with(&format!("{}:", plugin.manifest.name.as_str())) {
             continue;
@@ -409,20 +495,19 @@ pub(super) fn activate_skill_from_sources(
                 continue;
             }
             if !prompt.autoinvoke {
-                return Err(
-                    "plugin skill requires manual invocation through its slash command".into(),
-                );
+                return Err(CatalogError::ManualInvocation);
             }
             let paths = paths(&plugin, project);
             let context = grapt_plugin::claude::prompt::Paths {
-                root: paths["root"].as_str().ok_or("plugin root absent")?,
-                data: paths["data"].as_str().ok_or("plugin data path absent")?,
+                root: paths["root"].as_str().ok_or(CatalogError::RootAbsent)?,
+                data: paths["data"].as_str().ok_or(CatalogError::DataAbsent)?,
                 project: paths["project"]
                     .as_str()
-                    .ok_or("plugin project path absent")?,
+                    .ok_or(CatalogError::ProjectAbsent)?,
             };
             return grapt_plugin::claude::prompt::expand(&prompt.body, arguments, &context)
-                .map(Some);
+                .map(Some)
+                .map_err(CatalogError::PromptExpansion);
         }
     }
     Ok(None)

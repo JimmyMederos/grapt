@@ -1,4 +1,5 @@
 use super::*;
+use crate::dogfood::plugins::CallbackCheckError;
 
 pub(super) struct ContextHook {
     pub(super) plugins: Arc<super::super::plugins::PluginRuntime>,
@@ -55,14 +56,15 @@ pub(super) fn apply_session_context_hook(
     // A callback whose result cannot be applied is skipped like one that
     // failed: the chain keeps the context from before it.
     let project = |value: &serde_json::Value| {
-        let encoded = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_vec(value)?;
         if encoded.len() > MAX_HOOK_CONTEXT_BYTES {
-            return Err(format!(
+            return Err(CallbackCheckError::Projection(format!(
                 "session context hook exceeds the {MAX_HOOK_CONTEXT_BYTES}-byte bound"
-            ));
+            )));
         }
-        let transformed = transformed_input(input, value, structural, &original_messages)?;
-        Ok((transformed, updated_tools(tools, value)?))
+        let transformed = transformed_input(input, value, structural, &original_messages)
+            .map_err(CallbackCheckError::Projection)?;
+        Ok::<_, CallbackCheckError>((transformed, updated_tools(tools, value)?))
     };
     let mut skipped = Vec::new();
     let applied = crate::dogfood::read_projection::blocking(|| {
@@ -73,7 +75,8 @@ pub(super) fn apply_session_context_hook(
             (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
             &|value| project(value).map(drop),
         )
-    })?;
+    })
+    .map_err(|error| error.to_string())?;
     // A plugin whose context hook failed is skipped; the turn goes on and the
     // model is told which context it lacks, after any transformed input.
     let notices = skipped.into_iter().map(|warning| {
@@ -86,7 +89,7 @@ pub(super) fn apply_session_context_hook(
         input.extend(notices);
         return Ok(());
     };
-    let (transformed, updated_tools) = project(&value)?;
+    let (transformed, updated_tools) = project(&value).map_err(|error| error.to_string())?;
     let old_prefix = system_prefix_len(input);
     let new_prefix = system_prefix_len(&transformed);
     boundary.after_hook(old_prefix, new_prefix, structural);
@@ -105,11 +108,15 @@ pub(super) fn apply_session_context_hook(
 fn updated_tools(
     tools: &[grapt_provider::ToolDefinition],
     value: &serde_json::Value,
-) -> Result<Vec<grapt_provider::ToolDefinition>, String> {
+) -> Result<Vec<grapt_provider::ToolDefinition>, CallbackCheckError> {
     let transformed_tools = value
         .get("tools")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| "session context hook returned an invalid tool map".to_owned())?;
+        .ok_or_else(|| {
+            CallbackCheckError::Projection(
+                "session context hook returned an invalid tool map".to_owned(),
+            )
+        })?;
     let mut updated_tools = Vec::new();
     for tool in tools.iter() {
         let Some(updated) = transformed_tools.get(&tool.name) else {
@@ -119,10 +126,10 @@ fn updated_tools(
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(value)) => Some(value.clone()),
             Some(_) => {
-                return Err(format!(
+                return Err(CallbackCheckError::Projection(format!(
                     "session context hook returned an invalid description for {}",
                     tool.name
-                ))
+                )))
             }
         };
         // A callback may hand back a schema the provider cannot carry, including
@@ -135,7 +142,7 @@ fn updated_tools(
             input_format: tool.input_format.clone(),
             name: tool.name.clone(),
             description,
-            input_schema: serde_json::to_string(schema).map_err(|error| error.to_string())?,
+            input_schema: serde_json::to_string(schema)?,
         });
     }
     Ok(updated_tools)

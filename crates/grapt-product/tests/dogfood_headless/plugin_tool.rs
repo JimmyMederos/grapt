@@ -201,6 +201,18 @@ export default {
         await writeFile(ctx.options.credential, connection.id, "utf8")
         const credential = await ctx.integration.connection.resolve(connection)
         if (credential?.type !== "key" || credential.key !== "offline-integration-secret") throw new Error("integration credential did not resolve")
+        const rejected = await ctx.integration.oauth.connect({integrationID:"openai",methodID:"fixture-oauth",inputs:{proof:"offline"}})
+        const rejectedAttempt = {integrationID:"openai",attemptID:rejected.attemptID}
+        let refusal
+        try {
+          await ctx.integration.oauth.complete({...rejectedAttempt,code:"incorrect"})
+        } catch (error) {
+          refusal = error.message
+        }
+        const failed = await ctx.integration.oauth.status(rejectedAttempt)
+        if (failed.status !== "failed" || failed.message !== "plugin invocation failed: offline OAuth code rejected" || refusal !== failed.message) {
+          throw new Error(`unexpected OAuth refusal: ${JSON.stringify({failed, refusal})}`)
+        }
         const oauth = await ctx.integration.oauth.connect({integrationID:"openai",methodID:"fixture-oauth",inputs:{proof:"offline"},label:"Fixture OAuth"})
         if (oauth.mode !== "code" || !oauth.attemptID) throw new Error("OAuth attempt did not open")
         if ((await ctx.integration.oauth.status({integrationID:"openai",attemptID:oauth.attemptID})).status !== "pending") throw new Error("OAuth attempt was not pending")

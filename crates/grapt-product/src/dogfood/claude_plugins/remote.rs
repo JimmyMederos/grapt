@@ -1,4 +1,5 @@
 //! User-config preflight and immutable provenance for remote installation.
+use super::operation::InstallError;
 use super::*;
 use grapt_api::u3a::ClaudePluginRequestDto;
 use grapt_plugin::claude::{GitSource, PluginSource};
@@ -17,7 +18,7 @@ pub(super) struct Prepared {
     pub acquired: acquisition::Acquired,
 }
 impl Plan {
-    pub async fn acquire(self) -> Result<Prepared, String> {
+    pub async fn acquire(self) -> Result<Prepared, InstallError> {
         let selection = match &self.kind {
             Kind::Marketplace(_) => acquisition::Selection::Marketplace,
             Kind::Plugin(_) => acquisition::Selection::Plugin,
@@ -33,37 +34,34 @@ pub(super) fn preflight(
     environment: CatalogEnvironment,
     directory: &str,
     request: &ClaudePluginRequestDto,
-) -> Result<Option<Plan>, String> {
-    super::super::hook_import::check_origin(&environment, directory)?;
-    super::super::mcp_config::file::publish(environment, |before, _, environment| {
+) -> Result<Option<Plan>, InstallError> {
+    super::super::hook_import::check_origin(&environment, directory)
+        .map_err(InstallError::Origin)?;
+    super::super::mcp_config::file::publish_typed(environment, |before, _, environment| {
         let registry = operation::decode_registry(before)?;
         let candidate = match request {
             ClaudePluginRequestDto::MarketplaceAdd { source } => {
                 if local_source(directory, source.as_str())?.is_some() {
                     None
                 } else {
-                    let source = GitSource::marketplace(source.as_str())
-                        .map_err(|error| error.to_string())?;
+                    let source = GitSource::marketplace(source.as_str())?;
                     Some((source.clone(), Kind::Marketplace(source)))
                 }
             }
             ClaudePluginRequestDto::Install { plugin } => {
-                let id = PluginId::new(plugin.as_str()).map_err(|error| error.to_string())?;
+                let id = PluginId::new(plugin.as_str())?;
                 if registry.installed.contains_key(&id) {
                     None
                 } else {
                     let market = registry
                         .marketplaces
                         .get(id.marketplace())
-                        .ok_or("marketplace is not added; run plugin marketplace add first")?;
+                        .ok_or(InstallError::MarketplaceMissing)?;
                     let (catalog, digest) = read_market(&market.root)?;
                     if digest != market.digest || &catalog.name != id.marketplace() {
-                        return Err("marketplace changed; retry after an explicit update".into());
+                        return Err(InstallError::PreflightChanged);
                     }
-                    let source = match catalog
-                        .source(id.name())
-                        .map_err(|error| error.to_string())?
-                    {
+                    let source = match catalog.source(id.name())? {
                         PluginSource::Git(source) => Some(source),
                         PluginSource::Relative(path) => {
                             market.remote.as_ref().map(|remote| GitSource {
@@ -91,10 +89,11 @@ pub(super) fn preflight(
         };
         Ok((before.to_vec(), plan))
     })
+    .map_err(InstallError::Publication)?
 }
 /// Existing explicit paths remain local. A missing relative directory is local
 /// only when the user made the path intent explicit, so owner/repo works as-is.
-pub(super) fn local_source(directory: &str, source: &str) -> Result<Option<PathBuf>, String> {
+pub(super) fn local_source(directory: &str, source: &str) -> Result<Option<PathBuf>, InstallError> {
     if source.contains("://") || source.starts_with("git@") {
         return Ok(None);
     }
@@ -109,22 +108,22 @@ pub(super) fn local_source(directory: &str, source: &str) -> Result<Option<PathB
     match std::fs::symlink_metadata(&relative) {
         Ok(_) => Ok(Some(relative)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io(error)),
+        Err(error) => Err(SnapshotError::Io(error).into()),
     }
 }
 pub(super) fn add_market(
     registry: &mut Registry,
     config: &Path,
     prepared: Prepared,
-) -> Result<String, String> {
+) -> Result<String, InstallError> {
     let Kind::Marketplace(source) = prepared.kind else {
-        return Err("prepared plugin source does not match marketplace operation".into());
+        return Err(InstallError::UnexpectedPreparedPlugin);
     };
     let snapshot = prepared.acquired.snapshot;
     let (catalog, digest) = parse_market(
         snapshot
             .bytes(".claude-plugin/marketplace.json")
-            .ok_or("remote marketplace has no catalog")?,
+            .ok_or(InstallError::MissingMarketplaceCatalog)?,
     )?;
     let remote = RemoteMarket {
         source,
@@ -133,15 +132,15 @@ pub(super) fn add_market(
     let previous = registry.marketplaces.get(&catalog.name);
     if let Some(previous) = previous {
         if previous.digest != digest || previous.remote.as_ref() != Some(&remote) {
-            return Err("marketplace already exists with different contents; use an explicit update when available".into());
+            return Err(InstallError::RemoteMarketplaceReplacement);
         }
         let (retained, retained_digest) = read_market(&previous.root)?;
         if retained.name != catalog.name || retained_digest != digest {
-            return Err("retained marketplace catalog changed; activation refused".into());
+            return Err(InstallError::RetainedMarketplaceChanged);
         }
     } else {
         if registry.marketplaces.len() >= 64 {
-            return Err("Claude plugin registry exceeds 64 marketplaces".into());
+            return Err(InstallError::MarketplaceLimit);
         }
         let root = snapshot.publish(config)?;
         registry.marketplaces.insert(

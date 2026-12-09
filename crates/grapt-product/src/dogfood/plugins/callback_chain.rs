@@ -1,5 +1,6 @@
 //! One plugin callback chain: each callback's result feeds the next, and a
 //! failed callback either stops the chain or is skipped with a warning.
+use grapt_plugin::PluginError;
 use serde_json::Value;
 
 /// What a failed plugin callback does to the chain it is part of.
@@ -20,32 +21,67 @@ pub(crate) fn run(
     (domain, name): (&str, &str),
     mut value: Value,
     (on_failure, skipped): (OnCallbackFailure, &mut Vec<String>),
-    check: &dyn Fn(&Value) -> Result<(), String>,
-    mut invoke: impl FnMut(&str, u64, Value) -> Result<Value, String>,
-) -> Result<Option<Value>, String> {
+    check: &dyn Fn(&Value) -> Result<(), CallbackCheckError>,
+    mut invoke: impl FnMut(&str, u64, Value) -> Result<Value, PluginError>,
+) -> Result<Option<Value>, CallbackError> {
     let mut applied = false;
     for (plugin_id, callback) in callbacks {
         let next = invoke(&plugin_id, callback, value.clone())
-            .and_then(|next| check(&next).map(|()| next));
+            .map_err(CallbackCause::Invocation)
+            .and_then(|next| check(&next).map(|()| next).map_err(CallbackCause::Check));
         match next {
             Ok(next) => {
                 value = next;
                 applied = true;
             }
-            Err(error) if on_failure == OnCallbackFailure::Refuse => {
-                return Err(format!(
-                    "plugin {plugin_id} {domain}.{name} failed: {error}"
-                ));
-            }
-            Err(error) => {
-                let warning =
-                    format!("plugin {plugin_id} {domain}.{name} failed and was skipped: {error}");
-                crate::diagnostics::report(warning.clone());
-                skipped.push(warning);
-            }
+            Err(source) => match on_failure {
+                OnCallbackFailure::Refuse => {
+                    return Err(CallbackError::Refused {
+                        plugin_id,
+                        domain: domain.to_owned(),
+                        name: name.to_owned(),
+                        source,
+                    })
+                }
+                OnCallbackFailure::Skip => {
+                    let warning = format!(
+                        "plugin {plugin_id} {domain}.{name} failed and was skipped: {source}"
+                    );
+                    crate::diagnostics::report(warning.clone());
+                    skipped.push(warning);
+                }
+            },
         }
     }
     Ok(applied.then_some(value))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallbackCheckError {
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Projection(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallbackCause {
+    #[error("{0}")]
+    Invocation(#[source] PluginError),
+    #[error("{0}")]
+    Check(#[source] CallbackCheckError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallbackError {
+    #[error("plugin {plugin_id} {domain}.{name} failed: {source}")]
+    Refused {
+        plugin_id: String,
+        domain: String,
+        name: String,
+        #[source]
+        source: CallbackCause,
+    },
 }
 
 #[cfg(test)]
@@ -57,7 +93,7 @@ mod tests {
     fn chain(
         on_failure: OnCallbackFailure,
         malformed: bool,
-    ) -> (Result<Option<Value>, String>, usize) {
+    ) -> (Result<Option<Value>, CallbackError>, usize) {
         let callbacks = ["a", "b", "c"].map(|id| (id.to_owned(), 0)).to_vec();
         let mut skipped = Vec::new();
         let result = run(
@@ -69,10 +105,10 @@ mod tests {
                 value
                     .is_array()
                     .then_some(())
-                    .ok_or_else(|| "malformed".into())
+                    .ok_or_else(|| CallbackCheckError::Projection("malformed".into()))
             },
             |plugin, _, mut value| match (plugin, malformed) {
-                ("b", false) => Err("callback threw".into()),
+                ("b", false) => Err(PluginError::Invocation("callback threw".into())),
                 ("b", true) => Ok(json!({"not": "a list"})),
                 _ => {
                     if let Some(list) = value.as_array_mut() {
@@ -89,7 +125,7 @@ mod tests {
     fn a_gating_chain_refuses_on_the_first_failure() {
         for malformed in [false, true] {
             let (result, skipped) = chain(OnCallbackFailure::Refuse, malformed);
-            assert!(result.is_err_and(|error| error.contains("plugin b")));
+            assert!(result.is_err_and(|error| error.to_string().contains("plugin b")));
             assert_eq!(skipped, 0);
         }
     }
@@ -98,7 +134,10 @@ mod tests {
     fn a_skipping_chain_keeps_the_value_before_a_failed_or_malformed_callback() {
         for malformed in [false, true] {
             let (result, skipped) = chain(OnCallbackFailure::Skip, malformed);
-            assert_eq!(result, Ok(Some(json!(["start", "a", "c"]))));
+            assert_eq!(
+                result.map_err(|error| error.to_string()),
+                Ok(Some(json!(["start", "a", "c"])))
+            );
             assert_eq!(skipped, 1);
         }
     }
@@ -112,10 +151,10 @@ mod tests {
             ("session", "hook.context"),
             json!({}),
             (OnCallbackFailure::Skip, &mut skipped),
-            &|_| Err("malformed".into()),
+            &|_| Err(CallbackCheckError::Projection("malformed".into())),
             |_, _, value| Ok(value),
         );
-        assert_eq!(result, Ok(None));
+        assert_eq!(result.map_err(|error| error.to_string()), Ok(None));
         assert_eq!(skipped.len(), 1);
     }
 }

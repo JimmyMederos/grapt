@@ -117,10 +117,8 @@ pub(crate) struct AuthorizedCall<'a> {
 }
 
 impl<'a> Authorized<'a> {
-    pub(crate) fn call(&self) -> Result<&AuthorizedCall<'a>, String> {
-        self.call
-            .as_ref()
-            .ok_or_else(|| "plugin operation requires an active plugin call".to_owned())
+    pub(crate) fn call(&self) -> Result<&AuthorizedCall<'a>, AuthorityError> {
+        self.call.as_ref().ok_or(AuthorityError::CallRequired)
     }
 }
 
@@ -128,24 +126,24 @@ pub(crate) fn authorize<'a>(
     context: &'a PluginHostContext,
     operation: HostOperation,
     payload: &Value,
-) -> Result<Authorized<'a>, String> {
+) -> Result<Authorized<'a>, AuthorityError> {
     let plugin = context.plugin();
     let call = match class(operation) {
         Class::Plugin => None,
         Class::Call | Class::Session => {
-            let grant = context.grant().ok_or_else(|| {
-                format!(
-                    "plugin {plugin} {operation:?} requires an active plugin call; Session authority is not available outside a call"
-                )
+            let grant = context.grant().ok_or_else(|| AuthorityError::CallContext {
+                plugin: plugin.to_owned(),
+                operation,
             })?;
             let scope = grant
                 .scope()
                 .downcast_ref::<PluginCallScope>()
-                .ok_or_else(|| "plugin call grant carries an unrecognized scope".to_owned())?;
+                .ok_or(AuthorityError::ScopeUnknown)?;
             if !scope.operations.contains(&operation) {
-                return Err(format!(
-                    "plugin {plugin} call grant does not permit {operation:?}"
-                ));
+                return Err(AuthorityError::OperationDenied {
+                    plugin: plugin.to_owned(),
+                    operation,
+                });
             }
             if matches!(class(operation), Class::Session) {
                 require_granted_session(payload, operation, &scope.session)?;
@@ -165,9 +163,9 @@ fn require_granted_session(
     payload: &Value,
     operation: HostOperation,
     granted: &grapt_types::SessionId,
-) -> Result<(), String> {
+) -> Result<(), AuthorityError> {
     if session_id(payload, operation)? != *granted {
-        return Err("plugin call authority belongs to another Session".to_owned());
+        return Err(AuthorityError::OtherSession);
     }
     Ok(())
 }
@@ -175,13 +173,41 @@ fn require_granted_session(
 pub(crate) fn session_id(
     payload: &Value,
     operation: HostOperation,
-) -> Result<grapt_types::SessionId, String> {
+) -> Result<grapt_types::SessionId, AuthorityError> {
     payload
         .get("sessionID")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{operation:?} requires sessionID"))?
+        .ok_or(AuthorityError::SessionRequired(operation))?
         .parse::<grapt_types::SessionId>()
-        .map_err(|_| format!("{operation:?} sessionID is invalid"))
+        .map_err(|source| AuthorityError::SessionInvalid { operation, source })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AuthorityError {
+    #[error("plugin {plugin} {operation:?} requires an active plugin call; Session authority is not available outside a call")]
+    CallContext {
+        plugin: String,
+        operation: HostOperation,
+    },
+    #[error("plugin {plugin} call grant does not permit {operation:?}")]
+    OperationDenied {
+        plugin: String,
+        operation: HostOperation,
+    },
+    #[error("{0:?} requires sessionID")]
+    SessionRequired(HostOperation),
+    #[error("{operation:?} sessionID is invalid")]
+    SessionInvalid {
+        operation: HostOperation,
+        #[source]
+        source: grapt_types::IdError,
+    },
+    #[error("plugin operation requires an active plugin call")]
+    CallRequired,
+    #[error("plugin call grant carries an unrecognized scope")]
+    ScopeUnknown,
+    #[error("plugin call authority belongs to another Session")]
+    OtherSession,
 }
 
 #[cfg(test)]
@@ -198,7 +224,8 @@ mod tests {
                 &serde_json::json!({"sessionID":"ses_granted"}),
                 HostOperation::SessionInterrupt,
                 &granted
-            ),
+            )
+            .map_err(|error| error.to_string()),
             Ok(())
         );
         for operation in [
@@ -211,7 +238,8 @@ mod tests {
                     &serde_json::json!({"sessionID":"ses_foreign"}),
                     operation,
                     &granted
-                ),
+                )
+                .map_err(|error| error.to_string()),
                 Err("plugin call authority belongs to another Session".to_owned()),
                 "{operation:?} reached a foreign Session"
             );

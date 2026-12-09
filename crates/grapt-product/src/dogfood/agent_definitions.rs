@@ -271,6 +271,12 @@ impl Catalog {
     }
 
     pub fn from_sources(sources: &CatalogSources) -> Result<Self, String> {
+        Self::from_sources_typed(sources).map_err(|error| error.to_string())
+    }
+
+    pub(in crate::dogfood) fn from_sources_typed(
+        sources: &CatalogSources,
+    ) -> Result<Self, super::claude_plugins::CatalogError> {
         super::permission_preset::validate_agent_scopes(&sources.documents)?;
         let aliases = claude::model_aliases(sources)?;
         let plugins = super::claude_plugins::agents::load(sources, &aliases)?;

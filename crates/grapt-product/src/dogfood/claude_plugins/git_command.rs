@@ -8,24 +8,6 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 const REAP: Duration = Duration::from_secs(2);
 
-pub(super) struct Error {
-    pub message: String,
-    pub unreaped: bool,
-}
-impl From<String> for Error {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            unreaped: false,
-        }
-    }
-}
-impl From<&str> for Error {
-    fn from(message: &str) -> Self {
-        message.to_owned().into()
-    }
-}
-
 fn build_command(program: &OsStr, scratch: &Path, arguments: &[&str]) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
@@ -93,20 +75,15 @@ pub(super) async fn run(
     output_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
     let command = build_command(program, scratch, arguments);
-    let group = processkit::ProcessGroup::new()
-        .map_err(|_| "plugin Git containment could not be created")?;
-    let mut child = group.spawn(command).map_err(|_| {
-        "plugin Git could not start; install Git and check its executable permissions"
-    })?;
-    let stdout = child.stdout.take().ok_or("plugin Git stdout is absent")?;
-    let stderr = child.stderr.take().ok_or("plugin Git stderr is absent")?;
+    let group = processkit::ProcessGroup::new().map_err(Error::Containment)?;
+    let mut child = group.spawn(command).map_err(Error::Spawn)?;
+    let stdout = child.stdout.take().ok_or(Error::MissingStdout)?;
+    let stderr = child.stderr.take().ok_or(Error::MissingStderr)?;
     let collect = async {
         let wait = async {
-            let status = child.wait().await.map_err(|_| "plugin Git wait failed")?;
-            group
-                .kill_all()
-                .map_err(|_| "plugin Git descendant cleanup failed")?;
-            Ok::<_, String>(status)
+            let status = child.wait().await.map_err(Error::Wait)?;
+            group.kill_all().map_err(Error::Descendants)?;
+            Ok::<_, Error>(status)
         };
         let work = async {
             let (stdout, _, status) = tokio::try_join!(
@@ -115,32 +92,26 @@ pub(super) async fn run(
                 wait
             )?;
             if !status.success() {
-                return Err(
-                    "plugin Git operation failed; check the remote source and revision".into(),
-                );
+                return Err(Error::Unsuccessful);
             }
             Ok(stdout)
         };
         tokio::select! {
             result = work => result,
-            result = monitor(scratch) => result.and(Err("plugin Git scratch monitor ended".into())),
+            result = monitor(scratch) => result.and(Err(Error::MonitorEnded)),
         }
     };
     let result = tokio::time::timeout(Duration::from_secs(120), collect).await;
     let killed = group.kill_all();
     let reaped = tokio::time::timeout(REAP, child.wait()).await;
-    if killed.is_err() || !matches!(reaped, Ok(Ok(_))) {
-        return Err(Error {
-            message: "plugin Git cleanup could not confirm process exit".into(),
-            unreaped: true,
-        });
-    }
-    result
-        .map_err(|_| "plugin Git operation exceeded 120 seconds")?
-        .map_err(Error::from)
+    killed.map_err(Error::UnconfirmedKill)?;
+    reaped
+        .map_err(Error::UnconfirmedDeadline)?
+        .map_err(Error::UnconfirmedWait)?;
+    result.map_err(Error::Deadline)?
 }
 
-async fn capture(mut stream: impl AsyncRead + Unpin, maximum: usize) -> Result<Vec<u8>, String> {
+async fn capture(mut stream: impl AsyncRead + Unpin, maximum: usize) -> Result<Vec<u8>, Error> {
     let mut output = Vec::new();
     let mut buffer = [0; 8192];
     loop {
@@ -148,40 +119,38 @@ async fn capture(mut stream: impl AsyncRead + Unpin, maximum: usize) -> Result<V
         let count = stream
             .read(&mut buffer[..available])
             .await
-            .map_err(|_| "plugin Git output read failed")?;
+            .map_err(Error::Read)?;
         if count == 0 {
             return Ok(output);
         }
         if count > maximum - output.len() {
-            return Err("plugin Git output exceeded its bound".into());
+            return Err(Error::OutputBound);
         }
         output.extend_from_slice(&buffer[..count]);
     }
 }
 
-async fn monitor(root: &Path) -> Result<(), String> {
+async fn monitor(root: &Path) -> Result<(), Error> {
     loop {
         scratch_bound(root).await?;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
-async fn scratch_bound(root: &Path) -> Result<(), String> {
+async fn scratch_bound(root: &Path) -> Result<(), Error> {
     let mut pending = vec![root.to_owned()];
     let mut entries = 0usize;
     let mut bytes = 0u64;
     while let Some(directory) = pending.pop() {
-        let mut reader = tokio::fs::read_dir(directory)
-            .await
-            .map_err(super::snapshot::io)?;
-        while let Some(entry) = reader.next_entry().await.map_err(super::snapshot::io)? {
+        let mut reader = tokio::fs::read_dir(directory).await?;
+        while let Some(entry) = reader.next_entry().await? {
             entries += 1;
             if entries > 8192 {
-                return Err("plugin Git scratch exceeds 8192 entries".into());
+                return Err(Error::EntryLimit);
             }
             let metadata = match tokio::fs::symlink_metadata(entry.path()).await {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(super::snapshot::io(error)),
+                Err(error) => return Err(Error::ScratchIo(error)),
             };
             super::snapshot::unlinked(&metadata)?;
             if metadata.is_dir() {
@@ -189,12 +158,80 @@ async fn scratch_bound(root: &Path) -> Result<(), String> {
             } else if metadata.is_file() {
                 bytes = bytes.saturating_add(metadata.len());
                 if bytes > 192 * 1024 * 1024 {
-                    return Err("plugin Git scratch exceeds 192 MiB".into());
+                    return Err(Error::SizeLimit);
                 }
             } else {
-                return Err("plugin Git scratch contains a special file".into());
+                return Err(Error::SpecialFile);
             }
         }
     }
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Error {
+    #[error("plugin Git containment could not be created")]
+    Containment(#[source] processkit::Error),
+    #[error("plugin Git could not start; install Git and check its executable permissions")]
+    Spawn(#[source] processkit::Error),
+    #[error("plugin Git wait failed")]
+    Wait(#[source] std::io::Error),
+    #[error("plugin Git descendant cleanup failed")]
+    Descendants(#[source] processkit::Error),
+    #[error("plugin Git output read failed")]
+    Read(#[source] std::io::Error),
+    #[error("plugin Git operation exceeded 120 seconds")]
+    Deadline(#[source] tokio::time::error::Elapsed),
+    #[error("plugin Git cleanup could not confirm process exit")]
+    UnconfirmedKill(#[source] processkit::Error),
+    #[error("plugin Git cleanup could not confirm process exit")]
+    UnconfirmedWait(#[source] std::io::Error),
+    #[error("plugin Git cleanup could not confirm process exit")]
+    UnconfirmedDeadline(#[source] tokio::time::error::Elapsed),
+    #[error("plugin filesystem operation refused: {:?}", .0.kind())]
+    ScratchIo(#[from] std::io::Error),
+    #[error("{0}")]
+    ScratchLink(#[from] super::snapshot::SnapshotError),
+    #[error("plugin Git stdout is absent")]
+    MissingStdout,
+    #[error("plugin Git stderr is absent")]
+    MissingStderr,
+    #[error("plugin Git operation failed; check the remote source and revision")]
+    Unsuccessful,
+    #[error("plugin Git scratch monitor ended")]
+    MonitorEnded,
+    #[error("plugin Git output exceeded its bound")]
+    OutputBound,
+    #[error("plugin Git scratch exceeds 8192 entries")]
+    EntryLimit,
+    #[error("plugin Git scratch exceeds 192 MiB")]
+    SizeLimit,
+    #[error("plugin Git scratch contains a special file")]
+    SpecialFile,
+}
+
+impl Error {
+    pub(super) fn unreaped(&self) -> bool {
+        match self {
+            Self::UnconfirmedKill(_) | Self::UnconfirmedWait(_) | Self::UnconfirmedDeadline(_) => {
+                true
+            }
+            Self::Containment(_)
+            | Self::Spawn(_)
+            | Self::Wait(_)
+            | Self::Descendants(_)
+            | Self::Read(_)
+            | Self::Deadline(_)
+            | Self::ScratchIo(_)
+            | Self::ScratchLink(_)
+            | Self::MissingStdout
+            | Self::MissingStderr
+            | Self::Unsuccessful
+            | Self::MonitorEnded
+            | Self::OutputBound
+            | Self::EntryLimit
+            | Self::SizeLimit
+            | Self::SpecialFile => false,
+        }
+    }
 }

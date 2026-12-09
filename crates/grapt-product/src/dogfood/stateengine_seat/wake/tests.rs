@@ -323,7 +323,7 @@ async fn a_pending_wake_nothing_will_take_is_driven() -> TestResult {
     };
     let principal = fixture.principal.clone();
     let admitted = fixture.app.schedule_synthetic(principal, leftover).await;
-    admitted.map_err(SyntheticRefusal::reason)?;
+    admitted.map_err(|error| error.to_string())?;
     assert_eq!(fixture.pending(&fixture.bound).await?, ["ev_old"]);
     assert_eq!(fixture.wake.wake(AGENT, &notice("ev_new")).await?, woken(1));
     fixture.taken().await
@@ -406,7 +406,7 @@ async fn a_mail_wake_under_a_hold_takes_no_queued_human_input() -> TestResult {
         .app
         .schedule_synthetic(principal, leftover(false))
         .await;
-    admitted.map_err(SyntheticRefusal::reason)?;
+    admitted.map_err(|error| error.to_string())?;
     let queued = queue_human(&fixture, "msg_queued_human").await?;
     let (app, session) = (Arc::clone(&fixture.app), fixture.bound.clone());
     tokio::task::spawn_blocking(move || app.hold_after_stop(&session)).await??;
@@ -416,7 +416,7 @@ async fn a_mail_wake_under_a_hold_takes_no_queued_human_input() -> TestResult {
         .app
         .schedule_synthetic(principal, leftover(true))
         .await;
-    let (_, scheduled) = driven.map_err(SyntheticRefusal::reason)?;
+    let (_, scheduled) = driven.map_err(|error| error.to_string())?;
     let scheduled = scheduled.ok_or("the held wake was not driven")?;
     // Closed either way once its task is done.
     let _closed = tokio::time::timeout(Duration::from_secs(10), scheduled.ended).await?;

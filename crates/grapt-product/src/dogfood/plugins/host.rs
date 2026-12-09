@@ -1,5 +1,7 @@
 use super::authority::{authorize, Authorized};
 use super::*;
+use integration::{CommandOperation, CredentialOperation, OauthOperation};
+use websearch::Operation as WebsearchOperation;
 
 #[derive(Debug)]
 pub(crate) struct ProductPluginHost {
@@ -32,18 +34,18 @@ impl ProductPluginHost {
         }
     }
 
-    pub(crate) fn application(&self) -> Result<Arc<super::ServerApplication>, String> {
-        self.application
-            .upgrade()
-            .ok_or_else(|| "plugin host application is no longer active".to_owned())
+    pub(crate) fn application(
+        &self,
+    ) -> Result<Arc<super::ServerApplication>, ApplicationUnavailable> {
+        self.application.upgrade().ok_or(ApplicationUnavailable)
     }
 
-    fn query() -> Result<grapt_api::u3a::ProjectCurrentLocationQueryDto, String> {
-        super::support::decode(json!({}))
+    fn query() -> Result<grapt_api::u3a::ProjectCurrentLocationQueryDto, HostError> {
+        serde_json::from_value(json!({})).map_err(HostError::Json)
     }
 
-    pub(crate) fn encode<T: serde::Serialize>(value: T) -> Result<Value, String> {
-        serde_json::to_value(value).map_err(|error| error.to_string())
+    pub(crate) fn encode<T: serde::Serialize>(value: T) -> Result<Value, serde_json::Error> {
+        serde_json::to_value(value)
     }
 
     pub(crate) fn located(application: &super::ServerApplication, data: Value) -> Value {
@@ -59,15 +61,15 @@ impl ProductPluginHost {
     fn session_get(
         application: &super::ServerApplication,
         authorized: &Authorized<'_>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let record = application
             .control_record(&authorized.call()?.scope.session)
-            .map_err(|error| format!("{error:?}"))?;
-        Self::encode(
+            .map_err(HostError::Lookup)?;
+        Ok(Self::encode(
             application
                 .session_response(&record)
-                .map_err(|error| format!("{error:?}"))?,
-        )
+                .map_err(HostError::InvalidRequest)?,
+        )?)
     }
 
     /// Create a Session inside the calling Session's project, directory, and
@@ -77,41 +79,35 @@ impl ProductPluginHost {
         application: &super::ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let scope = authorized.call()?.scope;
         if payload.get("id").is_some_and(|value| !value.is_null()) {
-            return Err("client-selected Session ids are not yet admitted".to_owned());
+            return Err(HostError::ClientSessionId);
         }
         let caller = application
             .control_record(&scope.session)
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(HostError::Lookup)?;
         if let Some(location) = payload.get("location").filter(|value| !value.is_null()) {
             let directory = location.get("directory").and_then(Value::as_str);
             let workspace = location.get("workspaceID").and_then(Value::as_str);
             if directory.is_some_and(|directory| directory != caller.placement.directory())
                 || workspace != caller.workspace.as_ref().map(|id| id.as_str())
             {
-                return Err(
-                    "plugin session.create is confined to the calling Session's location"
-                        .to_owned(),
-                );
+                return Err(HostError::ForeignLocation);
             }
         }
         if let Some(parent) = payload.get("parentID").filter(|value| !value.is_null()) {
             if parent.as_str() != Some(scope.session.as_str()) {
-                return Err("plugin session.create may only parent the calling Session".to_owned());
+                return Err(HostError::ForeignParent);
             }
         }
         let mut seed = super::SessionSeed::new(
             caller.project.clone(),
             caller.placement.directory().to_owned(),
             "New session",
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         if let Some(workspace) = caller.workspace.clone() {
-            seed = seed
-                .with_workspace(workspace)
-                .map_err(|error| error.to_string())?;
+            seed = seed.with_workspace(workspace)?;
         }
         if payload
             .get("parentID")
@@ -126,12 +122,14 @@ impl ProductPluginHost {
                 agent,
                 // This creates a parented primary Session, not a delegated run.
                 false,
-            )?;
-            seed = seed.with_agent(agent).map_err(|error| error.to_string())?;
+            )
+            .map_err(HostError::Selection)?;
+            seed = seed.with_agent(agent)?;
         }
         if let Some(model) = payload.get("model").filter(|value| !value.is_null()) {
-            let model = super::selection::resolve_model(application, model)?;
-            seed = seed.with_model(model).map_err(|error| error.to_string())?;
+            let model = super::selection::resolve_model(application, model)
+                .map_err(HostError::Selection)?;
+            seed = seed.with_model(model)?;
         }
         let clock = Arc::clone(&application.clock);
         let ids = Arc::clone(&application.ids);
@@ -140,23 +138,21 @@ impl ProductPluginHost {
             .exclusive_blocking(move |inbox| {
                 let authorities = super::DeterministicAuthorities::new(&*clock, &*ids);
                 super::SessionPorts::new(inbox, &authorities).create(&seed)
-            })
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            })??;
         let record = application
             .control_record(&created.session)
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(HostError::Lookup)?;
         self.handle
             .block_on(super::super::sandbox_worktree_config::observe(
                 application,
                 &created.session,
                 Path::new(record.placement.directory()),
             ));
-        Self::encode(
+        Ok(Self::encode(
             application
                 .session_response(&record)
-                .map_err(|error| format!("{error:?}"))?,
-        )
+                .map_err(HostError::InvalidRequest)?,
+        )?)
     }
 
     fn session_prompt(
@@ -164,23 +160,21 @@ impl ProductPluginHost {
         application: &Arc<super::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let scope = authorized.call()?.scope;
         let mut request = payload.clone();
         request
             .as_object_mut()
-            .ok_or_else(|| "session.prompt payload is malformed".to_owned())?
+            .ok_or(HostError::MalformedPrompt)?
             .remove("sessionID");
-        let request = super::support::decode::<grapt_api::u3a::PromptRequestDto>(request)?;
-        let session =
-            grapt_api::u3a::WireId::parse(scope.session.as_str().to_owned()).ok_or_else(|| {
-                "session.prompt sessionID cannot be represented on the wire".to_owned()
-            })?;
+        let request = serde_json::from_value::<grapt_api::u3a::PromptRequestDto>(request)?;
+        let session = grapt_api::u3a::WireId::parse(scope.session.as_str().to_owned())
+            .ok_or(HostError::PromptWireSession)?;
         let response = self
             .handle
             .block_on(application.session_prompt(scope.principal.clone(), session, request))
-            .map_err(|error| format!("{error:?}"))?;
-        Self::encode(response)
+            .map_err(HostError::Prompt)?;
+        Ok(Self::encode(response)?)
     }
 
     fn session_synthetic(
@@ -188,13 +182,13 @@ impl ProductPluginHost {
         application: &Arc<super::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let scope = authorized.call()?.scope;
         let text = payload
             .get("text")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 256 * 1_024)
-            .ok_or_else(|| "session.synthetic requires bounded text".to_owned())?
+            .ok_or(HostError::SyntheticText)?
             .to_owned();
         let description = payload
             .get("description")
@@ -204,7 +198,7 @@ impl ProductPluginHost {
         let delivery = match payload.get("delivery").and_then(Value::as_str) {
             Some("steer") | None => grapt_types::DeliveryMode::Steer,
             Some("queue") => grapt_types::DeliveryMode::Queue,
-            Some(_) => return Err("session.synthetic delivery is invalid".to_owned()),
+            Some(_) => return Err(HostError::SyntheticDelivery),
         };
         let resume = payload
             .get("resume")
@@ -213,15 +207,15 @@ impl ProductPluginHost {
         let input = match payload.get("id").and_then(Value::as_str) {
             Some(raw) => raw
                 .parse::<grapt_types::MessageId>()
-                .map_err(|_| "session.synthetic id is invalid".to_owned())?,
+                .map_err(HostError::SyntheticId)?,
             None => format!(
                 "msg_{}",
                 grapt_types::IdAuthority::mint(application.ids.as_ref()).as_str()
             )
             .parse()
-            .map_err(|_| "minted synthetic id is invalid".to_owned())?,
+            .map_err(HostError::MintedSyntheticId)?,
         };
-        self.handle.block_on(application.submit_synthetic(
+        Ok(self.handle.block_on(application.submit_synthetic(
             scope.principal.clone(),
             scope.session.clone(),
             input,
@@ -230,7 +224,7 @@ impl ProductPluginHost {
             metadata,
             delivery,
             resume,
-        ))
+        ))?)
     }
 
     fn event_subscribe(
@@ -239,12 +233,12 @@ impl ProductPluginHost {
         application: &super::ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         const MAX_PLUGIN_SUBSCRIPTIONS: usize = 64;
         let action = payload
             .get("action")
             .and_then(Value::as_str)
-            .ok_or_else(|| "event.subscribe requires an action".to_owned())?;
+            .ok_or(HostError::SubscribeAction)?;
         let owned =
             |subscription: &PluginEventSubscription| owns(subscription, context, authorized);
         match action {
@@ -253,24 +247,19 @@ impl ProductPluginHost {
                 let mut subscriptions = self
                     .subscriptions
                     .lock()
-                    .map_err(|_| "plugin event subscriptions are poisoned".to_owned())?;
+                    .map_err(|_| HostError::SubscriptionsPoisoned)?;
                 if subscriptions.len() >= MAX_PLUGIN_SUBSCRIPTIONS {
-                    return Err("plugin event subscription bound is exhausted".to_owned());
+                    return Err(HostError::SubscriptionBound);
                 }
-                let stream = Arc::new(
-                    application
-                        .hub
-                        .subscribe_host()
-                        .map_err(|error| error.to_string())?,
-                );
+                let stream = Arc::new(application.hub.subscribe_host()?);
                 let mut next = self
                     .next_subscription
                     .lock()
-                    .map_err(|_| "plugin event subscription identity is poisoned".to_owned())?;
+                    .map_err(|_| HostError::SubscriptionIdentityPoisoned)?;
                 let id = *next;
                 *next = next
                     .checked_add(1)
-                    .ok_or_else(|| "plugin event subscription identity overflowed".to_owned())?;
+                    .ok_or(HostError::SubscriptionIdentityOverflow)?;
                 subscriptions.insert(
                     id,
                     PluginEventSubscription {
@@ -286,27 +275,23 @@ impl ProductPluginHost {
                 let id = payload
                     .get("subscription")
                     .and_then(Value::as_u64)
-                    .ok_or_else(|| "event.subscribe next requires subscription".to_owned())?;
+                    .ok_or(HostError::NextSubscription)?;
                 let (stream, session) = {
                     let subscriptions = self
                         .subscriptions
                         .lock()
-                        .map_err(|_| "plugin event subscriptions are poisoned".to_owned())?;
+                        .map_err(|_| HostError::SubscriptionsPoisoned)?;
                     let subscription = subscriptions
                         .get(&id)
                         .filter(|subscription| owned(subscription))
-                        .ok_or_else(|| {
-                            "plugin event subscription is absent or belongs to another plugin or Session"
-                                .to_owned()
-                        })?;
+                        .ok_or(HostError::ForeignSubscription)?;
                     (
                         Arc::clone(&subscription.stream),
                         subscription.session.clone(),
                     )
                 };
                 loop {
-                    let Some(frame) = stream.next_frame().map_err(|error| error.to_string())?
-                    else {
+                    let Some(frame) = stream.next_frame()? else {
                         return Ok(json!({"done":true}));
                     };
                     let value = event_json(&frame)?;
@@ -319,23 +304,20 @@ impl ProductPluginHost {
                 let id = payload
                     .get("subscription")
                     .and_then(Value::as_u64)
-                    .ok_or_else(|| "event.subscribe cancel requires subscription".to_owned())?;
+                    .ok_or(HostError::CancelSubscription)?;
                 let mut subscriptions = self
                     .subscriptions
                     .lock()
-                    .map_err(|_| "plugin event subscriptions are poisoned".to_owned())?;
+                    .map_err(|_| HostError::SubscriptionsPoisoned)?;
                 if !subscriptions.get(&id).is_some_and(owned) {
-                    return Err(
-                        "plugin event subscription is absent or belongs to another plugin or Session"
-                            .to_owned(),
-                    );
+                    return Err(HostError::ForeignSubscription);
                 }
                 if let Some(subscription) = subscriptions.remove(&id) {
                     subscription.stream.cancel();
                 }
                 Ok(Value::Null)
             }
-            _ => Err("event.subscribe action is unsupported".to_owned()),
+            _ => Err(HostError::UnsupportedAction),
         }
     }
 }
@@ -352,62 +334,69 @@ fn delivered_to(event: &Value, session: &grapt_types::SessionId) -> bool {
 
 /// Synthetic metadata must be absent or an object so durable admission never
 /// stores a shape the history API cannot return.
-fn synthetic_metadata(payload: &Value) -> Result<Option<Value>, String> {
+fn synthetic_metadata(payload: &Value) -> Result<Option<Value>, HostError> {
     match payload.get("metadata") {
         None | Some(Value::Null) => Ok(None),
         Some(value @ Value::Object(_)) => Ok(Some(value.clone())),
-        Some(_) => Err("session.synthetic metadata must be an object".to_owned()),
+        Some(_) => Err(HostError::SyntheticMetadata),
     }
 }
 
-fn event_json(frame: &[u8]) -> Result<Value, String> {
+fn event_json(frame: &[u8]) -> Result<Value, HostError> {
     let marker = b"\ndata: ";
     let start = frame
         .windows(marker.len())
         .position(|window| window == marker)
         .map(|index| index + marker.len())
-        .ok_or_else(|| "event owner returned a malformed SSE frame".to_owned())?;
+        .ok_or(HostError::MalformedEventFrame)?;
     let end = frame
         .get(start..)
         .and_then(|data| data.windows(2).position(|window| window == b"\n\n"))
         .map(|index| start + index)
-        .ok_or_else(|| "event owner returned an unterminated SSE frame".to_owned())?;
-    serde_json::from_slice::<Value>(&frame[start..end])
-        .map_err(|error| format!("event owner returned invalid JSON: {error}"))
+        .ok_or(HostError::UnterminatedEventFrame)?;
+    serde_json::from_slice::<Value>(&frame[start..end]).map_err(HostError::EventJson)
 }
 
 /// The host's read-only inventory answers.
 impl ProductPluginHost {
-    fn agent_get(application: &super::ServerApplication, payload: &Value) -> Result<Value, String> {
-        let id = payload
-            .get("agentID")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "agent.get requires agentID".to_owned())?;
-        let agent = super::super::selection::agent_inventory(
+    fn agent_inventory(application: &super::ServerApplication) -> Result<Value, HostError> {
+        super::super::selection::agent_inventory(
             &application.catalog_snapshot(),
             application.plugins.service_root(),
             Path::new(&application.catalog_snapshot().directory),
-        )?
-        .as_array()
-        .and_then(|agents| agents.iter().find(|agent| agent["id"] == id))
-        .cloned()
-        .ok_or_else(|| format!("Agent not found: {id}"))?;
+        )
+        .map_err(HostError::Selection)
+    }
+
+    fn agent_get(
+        application: &super::ServerApplication,
+        payload: &Value,
+    ) -> Result<Value, HostError> {
+        let id = payload
+            .get("agentID")
+            .and_then(Value::as_str)
+            .ok_or(HostError::MissingAgentId)?;
+        let agent = Self::agent_inventory(application)?
+            .as_array()
+            .and_then(|agents| agents.iter().find(|agent| agent["id"] == id))
+            .cloned()
+            .ok_or_else(|| HostError::AgentMissing(id.to_owned()))?;
         Ok(Self::located(application, agent))
     }
 
     fn provider_get(
         application: &super::ServerApplication,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let id = payload
             .get("providerID")
             .and_then(Value::as_str)
-            .ok_or_else(|| "catalog.provider.get requires providerID".to_owned())?;
+            .ok_or(HostError::MissingProviderId)?;
         let provider = super::model_inventory::providers(&application.catalog_snapshot())
             .as_array()
             .and_then(|providers| providers.iter().find(|provider| provider["id"] == id))
             .cloned()
-            .ok_or_else(|| format!("Provider not found: {id}"))?;
+            .ok_or_else(|| HostError::ProviderMissing(id.to_owned()))?;
         Ok(Self::located(application, provider))
     }
 
@@ -415,36 +404,36 @@ impl ProductPluginHost {
         &self,
         application: &super::ServerApplication,
         kind: super::catalogs::Kind,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         self.handle
             .block_on(super::catalogs::response::<Value>(
                 Arc::clone(&application.catalog_snapshot()),
                 Self::query()?,
                 kind,
             ))
-            .map_err(|error| format!("{error:?}"))
+            .map_err(HostError::InvalidRequest)
     }
 
-    fn integration_list(&self, application: &super::ServerApplication) -> Result<Value, String> {
+    fn integration_list(&self, application: &super::ServerApplication) -> Result<Value, HostError> {
         let query = Self::query()?;
         self.handle
             .block_on(crate::dogfood::integration_catalog::response(
                 &application.catalog_snapshot(),
                 &query,
             ))
-            .map_err(|error| format!("{error:?}"))
+            .map_err(HostError::InvalidRequest)
     }
 
     fn integration_get(
         &self,
         application: &super::ServerApplication,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let response = self.integration_list(application)?;
         let id = payload
             .get("integrationID")
             .and_then(Value::as_str)
-            .ok_or_else(|| "integration.get requires integrationID".to_owned())?;
+            .ok_or(HostError::MissingIntegrationId)?;
         let integration = response["data"]
             .as_array()
             .and_then(|items| items.iter().find(|item| item["id"] == id))
@@ -479,41 +468,48 @@ impl ProductPluginHost {
     }
 }
 
-impl PluginHost for ProductPluginHost {
-    fn call(
+impl ProductPluginHost {
+    fn dispatch(
         &self,
         context: &PluginHostContext,
         operation: HostOperation,
         payload: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostError> {
         let authorized = authorize(context, operation, &payload)?;
         let application = self.application()?;
+        let credential = |operation| {
+            self.integration_credentials(operation, &application, &authorized, &payload)
+                .map_err(HostError::Integration)
+        };
+        let oauth = |operation| {
+            self.integration_oauth(context, operation, &application, &authorized, &payload)
+                .map_err(HostError::Integration)
+        };
+        let command = |operation| {
+            self.integration_command(context, operation, &application, &authorized, &payload)
+                .map_err(HostError::Integration)
+        };
+        let websearch = |operation| {
+            self.websearch(operation, &application, &authorized, &payload)
+                .map_err(HostError::Websearch)
+        };
+        let project = |project: fn(&crate::dogfood::CatalogProjection) -> Value| {
+            Ok(Self::located(
+                &application,
+                project(&application.catalog_snapshot()),
+            ))
+        };
         match operation {
-            HostOperation::NetworkFetch => {
-                Err("plugin network requests are owned by the process sandbox broker".into())
-            }
+            HostOperation::NetworkFetch => Err(HostError::NetworkBroker),
             HostOperation::AgentList => Ok(Self::located(
                 &application,
-                super::super::selection::agent_inventory(
-                    &application.catalog_snapshot(),
-                    application.plugins.service_root(),
-                    Path::new(&application.catalog_snapshot().directory),
-                )?,
+                Self::agent_inventory(&application)?,
             )),
             HostOperation::AgentGet => Self::agent_get(&application, &payload),
-            HostOperation::CatalogProviderList => Ok(Self::located(
-                &application,
-                super::model_inventory::providers(&application.catalog_snapshot()),
-            )),
+            HostOperation::CatalogProviderList => project(super::model_inventory::providers),
             HostOperation::CatalogProviderGet => Self::provider_get(&application, &payload),
-            HostOperation::CatalogModelList => Ok(Self::located(
-                &application,
-                super::model_inventory::models(&application.catalog_snapshot()),
-            )),
-            HostOperation::CatalogModelDefault => Ok(Self::located(
-                &application,
-                super::model_inventory::default_model(&application.catalog_snapshot()),
-            )),
+            HostOperation::CatalogModelList => project(super::model_inventory::models),
+            HostOperation::CatalogModelDefault => project(super::model_inventory::default_model),
             HostOperation::CommandList => {
                 self.catalog_list(&application, super::catalogs::Kind::Commands)
             }
@@ -525,32 +521,24 @@ impl PluginHost for ProductPluginHost {
             }
             HostOperation::IntegrationList => self.integration_list(&application),
             HostOperation::IntegrationGet => self.integration_get(&application, &payload),
-            HostOperation::IntegrationConnectKey
-            | HostOperation::IntegrationConnectionActive
-            | HostOperation::IntegrationConnectionResolve => {
-                self.integration_credentials(operation, &application, &authorized, &payload)
-            }
-            HostOperation::IntegrationOauthConnect
-            | HostOperation::IntegrationOauthStatus
-            | HostOperation::IntegrationOauthComplete
-            | HostOperation::IntegrationOauthCancel => {
-                self.integration_oauth(context, operation, &application, &authorized, &payload)
-            }
-            HostOperation::IntegrationCommandConnect
-            | HostOperation::IntegrationCommandStatus
-            | HostOperation::IntegrationCommandCancel => {
-                self.integration_command(context, operation, &application, &authorized, &payload)
-            }
+            HostOperation::IntegrationConnectKey => credential(CredentialOperation::ConnectKey),
+            HostOperation::IntegrationConnectionActive => credential(CredentialOperation::Active),
+            HostOperation::IntegrationConnectionResolve => credential(CredentialOperation::Resolve),
+            HostOperation::IntegrationOauthConnect => oauth(OauthOperation::Connect),
+            HostOperation::IntegrationOauthStatus => oauth(OauthOperation::Status),
+            HostOperation::IntegrationOauthComplete => oauth(OauthOperation::Complete),
+            HostOperation::IntegrationOauthCancel => oauth(OauthOperation::Cancel),
+            HostOperation::IntegrationCommandConnect => command(CommandOperation::Connect),
+            HostOperation::IntegrationCommandStatus => command(CommandOperation::Status),
+            HostOperation::IntegrationCommandCancel => command(CommandOperation::Cancel),
             HostOperation::EventSubscribe => {
                 self.event_subscribe(context, &application, &authorized, &payload)
             }
-            HostOperation::WebsearchProviders
-            | HostOperation::WebsearchSelectionGet
-            | HostOperation::WebsearchSelectionPut
-            | HostOperation::WebsearchQuery
-            | HostOperation::WebsearchReload => {
-                self.websearch(operation, &application, &authorized, &payload)
-            }
+            HostOperation::WebsearchProviders => websearch(WebsearchOperation::Providers),
+            HostOperation::WebsearchSelectionGet => websearch(WebsearchOperation::GetSelection),
+            HostOperation::WebsearchSelectionPut => websearch(WebsearchOperation::SetSelection),
+            HostOperation::WebsearchQuery => websearch(WebsearchOperation::Query),
+            HostOperation::WebsearchReload => websearch(WebsearchOperation::Reload),
             HostOperation::PluginList => Ok(Self::plugin_list(&application)),
             HostOperation::AgentReload
             | HostOperation::CatalogReload
@@ -566,20 +554,36 @@ impl PluginHost for ProductPluginHost {
                 self.session_prompt(&application, &authorized, &payload)
             }
             HostOperation::SessionGenerate => {
-                self.session_generate(context, &application, &authorized, &payload)
+                Ok(self.session_generate(context, &application, &authorized, &payload)?)
             }
             HostOperation::SessionCommand => {
-                self.session_command(&application, &authorized, &payload)
+                Ok(self.session_command(&application, &authorized, &payload)?)
             }
             HostOperation::SessionSynthetic => {
                 self.session_synthetic(&application, &authorized, &payload)
             }
             HostOperation::SessionInterrupt => {
                 let session = &authorized.call()?.scope.session;
-                application.executor.interrupt(session, None)?;
+                application
+                    .executor
+                    .interrupt(session, None)
+                    .map_err(HostError::Interrupt)?;
                 Ok(Value::Null)
             }
         }
+    }
+}
+
+impl PluginHost for ProductPluginHost {
+    // The bridge protocol carries a diagnostic string as the error reply.
+    fn call(
+        &self,
+        context: &PluginHostContext,
+        operation: HostOperation,
+        payload: Value,
+    ) -> Result<Value, String> {
+        self.dispatch(context, operation, payload)
+            .map_err(|error| error.to_string())
     }
 
     fn generation_closed(&self, generation: PluginGenerationId) {
@@ -614,6 +618,104 @@ fn owns(
             .is_ok_and(|call| call.scope.session == subscription.session)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HostError {
+    #[error("{0}")]
+    Authority(#[from] super::authority::AuthorityError),
+    #[error("{0}")]
+    SessionSeed(#[from] grapt_session::SessionCreateError),
+    #[error("{0}")]
+    Create(#[from] grapt_runtime::SessionPortError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Sse(#[from] grapt_api::SseError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("event owner returned invalid JSON: {0}")]
+    EventJson(#[source] serde_json::Error),
+    #[error("session.synthetic id is invalid")]
+    SyntheticId(#[source] grapt_types::IdError),
+    #[error("minted synthetic id is invalid")]
+    MintedSyntheticId(#[source] grapt_types::IdError),
+    #[error("{0}")]
+    Synthetic(#[from] crate::dogfood::synthetic_input::SyntheticSubmitError),
+    #[error("{0:?}")]
+    Lookup(grapt_api::u3a::SessionLookupApplicationError),
+    #[error("{0:?}")]
+    InvalidRequest(grapt_api::u3a::InvalidRequestErrorDto),
+    #[error("{0:?}")]
+    Prompt(grapt_api::u3a::SessionPromptApplicationError),
+    #[error("{0}")]
+    Selection(String),
+    #[error("{0}")]
+    Interrupt(String),
+    #[error("Agent not found: {0}")]
+    AgentMissing(String),
+    #[error("Provider not found: {0}")]
+    ProviderMissing(String),
+    #[error("{0}")]
+    Application(#[from] ApplicationUnavailable),
+    #[error("{0}")]
+    Command(#[from] super::command::CommandError),
+    #[error("{0}")]
+    Generate(#[from] super::generate::GenerateError),
+    #[error("{0}")]
+    Integration(#[from] super::integration::IntegrationError),
+    #[error("{0}")]
+    Websearch(#[from] super::websearch::WebsearchError),
+    #[error("client-selected Session ids are not yet admitted")]
+    ClientSessionId,
+    #[error("plugin session.create is confined to the calling Session's location")]
+    ForeignLocation,
+    #[error("plugin session.create may only parent the calling Session")]
+    ForeignParent,
+    #[error("session.prompt payload is malformed")]
+    MalformedPrompt,
+    #[error("session.prompt sessionID cannot be represented on the wire")]
+    PromptWireSession,
+    #[error("session.synthetic requires bounded text")]
+    SyntheticText,
+    #[error("session.synthetic delivery is invalid")]
+    SyntheticDelivery,
+    #[error("event.subscribe requires an action")]
+    SubscribeAction,
+    #[error("plugin event subscriptions are poisoned")]
+    SubscriptionsPoisoned,
+    #[error("plugin event subscription bound is exhausted")]
+    SubscriptionBound,
+    #[error("plugin event subscription identity is poisoned")]
+    SubscriptionIdentityPoisoned,
+    #[error("plugin event subscription identity overflowed")]
+    SubscriptionIdentityOverflow,
+    #[error("event.subscribe next requires subscription")]
+    NextSubscription,
+    #[error("event.subscribe cancel requires subscription")]
+    CancelSubscription,
+    #[error("event.subscribe action is unsupported")]
+    UnsupportedAction,
+    #[error("session.synthetic metadata must be an object")]
+    SyntheticMetadata,
+    #[error("event owner returned a malformed SSE frame")]
+    MalformedEventFrame,
+    #[error("event owner returned an unterminated SSE frame")]
+    UnterminatedEventFrame,
+    #[error("agent.get requires agentID")]
+    MissingAgentId,
+    #[error("catalog.provider.get requires providerID")]
+    MissingProviderId,
+    #[error("integration.get requires integrationID")]
+    MissingIntegrationId,
+    #[error("plugin network requests are owned by the process sandbox broker")]
+    NetworkBroker,
+    #[error("plugin event subscription is absent or belongs to another plugin or Session")]
+    ForeignSubscription,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("plugin host application is no longer active")]
+pub(crate) struct ApplicationUnavailable;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,14 +744,19 @@ mod tests {
 
     #[test]
     fn synthetic_metadata_must_be_an_object_before_admission() {
-        assert_eq!(synthetic_metadata(&json!({})), Ok(None));
         assert_eq!(
-            synthetic_metadata(&json!({"metadata":{"source":"plugin"}})),
+            synthetic_metadata(&json!({})).map_err(|error| error.to_string()),
+            Ok(None)
+        );
+        assert_eq!(
+            synthetic_metadata(&json!({"metadata":{"source":"plugin"}}))
+                .map_err(|error| error.to_string()),
             Ok(Some(json!({"source":"plugin"})))
         );
         for invalid in [json!("text"), json!(7), json!([1])] {
             assert_eq!(
-                synthetic_metadata(&json!({"metadata": invalid})),
+                synthetic_metadata(&json!({"metadata": invalid}))
+                    .map_err(|error| error.to_string()),
                 Err("session.synthetic metadata must be an object".to_owned()),
                 "non-object synthetic metadata reached admission"
             );

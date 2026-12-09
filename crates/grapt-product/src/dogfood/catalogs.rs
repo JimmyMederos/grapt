@@ -11,6 +11,7 @@ use yaml_rust2::Yaml;
 
 use super::catalog_config::{config_json, CatalogEnvironment, CatalogSources};
 use super::catalog_markdown;
+use super::claude_plugins::CatalogError;
 use super::legacy_names::{LEGACY_SKILL_AUTOINVOKE, LEGACY_SKILL_SLASH};
 use super::support::{decode, invalid};
 use super::{locations, CatalogProjection};
@@ -20,7 +21,9 @@ use super::{locations, CatalogProjection};
 mod tests;
 
 /// Validate a candidate user configuration before making its prompt sources active.
-pub(in crate::dogfood) fn validate_prompt_catalog(sources: &CatalogSources) -> Result<(), String> {
+pub(in crate::dogfood) fn validate_prompt_catalog(
+    sources: &CatalogSources,
+) -> Result<(), CatalogError> {
     let _ = commands(sources, &sources.directory.to_string_lossy())?;
     let _ = skills(sources, &sources.directory)?;
     Ok(())
@@ -58,7 +61,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
                 warnings = catalog.warnings;
                 Ok(catalog.entries)
             }
-            Kind::References => references(&sources),
+            Kind::References => references(&sources).map_err(CatalogError::Projection),
         }
         .map_err(invalid)?;
         let mut value = json!({"location": location.wire(), "data": data});
@@ -126,10 +129,12 @@ pub(crate) async fn current_skills(
 ) -> Result<SkillCatalog, String> {
     let sources =
         CatalogSources::read(directory, CatalogEnvironment::read(plugins.service_root())?)?;
-    let (source_values, installed_roots) = skill_sources_with_installs(&sources, directory)?;
+    let (source_values, installed_roots) =
+        skill_sources_with_installs(&sources, directory).map_err(|error| error.to_string())?;
     let transformed = plugins
         .transform_current("skill", json!({"sources":source_values}))
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     let transformed = transformed["sources"]
         .as_array()
         .ok_or_else(|| "plugin skill transform removed the source list".to_owned())?;
@@ -225,11 +230,11 @@ mod command;
 #[cfg(test)]
 use command::model_ref;
 pub(super) use command::{commands_with_source, strip_source};
-fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, String> {
+fn commands(sources: &CatalogSources, project: &str) -> Result<Vec<Value>, CatalogError> {
     commands_with_source(sources, project)
         .map(|rows| rows.into_iter().map(command::strip_source).collect())
 }
-pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, String> {
+pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, CatalogError> {
     let root = Path::new(&catalog.directory);
     let sources = CatalogSources::read(root, CatalogEnvironment::read(root)?)?;
     Ok(json!({"items":commands(&sources, &catalog.directory)?}))
@@ -238,14 +243,14 @@ pub(crate) fn command_draft(catalog: &CatalogProjection) -> Result<Value, String
 pub(super) fn skill_sources(
     sources: &CatalogSources,
     directory: &Path,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, CatalogError> {
     skill_sources_with_installs(sources, directory).map(|(values, _)| values)
 }
 
 fn skill_sources_with_installs(
     sources: &CatalogSources,
     directory: &Path,
-) -> Result<(Vec<Value>, Vec<PathBuf>), String> {
+) -> Result<(Vec<Value>, Vec<PathBuf>), CatalogError> {
     // Skill host roots; see THIRD_PARTY_NOTICES.md.
     // Project discovery stops at the repository; explicit user/config roots
     // remain available even when the selected workspace is beneath them.
@@ -309,7 +314,9 @@ fn skill_sources_with_installs(
     let (embedded, installed_roots) = super::claude_plugins::skills(sources)?;
     values.extend(embedded);
     if values.len() > 512 {
-        return Err("skill source census exceeds 512 directories".to_owned());
+        return Err("skill source census exceeds 512 directories"
+            .to_owned()
+            .into());
     }
     Ok((values, installed_roots))
 }
@@ -325,7 +332,7 @@ fn directory_source(path: &str, containment: Option<&Path>) -> Result<Value, Str
     Ok(value)
 }
 
-fn skills(sources: &CatalogSources, directory: &Path) -> Result<Vec<Value>, String> {
+fn skills(sources: &CatalogSources, directory: &Path) -> Result<Vec<Value>, CatalogError> {
     let source_values = skill_sources(sources, directory)?;
     Ok(skills_from_sources(&source_values, false)?.entries)
 }

@@ -2,13 +2,14 @@
 use super::*;
 use crate::dogfood::catalog_config::CatalogDocument;
 use crate::dogfood::hooks::plugin::Context;
+use components::ComponentError;
 use grapt_plugin::claude::HookSource;
 use std::collections::BTreeSet;
 
 pub(super) fn documents(
     snapshot: &Snapshot,
     manifest: &Manifest,
-) -> Result<Vec<(String, Value)>, String> {
+) -> Result<Vec<(String, Value)>, ComponentError> {
     let mut documents = Vec::new();
     let mut paths = BTreeSet::new();
     for (index, source) in manifest.hooks.iter().enumerate() {
@@ -23,22 +24,19 @@ pub(super) fn documents(
                     if index == 0 {
                         continue;
                     }
-                    return Err("declared plugin hooks file is absent".into());
+                    return Err(ComponentError::HookFileMissing);
                 };
-                let mut value =
-                    grapt_plugin::claude::document(bytes).map_err(|error| error.to_string())?;
+                let mut value = grapt_plugin::claude::document(bytes)?;
                 let object = value
                     .as_object_mut()
-                    .ok_or("plugin hook file must be an object")?;
+                    .ok_or(ComponentError::HookFileObject)?;
                 if object
                     .keys()
                     .any(|key| !["hooks", "description", "$schema"].contains(&key.as_str()))
                 {
-                    return Err("plugin hook file contains an unsupported field".into());
+                    return Err(ComponentError::HookFileField);
                 }
-                let hooks = object
-                    .remove("hooks")
-                    .ok_or("plugin hook file requires a hooks wrapper")?;
+                let hooks = object.remove("hooks").ok_or(ComponentError::HookWrapper)?;
                 (key, hooks)
             }
             HookSource::Inline(value) => (
@@ -47,17 +45,11 @@ pub(super) fn documents(
             ),
         };
         if !value.is_object() {
-            return Err("plugin hooks must be an event object".into());
+            return Err(ComponentError::HookEventObject);
         }
-        for (event, groups) in value
-            .as_object()
-            .ok_or("plugin hooks must be an event object")?
-        {
+        for (event, groups) in value.as_object().ok_or(ComponentError::HookEventObject)? {
             if ["PreToolUse", "PostToolUse", "PermissionRequest"].contains(&event.as_str()) {
-                return Err(
-                    "plugin tool hooks require a Claude tool payload adapter in a later slice"
-                        .into(),
-                );
+                return Err(ComponentError::ToolHook);
             }
             if groups.as_array().is_some_and(|groups| {
                 groups.iter().any(|group| {
@@ -66,7 +58,7 @@ pub(super) fn documents(
                         .is_some_and(|matcher| matcher.as_str() != Some(""))
                 })
             }) {
-                return Err("plugin lifecycle matchers are not supported yet".into());
+                return Err(ComponentError::LifecycleMatcher);
             }
         }
         documents.push((name, value));
@@ -76,17 +68,21 @@ pub(super) fn documents(
 
 pub(in crate::dogfood) fn load(
     sources: &CatalogSources,
-) -> Result<Vec<(CatalogDocument, Context)>, String> {
-    let project =
-        super::super::locations::repository_root(&sources.directory)?.unwrap_or(&sources.directory);
+) -> Result<Vec<(CatalogDocument, Context)>, CatalogError> {
+    let project = super::super::locations::repository_root(&sources.directory)
+        .map_err(CatalogError::Project)?
+        .unwrap_or(&sources.directory);
     let mut result = Vec::new();
     for plugin in loaded(sources)? {
         for (name, hooks) in documents(&plugin.snapshot, &plugin.manifest)? {
             let bytes = serde_json::to_vec(&serde_json::json!({"hooks":hooks}))
-                .map_err(|_| "plugin hook configuration cannot be encoded")?;
-            let value = grapt_config::decode(&bytes, super::super::catalog_config::bounds()?)
-                .map_err(|_| "plugin hook configuration exceeds the catalog bounds")?
-                .into_value();
+                .map_err(CatalogError::HookEncode)?;
+            let value = grapt_config::decode(
+                &bytes,
+                super::super::catalog_config::bounds().map_err(CatalogError::Bounds)?,
+            )
+            .map_err(CatalogError::HookBounds)?
+            .into_value();
             result.push((
                 CatalogDocument {
                     directory: project.to_path_buf(),
