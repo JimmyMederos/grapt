@@ -8,14 +8,14 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 const MAX_ARGUMENTS: usize = 32;
-const CUTOVER_REFUSAL: &str =
-    "cutover is owned by the unified R6 release authority; migration operator cannot commit it";
 
 #[derive(Debug, thiserror::Error)]
 enum OperatorError {
     #[error("{}", usage())]
     Usage,
-    #[error("{CUTOVER_REFUSAL}")]
+    #[error(
+        "cutover is owned by the unified R6 release authority; migration operator cannot commit it"
+    )]
     CutoverReserved,
     #[error("operator accepts at most {MAX_ARGUMENTS} arguments")]
     ArgumentLimit,
