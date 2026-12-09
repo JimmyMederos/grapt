@@ -1,6 +1,6 @@
 use super::{bounded_body, json_response, route, ApiClient, ApiClientError};
 use grapt_api::u3a::{ClaudePluginRequestDto, ClaudePluginResponseDto};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 impl ApiClient {
     pub async fn claude_plugin(
         &self,

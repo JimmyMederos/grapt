@@ -1,7 +1,7 @@
 //! Clients of an embedded host, served in process.
 use grapt_api::{AuthenticatedApiService, LocalHost};
 use grapt_cli::{ApiClient, CliLimits, ExitClass, HostFailure};
-use grapt_client_transport::http::BasicCredential;
+use grapt_client::http::BasicCredential;
 use grapt_product::embed::EmbeddedHost;
 
 /// The credential a client of `host` presents.

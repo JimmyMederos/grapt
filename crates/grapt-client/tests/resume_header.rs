@@ -1,6 +1,6 @@
 //! A subscribe carries `Last-Event-ID` only under the binding its resume token
 //! names: the same endpoint, credential, watched Session and position class.
-use grapt_client_transport::{
+use grapt_client::{
     bounds::Bounds,
     connection::{Connection, ResumeToken},
     http::{BasicCredential, HttpConnection},

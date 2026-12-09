@@ -1,4 +1,5 @@
 //! A certified replay has the uninterrupted client's model and read trace.
+use grapt_client::connection::{ResumeToken, StreamBinding};
 use grapt_client::{
     bounds::Bounds,
     client::Connection,
@@ -8,7 +9,6 @@ use grapt_client::{
     wire::{self, SessionWireId, Spelled},
     Client,
 };
-use grapt_client_transport::connection::{ResumeToken, StreamBinding};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, time::Duration};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

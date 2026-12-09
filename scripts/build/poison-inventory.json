@@ -725,7 +725,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-client-transport/src/http/cancellation.rs",
+   "file": "crates/grapt-client/src/http/cancellation.rs",
    "line": 19,
    "function": "cancel",
    "guard": "cancelled",
@@ -742,7 +742,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-client-transport/src/http/cancellation.rs",
+   "file": "crates/grapt-client/src/http/cancellation.rs",
    "line": 24,
    "function": "is_cancelled",
    "guard": "self.0.0",
@@ -759,7 +759,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-client-transport/src/http/cancellation.rs",
+   "file": "crates/grapt-client/src/http/cancellation.rs",
    "line": 30,
    "function": "wait",
    "guard": "cancelled",
@@ -776,7 +776,7 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-client-transport/src/http/cancellation.rs",
+   "file": "crates/grapt-client/src/http/cancellation.rs",
    "line": 33,
    "function": "wait",
    "guard": null,

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use grapt_api::AuthenticatedApiService;
 use grapt_cli::{ExitClass, HostFailure};
-use grapt_client_transport::http::BasicCredential;
+use grapt_client::http::BasicCredential;
 use grapt_product::embed::{self, EmbedError, EmbeddedHost};
 
 /// How long a host may take to drain and release its profile.

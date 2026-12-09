@@ -34,7 +34,7 @@ pub async fn report(
     let client = ApiClient::from_discovered(&service, limits).map_err(MigrationError::Client)?;
     let roster = client
         .send_wire::<serde_json::Value>(
-            &crate::client::route::to(grapt_client_transport::contract::Operation::AgentList, None)
+            &crate::client::route::to(grapt_client::contract::Operation::AgentList, None)
                 .map_err(MigrationError::Client)?
                 .with_query("location[directory]", directory),
         )

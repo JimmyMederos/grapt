@@ -13,9 +13,9 @@ use super::{AcpService, RpcFault};
 use crate::client::route;
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::transport::WireRequest;
-use grapt_client_transport::wire::{PermissionWireId, Spelled};
+use grapt_client::contract::Operation;
+use grapt_client::transport::WireRequest;
+use grapt_client::wire::{PermissionWireId, Spelled};
 use http::StatusCode;
 
 mod retry;

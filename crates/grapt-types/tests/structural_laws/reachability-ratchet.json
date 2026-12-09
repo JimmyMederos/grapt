@@ -104,101 +104,11 @@
       "impl TerminalSettlement::fn settle_cancel": 1,
       "impl TerminalSettlement::fn settle_terminal": 1
     },
-    "crates/grapt-client-transport/src/bounds.rs": {
+    "crates/grapt-client/src/bounds.rs": {
       "impl Bounds::const FIELDS": 1
     },
-    "crates/grapt-client-transport/src/contract.rs": {
-      "impl EventMember::fn carries_execution_id": 1,
-      "impl EventMember::fn is_execution_terminal": 1,
-      "impl EventMember::fn is_served_today": 1
-    },
-    "crates/grapt-client-transport/src/http/startup.rs": {
-      "impl HttpConnection::fn attach_with_startup_allowance": 1
-    },
-    "crates/grapt-client-transport/src/wire/catalogs.rs": {
-      "fn agent_id": 1,
-      "fn decode_agent_select": 1,
-      "fn decode_model_select": 1,
-      "fn decode_model_variant": 1,
-      "fn encode_agents": 1,
-      "fn encode_invalid_request": 1,
-      "fn encode_mcp_servers": 1,
-      "fn encode_model_default": 1,
-      "fn encode_model_select": 1,
-      "fn encode_models": 1,
-      "fn encode_project_current": 1,
-      "fn encode_projects": 1,
-      "fn location_value": 1,
-      "fn model_id": 1,
-      "fn model_value": 1
-    },
-    "crates/grapt-client-transport/src/wire/forms.rs": {
-      "fn decode_form_reply": 1,
-      "fn decode_form_requests": 1,
-      "fn encode_form": 1,
-      "fn encode_form_requests": 1,
-      "fn encode_form_state": 1,
-      "fn encode_session_forms": 1,
-      "fn form_value": 1
-    },
-    "crates/grapt-client-transport/src/wire/mcp_inspect.rs": {
-      "fn encode_mcp_inspection": 1
-    },
-    "crates/grapt-client-transport/src/wire/messages.rs": {
-      "fn encode_messages": 1,
-      "fn tool_content_item": 1,
-      "fn tool_state_dto": 1,
-      "fn user_message": 1
-    },
-    "crates/grapt-client-transport/src/wire/messages/assistant_build.rs": {
-      "const BUILT_AT": 1,
-      "enum ToolStateDouble": 1,
-      "fn assistant_message": 1,
-      "fn assistant_row": 1,
-      "fn assistant_tool_message": 1,
-      "fn assistant_tool_message_in": 1,
-      "fn content_item": 1,
-      "fn double_state": 1,
-      "fn empty_object": 1,
-      "fn finish_dto": 1,
-      "fn structured_error": 1,
-      "fn tool_input": 1,
-      "fn usage_tokens": 1
-    },
-    "crates/grapt-client-transport/src/wire/messages/switched.rs": {
-      "fn model_switched_message": 1
-    },
-    "crates/grapt-client-transport/src/wire/permissions.rs": {
-      "fn decode_permission_create": 1,
-      "fn decode_permission_created": 1,
-      "fn decode_permission_reply": 1,
-      "fn encode_permission_create": 1
-    },
-    "crates/grapt-client-transport/src/wire/presets.rs": {
-      "fn decode_preset_selection": 1
-    },
-    "crates/grapt-client-transport/src/wire/sessions.rs": {
-      "fn decode_prompt": 1,
-      "fn decode_prompt_id": 1,
-      "fn decode_session_create": 1,
-      "fn decode_sessions": 1,
-      "fn encode_compact": 1,
-      "fn encode_prompt": 1,
-      "fn encode_seat_startup": 1,
-      "fn encode_session": 1,
-      "fn encode_session_create": 1,
-      "fn encode_session_with_model": 1,
-      "fn encode_sessions": 1,
-      "fn session_info": 1,
-      "struct SessionCreateSelection": 1
-    },
-    "crates/grapt-client-transport/src/wire/workspace_diff.rs": {
-      "fn encode_workspace_diff": 1
-    },
     "crates/grapt-client/src/client.rs": {
-      "impl Client < C >::fn create_session": 1,
       "impl Client < C >::fn gap_reason": 1,
-      "impl Client < C >::fn refresh_sessions": 1,
       "impl Client < C >::fn stream_state": 1,
       "impl Client < C >::fn subagent_model": 1,
       "impl Client < C >::fn with_input_ids": 1,
@@ -206,24 +116,16 @@
     },
     "crates/grapt-client/src/client/authority.rs": {
       "impl Client < C >::fn answer_form": 1,
-      "impl Client < C >::fn cancel_form": 1,
-      "impl Client < C >::fn form_state": 1,
-      "impl Client < C >::fn refresh_permissions": 1,
-      "impl Client < C >::fn reply_permission": 1,
-      "impl Client < C >::fn send_permission_reply": 1
+      "impl Client < C >::fn form_state": 1
     },
     "crates/grapt-client/src/client/catalogs.rs": {
-      "impl Client < C >::fn default_model": 1,
       "impl Client < C >::fn offer_directory": 1,
       "impl Client < C >::fn offer_saved_directory": 1,
-      "impl Client < C >::fn projects": 1,
       "impl Client < C >::fn refresh_projects": 1,
       "impl Client < C >::fn select_agent": 1
     },
     "crates/grapt-client/src/client/creation.rs": {
-      "impl Client < C >::fn create_draft_session": 1,
-      "impl Client < C >::fn create_request": 1,
-      "impl Client < C >::fn select_created_session": 1
+      "impl Client < C >::fn create_draft_session": 1
     },
     "crates/grapt-client/src/client/grants.rs": {
       "impl Client < C >::fn refresh_sandbox_grants": 1,
@@ -233,9 +135,7 @@
       "impl Client < C >::fn older_history": 1
     },
     "crates/grapt-client/src/client/launch.rs": {
-      "impl Client < C >::fn attach_launch_session": 1,
-      "impl Client < C >::fn attach_saved_session": 1,
-      "impl Client < C >::fn resume_session": 1
+      "impl Client < C >::fn attach_launch_session": 1
     },
     "crates/grapt-client/src/client/location_forms.rs": {
       "impl Client < C >::fn answer_location_form": 1,
@@ -252,7 +152,6 @@
       "impl Client < C >::fn resume_frontier": 1
     },
     "crates/grapt-client/src/client/sessions.rs": {
-      "impl Client < C >::fn delete_session": 1,
       "impl Client < C >::fn search_sessions": 1
     },
     "crates/grapt-client/src/client/streaming.rs": {
@@ -270,6 +169,11 @@
     },
     "crates/grapt-client/src/composer_history.rs": {
       "impl History::fn omitted": 1
+    },
+    "crates/grapt-client/src/contract.rs": {
+      "impl EventMember::fn carries_execution_id": 1,
+      "impl EventMember::fn is_execution_terminal": 1,
+      "impl EventMember::fn is_served_today": 1
     },
     "crates/grapt-client/src/cursor.rs": {
       "impl DurableCursor::fn watermark": 1
@@ -330,7 +234,6 @@
     },
     "crates/grapt-client/src/double/history_pages.rs": {
       "fn anchor_len": 1,
-      "fn message_id": 1,
       "fn page_framing": 1,
       "fn rows_within_page_bytes": 1,
       "impl ContractDouble::fn message_list_calls": 1,
@@ -360,7 +263,6 @@
       "impl ContractDouble::fn end_block": 1,
       "impl ContractDouble::fn observe_state": 1,
       "impl ContractDouble::fn serve": 1,
-      "impl ExecutionState::fn dto": 1,
       "impl Positions::fn restart": 1,
       "impl Positions::fn resync": 1,
       "impl Positions::fn served": 1,
@@ -417,13 +319,15 @@
     "crates/grapt-client/src/file_finder.rs": {
       "impl SearchRequest::fn rank_paths": 1
     },
+    "crates/grapt-client/src/http/startup.rs": {
+      "impl HttpConnection::fn attach_with_startup_allowance": 1
+    },
     "crates/grapt-client/src/projection.rs": {
       "impl SessionView::fn user_row_count": 1
     },
     "crates/grapt-client/src/style.rs": {
       "impl Emphasis::const UNDERLINE": 1,
-      "impl Style::fn is_plain": 1,
-      "impl Style::fn with": 1
+      "impl Style::fn is_plain": 1
     },
     "crates/grapt-client/src/supervise.rs": {
       "impl Connection::fn recovering": 1
@@ -433,6 +337,86 @@
     },
     "crates/grapt-client/src/vt/escape.rs": {
       "impl VtParser::fn poll_input": 1
+    },
+    "crates/grapt-client/src/wire/catalogs.rs": {
+      "fn agent_id": 1,
+      "fn decode_agent_select": 1,
+      "fn decode_model_select": 1,
+      "fn decode_model_variant": 1,
+      "fn encode_agents": 1,
+      "fn encode_invalid_request": 1,
+      "fn encode_mcp_servers": 1,
+      "fn encode_model_default": 1,
+      "fn encode_model_select": 1,
+      "fn encode_models": 1,
+      "fn encode_project_current": 1,
+      "fn encode_projects": 1,
+      "fn location_value": 1,
+      "fn model_id": 1,
+      "fn model_value": 1
+    },
+    "crates/grapt-client/src/wire/forms.rs": {
+      "fn decode_form_reply": 1,
+      "fn decode_form_requests": 1,
+      "fn encode_form": 1,
+      "fn encode_form_requests": 1,
+      "fn encode_form_state": 1,
+      "fn encode_session_forms": 1,
+      "fn form_value": 1
+    },
+    "crates/grapt-client/src/wire/mcp_inspect.rs": {
+      "fn encode_mcp_inspection": 1
+    },
+    "crates/grapt-client/src/wire/messages.rs": {
+      "fn encode_messages": 1,
+      "fn tool_content_item": 1,
+      "fn tool_state_dto": 1,
+      "fn user_message": 1
+    },
+    "crates/grapt-client/src/wire/messages/assistant_build.rs": {
+      "const BUILT_AT": 1,
+      "enum ToolStateDouble": 1,
+      "fn assistant_message": 1,
+      "fn assistant_row": 1,
+      "fn assistant_tool_message": 1,
+      "fn assistant_tool_message_in": 1,
+      "fn content_item": 1,
+      "fn double_state": 1,
+      "fn empty_object": 1,
+      "fn finish_dto": 1,
+      "fn structured_error": 1,
+      "fn tool_input": 1,
+      "fn usage_tokens": 1
+    },
+    "crates/grapt-client/src/wire/messages/switched.rs": {
+      "fn model_switched_message": 1
+    },
+    "crates/grapt-client/src/wire/permissions.rs": {
+      "fn decode_permission_create": 1,
+      "fn decode_permission_created": 1,
+      "fn decode_permission_reply": 1,
+      "fn encode_permission_create": 1
+    },
+    "crates/grapt-client/src/wire/presets.rs": {
+      "fn decode_preset_selection": 1
+    },
+    "crates/grapt-client/src/wire/sessions.rs": {
+      "fn decode_prompt": 1,
+      "fn decode_prompt_id": 1,
+      "fn decode_session_create": 1,
+      "fn decode_sessions": 1,
+      "fn encode_compact": 1,
+      "fn encode_prompt": 1,
+      "fn encode_seat_startup": 1,
+      "fn encode_session": 1,
+      "fn encode_session_create": 1,
+      "fn encode_session_with_model": 1,
+      "fn encode_sessions": 1,
+      "fn session_info": 1,
+      "struct SessionCreateSelection": 1
+    },
+    "crates/grapt-client/src/wire/workspace_diff.rs": {
+      "fn encode_workspace_diff": 1
     },
     "crates/grapt-config/src/document.rs": {
       "impl ConfigNumber::fn as_f64_lossy": 1,

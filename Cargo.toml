@@ -26,7 +26,6 @@ members = [
     "crates/grapt-stateengine-ipc",
     "crates/grapt-cli",
     "crates/grapt-client",
-    "crates/grapt-client-transport",
     "crates/grapt-tui-driver",
     "crates/grapt-tui",
     "crates/grapt-app",

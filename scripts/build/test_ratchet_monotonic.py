@@ -56,6 +56,19 @@ class RatchetMonotonicTests(unittest.TestCase):
         self.assertTrue(any('new key unused' in p for p in mono.check_entries_ratchet(path, base, new_key)))
         new_owner = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2}, 'crates/b/src/lib.rs': {'x': 1}}}
         self.assertTrue(any('new owner' in p for p in mono.check_entries_ratchet(path, base, new_owner)))
+        # A moved owner inherits its one source's entries but never grows them;
+        # a source still listed on head, or already claimed, is not inherited.
+        moved_from_a = lambda owner, sources: 'crates/a/src/lib.rs' if 'crates/a/src/lib.rs' in sources else None
+        moved = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}}}
+        self.assertEqual(mono.check_entries_ratchet(path, base, moved, moved_from_a), [])
+        moved_grew = {'entries': {'crates/b/src/lib.rs': {'dead_code': 3}}}
+        self.assertTrue(any('grew from 2 to 3' in p
+                            for p in mono.check_entries_ratchet(path, base, moved_grew, moved_from_a)))
+        self.assertTrue(any('new owner crates/b/src/lib.rs' in p
+                            for p in mono.check_entries_ratchet(path, base, new_owner, moved_from_a)))
+        twice = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}, 'crates/c/src/lib.rs': {'dead_code': 2}}}
+        self.assertEqual([p for p in mono.check_entries_ratchet(path, base, twice, moved_from_a)],
+                         [f'{path}: new owner crates/c/src/lib.rs added vs base'])
         self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 5)
         for ledger in mono.STRUCTURAL_RATCHETS:
             self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
@@ -128,6 +141,162 @@ class RatchetMonotonicTests(unittest.TestCase):
             # Unknown/invalid base commit must fail closed (never silently pass).
             bad_base = mono.check(root, '0000000000000000000000000000000000000000', live_configs=set())
             self.assertTrue(any('unknown or invalid base commit' in p for p in bad_base))
+
+    def test_moved_owner_inherits_debt_only_for_byte_identical_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = lambda *args: subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            item = '#[allow(dead_code)]\nfn kept() {}\nfn used() {}\n'
+            source, cr_source = 'crates/a/src/lib.rs', 'crates/a/src/m\r.rs'
+
+            def write(rel, text):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(text.encode('utf-8'))
+
+            def ledgers(owners):
+                for rel, doc in (
+                    (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                    (mono.LEGACY_RATCHET, {'files': {}}),
+                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                    *((path, {'entries': {owner: {'dead_code': 1} for owner in owners}})
+                      for path in mono.STRUCTURAL_RATCHETS),
+                ):
+                    write(rel, json.dumps(doc) + '\n')
+
+            def new_owners(owners):
+                ledgers(owners)
+                return sorted({p.split('new owner ')[1].split(' added')[0]
+                               for p in mono.check(root, base, live_configs=set()) if 'new owner' in p})
+
+            write(source, item)
+            write(cr_source, item + '// cr\n')
+            ledgers([source, cr_source])
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+
+            # Byte-identical moves carry their debt, under any path spelling.
+            (root / 'crates/b/src').mkdir(parents=True)
+            (root / source).rename(root / 'crates/b/src/lib.rs')
+            (root / cr_source).rename(root / 'crates/b/src/m\r.rs')
+            self.assertEqual(new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs']), [])
+            # A CR-named move never credits a LF-named twin, and one source is
+            # inherited once, even by a second byte-identical copy.
+            write('crates/b/src/m\n.rs', item + '// lf\n')
+            write('crates/c/src/lib.rs', item)
+            self.assertEqual(
+                new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs',
+                            'crates/b/src/m\n.rs', 'crates/c/src/lib.rs']),
+                ['crates/b/src/m\n.rs', 'crates/c/src/lib.rs'])
+            (root / 'crates/b/src/m\n.rs').unlink()
+            (root / 'crates/c/src/lib.rs').unlink()
+            # Widening item scope to module scope on a near-identical move is new debt.
+            write('crates/b/src/lib.rs', '#![allow(dead_code)]\nfn kept() {}\nfn used() {}\n')
+            self.assertEqual(new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs']),
+                             ['crates/b/src/lib.rs'])
+            # A copy whose source survives on head, or a symlink, inherits nothing.
+            write('crates/b/src/lib.rs', item)
+            write(source, item)
+            self.assertEqual(new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs']),
+                             ['crates/b/src/lib.rs'])
+            (root / source).unlink()
+            (root / 'crates/b/src/lib.rs').unlink()
+            write('crates/b/src/target.rs', item)
+            (root / 'crates/b/src/lib.rs').symlink_to('target.rs')
+            self.assertEqual(new_owners(['crates/b/src/lib.rs', 'crates/b/src/m\r.rs']),
+                             ['crates/b/src/lib.rs'])
+
+    def test_moved_owner_compares_git_blobs_under_autocrlf_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = lambda *args: subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'core.autocrlf', 'true')
+            source, owner = 'crates/a/src/lib.rs', 'crates/b/src/lib.rs'
+
+            def write(rel, text):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(text.encode('utf-8'))
+
+            def ledgers(owners):
+                for rel, doc in (
+                    (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                    (mono.LEGACY_RATCHET, {'files': {}}),
+                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                    *((path, {'entries': {o: {'dead_code': 1} for o in owners}})
+                      for path in mono.STRUCTURAL_RATCHETS),
+                ):
+                    write(rel, json.dumps(doc) + '\n')
+
+            def new_owners(owners):
+                ledgers(owners)
+                return sorted({p.split('new owner ')[1].split(' added')[0]
+                               for p in mono.check(root, base, live_configs=set()) if 'new owner' in p})
+
+            write(source, '#[allow(dead_code)]\nfn kept() {}\n')
+            ledgers([source])
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            # The committed blob is LF; a clean autocrlf checkout holds CRLF bytes.
+            self.assertNotIn(b'\r', subprocess.check_output(
+                ['git', 'cat-file', 'blob', f'{base}:{source}'], cwd=root))
+            (root / source).unlink()
+            write(owner, '#[allow(dead_code)]\r\nfn kept() {}\r\n')
+            self.assertEqual(new_owners([owner]), [])
+            # Widening item scope to module scope is still new debt under CRLF.
+            write(owner, '#![allow(dead_code)]\r\nfn kept() {}\r\n')
+            self.assertEqual(new_owners([owner]), [owner])
+
+    def test_moved_owner_pairs_one_source_with_one_owner_across_ledgers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = lambda *args: subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            item = '#[allow(dead_code)]\nfn kept() {}\n'
+            source, dest_a, dest_b = 'crates/a/src/lib.rs', 'crates/b/src/lib.rs', 'crates/c/src/lib.rs'
+            reachability = f'{mono.STRUCTURAL_DIR}/reachability-ratchet.json'
+            test_double = f'{mono.STRUCTURAL_DIR}/test-double-ratchet.json'
+
+            def write(rel, text):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(text.encode('utf-8'))
+
+            def ledgers(owners_by_ledger):
+                for rel, doc in (
+                    (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                    (mono.LEGACY_RATCHET, {'files': {}}),
+                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                    *((path, {'entries': {o: {'debt': 1} for o in owners_by_ledger.get(path, [])}})
+                      for path in mono.STRUCTURAL_RATCHETS),
+                ):
+                    write(rel, json.dumps(doc) + '\n')
+
+            def new_owners(owners_by_ledger):
+                ledgers(owners_by_ledger)
+                return sorted(p for p in mono.check(root, base, live_configs=set()) if 'new owner' in p)
+
+            write(source, item)
+            ledgers({reachability: [source], test_double: [source]})
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            (root / source).unlink()
+            write(dest_a, item)
+            write(dest_b, item)
+            # One source split across two destinations in different ledgers is refused.
+            self.assertEqual(new_owners({reachability: [dest_a], test_double: [dest_b]}),
+                             [f'{test_double}: new owner {dest_b} added vs base'])
+            # One source moved to a single destination listed in both ledgers passes.
+            (root / dest_b).unlink()
+            self.assertEqual(new_owners({reachability: [dest_a], test_double: [dest_a]}), [])
 
     def test_cycles_ratchet_locks_deep_prefixes_and_live_workspace_configs(self):
         base = {

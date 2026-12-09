@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use grapt_api::{AuthenticatedApiService, LocalHost};
 use grapt_cli::{ApiClient, ExitClass, HostFailure, HostFuture, HostedTerminal};
-use grapt_client_transport::http::BasicCredential;
+use grapt_client::http::BasicCredential;
 use grapt_product::embed::{EmbedError, EmbeddedHost};
 use grapt_tui::service::LocalService;
 

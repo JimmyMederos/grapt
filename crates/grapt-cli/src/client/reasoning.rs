@@ -1,7 +1,7 @@
 //! Effort is selected through the existing atomic session model route.
 use super::route;
 use super::{ApiClient, ApiClientError};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 use grapt_types::SessionId;
 use serde_json::Value;
 

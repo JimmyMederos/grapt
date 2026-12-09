@@ -9,6 +9,7 @@ usage: ratchet_monotonic.py <base-commit>
 """
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -156,14 +157,72 @@ def check_legacy_ratchet(base_doc, head_doc):
     return problems
 
 
-def check_entries_ratchet(relpath, base_doc, head_doc):
-    """No new owner or key, and no count above its base value."""
+def byte_identical_move(root, base):
+    """Return moved(owner, sources): the one source an owner was moved from.
+
+    A source qualifies only when it is gone from head and its committed blob
+    on base is the exact blob Git would store for the head owner (checkout
+    filters such as `core.autocrlf` applied), so the moved file cannot carry
+    wider or different debt. A git error matches nothing. Pairings are shared
+    by every ledger checked with this `moved`: a source moves to one owner and
+    an owner comes from one source, so one file cannot split its debt.
+    """
+    committed = {}
+    paired = {}
+
+    def git_oid(*args):
+        out = subprocess.run(['git', *args], cwd=root, capture_output=True, timeout=60)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+    def base_oid(path):
+        if path not in committed:
+            committed[path] = git_oid('rev-parse', '--verify', '--quiet', f'{base}:{path}')
+        return committed[path]
+
+    def moved(owner, sources):
+        # Only a regular in-workspace file reached through no symlink or `..`.
+        workspace = Path(root).resolve()
+        target = workspace.joinpath(*Path(owner).parts)
+        if (target.resolve() != target or not target.is_relative_to(workspace)
+                or not target.is_file()):
+            return None
+        head = git_oid('hash-object', '--', owner)
+        if head is None:
+            return None
+        taken = {source: dest for dest, source in paired.items()}
+        source = next((source for source in sources
+                       if paired.get(owner, source) == source
+                       and taken.get(source, owner) == owner
+                       and not os.path.lexists(workspace / source) and base_oid(source) == head),
+                      None)
+        if source is not None:
+            paired[owner] = source
+        return source
+
+    return moved
+
+
+def check_entries_ratchet(relpath, base_doc, head_doc, moved=None):
+    """No new owner or key, and no count above its base value.
+
+    An owner new on head inherits the entries of a base owner it was moved
+    from (`moved`), when that base owner is no longer listed; each base owner
+    is inherited at most once.
+    """
     if base_doc is None:
         return []
     base = base_doc.get('entries', {})
     head = head_doc.get('entries')
     if not isinstance(head, dict):
         return [f'{relpath}: entries must be an object']
+    unclaimed = sorted(owner for owner in base if owner not in head)
+    if moved is not None:
+        base = dict(base)
+        for owner in sorted(owner for owner in head if owner not in base):
+            source = moved(owner, unclaimed)
+            if source is not None:
+                unclaimed.remove(source)
+                base[owner] = base[source]
     problems = []
     for owner, keys in sorted(head.items()):
         if owner not in base:
@@ -245,12 +304,13 @@ def check(root, base, live_configs=None):
     structural, listing_error = structural_ratchets(root, base)
     if listing_error is not None:
         return [listing_error]
+    moved = byte_identical_move(root, base)
     problems = []
     for relpath, checker in (
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
         (CYCLES_RATCHET, lambda b, h: check_cycles_ratchet(b, h, live_configs=live_configs)),
-        *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h))
+        *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h, moved))
           for path in structural),
     ):
         head_path = Path(root) / relpath

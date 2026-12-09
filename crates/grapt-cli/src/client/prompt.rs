@@ -3,7 +3,7 @@ use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError, MAX_RESPONSE_BODY_BYTES};
 use grapt_api::u3a::PromptInputFileAttachmentDto;
 use grapt_api::{PromptRequestDto, PromptResponseDto, PromptText};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 use grapt_schema::{Optional, OptionalNullable, Required};
 use grapt_types::SessionId;
 impl ApiClient {
