@@ -773,15 +773,22 @@ mod settle_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         use grapt_store::gateway::GatewayError;
         use std::error::Error;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         let fixture =
             crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
         let gateway = fixture.gateway();
-        let refusal = gateway
-            .exclusive_blocking(|inbox| inbox.store().connection().execute_batch("BEGIN IMMEDIATE"))
+        let entered = Arc::new(AtomicBool::new(false));
+        let job_entered = Arc::clone(&entered);
+        let result: Result<(), GatewayError> = gateway.exclusive_blocking(move |_| {
+            job_entered.store(true, Ordering::Relaxed);
+            panic!("fixture exclusive job panicked");
+        });
+        let refusal = result
             .err()
-            .ok_or("the writer accepted an open transaction")?;
-        assert_eq!(refusal, GatewayError::LeftOpen);
+            .ok_or("the gateway suppressed the exclusive job panic")?;
+        assert!(entered.load(Ordering::Relaxed));
+        assert_eq!(refusal, GatewayError::ExclusivePanicked);
         let reason = refusal.to_string();
         let failure = CompactionFailure::from(CompactionCommitError::from(refusal));
         let commit = failure
@@ -790,13 +797,13 @@ mod settle_tests {
             .ok_or("runtime lost the commit error")?;
         assert!(matches!(
             commit,
-            CompactionCommitError::GatewayFailed(GatewayError::LeftOpen)
+            CompactionCommitError::GatewayFailed(GatewayError::ExclusivePanicked)
         ));
         assert_eq!(
             commit
                 .source()
                 .and_then(|cause| cause.downcast_ref::<GatewayError>()),
-            Some(&GatewayError::LeftOpen)
+            Some(&GatewayError::ExclusivePanicked)
         );
         assert_eq!(commit.to_string(), reason);
         Ok(())
