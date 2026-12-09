@@ -17,6 +17,7 @@
     "grapt-login",
     "grapt-schema",
     "grapt-service",
+    "grapt-tools",
     "grapt-types",
     "grapt-worktree"
    ],

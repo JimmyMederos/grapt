@@ -8,7 +8,8 @@ use std::path::Path;
 
 use crate::WorktreeError;
 
-pub(super) fn git_argument(path: &Path) -> Result<Cow<'_, Path>, WorktreeError> {
+/// Spelling accepted by native Git without altering the path's identity.
+pub fn git_argument(path: &Path) -> Result<Cow<'_, Path>, WorktreeError> {
     #[cfg(windows)]
     {
         let raw = path

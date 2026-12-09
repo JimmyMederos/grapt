@@ -79,6 +79,22 @@ impl RpcFault {
         Self::new(-32603, message)
     }
 
+    pub(super) fn session_mode_busy() -> Self {
+        Self::with_data(
+            -32000,
+            "Wait for the session to finish its current work before changing mode",
+            json!({"reason": grapt_api::u3a::SESSION_MODE_BUSY_KIND}),
+        )
+    }
+
+    pub(super) fn session_mode_capacity() -> Self {
+        Self::with_data(
+            -32000,
+            "The service is at session capacity. Retry the mode change shortly.",
+            json!({"reason": grapt_api::u3a::SESSION_MODE_CAPACITY_KIND}),
+        )
+    }
+
     pub fn server_busy(maximum: usize) -> Self {
         Self::with_data(
             -32000,

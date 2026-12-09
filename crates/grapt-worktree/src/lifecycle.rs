@@ -176,25 +176,10 @@ async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf)
         ));
     }
     let admin = resolve(&checkout, "--git-dir").await?;
-    let worktrees = canonical(&common.join("worktrees"))?;
-    if admin == common || admin.parent() != Some(worktrees.as_path()) {
+    let registration = linked_layout(&checkout, &front)?;
+    if registration.git_dir != admin || registration.common_dir != common {
         return Err(WorktreeError::NotStarted(
-            "checkout has no linked-worktree administration entry in this repository".into(),
-        ));
-    }
-    let front = trim_line(&front).strip_prefix(b"gitdir: ").ok_or_else(|| {
-        WorktreeError::NotStarted("checkout .git file has no gitdir pointer".into())
-    })?;
-    if canonical(&checkout.join(path_from_bytes(front)?))? != admin {
-        return Err(WorktreeError::NotStarted(
-            "checkout .git pointer does not match its administration directory".into(),
-        ));
-    }
-    let backlink = crate::guarded::read(&admin, Path::new("gitdir"), 4096)?;
-    let backlink = path_from_bytes(trim_line(&backlink))?;
-    if canonical(&admin.join(backlink))? != canonical(&checkout.join(".git"))? {
-        return Err(WorktreeError::NotStarted(
-            "worktree registration backlink does not name the selected checkout".into(),
+            "checkout registration changed or differs from the selected source repository".into(),
         ));
     }
     let entries = git_output(
@@ -218,6 +203,81 @@ async fn registered(source: &Path, checkout: &Path) -> Result<(PathBuf, PathBuf)
         ));
     }
     Ok((source, checkout))
+}
+
+/// Verified metadata coordinates for read-only inspection of a checkout.
+#[derive(Debug)]
+pub struct InspectionLayout {
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+}
+
+impl InspectionLayout {
+    /// The object store must be the direct, non-aliased repository directory.
+    pub fn object_directory(&self) -> Result<PathBuf, WorktreeError> {
+        let path = self.common_dir.join("objects");
+        let resolved = canonical(&path)?;
+        if resolved != path || !resolved.is_dir() {
+            return Err(WorktreeError::NotStarted(
+                "Git object directory differs from the verified repository location".into(),
+            ));
+        }
+        Ok(resolved)
+    }
+
+    /// Read the bounded, inert Git metadata needed by an isolated inspection.
+    pub fn read_inspection_data(&self) -> Result<Vec<(PathBuf, Vec<u8>)>, WorktreeError> {
+        crate::guarded::read_inspection_data(&self.git_dir, &self.common_dir)
+    }
+}
+
+/// Locate a repository's metadata without running Git or accepting a linked
+/// checkout pointer without its registration backlink.
+pub fn inspection_layout(checkout: &Path) -> Result<InspectionLayout, WorktreeError> {
+    let checkout = canonical(checkout)?;
+    let marker = checkout.join(".git");
+    let metadata = std::fs::symlink_metadata(&marker).map_err(|error| {
+        WorktreeError::NotStarted(format!("cannot inspect repository metadata: {error}"))
+    })?;
+    if metadata.is_dir() && canonical(&marker)? == marker {
+        return Ok(InspectionLayout {
+            git_dir: marker.clone(),
+            common_dir: marker,
+        });
+    }
+    let front = crate::guarded::read(&checkout, Path::new(".git"), 4096)?;
+    linked_layout(&checkout, &front)
+}
+
+fn linked_layout(checkout: &Path, front: &[u8]) -> Result<InspectionLayout, WorktreeError> {
+    let pointer = trim_line(front).strip_prefix(b"gitdir: ").ok_or_else(|| {
+        WorktreeError::NotStarted("checkout .git file has no gitdir pointer".into())
+    })?;
+    let admin = canonical(&checkout.join(path_from_bytes(pointer)?))?;
+    let worktrees = admin
+        .parent()
+        .filter(|parent| parent.file_name() == Some(OsStr::new("worktrees")))
+        .ok_or_else(|| {
+            WorktreeError::NotStarted("checkout has no linked-worktree administration entry".into())
+        })?;
+    let common = crate::guarded::read(&admin, Path::new("commondir"), 4096)?;
+    let common = canonical(&admin.join(path_from_bytes(trim_line(&common))?))?;
+    if worktrees.parent() != Some(common.as_path()) {
+        return Err(WorktreeError::NotStarted(
+            "worktree administration is not inside its recorded common repository".into(),
+        ));
+    }
+    let backlink = crate::guarded::read(&admin, Path::new("gitdir"), 4096)?;
+    let backlink = path_from_bytes(trim_line(&backlink))?;
+    if canonical(&admin.join(backlink))? != canonical(&checkout.join(".git"))? {
+        return Err(WorktreeError::NotStarted(
+            "worktree registration backlink does not name the selected checkout".into(),
+        ));
+    }
+    Ok(InspectionLayout {
+        git_dir: admin,
+        common_dir: common,
+    })
 }
 
 async fn clean(root: &Path, ignored: bool) -> Result<(), WorktreeError> {

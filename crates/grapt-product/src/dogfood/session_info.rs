@@ -268,8 +268,12 @@ pub(crate) fn metadata(
     if let Some(parent) = &record.parent {
         object.insert("parentID".to_owned(), json!(parent.as_str()));
     }
-    if let Some(preset) = &record.preset {
+    let selection = grapt_permission::session_mode::Selection::read(record.preset.as_deref());
+    if let Some(preset) = selection.preset {
         object.insert("preset".to_owned(), json!(preset));
+    }
+    if selection.mode == grapt_types::SessionMode::Plan {
+        object.insert("mode".to_owned(), json!(selection.mode.as_str()));
     }
     if let Some(workspace) = &record.workspace {
         object.insert(

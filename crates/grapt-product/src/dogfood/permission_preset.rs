@@ -24,6 +24,7 @@ const KEY: &str = "permission_preset";
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedPolicy {
     pub preset: Preset,
+    pub mode: grapt_types::SessionMode,
     owner_paths: std::collections::BTreeSet<String>,
     /// The Session's own directory: destructive commands that write past it ask.
     workspace: String,
@@ -117,6 +118,7 @@ pub(super) fn effective(
         policy.agent_tools.extend(inherited.agent_tools);
         policy.agent_roots.extend(inherited.agent_roots);
         policy.preset = policy.preset.strictest(inherited.preset);
+        policy.mode = policy.mode.max(inherited.mode);
         policy.owner_paths.extend(inherited.owner_paths);
         if policy.owner_paths.len() > MAX_AUTHORITY_PATHS {
             return Err(EffectivePolicyError::SourceBound);
@@ -163,9 +165,9 @@ fn resolve(
         Path::new(record.placement.directory()),
         CatalogEnvironment::read(service_root)?,
     )?;
-    let selected = record
+    let selection = grapt_permission::session_mode::Selection::read(record.preset.as_deref());
+    let selected = selection
         .preset
-        .as_deref()
         .map(|name| parse(name, "the Session's permission preset"))
         .transpose()?;
     let mut preset = DEFAULT_PRESET;
@@ -245,6 +247,7 @@ fn resolve(
     let owner_paths = owner_paths(service_root, sources)?;
     Ok(ResolvedPolicy {
         preset,
+        mode: selection.mode,
         owner_paths,
         workspace: record.placement.directory().to_owned(),
         agent_tools,
@@ -270,6 +273,9 @@ fn parse(name: &str, source: &str) -> Result<Preset, String> {
 /// preset's denial in its own words, or why the request failed.
 pub(super) fn refusal(error: grapt_permission::PermissionHttpError, preset: Preset) -> String {
     match error {
+        grapt_permission::PermissionHttpError::Denied { layer: "plan", .. } => {
+            grapt_permission::session_mode::REFUSAL.to_owned()
+        }
         grapt_permission::PermissionHttpError::Denied {
             action,
             layer: "preset",
@@ -360,6 +366,9 @@ impl ResolvedPolicy {
         readings: &execution::Checks<'_>,
     ) -> Vec<Layer> {
         let mut layers = self.own_layers(allowed, readings);
+        if self.mode == grapt_types::SessionMode::Plan {
+            layers.push(Layer::plan());
+        }
         let rules = checks
             .iter()
             .filter(|check| {
@@ -645,6 +654,7 @@ mod withholding_tests {
     fn the_session_directory_bounds_destructive_shell_writes() {
         let policy = ResolvedPolicy {
             preset: Preset::Maintainer,
+            mode: grapt_types::SessionMode::Implement,
             owner_paths: std::collections::BTreeSet::new(),
             agent_tools: Vec::new(),
             agent_roots: Default::default(),
@@ -668,6 +678,7 @@ mod withholding_tests {
     fn agent_roots_and_a_tool_restricted_shell_ask_for_their_own_writes() {
         let policy = ResolvedPolicy {
             preset: Preset::Maintainer,
+            mode: grapt_types::SessionMode::Implement,
             owner_paths: std::collections::BTreeSet::new(),
             agent_tools: vec![std::collections::BTreeSet::from([READ_TOOL.to_owned()])],
             agent_roots: std::collections::BTreeSet::from([
