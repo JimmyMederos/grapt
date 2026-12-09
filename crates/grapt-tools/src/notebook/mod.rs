@@ -1,10 +1,10 @@
 //! Cell-aware editing of Jupyter v4 notebooks. Callers own file I/O and commit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Value};
+use serde_json::value::{to_raw_value, RawValue};
 use thiserror::Error;
 
 /// Byte ceiling for both parsing and serialized output.
@@ -53,29 +53,33 @@ impl CellKind {
 }
 
 /// A borrowed cell. Its fields include metadata, outputs, and extension fields.
+type Fields = BTreeMap<String, Box<RawValue>>;
+
 #[derive(Debug, Serialize)]
 pub struct NotebookCell<'a> {
     pub index: usize,
     pub id: Option<&'a str>,
     pub kind: &'a str,
     pub source: String,
-    pub fields: &'a Map<String, Value>,
+    pub fields: &'a BTreeMap<String, Box<RawValue>>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Notebook {
     #[serde(flatten)]
-    fields: Map<String, Value>,
+    fields: Fields,
     cells: Vec<Cell>,
 }
 
 #[derive(Debug, Serialize)]
 struct Cell {
     #[serde(flatten)]
-    fields: Map<String, Value>,
+    fields: Fields,
     #[serde(rename = "cell_type")]
     kind: String,
     source: Source,
+    #[serde(skip)]
+    id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -86,23 +90,18 @@ enum Source {
 }
 
 impl Source {
-    fn read(value: Option<Value>, index: usize) -> Result<Self, NotebookError> {
-        match value {
-            Some(Value::String(text)) => Ok(Self::Text(text)),
-            Some(Value::Array(parts)) => {
-                let parts = parts
-                    .into_iter()
-                    .map(|part| match part {
-                        Value::String(part) => Ok(part),
-                        _ => Err(invalid_cell(index, "source fragments must be strings")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Self::Fragments(parts))
-            }
-            _ => Err(invalid_cell(
-                index,
-                "source must be a string or an array of strings",
-            )),
+    fn read(value: Option<&str>, index: usize) -> Result<Self, NotebookError> {
+        let Some(value) = value else {
+            return Err(invalid_cell(index, "source is required"));
+        };
+        if value.starts_with('[') {
+            serde_json::from_str(value)
+                .map(Self::Fragments)
+                .map_err(|_| invalid_cell(index, "source fragments must be strings"))
+        } else {
+            serde_json::from_str(value)
+                .map(Self::Text)
+                .map_err(|_| invalid_cell(index, "source must be a string or an array of strings"))
         }
     }
 
@@ -127,42 +126,28 @@ impl Serialize for Source {
 impl Notebook {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, NotebookError> {
         check_size(bytes.len())?;
-        let mut fields: Map<String, Value> = serde_json::from_slice(bytes)?;
+        let mut fields: Fields = serde_json::from_slice(bytes)?;
         let version = integer_field(&fields, "nbformat")?;
         if version != 4 {
             return Err(NotebookError::UnsupportedVersion(version));
         }
         let minor = integer_field(&fields, "nbformat_minor")?;
-        if !fields.get("metadata").is_some_and(Value::is_object) {
+        if !raw_field(&fields, "metadata").is_some_and(is_object) {
             return Err(NotebookError::InvalidNotebook("metadata must be an object"));
         }
-        let Some(Value::Array(cells)) = fields.remove("cells") else {
-            return Err(NotebookError::InvalidNotebook("cells must be an array"));
-        };
+        let cells = fields
+            .remove("cells")
+            .ok_or(NotebookError::InvalidNotebook("cells must be an array"))?;
+        let cells: Vec<&RawValue> = serde_json::from_str(cells.get())
+            .map_err(|_| NotebookError::InvalidNotebook("cells must be an array"))?;
         let mut parsed = Vec::with_capacity(cells.len());
         let mut ids = BTreeSet::new();
         for (index, cell) in cells.into_iter().enumerate() {
-            let Value::Object(mut fields) = cell else {
-                return Err(invalid_cell(index, "expected an object"));
-            };
-            let kind = match fields.remove("cell_type") {
-                Some(Value::String(kind)) if !kind.is_empty() => kind,
-                _ => return Err(invalid_cell(index, "cell_type must be a nonempty string")),
-            };
-            let source = Source::read(fields.remove("source"), index)?;
-            validate_fields(&fields, &kind, minor, index)?;
-            if fields
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !ids.insert(id.to_owned()))
-            {
+            let cell = Cell::parse(cell, minor, index)?;
+            if cell.id.as_ref().is_some_and(|id| !ids.insert(id.clone())) {
                 return Err(invalid_cell(index, "duplicate cell ID"));
             }
-            parsed.push(Cell {
-                fields,
-                kind,
-                source,
-            });
+            parsed.push(cell);
         }
         Ok(Self {
             fields,
@@ -177,7 +162,7 @@ impl Notebook {
             .enumerate()
             .map(|(index, cell)| NotebookCell {
                 index,
-                id: cell.fields.get("id").and_then(Value::as_str),
+                id: cell.id.as_deref(),
                 kind: &cell.kind,
                 source: cell.source.text(),
                 fields: &cell.fields,
@@ -211,28 +196,35 @@ impl Notebook {
             return Err(NotebookError::IndexOutOfBounds(index));
         }
         check_size(source.len())?;
-        let mut fields = Map::new();
-        fields.insert("metadata".to_owned(), Value::Object(Map::new()));
+        let mut fields = Fields::new();
+        fields.insert(
+            "metadata".to_owned(),
+            RawValue::from_string("{}".to_owned())?,
+        );
         if matches!(kind, CellKind::Code) {
-            reset_outputs(&mut fields);
+            reset_outputs(&mut fields)?;
         }
-        if integer_field(&self.fields, "nbformat_minor")? >= 5 {
+        let id = if integer_field(&self.fields, "nbformat_minor")? >= 5 {
             let ids: BTreeSet<_> = self
                 .cells
                 .iter()
-                .filter_map(|cell| cell.fields.get("id").and_then(Value::as_str))
+                .filter_map(|cell| cell.id.as_deref())
                 .collect();
             // n cells can occupy at most n of the n + 1 candidates.
             let id = (0..=self.cells.len())
                 .map(|number| format!("cell-{number}"))
                 .find(|id| !ids.contains(id.as_str()))
                 .ok_or(NotebookError::InvalidNotebook("no unused cell ID"))?;
-            fields.insert("id".to_owned(), Value::String(id));
-        }
+            fields.insert("id".to_owned(), to_raw_value(&id)?);
+            Some(id)
+        } else {
+            None
+        };
         let cell = Cell {
             fields,
             kind: kind.name().to_owned(),
             source: Source::Lines(source.to_owned()),
+            id,
         };
         self.cells.insert(index, cell);
         Ok(())
@@ -251,8 +243,7 @@ impl Notebook {
         if cell.kind != "code" {
             return Err(invalid_cell(index, "only code cells have outputs"));
         }
-        reset_outputs(&mut cell.fields);
-        Ok(())
+        reset_outputs(&mut cell.fields)
     }
 
     /// Serializes the entire document as deterministic pretty JSON with a final LF.
@@ -277,53 +268,78 @@ impl Notebook {
             CellSelector::Id(id) => self
                 .cells
                 .iter()
-                .position(|cell| cell.fields.get("id").and_then(Value::as_str) == Some(id))
+                .position(|cell| cell.id.as_deref() == Some(id))
                 .ok_or_else(|| NotebookError::UnknownCellId(id.chars().take(64).collect())),
         }
     }
 }
 
-fn integer_field(fields: &Map<String, Value>, key: &'static str) -> Result<u64, NotebookError> {
-    fields
-        .get(key)
-        .and_then(Value::as_u64)
+impl Cell {
+    fn parse(raw: &RawValue, minor: u64, index: usize) -> Result<Self, NotebookError> {
+        let mut fields: Fields = serde_json::from_str(raw.get())
+            .map_err(|_| invalid_cell(index, "expected an object"))?;
+        let kind = fields
+            .remove("cell_type")
+            .and_then(|kind| serde_json::from_str::<String>(kind.get()).ok())
+            .filter(|kind| !kind.is_empty())
+            .ok_or_else(|| invalid_cell(index, "cell_type must be a nonempty string"))?;
+        let source = Source::read(raw_field(&fields, "source"), index)?;
+        fields.remove("source");
+        if !raw_field(&fields, "metadata").is_some_and(is_object) {
+            return Err(invalid_cell(index, "metadata must be an object"));
+        }
+        let id = match raw_field(&fields, "id") {
+            Some(raw) => Some(
+                serde_json::from_str::<String>(raw)
+                    .ok()
+                    .filter(|id| valid_id(id))
+                    .ok_or_else(|| invalid_cell(index, "invalid cell ID"))?,
+            ),
+            None if minor < 5 => None,
+            None => return Err(invalid_cell(index, "missing cell ID")),
+        };
+        if kind == "code" {
+            validate_code_fields(&fields, index)?;
+        }
+        Ok(Self {
+            fields,
+            kind,
+            source,
+            id,
+        })
+    }
+}
+
+fn raw_field<'a>(fields: &'a Fields, key: &str) -> Option<&'a str> {
+    fields.get(key).map(|value| value.get())
+}
+
+fn is_object(raw: &str) -> bool {
+    raw.starts_with('{')
+}
+
+fn integer_field(fields: &Fields, key: &'static str) -> Result<u64, NotebookError> {
+    raw_field(fields, key)
+        .and_then(|raw| serde_json::from_str(raw).ok())
         .ok_or(NotebookError::InvalidNotebook(key))
 }
 
-fn validate_fields(
-    cell: &Map<String, Value>,
-    kind: &str,
-    minor: u64,
-    index: usize,
-) -> Result<(), NotebookError> {
-    if !cell.get("metadata").is_some_and(Value::is_object) {
-        return Err(invalid_cell(index, "metadata must be an object"));
+fn validate_code_fields(cell: &Fields, index: usize) -> Result<(), NotebookError> {
+    let outputs =
+        raw_field(cell, "outputs").and_then(|raw| serde_json::from_str::<Vec<&RawValue>>(raw).ok());
+    if !outputs.is_some_and(|outputs| outputs.iter().all(|output| is_object(output.get()))) {
+        return Err(invalid_cell(
+            index,
+            "code outputs must be an array of objects",
+        ));
     }
-    match cell.get("id") {
-        Some(Value::String(id)) if valid_id(id) => {}
-        None if minor < 5 => {}
-        _ => return Err(invalid_cell(index, "missing or invalid cell ID")),
-    }
-    if kind == "code" {
-        if !cell
-            .get("outputs")
-            .and_then(Value::as_array)
-            .is_some_and(|outputs| outputs.iter().all(Value::is_object))
-        {
-            return Err(invalid_cell(
-                index,
-                "code outputs must be an array of objects",
-            ));
-        }
-        if !cell
-            .get("execution_count")
-            .is_some_and(|value| value.is_null() || value.as_u64().is_some())
-        {
-            return Err(invalid_cell(
-                index,
-                "execution_count must be null or a nonnegative integer",
-            ));
-        }
+    if !raw_field(cell, "execution_count")
+        .is_some_and(|raw| raw == "null" || serde_json::from_str::<u64>(raw).is_ok())
+    {
+        return Err(invalid_cell(
+            index,
+            "execution_count must be null or a nonnegative integer",
+        ));
     }
     Ok(())
 }
@@ -339,9 +355,11 @@ fn invalid_cell(index: usize, reason: &'static str) -> NotebookError {
     NotebookError::InvalidCell { index, reason }
 }
 
-fn reset_outputs(cell: &mut Map<String, Value>) {
-    cell.insert("outputs".to_owned(), Value::Array(Vec::new()));
-    cell.insert("execution_count".to_owned(), Value::Null);
+fn reset_outputs(cell: &mut Fields) -> Result<(), NotebookError> {
+    let outputs = RawValue::from_string("[]".to_owned())?;
+    cell.insert("outputs".to_owned(), outputs);
+    cell.insert("execution_count".to_owned(), RawValue::NULL.to_owned());
+    Ok(())
 }
 
 fn check_size(len: usize) -> Result<(), NotebookError> {

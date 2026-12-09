@@ -19,7 +19,7 @@ rquickjs = { version = "=0.13.0", default-features = false, features = ["std"], 
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true, features = ["arbitrary_precision"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "sync"], optional = true }
 url = { workspace = true, optional = true }

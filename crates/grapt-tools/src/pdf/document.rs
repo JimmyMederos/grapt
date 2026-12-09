@@ -506,7 +506,7 @@ fn inflate(mut raw: &[u8], budget: &Cell<usize>) -> Result<Vec<u8>, PdfError> {
         let size = buffer.len().min(budget.get() + 1);
         let status = decoder
             .decompress(raw, &mut buffer[..size], FlushDecompress::None)
-            .map_err(|_| PdfError::Malformed("invalid FlateDecode stream"))?;
+            .map_err(PdfError::FlateDecode)?;
         let consumed = (decoder.total_in() - input_before) as usize;
         let produced = (decoder.total_out() - output_before) as usize;
         take_budget(budget, produced, PdfError::StreamBudgetExceeded)?;

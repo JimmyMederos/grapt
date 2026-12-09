@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::io::Write;
 
 use flate2::{write::ZlibEncoder, Compression};
@@ -8,6 +9,7 @@ use grapt_tools::pdf::{
 use serde_json::{json, Value};
 
 const PDF: &[u8] = include_bytes!("fixtures/pdf/pages.pdf");
+const STANDARD_PDF: &[u8] = include_bytes!("fixtures/pdf/standard_encoding.pdf");
 const ENCRYPTED_PDF: &[u8] = include_bytes!("fixtures/pdf/locked.pdf");
 const NOTEBOOK: &[u8] = include_bytes!("fixtures/notebook/cells.ipynb");
 
@@ -39,6 +41,39 @@ fn pdf_page_tree_order_and_text_match_poppler() -> Result<(), Box<dyn std::error
             requested: 4,
             available: 3
         })
+    ));
+    Ok(())
+}
+
+#[test]
+fn pdf_standard_encoding_matches_poppler() -> Result<(), Box<dyn Error>> {
+    let pages = read_pages(STANDARD_PDF, &PageRange::parse("1")?)?;
+    assert_eq!(pages[0].text, "¢Æ");
+    Ok(())
+}
+
+#[test]
+fn pdf_rejects_cyclic_xref_and_retains_decoder_error() -> Result<(), Box<dyn Error>> {
+    let selection = PageRange::parse("2")?;
+    let invalid_zlib = two_pages(&[0x78, 0], false)?;
+    let Err(error) = read_pages(&invalid_zlib, &selection) else {
+        return Err("accepted an invalid zlib header".into());
+    };
+    assert_eq!(
+        error.to_string(),
+        "malformed PDF: invalid FlateDecode stream"
+    );
+    assert!(error
+        .source()
+        .and_then(|source| source.downcast_ref::<flate2::DecompressError>())
+        .is_some());
+
+    let mut cyclic = two_pages(&[], false)?;
+    let offset = cyclic.len() + 1;
+    writeln!(cyclic, "\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {offset} >>\nstartxref\n{offset}\n%%EOF")?;
+    assert!(matches!(
+        read_pages(&cyclic, &selection),
+        Err(PdfError::Malformed("cyclic cross-reference sections"))
     ));
     Ok(())
 }
@@ -161,13 +196,11 @@ fn notebook_edits_preserve_unrelated_json_and_source_conventions(
             (markdown.id, markdown.kind, markdown.source.as_str()),
             (Some("intro"), "markdown", "# Report\r\nA notebook.")
         );
+        let code = cells.next().ok_or("missing code cell")?;
+        let outputs = code.fields.get("outputs").ok_or("missing outputs")?;
         assert_eq!(
-            cells
-                .next()
-                .ok_or("missing code cell")?
-                .fields
-                .get("outputs"),
-            before["cells"][1].get("outputs")
+            serde_json::from_str::<Value>(outputs.get())?,
+            before["cells"][1]["outputs"]
         );
     }
 
@@ -238,5 +271,26 @@ fn notebook_legacy_cells_and_failed_operations_are_lossless(
         Notebook::from_bytes(&serde_json::to_vec(&malformed)?),
         Err(NotebookError::InvalidCell { index: 1, .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn notebook_edits_preserve_objects_with_serde_internal_number_key() -> Result<(), Box<dyn Error>> {
+    let number_like = r#"{ "$serde_json::private::Number": "42", "token": 1.00 }"#;
+    let input = format!(
+        r#"{{ "nbformat": 4, "nbformat_minor": 4, "metadata": {{}},
+        "extension": {number_like}, "cells": [
+            {{ "cell_type": "raw", "metadata": {{}}, "source": "", "extension": {number_like} }}
+        ] }}"#
+    );
+    let mut notebook = Notebook::from_bytes(input.as_bytes())?;
+    notebook.edit_cell(CellSelector::Index(0), "edited")?;
+    let bytes = notebook.to_bytes()?;
+    assert_eq!(std::str::from_utf8(&bytes)?.matches(number_like).count(), 2);
+    let output: Value = serde_json::from_slice(&bytes)?;
+    let expected: Value = serde_json::from_str(number_like)?;
+    assert!(expected.is_object());
+    assert_eq!(output["extension"], expected);
+    assert_eq!(output["cells"][0]["extension"], expected);
     Ok(())
 }

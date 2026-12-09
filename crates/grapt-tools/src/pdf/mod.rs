@@ -38,6 +38,8 @@ pub enum PdfError {
     Encrypted,
     #[error("unsupported PDF feature: {0}")]
     Unsupported(&'static str),
+    #[error("malformed PDF: invalid FlateDecode stream")]
+    FlateDecode(#[source] flate2::DecompressError),
     #[error("malformed PDF: {0}")]
     Malformed(&'static str),
 }
