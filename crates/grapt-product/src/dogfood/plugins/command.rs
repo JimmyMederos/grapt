@@ -307,7 +307,7 @@ pub(crate) enum ShellError {
     #[error("{0}")]
     Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
     #[error("{0}")]
-    Interpolation(String),
+    Interpolation(#[source] crate::dogfood::execution_port::ExecutionPortError),
     #[error("session agent identity is invalid")]
     AgentId,
 }

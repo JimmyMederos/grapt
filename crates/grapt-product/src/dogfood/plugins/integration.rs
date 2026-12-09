@@ -828,7 +828,7 @@ pub(crate) enum IntegrationError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     #[error("{0}")]
-    CommandExecution(String),
+    CommandExecution(#[source] crate::dogfood::execution_port::ExecutionPortError),
     #[error("integration attempt expiry overflowed")]
     ExpiryOverflow,
     #[error("integration attempt requires a bounded integrationID")]

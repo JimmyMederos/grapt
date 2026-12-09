@@ -85,6 +85,7 @@ use wake_custody::WakeCustody;
 pub(super) use self::authorities::{RuntimeClock, RuntimeEventIds};
 use self::location::{registry_location, SessionTargetError};
 use self::principals::{PromptPrincipal, PromptPrincipals};
+pub(super) use self::{plugin::PluginEffectError, transient::TransientGenerationError};
 use super::session_status::LiveActiveExecutions;
 
 const MAX_PUBLICATION_REFUSALS: usize = 64;

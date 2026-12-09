@@ -14,6 +14,7 @@ use super::{
     execution_started::Started,
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     native_notice_fence::ExternalNoticeFence,
+    permission_preset::EffectivePolicyError,
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
     provider_limits::ProductionProviderLimits,
@@ -35,6 +36,14 @@ pub(super) struct ExecutionRequest {
     pub(super) principal: SealedPrincipal,
     pub(super) agent: grapt_types::AgentId,
     pub(super) execution: ExecutionId,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ExecutionPortError {
+    #[error("{0}")]
+    Policy(#[source] EffectivePolicyError),
+    #[error("{0}")]
+    Execution(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 pub(super) trait ExecutionPort: Send + Sync {
@@ -90,7 +99,7 @@ pub(super) trait ExecutionPort: Send + Sync {
         session: SessionId,
         prompt: String,
         source: TransientContext,
-    ) -> BoxFuture<'_, Result<String, String>>;
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>>;
     fn plugin_shell_interpolation(
         &self,
         session: SessionId,
@@ -98,7 +107,7 @@ pub(super) trait ExecutionPort: Send + Sync {
         agent: AgentId,
         principal: SealedPrincipal,
         command: String,
-    ) -> BoxFuture<'_, Result<String, String>>;
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>>;
     fn plugin_integration_command(
         &self,
         session: SessionId,
@@ -106,7 +115,7 @@ pub(super) trait ExecutionPort: Send + Sync {
         agent: AgentId,
         principal: SealedPrincipal,
         argv: Vec<String>,
-    ) -> BoxFuture<'_, Result<String, String>>;
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>>;
     fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String>;
     fn revoke_write_grant<'a>(
         &'a self,

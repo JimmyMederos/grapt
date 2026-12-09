@@ -18,15 +18,12 @@ pub(in crate::dogfood) fn require_resolved_effects(
     }
 }
 
-/// Nested starts with no terminal, oldest first: what process loss left
-/// running. An unknown outcome is a terminal; it settles admission, not the
-/// effect, so the model sees its notice and undo keeps its own preconditions.
 /// Why a Session's lost tool runs could not be listed.
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum OrphanScan {
     /// The history could not be read just now; a later read may succeed.
     #[error("{0}")]
-    Unreadable(String),
+    Unreadable(#[source] rusqlite::Error),
     /// The history is corrupt or holds more than reconciliation may settle;
     /// `/reconcile` refuses it the same way.
     #[error("{0}")]
@@ -39,11 +36,13 @@ impl From<OrphanScan> for String {
     }
 }
 
+/// Nested starts with no terminal, oldest first: what process loss left
+/// running. An unknown outcome is a terminal; it settles admission, not the
+/// effect, so the model sees its notice and undo keeps its own preconditions.
 pub(in crate::dogfood) fn orphaned_nested(
     store: &EventStore,
     session: &SessionId,
 ) -> Result<Vec<(grapt_types::PhysicalAttemptId, ToolCallId)>, OrphanScan> {
-    let unreadable = |error: rusqlite::Error| OrphanScan::Unreadable(error.to_string());
     let unsettleable = |reason: &str| OrphanScan::Unsettleable(reason.to_owned());
     // One streaming cursor, no transcript cut and no lifetime-sized collection:
     // only unresolved starts are held, each with its seq for ordering. A
@@ -57,7 +56,7 @@ pub(in crate::dogfood) fn orphaned_nested(
          FROM event WHERE aggregate_family = 'session'
          AND aggregate_id = ?1 AND type IN ('session.tool.nested.started.1', 'session.tool.terminal.1')
          ORDER BY seq"
-    )).map_err(unreadable)?;
+    )).map_err(OrphanScan::Unreadable)?;
     let mapped = statement
         .query_map([session.as_str()], |row| {
             Ok((
@@ -66,9 +65,9 @@ pub(in crate::dogfood) fn orphaned_nested(
                 grapt_store::stored_terminal::classify_optional(row, 3)?,
             ))
         })
-        .map_err(unreadable)?;
+        .map_err(OrphanScan::Unreadable)?;
     for row in mapped {
-        let (seq, nested, terminal) = row.map_err(unreadable)?;
+        let (seq, nested, terminal) = row.map_err(OrphanScan::Unreadable)?;
         if seq < 0 {
             return Err(unsettleable("tool effect has negative sequence"));
         }

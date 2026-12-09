@@ -95,9 +95,12 @@ pub(super) fn apply_session_context_hook(
             value,
             authority,
             (super::super::plugins::OnCallbackFailure::Skip, &mut skipped),
-            &|value| project(value)
-                .map(drop)
-                .map_err(|error| CallbackCheckError::Projection(error.to_string())),
+            &|value| {
+                project(value).map(drop).map_err(|error| match error {
+                    ContextHookError::Encode(source) => CallbackCheckError::Json(source),
+                    error => CallbackCheckError::Projection(error.to_string()),
+                })
+            },
         )
     })
     .map_err(ContextHookError::Callback)?;

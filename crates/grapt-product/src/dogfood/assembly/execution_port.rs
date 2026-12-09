@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 
 use crate::dogfood::{
     backend_result::ExecutionFailure,
-    execution::LiveExecutor,
-    execution_port::{ExecutionPort, ExecutionRequest},
+    execution::{LiveExecutor, PluginEffectError, TransientGenerationError},
+    execution_port::{ExecutionPort, ExecutionPortError, ExecutionRequest},
     execution_types::{ProcessStopError, RunningWriteGrant, StopReason, TransientContext},
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
@@ -168,11 +168,11 @@ impl ExecutionPort for LiveExecutor {
         session: SessionId,
         prompt: String,
         source: TransientContext,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
         Box::pin(async move {
             LiveExecutor::transient_generate(self, session, prompt, source)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(transient_port_error)
         })
     }
 
@@ -183,13 +183,13 @@ impl ExecutionPort for LiveExecutor {
         agent: AgentId,
         principal: SealedPrincipal,
         command: String,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
         Box::pin(async move {
             LiveExecutor::plugin_shell_interpolation(
                 self, session, message, agent, principal, command,
             )
             .await
-            .map_err(|error| error.to_string())
+            .map_err(plugin_port_error)
         })
     }
 
@@ -200,11 +200,11 @@ impl ExecutionPort for LiveExecutor {
         agent: AgentId,
         principal: SealedPrincipal,
         argv: Vec<String>,
-    ) -> BoxFuture<'_, Result<String, String>> {
+    ) -> BoxFuture<'_, Result<String, ExecutionPortError>> {
         Box::pin(async move {
             LiveExecutor::plugin_integration_command(self, session, message, agent, principal, argv)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(plugin_port_error)
         })
     }
 
@@ -235,5 +235,47 @@ impl ExecutionPort for LiveExecutor {
     ) -> Result<Generation, String> {
         LiveExecutor::prepare_provider_generation(self, inputs, endpoint, limits)
             .map_err(|error| error.to_string())
+    }
+}
+
+fn transient_port_error(error: TransientGenerationError) -> ExecutionPortError {
+    match error {
+        TransientGenerationError::Policy(error) => ExecutionPortError::Policy(error),
+        error => ExecutionPortError::Execution(Box::new(error)),
+    }
+}
+
+fn plugin_port_error(error: PluginEffectError) -> ExecutionPortError {
+    match error {
+        PluginEffectError::Policy(error) => ExecutionPortError::Policy(error),
+        error => ExecutionPortError::Execution(Box::new(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::dogfood::permission_preset::EffectivePolicyError;
+
+    #[test]
+    fn policy_ancestor_cause_survives_the_execution_port() -> Result<(), Box<dyn Error>> {
+        let ancestor = || EffectivePolicyError::ancestor(rusqlite::Error::InvalidQuery);
+        let errors = [
+            transient_port_error(TransientGenerationError::Policy(ancestor())),
+            plugin_port_error(PluginEffectError::Policy(ancestor())),
+        ];
+        for error in errors {
+            assert_eq!(error.to_string(), ancestor().to_string());
+            let source = error
+                .source()
+                .and_then(|source| source.downcast_ref::<EffectivePolicyError>())
+                .ok_or("missing effective policy cause")?;
+            assert!(source
+                .source()
+                .is_some_and(|cause| cause.is::<rusqlite::Error>()));
+        }
+        Ok(())
     }
 }

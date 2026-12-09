@@ -37,7 +37,7 @@ pub(super) enum StartupRecoveryError {
     #[error("{0}")]
     Attempts(#[from] grapt_runtime::ProcessLossRecoveryError),
     #[error("{0}")]
-    Forms(String),
+    Forms(#[from] elicitation::RecoveryError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,8 +79,7 @@ pub(super) fn recover(
         ));
     }
     let pre_recovery_forms = auto_resume::fence_pre_recovery_form_sessions(store, clock.as_ref())?;
-    let forms = elicitation::recover(store, ids.as_ref(), clock.as_ref())
-        .map_err(StartupRecoveryError::Forms)?;
+    let forms = elicitation::recover(store, ids.as_ref(), clock.as_ref())?;
     for warning in &forms {
         crate::server_log::warn(format_args!(
             "startup warning reason=form-recovery-skipped detail={warning}"
