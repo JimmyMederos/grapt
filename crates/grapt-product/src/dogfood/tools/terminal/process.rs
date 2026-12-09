@@ -427,14 +427,16 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
     #[cfg(target_os = "linux")]
     let (program, arguments, pending) = if let Some(plan) = spec.environment.sandbox() {
         use super::super::sandbox::posix::{command_line, Pending};
-        let line = command_line(program.as_os_str(), &arguments)?;
+        let line =
+            command_line(program.as_os_str(), &arguments).map_err(|error| error.to_string())?;
         let pending = Pending::prepare(
             plan,
             line,
             spec.cwd.clone(),
             &spec.environment,
             spec.timeout_ms,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let helper =
             std::env::current_exe().map_err(|e| format!("sandbox helper unavailable: {e}"))?;
         (helper, pending.arguments().into(), Some(pending))
@@ -609,6 +611,7 @@ fn finish_sandbox(
     match runtime.block_on(pending.finish(control.pid)) {
         Ok(enforcement) => Ok(enforcement),
         Err(reason) => {
+            let reason = reason.to_string();
             let stopped = control.cancel();
             let reaped = runtime.block_on(tokio::time::timeout(STOP_SETTLE_BOUND, async {
                 loop {

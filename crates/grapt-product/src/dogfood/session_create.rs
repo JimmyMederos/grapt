@@ -118,7 +118,7 @@ fn launch_workspace(service: &Path) -> Result<String, String> {
         .ok_or("default session directory is not UTF-8. Supply location.directory")?;
     let key = |path: &str| PathBuf::from(grapt_types::path::comparison_key(path));
     let workspace = key(directory);
-    let (_, denied) = private_paths(&environment)?;
+    let (_, denied) = private_paths(&environment).map_err(|error| error.to_string())?;
     if workspace.parent().is_none()
         || denied.iter().any(|denied| {
             denied

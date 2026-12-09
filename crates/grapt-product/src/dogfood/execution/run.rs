@@ -151,7 +151,7 @@ impl LiveExecutor {
                         .map(|_| ())
                         .map_err(|reason| grapt_runtime::CoordinatorError::Run {
                             session: session.as_str().into(),
-                            reason,
+                            reason: reason.to_string(),
                         });
                 (Some(hooks), started)
             }

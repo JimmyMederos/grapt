@@ -20,11 +20,77 @@ const GIT_CONTROLS: [&str; 6] = [
     "worktrees",
 ];
 
-pub(super) fn canonical_temp_dir() -> Result<PathBuf, String> {
+/// Why the sandbox policy could not be planned from configuration.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SandboxConfigError {
+    #[error("sandbox root {} unavailable: {source}", path.display())]
+    Root {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The authority-path resolver still reports text.
+    #[error("{0}")]
+    Resolve(String),
+    #[error("sandbox policy exceeds 128 paths")]
+    PathBudget,
+    #[error("sandbox cannot make a filesystem root writable")]
+    WritableFilesystemRoot,
+    #[error("sandbox service root cannot be a filesystem root")]
+    ServiceRootIsFilesystemRoot,
+    #[error("sandbox image unavailable: {0}")]
+    Image(#[source] std::io::Error),
+    #[error("sandbox image has no directory")]
+    ImageDirectory,
+    #[error("sandbox must be an object")]
+    NotObject,
+    #[error("sandbox.{0} must be a boolean")]
+    NotBoolean(&'static str),
+    #[error("sandbox.writable_roots must be an array")]
+    WritableRootsNotArray,
+    #[error("sandbox.writable_roots exceeds 32 paths")]
+    WritableRootsBound,
+    #[error("sandbox writable roots must be strings")]
+    WritableRootNotString,
+    #[error("sandbox writable roots must be absolute")]
+    WritableRootRelative,
+    #[cfg(windows)]
+    #[error("sandbox Windows system root is unavailable")]
+    SystemRoot,
+    #[cfg(windows)]
+    #[error("sandbox Windows system drive is unavailable")]
+    SystemDrive,
+    #[error("sandbox repository discovery exceeds 64 ancestors")]
+    RepositoryDepth,
+    #[error("sandbox Git metadata unavailable: {0}")]
+    GitMetadata(#[source] std::io::Error),
+    #[error("sandbox refuses a symlinked .git entry")]
+    SymlinkedGit,
+    #[error("sandbox .git pointer is malformed")]
+    GitPointerMalformed,
+    #[error("sandbox .git pointer has no directory")]
+    GitPointerEmpty,
+    #[error("sandbox Git entry has no parent")]
+    GitEntryParent,
+    #[error("sandbox Git entry is not a file or directory")]
+    GitEntryKind,
+    #[error("sandbox Git common directory unavailable: {0}")]
+    GitCommon(#[source] std::io::Error),
+    #[error("sandbox Git directory unavailable: {0}")]
+    GitDirectory(#[source] std::io::Error),
+    #[error("sandbox Git pointer must name a directory")]
+    GitPointerNotDirectory,
+    #[error("sandbox Git pointer unavailable: {0}")]
+    GitPointerUnavailable(#[source] std::io::Error),
+    #[error("sandbox Git pointer is malformed or too large")]
+    GitPointerBound,
+}
+
+pub(super) fn canonical_temp_dir() -> Result<PathBuf, SandboxConfigError> {
     canonical(&std::env::temp_dir())
 }
 
-fn initial_writable_roots(root: &Path) -> Result<(Vec<PathBuf>, PathBuf), String> {
+fn initial_writable_roots(root: &Path) -> Result<(Vec<PathBuf>, PathBuf), SandboxConfigError> {
     let canonical_root = canonical(root)?;
     let canonical_temp = canonical_temp_dir()?;
     // Never grant the shared host temp directory as a writable root: every
@@ -52,7 +118,7 @@ pub(super) fn path_overlaps_scratch(grant: &Path, temp_parent: &Path) -> bool {
 pub(super) fn protect_unix_scratch_anchor(
     protected: &mut Vec<PathBuf>,
     canonical_temp: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, SandboxConfigError> {
     // Purely record the anchor path during read-only planning; the 0700
     // directory is created only at actual command launch time (never during
     // Plan::read or preflight) before Linux synthetic mount targets run.
@@ -67,7 +133,7 @@ pub(super) fn protect_unix_scratch_anchor(
 pub(super) fn protect_unix_scratch_anchor(
     _protected: &mut Vec<PathBuf>,
     _canonical_temp: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, SandboxConfigError> {
     Ok(None)
 }
 
@@ -75,7 +141,7 @@ fn maybe_protect_unix_scratch_anchor(
     protected: &mut Vec<PathBuf>,
     canonical_temp: &Path,
     writable_overlaps_scratch: bool,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<PathBuf>, SandboxConfigError> {
     if writable_overlaps_scratch {
         protect_unix_scratch_anchor(protected, canonical_temp)
     } else {
@@ -83,14 +149,20 @@ fn maybe_protect_unix_scratch_anchor(
     }
 }
 
-pub(super) fn check_path_budget(count: usize, reserves_private_temp: bool) -> Result<(), String> {
+pub(super) fn check_path_budget(
+    count: usize,
+    reserves_private_temp: bool,
+) -> Result<(), SandboxConfigError> {
     if count + usize::from(reserves_private_temp) > 128 {
-        return Err("sandbox policy exceeds 128 paths".into());
+        return Err(SandboxConfigError::PathBudget);
     }
     Ok(())
 }
 
-pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>, String> {
+pub(super) fn read(
+    root: &Path,
+    sources: &CatalogSources,
+) -> Result<Option<Plan>, SandboxConfigError> {
     let Declared {
         enabled,
         git_metadata_read_only,
@@ -109,7 +181,7 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
         .any(|grant| path_overlaps_scratch(grant, &canonical_temp));
     let private_temp_parent = (!writable_overlaps_temp).then_some(canonical_temp.clone());
     if writable.iter().any(|path| path.parent().is_none()) {
-        return Err("sandbox cannot make a filesystem root writable".into());
+        return Err(SandboxConfigError::WritableFilesystemRoot);
     }
     let Protected {
         paths: protected,
@@ -148,10 +220,10 @@ pub(super) fn read(root: &Path, sources: &CatalogSources) -> Result<Option<Plan>
 /// The service state and credential directories are never workspace authority.
 pub(in crate::dogfood) fn private_paths(
     environment: &crate::dogfood::catalog_config::CatalogEnvironment,
-) -> Result<(PathBuf, Vec<PathBuf>), String> {
+) -> Result<(PathBuf, Vec<PathBuf>), SandboxConfigError> {
     let [profile_slot, profile_target] = slot_and_target(environment.service_root())?;
     if profile_target.parent().is_none() {
-        return Err("sandbox service root cannot be a filesystem root".into());
+        return Err(SandboxConfigError::ServiceRootIsFilesystemRoot);
     }
     let mut denied = vec![profile_slot, profile_target.clone()];
     for name in [".aws", ".kube", ".gnupg", ".ssh"] {
@@ -183,7 +255,7 @@ struct Declared {
 }
 
 impl Declared {
-    fn read(sources: &CatalogSources) -> Result<Self, String> {
+    fn read(sources: &CatalogSources) -> Result<Self, SandboxConfigError> {
         let mut declared = Self {
             enabled: true,
             git_metadata_read_only: false,
@@ -204,7 +276,7 @@ impl Declared {
     }
 
     /// A user document sets each value; its writable roots replace earlier ones.
-    fn apply_user(&mut self, settings: &ConfigValue) -> Result<(), String> {
+    fn apply_user(&mut self, settings: &ConfigValue) -> Result<(), SandboxConfigError> {
         self.git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
         if let Some(value) = boolean(settings, "enabled")? {
             self.enabled = value;
@@ -216,19 +288,19 @@ impl Declared {
             let paths = paths
                 .value()
                 .as_array()
-                .ok_or("sandbox.writable_roots must be an array")?;
+                .ok_or(SandboxConfigError::WritableRootsNotArray)?;
             if paths.len() > 32 {
-                return Err("sandbox.writable_roots exceeds 32 paths".into());
+                return Err(SandboxConfigError::WritableRootsBound);
             }
             self.writable_roots.clear();
             for path in paths {
                 let path = path
                     .value()
                     .as_str()
-                    .ok_or("sandbox writable roots must be strings")?;
+                    .ok_or(SandboxConfigError::WritableRootNotString)?;
                 let path = PathBuf::from(path);
                 if !path.is_absolute() {
-                    return Err("sandbox writable roots must be absolute".into());
+                    return Err(SandboxConfigError::WritableRootRelative);
                 }
                 self.writable_roots.push(canonical(&path)?);
             }
@@ -237,14 +309,14 @@ impl Declared {
     }
 
     /// A repository document can only turn isolation on and network off.
-    fn apply_repository(&mut self, settings: &ConfigValue) -> Result<(), String> {
+    fn apply_repository(&mut self, settings: &ConfigValue) -> Result<(), SandboxConfigError> {
         self.git_metadata_read_only |= boolean(settings, "git_metadata_read_only")? == Some(true);
         self.enabled |= boolean(settings, "enabled")? == Some(true);
         self.network &= boolean(settings, "network")? != Some(false);
         // Validate the shape without consuming repository authority as a grant.
         if let Some(paths) = settings.get("writable_roots") {
             if paths.value().as_array().is_none() {
-                return Err("sandbox.writable_roots must be an array".into());
+                return Err(SandboxConfigError::WritableRootsNotArray);
             }
         }
         Ok(())
@@ -262,11 +334,11 @@ fn protected_roots(
     canonical_temp: &Path,
     writable_overlaps_temp: bool,
     git_metadata_read_only: bool,
-) -> Result<Protected, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("sandbox image unavailable: {e}"))?;
+) -> Result<Protected, SandboxConfigError> {
+    let exe = std::env::current_exe().map_err(SandboxConfigError::Image)?;
     let binaries = exe
         .parent()
-        .ok_or("sandbox image has no directory")?
+        .ok_or(SandboxConfigError::ImageDirectory)?
         .to_path_buf();
     let mut protected = sources.document_paths.clone();
     protected.extend([
@@ -287,7 +359,11 @@ fn protected_roots(
     let pointers = git
         .pointers
         .iter()
-        .map(|path| resolved_path(path).map(PathBuf::from))
+        .map(|path| {
+            resolved_path(path)
+                .map(PathBuf::from)
+                .map_err(SandboxConfigError::Resolve)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for directory in std::iter::once(canonical(root)?).chain(repo_root) {
         protected.extend(INSTRUCTION_FILES.map(|name| directory.join(name)));
@@ -316,10 +392,12 @@ struct Protected {
 
 /// `path` as its literal slot below a resolved parent, and as the object that
 /// slot resolves to. The two differ only when the slot is a link.
-fn slot_and_target(path: &Path) -> Result<[PathBuf; 2], String> {
-    let target = PathBuf::from(resolved_path(path)?);
+fn slot_and_target(path: &Path) -> Result<[PathBuf; 2], SandboxConfigError> {
+    let target = PathBuf::from(resolved_path(path).map_err(SandboxConfigError::Resolve)?);
     let slot = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => PathBuf::from(resolved_path(parent)?).join(name),
+        (Some(parent), Some(name)) => {
+            PathBuf::from(resolved_path(parent).map_err(SandboxConfigError::Resolve)?).join(name)
+        }
         _ => target.clone(),
     };
     Ok([slot, target])
@@ -340,7 +418,10 @@ fn unread_config_spellings(sources: &CatalogSources) -> Vec<PathBuf> {
 
 /// This write-only policy permits normal toolchains to read their installed
 /// libraries. Read authority is explicit for every drive touched by the plan.
-fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn readable_roots(
+    writable: &[PathBuf],
+    protected: &[PathBuf],
+) -> Result<Vec<PathBuf>, SandboxConfigError> {
     let mut readable = writable
         .iter()
         .chain(protected)
@@ -350,13 +431,12 @@ fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<Pat
     {
         // Temp and every grant can live on another drive. Windows toolchains
         // still need reads from the drive containing the OS installation.
-        let system =
-            std::env::var_os("SystemRoot").ok_or("sandbox Windows system root is unavailable")?;
+        let system = std::env::var_os("SystemRoot").ok_or(SandboxConfigError::SystemRoot)?;
         let system = canonical(&PathBuf::from(system))?;
         let drive = system
             .ancestors()
             .last()
-            .ok_or("sandbox Windows system drive is unavailable")?;
+            .ok_or(SandboxConfigError::SystemDrive)?;
         readable.push(drive.to_path_buf());
     }
     readable.sort();
@@ -364,26 +444,28 @@ fn readable_roots(writable: &[PathBuf], protected: &[PathBuf]) -> Result<Vec<Pat
     Ok(readable)
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, String> {
-    std::fs::canonicalize(path)
-        .map_err(|e| format!("sandbox root {} unavailable: {e}", path.display()))
+fn canonical(path: &Path) -> Result<PathBuf, SandboxConfigError> {
+    std::fs::canonicalize(path).map_err(|source| SandboxConfigError::Root {
+        path: path.to_path_buf(),
+        source,
+    })
 }
-fn settings(value: &ConfigValue) -> Result<Option<&ConfigValue>, String> {
+fn settings(value: &ConfigValue) -> Result<Option<&ConfigValue>, SandboxConfigError> {
     let Some(value) = value.get("sandbox") else {
         return Ok(None);
     };
     if value.value().as_object().is_none() {
-        return Err("sandbox must be an object".into());
+        return Err(SandboxConfigError::NotObject);
     }
     Ok(Some(value.value()))
 }
-fn boolean(value: &ConfigValue, name: &str) -> Result<Option<bool>, String> {
+fn boolean(value: &ConfigValue, name: &'static str) -> Result<Option<bool>, SandboxConfigError> {
     value
         .get(name)
         .map(|v| {
             v.value()
                 .as_bool()
-                .ok_or_else(|| format!("sandbox.{name} must be a boolean"))
+                .ok_or(SandboxConfigError::NotBoolean(name))
         })
         .transpose()
 }
@@ -417,7 +499,7 @@ impl GitControls {
 fn git_control_paths(
     root: &Path,
     metadata_read_only: bool,
-) -> Result<(GitControls, Option<PathBuf>), String> {
+) -> Result<(GitControls, Option<PathBuf>), SandboxConfigError> {
     let root = canonical(root)?;
     let mut dot_git = root.join(".git");
     let mut entry = None;
@@ -425,7 +507,7 @@ fn git_control_paths(
     // owns its controls, including a linked worktree's common directory.
     for (depth, ancestor) in root.ancestors().enumerate() {
         if depth >= 64 {
-            return Err("sandbox repository discovery exceeds 64 ancestors".into());
+            return Err(SandboxConfigError::RepositoryDepth);
         }
         let candidate = ancestor.join(".git");
         match std::fs::symlink_metadata(&candidate) {
@@ -435,7 +517,7 @@ fn git_control_paths(
                 break;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("sandbox Git metadata unavailable: {error}")),
+            Err(error) => return Err(SandboxConfigError::GitMetadata(error)),
         }
     }
     let mut controls = GitControls {
@@ -454,24 +536,22 @@ fn git_control_paths(
         controls.directory(&reserved);
     }
     let directory = match entry {
-        Some(metadata) if metadata.is_symlink() => {
-            return Err("sandbox refuses a symlinked .git entry".into())
-        }
+        Some(metadata) if metadata.is_symlink() => return Err(SandboxConfigError::SymlinkedGit),
         Some(metadata) if metadata.is_file() => {
             let text = bounded_git_path(&dot_git)?;
             let directory = text
                 .strip_prefix("gitdir:")
-                .ok_or("sandbox .git pointer is malformed")?
+                .ok_or(SandboxConfigError::GitPointerMalformed)?
                 .trim();
             if metadata_read_only && directory.is_empty() {
-                return Err("sandbox .git pointer has no directory".into());
+                return Err(SandboxConfigError::GitPointerEmpty);
             }
             controls.protected.push(dot_git.clone());
-            let repository = dot_git.parent().ok_or("sandbox Git entry has no parent")?;
+            let repository = dot_git.parent().ok_or(SandboxConfigError::GitEntryParent)?;
             git_directory(&repository.join(directory), metadata_read_only)?
         }
         Some(metadata) if metadata.is_dir() => dot_git,
-        Some(_) => return Err("sandbox Git entry is not a file or directory".into()),
+        Some(_) => return Err(SandboxConfigError::GitEntryKind),
         None => dot_git,
     };
     controls.directory(&directory);
@@ -485,29 +565,28 @@ fn git_control_paths(
             controls.directory(&path);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("sandbox Git common directory unavailable: {error}")),
+        Err(error) => return Err(SandboxConfigError::GitCommon(error)),
     }
     Ok((controls, repo_root))
 }
-fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, String> {
+fn git_directory(path: &Path, metadata_read_only: bool) -> Result<PathBuf, SandboxConfigError> {
     let path = canonical(path)?;
     if metadata_read_only {
-        let metadata = std::fs::metadata(&path)
-            .map_err(|error| format!("sandbox Git directory unavailable: {error}"))?;
+        let metadata = std::fs::metadata(&path).map_err(SandboxConfigError::GitDirectory)?;
         if !metadata.is_dir() {
-            return Err("sandbox Git pointer must name a directory".into());
+            return Err(SandboxConfigError::GitPointerNotDirectory);
         }
     }
     Ok(path)
 }
-fn bounded_git_path(path: &Path) -> Result<String, String> {
+fn bounded_git_path(path: &Path) -> Result<String, SandboxConfigError> {
     use std::io::Read;
     let mut text = String::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(4097).read_to_string(&mut text))
-        .map_err(|error| format!("sandbox Git pointer unavailable: {error}"))?;
+        .map_err(SandboxConfigError::GitPointerUnavailable)?;
     if text.len() > 4096 || text.trim().is_empty() || text.trim().contains(['\n', '\r', '\0']) {
-        return Err("sandbox Git pointer is malformed or too large".into());
+        return Err(SandboxConfigError::GitPointerBound);
     }
     Ok(text)
 }

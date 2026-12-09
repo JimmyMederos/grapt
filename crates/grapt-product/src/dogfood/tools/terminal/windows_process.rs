@@ -302,12 +302,15 @@ pub(in super::super) fn spawn(
         };
         spawned.enforcement = tokio::runtime::Handle::current()
             .block_on(pending.finish(expected_pid))
-            .map_err(|reason| SpawnFailure {
-                effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
-                    .ok()
-                    .is_none_or(|value| value["ran"] != false),
-                detail: reason,
-                diagnostic: None,
+            .map_err(|reason| {
+                let reason = reason.to_string();
+                SpawnFailure {
+                    effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
+                        .ok()
+                        .is_none_or(|value| value["ran"] != false),
+                    detail: reason,
+                    diagnostic: None,
+                }
             })?;
     }
     Ok(spawned)
@@ -325,14 +328,14 @@ fn sandbox_launch(
     let line = match &*launch {
         ShellLaunch::Cmd { program, command } => format!(
             "{} /D /S /C \"{}\"",
-            quote(program)?,
+            quote(program).map_err(|error| error.to_string())?,
             command.to_str().ok_or("sandbox source is not Unicode")?
         ),
         ShellLaunch::Exec { program, arguments } => {
-            let mut line = quote(program)?;
+            let mut line = quote(program).map_err(|error| error.to_string())?;
             for argument in arguments {
                 line.push(' ');
-                line.push_str(&quote(argument)?);
+                line.push_str(&quote(argument).map_err(|error| error.to_string())?);
             }
             line
         }
@@ -343,7 +346,8 @@ fn sandbox_launch(
         cwd.to_path_buf(),
         &spec.environment,
         spec.timeout_ms,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     *launch = ShellLaunch::Exec {
         program: std::env::current_exe()
             .map_err(|e| format!("sandbox helper unavailable: {e}"))?
@@ -392,7 +396,7 @@ impl Start<'_> {
             .args(windows_shim::arguments(&pipe, self.launch));
         if self.spec.environment.sandbox().is_some() {
             command
-                .current_dir(broker_directory(&shim)?)
+                .current_dir(broker_directory(&shim).map_err(|error| error.to_string())?)
                 .envs(broker_environment());
         } else {
             command
@@ -458,7 +462,10 @@ impl Start<'_> {
         let mut command = Command::new(launched_program);
         if self.spec.environment.sandbox().is_some() {
             command
-                .current_dir(broker_directory(Path::new(launched_program))?)
+                .current_dir(
+                    broker_directory(Path::new(launched_program))
+                        .map_err(|error| error.to_string())?,
+                )
                 .env_clear()
                 .envs(broker_environment());
         } else {

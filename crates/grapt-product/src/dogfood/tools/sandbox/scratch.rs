@@ -24,11 +24,11 @@ struct PinnedScratch {
 
 #[cfg(not(any(unix, windows)))]
 impl PinnedScratch {
-    fn create(parent: &Path) -> Result<Self, String> {
+    fn create(parent: &Path) -> Result<Self, ScratchError> {
         let path = tempfile::Builder::new()
             .prefix("grapt-sandbox-tmp-")
             .tempdir_in(parent)
-            .map_err(|error| format!("sandbox private temp directory unavailable: {error}"))?
+            .map_err(ScratchError::Unavailable)?
             .keep();
         Ok(Self { path })
     }
@@ -37,13 +37,61 @@ impl PinnedScratch {
         &self.path
     }
 
-    fn cleanup(self) -> Result<(), String> {
-        std::fs::remove_dir(&self.path)
-            .map_err(|error| format!("sandbox private temp root rmdir failed: {error}"))
+    fn cleanup(self) -> Result<(), ScratchError> {
+        std::fs::remove_dir(&self.path).map_err(ScratchError::RootRemoval)
     }
 
-    fn verify_canonical_path(&self, _canonical: &Path) -> Result<(), String> {
+    fn verify_canonical_path(&self, _canonical: &Path) -> Result<(), ScratchError> {
         Ok(())
+    }
+}
+
+/// Why private scratch could not be prepared, verified, or released.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ScratchError {
+    #[error("sandbox private temp directory unavailable: {0}")]
+    Unavailable(#[source] std::io::Error),
+    #[error("sandbox private temp directory is not Unicode")]
+    NotUnicode,
+    #[error("sandbox private temp cleanup skipped because child termination was not confirmed")]
+    CleanupSkipped,
+    #[error("{0}")]
+    Compound(#[source] Compound),
+    #[cfg(not(any(unix, windows)))]
+    #[error("sandbox private temp root rmdir failed: {0}")]
+    RootRemoval(#[source] std::io::Error),
+    #[cfg(unix)]
+    #[error("{0}")]
+    Platform(#[from] unix::UnixScratchError),
+    #[cfg(windows)]
+    #[error("{0}")]
+    Platform(#[from] windows::WindowsScratchError),
+}
+
+/// One retained failure, whatever layer produced it.
+pub(super) type Cause = Box<dyn std::error::Error + Send + Sync>;
+
+/// A primary failure followed by the secondary failures it left behind,
+/// rendered as `primary; secondary; ...`.
+#[derive(Debug)]
+pub(super) struct Compound {
+    primary: Cause,
+    secondary: Vec<Cause>,
+}
+
+impl std::fmt::Display for Compound {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.primary.fmt(formatter)?;
+        for extra in &self.secondary {
+            write!(formatter, "; {extra}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Compound {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.primary.as_ref())
     }
 }
 
@@ -61,7 +109,7 @@ impl PrivateScratch {
         plan: &Plan,
         policy: &mut grapt_sandbox::Policy,
         environment: &mut Vec<String>,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, ScratchError> {
         let Some(parent) = plan.private_temp_parent() else {
             return Ok(None);
         };
@@ -72,23 +120,17 @@ impl PrivateScratch {
         let canonical_private = match std::fs::canonicalize(pinned.path()) {
             Ok(path) => path,
             Err(error) => {
-                let cleanup_err = pinned.cleanup().err();
-                return Err(combine_errors(
-                    format!("sandbox private temp directory unavailable: {error}"),
-                    [cleanup_err],
-                ));
+                let cleanup_err = pinned.cleanup().err().map(ScratchError::from);
+                return Err(compound(ScratchError::Unavailable(error), cleanup_err));
             }
         };
         if let Err(reason) = pinned.verify_canonical_path(&canonical_private) {
-            let cleanup_err = pinned.cleanup().err();
-            return Err(combine_errors(reason, [cleanup_err]));
+            let cleanup_err = pinned.cleanup().err().map(ScratchError::from);
+            return Err(compound(reason.into(), cleanup_err));
         }
         let Some(text) = canonical_private.to_str() else {
-            let cleanup_err = pinned.cleanup().err();
-            return Err(combine_errors(
-                "sandbox private temp directory is not Unicode".to_owned(),
-                [cleanup_err],
-            ));
+            let cleanup_err = pinned.cleanup().err().map(ScratchError::from);
+            return Err(compound(ScratchError::NotUnicode, cleanup_err));
         };
         environment.retain(|entry| {
             !entry.split_once('=').is_some_and(|(name, _)| {
@@ -111,11 +153,11 @@ impl PrivateScratch {
         self.pinned.as_ref().map(PinnedScratch::path)
     }
 
-    pub(super) fn cleanup(mut self) -> Result<(), String> {
+    pub(super) fn cleanup(mut self) -> Result<(), ScratchError> {
         let Some(pinned) = self.pinned.take() else {
             return Ok(());
         };
-        pinned.cleanup()
+        pinned.cleanup().map_err(ScratchError::from)
     }
 
     /// Release the pinned handles without walking or removing scratch when
@@ -131,16 +173,13 @@ impl PrivateScratch {
 pub(super) fn cleanup_after_stop(
     scratch: Option<PrivateScratch>,
     child_stopped: bool,
-) -> Option<String> {
+) -> Option<ScratchError> {
     let scratch = scratch?;
     if child_stopped {
         scratch.cleanup().err()
     } else {
         scratch.abandon_unreaped();
-        Some(
-            "sandbox private temp cleanup skipped because child termination was not confirmed"
-                .to_owned(),
-        )
+        Some(ScratchError::CleanupSkipped)
     }
 }
 
@@ -148,8 +187,8 @@ pub(super) fn cleanup_after_stop(
 /// overwriting a child's nonzero exit code with generic status 1.
 pub(super) fn finish_with_exit_code(
     code: i32,
-    cleanup: Result<(), String>,
-) -> (i32, Option<String>) {
+    cleanup: Result<(), ScratchError>,
+) -> (i32, Option<ScratchError>) {
     match cleanup {
         Ok(()) => (code, None),
         Err(error) if code == 0 => (1, Some(error)),
@@ -160,17 +199,25 @@ pub(super) fn finish_with_exit_code(
 /// Preserve secondary kill/reap/receipt/cleanup errors alongside the primary
 /// launch or observation error instead of discarding them.
 pub(super) fn combine_errors<const N: usize>(
-    primary: String,
-    extras: [Option<String>; N],
-) -> String {
-    let mut combined = primary;
-    for extra in extras.into_iter().flatten() {
-        if !extra.is_empty() {
-            combined.push_str("; ");
-            combined.push_str(&extra);
-        }
+    primary: impl Into<Cause>,
+    extras: [Option<Cause>; N],
+) -> Compound {
+    Compound {
+        primary: primary.into(),
+        secondary: extras
+            .into_iter()
+            .flatten()
+            .filter(|extra| !extra.to_string().is_empty())
+            .collect(),
     }
-    combined
+}
+
+/// A scratch failure, with the cleanup failure it left behind if any.
+fn compound(primary: ScratchError, cleanup: Option<ScratchError>) -> ScratchError {
+    match cleanup {
+        None => primary,
+        Some(cleanup) => ScratchError::Compound(combine_errors(primary, [Some(cleanup.into())])),
+    }
 }
 
 #[cfg(test)]
