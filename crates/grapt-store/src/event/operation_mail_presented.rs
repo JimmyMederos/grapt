@@ -99,14 +99,12 @@ mod tests {
             ("sourceSeq", json!(-1)),
             ("inputID", json!("ses_foreign")),
             ("attemptID", json!("x".repeat(513))),
+            ("projection", json!("caller-authored output")),
         ] {
             let mut malformed = raw.clone();
             malformed[key] = bad;
             assert!(OperationMailPresented::decode(&malformed).is_err());
         }
-        let mut extra = raw;
-        extra["projection"] = json!("caller-authored output");
-        assert!(OperationMailPresented::decode(&extra).is_err());
         Ok(())
     }
 }

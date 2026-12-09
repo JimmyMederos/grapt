@@ -115,22 +115,24 @@ mod tests {
             .ok_or("accepted foreign identity")?;
         assert!(std::error::Error::source(&error)
             .is_some_and(|cause| cause.is::<grapt_types::IdError>()));
-        for field in ["senderSessionID", "callID", "text"] {
+        for (field, value) in [
+            ("senderSessionID", Value::Null),
+            ("callID", Value::Null),
+            ("text", Value::Null),
+            ("role", json!("user")),
+            ("text", json!(" ")),
+            ("text", json!("x".repeat(MAX_TEXT_BYTES + 1))),
+        ] {
             let mut bad = data.clone();
-            bad["input"]["data"][field] = Value::Null;
-            assert!(AgentMessage::decode(&bad).is_err());
+            bad["input"]["data"][field] = value;
+            assert!(
+                AgentMessage::decode(&bad).is_err(),
+                "accepted invalid {field}"
+            );
         }
-        let mut unsigned = data.clone();
+        let mut unsigned = data;
         unsigned["input"]["rustAuthorized"] = json!(false);
         assert!(AgentMessage::decode(&unsigned).is_err());
-        let mut unknown = data.clone();
-        unknown["input"]["data"]["role"] = json!("user");
-        assert!(AgentMessage::decode(&unknown).is_err());
-        for text in [" ".to_owned(), "x".repeat(MAX_TEXT_BYTES + 1)] {
-            let mut bad = data.clone();
-            bad["input"]["data"]["text"] = json!(text);
-            assert!(AgentMessage::decode(&bad).is_err());
-        }
         Ok(())
     }
 }
