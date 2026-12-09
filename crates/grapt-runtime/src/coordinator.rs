@@ -81,11 +81,13 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use grapt_session::SessionStoreError;
 use grapt_types::{DeliveryMode, InterruptionSource, LocationId, PendingInputId, SessionId};
 use tokio::sync::{watch, Semaphore};
 
 use crate::residency::{Cancellation, DrainResidency};
 use crate::supervisor::BoxFuture;
+use crate::SharedError;
 
 /// Where a Session's work runs. Discovered from the store when a drain starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,12 +135,30 @@ pub enum CoordinatorError {
     UnknownSession { session: String },
     #[error("placement lookup failed for {session}: {reason}")]
     Placement { session: String, reason: String },
+    #[error("placement lookup failed for {session}: {source}")]
+    PlacementStore {
+        session: SessionId,
+        #[source]
+        source: SharedError<SessionStoreError>,
+    },
     /// The inbox could not be read. Never collapsed into "no work eligible".
     #[error("inbox read failed for {session}: {reason}")]
     Inbox { session: String, reason: String },
+    #[error("inbox read failed for {session}: {source}")]
+    InboxStore {
+        session: SessionId,
+        #[source]
+        source: SharedError<SessionStoreError>,
+    },
     /// Running a promotion failed. Never collapsed into a successful outcome.
     #[error("run failed for {session}: {reason}")]
     Run { session: String, reason: String },
+    #[error("run failed for {session}: {source}")]
+    RunFailure {
+        session: String,
+        #[source]
+        source: SharedError<dyn std::error::Error + Send + Sync>,
+    },
     /// One promoted batch spent its whole Step budget while the model was still
     /// calling tools. Typed, so the product can say so publicly without
     /// publishing arbitrary runtime text.

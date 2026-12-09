@@ -69,7 +69,8 @@ pub(super) fn recover(
         ));
     }
     let mut status_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
-        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)?;
+        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)
+            .map_err(|error| error.to_string())?;
         auto_resume::enqueue_if_eligible(
             store,
             session,
@@ -80,6 +81,14 @@ pub(super) fn recover(
     };
     super::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LostToolRunsError {
+    #[error("its lost tool runs could not be read: {0}")]
+    Scan(String),
+    #[error("its lost tool runs could not be recorded: {0}")]
+    Reconcile(#[from] grapt_runtime::NestedReconcileError),
 }
 
 /// Record one interrupted Session's lost tool runs as unknown, in one
@@ -93,7 +102,7 @@ fn settle_lost_tool_runs(
     session: &SessionId,
     ids: &dyn EventIds,
     clock: &dyn Clock,
-) -> Result<(), String> {
+) -> Result<(), LostToolRunsError> {
     let orphans = match super::continuation::orphaned_nested(store, session) {
         Ok(orphans) => orphans,
         Err(super::continuation::OrphanScan::Unsettleable(reason)) => {
@@ -104,7 +113,7 @@ fn settle_lost_tool_runs(
             return Ok(());
         }
         Err(super::continuation::OrphanScan::Unreadable(reason)) => {
-            return Err(format!("its lost tool runs could not be read: {reason}"))
+            return Err(LostToolRunsError::Scan(reason))
         }
     };
     if orphans.is_empty() {
@@ -126,8 +135,7 @@ fn settle_lost_tool_runs(
         ids,
         clock,
         artifacts.as_ref(),
-    )
-    .map_err(|reason| format!("its lost tool runs could not be recorded: {reason}"))?;
+    )?;
     crate::server_log::info(format_args!(
         "session {session}: recorded {} tool runs lost at restart as unknown",
         orphans.len()

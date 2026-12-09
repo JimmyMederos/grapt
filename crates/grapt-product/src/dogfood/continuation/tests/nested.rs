@@ -526,7 +526,8 @@ async fn reconcile_settles_only_orphans_once_and_never_replaces_a_terminal() -> 
                 &orphans,
                 &ReconcileIds::default(),
                 &ReconcileClock,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
         }
         require_resolved_effects(inbox.store(), &session)?;
         assert_eq!(

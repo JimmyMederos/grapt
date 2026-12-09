@@ -668,7 +668,10 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         }
     }
 
-    fn promote_input(&mut self, input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(
+        &mut self,
+        input: &grapt_types::MessageId,
+    ) -> Result<(), grapt_runtime::InputContextError> {
         if let Some(hooks) = &mut self.lifecycle {
             hooks.promoted();
         }
@@ -738,10 +741,15 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         })
     }
 
-    fn shutdown(&mut self) -> grapt_runtime::BoxFuture<'_, Result<(), String>> {
+    fn shutdown(
+        &mut self,
+    ) -> grapt_runtime::BoxFuture<'_, Result<(), grapt_runtime::ContextCleanupError>> {
         Box::pin(async move {
             match &self.lifecycle {
-                Some(hooks) => hooks.stop().await,
+                Some(hooks) => hooks
+                    .stop()
+                    .await
+                    .map_err(|error| grapt_runtime::ContextCleanupError::Owner(Box::new(error))),
                 None => Ok(()),
             }
         })

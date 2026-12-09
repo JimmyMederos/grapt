@@ -65,6 +65,8 @@ pub enum AttemptAdmissionRefusal {
     /// The per-attempt plan (authority snapshot plus request) was refused.
     #[error("the attempt plan was refused: {detail}")]
     PlanRefused { detail: String },
+    #[error("the attempt plan was refused: {0}")]
+    ContextCleanup(#[source] crate::SharedError<crate::step::ContextCleanupError>),
     /// A required context boundary refused before reserving any provider attempt.
     #[error("required context preparation failed: {failure:?}")]
     ContextUnavailable {
@@ -93,6 +95,8 @@ pub enum AttemptAdmissionRefusal {
     /// be made durable does not open.
     #[error("the durable attempt receipt was refused: {detail}")]
     StoreRefused { detail: String },
+    #[error("the durable attempt receipt was refused: {0}")]
+    StoreFailure(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
 }
 
 impl AttemptAdmissionRefusal {
@@ -102,10 +106,10 @@ impl AttemptAdmissionRefusal {
         let refusal = match self {
             Self::NoIssuer => AdmissionRefusalWord::NoIssuer,
             Self::MissingStepTerminal { .. } => AdmissionRefusalWord::MissingStepTerminal,
-            Self::PlanRefused { .. } => AdmissionRefusalWord::PlanRefused,
+            Self::PlanRefused { .. } | Self::ContextCleanup(_) => AdmissionRefusalWord::PlanRefused,
             Self::OpenRefused { .. } => AdmissionRefusalWord::OpenRefused,
             Self::Saturated { .. } => AdmissionRefusalWord::Saturated,
-            Self::StoreRefused { .. } => AdmissionRefusalWord::StoreRefused,
+            Self::StoreRefused { .. } | Self::StoreFailure(_) => AdmissionRefusalWord::StoreRefused,
             Self::CapacityBusy
             | Self::ContextUnavailable { .. }
             | Self::ContextPreparationTimedOut { .. }

@@ -3,5 +3,5 @@ mod command;
 pub mod pricing;
 mod report;
 mod totals;
-pub use command::run;
+pub use command::{run, AccountingCommandError};
 pub use report::{report, AccountingReport};

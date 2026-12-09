@@ -242,7 +242,7 @@ async fn commit_descriptor(gateway: &InboxGateway, session: SessionId, step: Ste
         NextRequestRef, RetainedHistory, RetentionPolicyVersion,
     };
     let committed = gateway
-        .exclusive(move |inbox| -> Result<(), String> {
+        .exclusive(move |inbox| {
             let id = |value: &str| value.to_owned();
             let artifact = ArtifactRef::new(
                 ArtifactId::new(id("overlap")).ok_or("artifact")?,
@@ -287,7 +287,7 @@ async fn commit_descriptor(gateway: &InboxGateway, session: SessionId, step: Ste
             )
             .map_err(|error| error.to_string())?;
             tx.commit().map_err(|error| error.to_string())?.discard();
-            Ok(())
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         })
         .await;
     if !matches!(committed, Ok(Ok(()))) {

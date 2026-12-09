@@ -341,6 +341,22 @@ pub struct CompactionContext {
     pub max_attempts: u32,
 }
 
+/// A promoted input could not rebind the read-only context.
+#[derive(Debug, thiserror::Error)]
+pub enum InputContextError {
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("promoted recovery input is unreadable: {0}")]
+    Input(#[from] grapt_session::inbox::InboxError),
+}
+
+/// A context owner could not close the resources it owns.
+#[derive(Debug, thiserror::Error)]
+pub enum ContextCleanupError {
+    #[error("{0}")]
+    Owner(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
 /// Compacts and reloads the projected history an attempt is built from.
 ///
 /// The driver calls [`HistorySource::compact`] and then
@@ -349,7 +365,7 @@ pub struct CompactionContext {
 /// reload is what makes its result visible to the next attempt.
 pub trait HistorySource {
     /// Rebind read-only context after a promoted human input joins recovery.
-    fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), InputContextError> {
         Ok(())
     }
 
@@ -490,7 +506,7 @@ pub trait AttemptSource {
     /// when the next Step can retain the partial answer in its real history.
     /// This changes request context, never admits a provider call itself.
     /// Rebind read-only context after a promoted human input joins recovery.
-    fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), InputContextError> {
         Ok(())
     }
 
@@ -547,12 +563,15 @@ pub trait AttemptSource {
     fn discard_preparation(&mut self) {}
 
     /// Explicitly close context resources when the owning chain terminates.
-    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), ContextCleanupError>> {
         Box::pin(async { Ok(()) })
     }
 
     /// Join interrupted preparation cleanup after its future has been dropped.
-    fn finish_context(&mut self, _cancelled: bool) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn finish_context(
+        &mut self,
+        _cancelled: bool,
+    ) -> crate::BoxFuture<'_, Result<(), ContextCleanupError>> {
         Box::pin(async { Ok(()) })
     }
 

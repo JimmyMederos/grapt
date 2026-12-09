@@ -53,6 +53,7 @@ pub mod residency;
 pub mod session_ports;
 pub mod session_writer;
 mod settlement;
+mod shared_error;
 pub mod step;
 pub mod supervisor;
 pub mod tool_protocol;
@@ -89,7 +90,8 @@ pub use mailbox_advisory::{
     MAX_RETAINED_MAILBOX_ADVISORIES, MAX_RETAINED_MAILBOX_ADVISORY_BYTES,
 };
 pub use nested_reconcile::{
-    reconcile_orphaned_nested, reconcile_orphaned_nested_with_artifacts, MAX_ORPHANED_NESTED,
+    reconcile_orphaned_nested, reconcile_orphaned_nested_with_artifacts, NestedReconcileError,
+    MAX_ORPHANED_NESTED,
 };
 pub use owner::{
     AttemptOwner, DurableFact, Observation, OwnerError, RecordingOwner, StepFailure, ToolOutcome,
@@ -107,11 +109,13 @@ pub use recovery::{
 pub use residency::{Cancellation, DrainResidency, Residency};
 pub use session_ports::{PromptAdmission, SessionPortError, SessionPorts};
 pub use session_writer::{SessionWriter, SessionWriterError};
+pub use shared_error::SharedError;
 pub use step::{
     step_interrupt, AttemptDecision, AttemptReceipt, AttemptSource, CompactionContext,
-    CompactionError, CompactionFailure, ContextPreparationStage, HistoryGeneration, HistorySource,
-    NoCompaction, PolicyError, StepDriver, StepInterruptHandle, StepPolicy, StepReport, StepResult,
-    StepTerminalHandoff, MAX_TOTAL_ATTEMPTS, RULED_DEFAULT_POLICY_VERSION, RULED_MAX_RETRY_DELAY,
+    CompactionError, CompactionFailure, ContextCleanupError, ContextPreparationStage,
+    HistoryGeneration, HistorySource, InputContextError, NoCompaction, PolicyError, StepDriver,
+    StepInterruptHandle, StepPolicy, StepReport, StepResult, StepTerminalHandoff,
+    MAX_TOTAL_ATTEMPTS, RULED_DEFAULT_POLICY_VERSION, RULED_MAX_RETRY_DELAY,
 };
 pub use supervisor::{
     AttemptCancelCause, AttemptReport, AttemptSupervisor, BoxFuture, Diagnostics, InterruptHandle,

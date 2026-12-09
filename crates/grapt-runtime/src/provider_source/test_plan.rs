@@ -135,11 +135,14 @@ impl AttemptPlan for Box<dyn AttemptPlan + '_> {
         self.as_mut().refresh_context(step, generation)
     }
 
-    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         self.as_mut().shutdown()
     }
 
-    fn finish_context(&mut self, _cancelled: bool) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn finish_context(
+        &mut self,
+        _cancelled: bool,
+    ) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         self.as_mut().finish_context(_cancelled)
     }
 

@@ -110,7 +110,10 @@ pub trait AttemptPlan: Send {
     fn retrying(&mut self, _notice: Option<crate::step::RetryNotice>) {}
 
     /// Rebind read-only context after a promoted human input joins recovery.
-    fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), String> {
+    fn promote_input(
+        &mut self,
+        _input: &grapt_types::MessageId,
+    ) -> Result<(), crate::step::InputContextError> {
         Ok(())
     }
 
@@ -151,13 +154,16 @@ pub trait AttemptPlan: Send {
     }
 
     /// Close the chain's context resources before the owning drain drops it.
-    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn shutdown(&mut self) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async { Ok(()) })
     }
 
     /// Runs after preparation completes or is cancelled. The Step driver bounds
     /// cleanup and lets a live owner retain scan progress on ordinary completion.
-    fn finish_context(&mut self, _cancelled: bool) -> crate::BoxFuture<'_, Result<(), String>> {
+    fn finish_context(
+        &mut self,
+        _cancelled: bool,
+    ) -> crate::BoxFuture<'_, Result<(), crate::step::ContextCleanupError>> {
         Box::pin(async { Ok(()) })
     }
 

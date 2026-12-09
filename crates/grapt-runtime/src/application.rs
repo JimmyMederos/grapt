@@ -462,7 +462,12 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             self.chain = None;
             match closed {
                 Ok(Ok(())) => {}
-                Ok(Err(reason)) => return Err(self.run_failure(reason)),
+                Ok(Err(error)) => {
+                    return Err(CoordinatorError::RunFailure {
+                        session: self.session.as_str().to_owned(),
+                        source: crate::SharedError::erased(error),
+                    })
+                }
                 Err(_) => {
                     return Err(self.run_failure("context owner shutdown deadline exceeded".into()))
                 }
@@ -852,9 +857,9 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 | SessionStoreError::CorruptFork { .. }
                 | SessionStoreError::CorruptDeletionJson { .. }
                 | SessionStoreError::CorruptDeletion { .. }),
-            ) => Err(CoordinatorError::Placement {
-                session: session.as_str().to_owned(),
-                reason: error.to_string(),
+            ) => Err(CoordinatorError::PlacementStore {
+                session: session.clone(),
+                source: error.into(),
             }),
             Err(error @ SessionStoreError::Store { .. }) => Err(store_error(session, error)),
         }
@@ -999,7 +1004,10 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 .attempts
                 .promote_input(promotion.input.message())
                 .and_then(|()| chain.history.promote_input(promotion.input.message()))
-                .map_err(|reason| CoordinatorError::Run { session, reason })?;
+                .map_err(|error| CoordinatorError::RunFailure {
+                    session,
+                    source: crate::SharedError::erased(error),
+                })?;
             if let Some(ledger) = chain.allowance.as_mut() {
                 ledger.admit_input();
             }
@@ -1075,13 +1083,9 @@ fn gateway_error(session: &SessionId, error: &GatewayError) -> CoordinatorError 
 }
 
 fn store_error(session: &SessionId, error: SessionStoreError) -> CoordinatorError {
-    // `Inbox` is the coordinator's store-read failure variant: a read that
-    // failed is a store error and must never be reported as an unknown
-    // Session, which would tell a caller their Session does not exist because
-    // a disk hiccuped.
-    CoordinatorError::Inbox {
-        session: session.as_str().to_owned(),
-        reason: error.to_string(),
+    CoordinatorError::InboxStore {
+        session: session.clone(),
+        source: error.into(),
     }
 }
 

@@ -31,7 +31,7 @@ fn attempt(raw: &str) -> PhysicalAttemptId {
     }
 }
 
-fn none() -> impl FnMut(&mut EventStore, &SessionId) -> Result<(), String> {
+fn none() -> impl FnMut(&mut EventStore, &SessionId) -> Result<(), std::io::Error> {
     |_, _| Ok(())
 }
 
@@ -352,7 +352,7 @@ fn a_session_whose_first_step_fails_keeps_its_receipts_for_the_next_start() -> T
             unmarked.push(session.clone());
         }
         match *session == failing {
-            true => Err("lost runs could not be settled".to_owned()),
+            true => Err(std::io::Error::other("lost runs could not be settled")),
             false => Ok(()),
         }
     };

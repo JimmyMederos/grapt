@@ -372,14 +372,34 @@ async fn a_store_read_failure_is_never_reported_as_an_unknown_session() {
         .unwrap_or_else(|error| panic!("installing the read fault failed: {error}"));
 
     let woke = within("wake", harness.coordinator.wake(ses.clone())).await;
-    assert!(
-        matches!(woke, Err(CoordinatorError::Inbox { .. })),
-        "a store failure must surface as a store error: {woke:?}"
+    let placement = crate::RuntimeApplication::new_internal(
+        inbox,
+        Arc::clone(&harness.map),
+        harness.ids.clone(),
+        harness.clock.clone(),
+        fast_policy(1),
+        Some(allowance(2)),
     );
-    assert!(
-        !matches!(woke, Err(CoordinatorError::UnknownSession { .. })),
-        "never UnknownSession"
-    );
+    let began = crate::SessionApplication::begin_drain(&placement, &ses).await;
+    for result in [woke.map(|_| ()), began.map(|_| ())] {
+        let error = match result {
+            Err(error @ CoordinatorError::InboxStore { .. }) => error,
+            other => panic!("a store failure must surface as a store error: {other:?}"),
+        };
+        let store = std::error::Error::source(&error)
+            .and_then(|cause| cause.downcast_ref::<grapt_session::SessionStoreError>());
+        let sqlite = store
+            .and_then(std::error::Error::source)
+            .and_then(|cause| cause.downcast_ref::<rusqlite::Error>());
+        assert_eq!(
+            sqlite.and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::OperationInterrupted)
+        );
+        let cloned = error.clone();
+        assert_eq!(error, cloned);
+        assert!(std::error::Error::source(&cloned)
+            .is_some_and(|cause| cause.is::<grapt_session::SessionStoreError>()));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

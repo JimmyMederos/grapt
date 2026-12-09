@@ -804,10 +804,15 @@ async fn a_permit_refusal_after_reserve_leaves_no_receipt_and_no_provider_call()
 
     match &report.result {
         StepResult::AdmissionRefused { refusal, .. } => match refusal {
-            AttemptAdmissionRefusal::StoreRefused { detail } => assert!(
-                detail.contains("send permit refused"),
-                "the SECOND phase must be the refusing one: {detail}"
-            ),
+            AttemptAdmissionRefusal::StoreFailure(_) => {
+                let cause = std::error::Error::source(refusal)
+                    .and_then(std::error::Error::source)
+                    .and_then(|cause| cause.downcast_ref::<reservation::ReservationWriteError>());
+                assert!(
+                    matches!(cause, Some(reservation::ReservationWriteError::Permit(_))),
+                    "the SECOND phase must be the refusing one: {refusal}"
+                );
+            }
             other => panic!("a refused permit must refuse admission at the store: {other:?}"),
         },
         other => panic!("a refused permit must refuse admission: {other:?}"),
