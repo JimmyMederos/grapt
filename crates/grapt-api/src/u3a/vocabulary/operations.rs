@@ -201,6 +201,7 @@ closed_object! { pub struct PromptRequestDto => "inline:prompt-request" {
     optional files: BoundedVec<PromptInputFileAttachmentDto, MAX_PROMPT_FILES> => "files",
     optional agents: BoundedVec<PromptAgentAttachmentDto, MAX_PROMPT_AGENTS> => "agents",
     optional metadata: OpenObject => "metadata",
+    optional max_budget_usd: FiniteF64 => "maxBudgetUsd",
     optional_nullable(grapt_schema::tri_state_ledger::U3aPromptDelivery) delivery: SessionPendingUserDtoDelivery => "delivery",
     optional_nullable(grapt_schema::tri_state_ledger::U3aPromptResume) resume: bool => "resume",
 } }

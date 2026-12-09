@@ -9,6 +9,7 @@ mod endpoint;
 mod error;
 #[cfg(test)]
 mod listing_tests;
+pub mod pricing;
 pub mod refresh;
 mod supplement;
 pub use compatible::{replays_reasoning_content, self_hosted};

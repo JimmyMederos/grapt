@@ -204,6 +204,11 @@ impl ServerApplication {
         let max_steps =
             grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
                 .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        let max_budget_usd =
+            grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
+                .map_err(|error| {
+                    SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
+                })?;
         let origin = if seat_startup {
             grapt_session::inbox::UserInputOrigin::SeatStartup
         } else {
@@ -229,6 +234,7 @@ impl ServerApplication {
                             images: &admitted_images,
                             origin,
                             max_steps,
+                            max_budget_usd,
                         },
                     )
                     .map_err(|error| error.to_string())?;
@@ -280,6 +286,10 @@ impl ServerApplication {
         })?;
         let _ = grapt_session::inbox::admission::options::max_steps(request.get("metadata"))
             .map_err(|error| SessionPromptApplicationError::InvalidRequest(invalid(error)))?;
+        grapt_session::inbox::admission::options::parse_usd_limit(request.get("maxBudgetUsd"))
+            .map_err(|error| {
+                SessionPromptApplicationError::InvalidRequest(invalid(error.to_string()))
+            })?;
         let record = self.prompt_record(session)?;
         if record.launch.is_none() {
             self.launches

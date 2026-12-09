@@ -145,6 +145,7 @@
   },
   "grapt-runtime": {
    "deps": [
+    "grapt-connections",
     "grapt-provider",
     "grapt-session",
     "grapt-store",

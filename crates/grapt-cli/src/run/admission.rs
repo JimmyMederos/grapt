@@ -17,6 +17,11 @@ impl Runner {
         self
     }
 
+    pub(crate) fn with_max_budget_usd(mut self, limit: Option<grapt_types::UsdLimit>) -> Self {
+        self.max_budget_usd = limit;
+        self
+    }
+
     pub(super) async fn admit_prompt(
         &self,
         session: &SessionId,
@@ -39,12 +44,15 @@ impl Runner {
         // Non-idempotent admission is never hidden behind transport retry.
         Ok(self
             .client
-            .prompt_with_input_id(
+            .prompt_with_options(
                 session,
                 prompt,
                 &self.images,
-                self.max_steps,
-                self.input_id.as_ref(),
+                crate::client::prompt::PromptOptions {
+                    max_steps: self.max_steps,
+                    max_budget_usd: self.max_budget_usd,
+                    input_id: self.input_id.as_ref(),
+                },
             )
             .await?)
     }

@@ -66,6 +66,10 @@ pub enum CommandError {
     BackgroundTarget,
     #[error("--max-steps requires an integer from 1 to 4294967295 and cannot be combined with --resident")]
     MaxSteps,
+    #[error("--max-budget-usd must be a finite positive USD amount")]
+    MaxBudgetUsd,
+    #[error("--max-budget-usd requires a foreground run without --resident")]
+    BudgetTarget,
     #[error("--resident requires --jsonl and cannot be combined with --background")]
     ResidentOutput,
     #[error("session identity is invalid")]

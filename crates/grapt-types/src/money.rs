@@ -180,6 +180,29 @@ impl MoneyUsd {
     }
 }
 
+/// Public execution failure names carried by budgeted runs.
+pub const USD_BUDGET_EXCEEDED: &str = "UsdBudgetExceeded";
+pub const USD_BUDGET_UNVERIFIABLE: &str = "UsdBudgetUnverifiable";
+
+/// A finite, strictly positive USD limit explicitly chosen for one run.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct UsdLimit(MoneyUsd);
+
+impl Eq for UsdLimit {}
+
+impl UsdLimit {
+    pub fn new(value: f64) -> Option<Self> {
+        MoneyUsd::new(value)
+            .ok()
+            .filter(|amount| *amount > MoneyUsd::ZERO)
+            .map(Self)
+    }
+
+    pub fn amount(self) -> MoneyUsd {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MoneyError, MoneyUsd, NonFinite};

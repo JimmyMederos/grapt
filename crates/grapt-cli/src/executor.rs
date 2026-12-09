@@ -103,6 +103,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             reasoning_effort,
             selection,
             max_steps,
+            max_budget_usd,
             fork,
             ephemeral,
             background,
@@ -125,6 +126,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 reasoning_effort,
                 selection,
                 max_steps,
+                max_budget_usd,
                 fork,
                 worktree,
                 preset,
@@ -188,6 +190,7 @@ struct PromptRun {
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     fork: bool,
     worktree: Option<std::path::PathBuf>,
     preset: Option<&'static str>,
@@ -211,6 +214,7 @@ impl PromptRun {
             reasoning_effort,
             selection,
             max_steps,
+            max_budget_usd,
             fork,
             worktree,
             preset,
@@ -286,6 +290,7 @@ impl PromptRun {
                     .with_reasoning_effort(reasoning_effort)
                     .with_selection(selection)
                     .with_max_steps(max_steps)
+                    .with_max_budget_usd(max_budget_usd)
                     .with_fork(fork)
                     .with_worktree(worktree)
                     .with_preset(preset)
@@ -348,7 +353,7 @@ async fn run_foreground(
     }
     match (result, sink) {
         (Ok(receipt), Some(mut sink)) => receipt_exit(&mut sink, &receipt),
-        (Err(error), Some(mut sink)) => diagnostic_exit(&mut sink, error.exit_class(), &error),
+        (Err(error), Some(mut sink)) => run_error_exit(&mut sink, &error),
         // The output stayed with a write its reader is not
         // draining; the exit code alone reports the outcome.
         (Ok(receipt), None) => receipt.exit.code(),
@@ -1096,6 +1101,17 @@ fn receipt_exit<O: Write, E: Write>(output: &mut BoundedOutput<O, E>, receipt: &
         }
     }
     receipt.exit.code()
+}
+
+fn run_error_exit<O: Write, E: Write>(output: &mut BoundedOutput<O, E>, error: &RunError) -> u8 {
+    if output.mode() != OutputMode::Text {
+        if let Some(outcome) = error.budget_outcome() {
+            if let Err(error) = output.machine(&outcome) {
+                return output_failure(output, error);
+            }
+        }
+    }
+    diagnostic_exit(output, error.exit_class(), error)
 }
 
 fn diagnostic_exit<O: Write, E: Write>(

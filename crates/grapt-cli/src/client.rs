@@ -10,7 +10,7 @@ mod exchange;
 mod hook_import;
 mod in_process;
 mod mcp;
-mod prompt;
+pub(crate) mod prompt;
 mod reasoning;
 pub(crate) mod route;
 mod seat;

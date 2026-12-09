@@ -80,6 +80,10 @@ pub enum RunError {
     Convergence(#[from] ConvergenceError),
     #[error("the Session's execution failed: {0}")]
     Execution(String),
+    #[error("{0}")]
+    BudgetExceeded(String),
+    #[error("{0}")]
+    BudgetUnverifiable(String),
     #[error("the final assistant response did not match --output-schema: {0}")]
     OutputSchema(#[source] grapt_schema::SchemaError),
     #[error("the run produced no completed final assistant response for --output-schema")]
@@ -98,6 +102,48 @@ pub enum RunError {
 }
 
 impl RunError {
+    pub(super) fn from_execution(
+        failure: crate::render::ExecutionFailure<'_>,
+        budget: Option<grapt_types::UsdLimit>,
+    ) -> Self {
+        let message = match failure {
+            crate::render::ExecutionFailure::Assistant(message) => {
+                return Self::Execution(message.to_owned())
+            }
+            crate::render::ExecutionFailure::System(message) => message,
+        };
+        // The durable system notice displays the public name for a named
+        // refusal. Match that name, independently of the diagnostic prose.
+        if budget.is_some() {
+            match message
+                .strip_prefix("Execution failed (")
+                .and_then(|named| named.split_once("): "))
+            {
+                Some((grapt_types::USD_BUDGET_EXCEEDED, detail)) => {
+                    return Self::BudgetExceeded(detail.to_owned())
+                }
+                Some((grapt_types::USD_BUDGET_UNVERIFIABLE, detail)) => {
+                    return Self::BudgetUnverifiable(detail.to_owned())
+                }
+                _ => {}
+            }
+        }
+        Self::Execution(message.to_owned())
+    }
+
+    pub(crate) fn budget_outcome(&self) -> Option<serde_json::Value> {
+        let (kind, message) = match self {
+            Self::BudgetExceeded(message) => ("budget_exceeded", message),
+            Self::BudgetUnverifiable(message) => ("budget_unverifiable", message),
+            _ => return None,
+        };
+        Some(serde_json::json!({
+            "schema": "grapt.cli.budget-outcome.v1",
+            "type": kind,
+            "message": message,
+        }))
+    }
+
     pub const fn exit_class(&self) -> ExitClass {
         match self {
             Self::Output(_) => ExitClass::Output,

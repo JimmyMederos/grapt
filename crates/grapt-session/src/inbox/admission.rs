@@ -946,6 +946,7 @@ impl<S: InboxStore> Inbox<S> {
                 images,
                 origin,
                 max_steps: None,
+                max_budget_usd: None,
             },
         )
     }

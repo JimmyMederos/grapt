@@ -5,6 +5,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 use tokio::sync::mpsc;
 
@@ -18,8 +19,10 @@ async fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     let endpoint = format!("http://{}/v1", listener.local_addr()?);
     let (capture, mut requests) = mpsc::channel(8);
     let server = tokio::spawn(async move {
+        let budget_calls = AtomicUsize::new(0);
         while let Ok((stream, _)) = listener.accept().await {
-            let handler = hyper::service::service_fn(|request| respond(request, &capture));
+            let handler =
+                hyper::service::service_fn(|request| respond(request, &capture, &budget_calls));
             let _served = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), handler)
@@ -45,7 +48,9 @@ async fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     ] {
         assert!(content.contains(expected), "{content}");
     }
-    let _mismatch_request = requests.try_recv()?;
+    for _ in 0..3 {
+        requests.try_recv()?;
+    }
     assert!(
         requests.try_recv().is_err(),
         "an invalid input reached the provider"
@@ -66,15 +71,15 @@ fn exercise(endpoint: String) -> TestResult {
     fs::write(scratch.0.join("schema.json"), MISMATCH)?;
 
     let service = text(&profile)?;
-    let run = |flags: &[&str]| {
+    let run = |prompt, flags: &[&str]| {
         let mut args = vec!["run", "--embedded", "--ephemeral", "--service", service];
-        args.extend(["--product", APP, "Give the result."]);
+        args.extend(["--product", APP, prompt]);
         args.extend_from_slice(flags);
         scratch.run(&args)
     };
     let mut flags = vec!["--output-schema", SCHEMA, "--json"];
     flags.extend(["--file", "sample.txt", "-f", "other.txt"]);
-    let (status, stdout, stderr) = run(&flags)?;
+    let (status, stdout, stderr) = run("Give the result.", &flags)?;
     assert!(status.success(), "{stderr}");
     assert_eq!(serde_json::from_str::<Value>(&stdout)?, json!({"count":2}));
 
@@ -88,18 +93,27 @@ fn exercise(endpoint: String) -> TestResult {
             "invalid --output-schema",
         ),
         (["--file", "absent.txt"], "cannot read absent.txt"),
+        (["--max-budget-usd", "NaN"], "finite positive USD amount"),
     ] {
-        let (status, stdout, stderr) = run(&flags)?;
+        let (status, stdout, stderr) = run("Give the result.", &flags)?;
         assert!(!status.success());
         assert!(stdout.is_empty(), "{stdout}");
         assert!(stderr.contains(diagnostic), "{stderr}");
     }
+    let flags = ["--max-budget-usd", "0.006", "--jsonl"];
+    let (status, stdout, stderr) = run("Budget probe", &flags)?;
+    assert!(!status.success(), "{stderr}");
+    let outcome: Value =
+        serde_json::from_str(stdout.lines().next_back().ok_or("budget outcome missing")?)?;
+    assert_eq!(outcome["type"], "budget_exceeded", "{stderr}");
+    assert!(stderr.contains("$0.0088"), "{stderr}");
     Ok(())
 }
 
 async fn respond(
     request: Request<Incoming>,
     capture: &mpsc::Sender<Value>,
+    budget_calls: &AtomicUsize,
 ) -> TestResult<Response<Channel<Bytes, io::Error>>> {
     assert_eq!(request.uri().path(), "/v1/chat/completions");
     let bytes = Limited::new(request.into_body(), 128 * 1024)
@@ -108,21 +122,27 @@ async fn respond(
         .to_bytes();
     let body: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(body["model"], "gpt-5.6");
+    let finish = if body["messages"].to_string().contains("Budget probe")
+        && budget_calls.fetch_add(1, Ordering::Relaxed) < 2
+    {
+        "length"
+    } else {
+        "stop"
+    };
     capture.try_send(body)?;
+    let finish =
+        format!(r#"data: {{"choices":[{{"index":0,"delta":{{}},"finish_reason":"{finish}"}}]}}"#);
     let frames = [
         r#"data: {"choices":[{"index":0,"delta":{"content":"{\"count\":2}"},"finish_reason":null}]}"#,
-        r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
-        r#"data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020}}"#,
+        &finish,
+        r#"data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}"#,
         "data: [DONE]",
     ];
+    let frames = frames.map(|frame| Bytes::from(format!("{frame}\n\n")));
     let (mut sender, body) = Channel::new(1);
     tokio::spawn(async move {
         for frame in frames {
-            if sender
-                .send_data(Bytes::from(format!("{frame}\n\n")))
-                .await
-                .is_err()
-            {
+            if sender.send_data(frame).await.is_err() {
                 break;
             }
         }

@@ -157,6 +157,7 @@ pub struct Runner {
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     fork: bool,
     worktree: Option<std::path::PathBuf>,
     preset: Option<&'static str>,
@@ -183,6 +184,7 @@ impl Runner {
             reasoning_effort: None,
             selection: crate::StartupSelection::default(),
             max_steps: None,
+            max_budget_usd: None,
             fork: false,
             worktree: None,
             preset: None,
@@ -273,6 +275,7 @@ impl Runner {
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             max_steps: self.max_steps,
+            max_budget_usd: self.max_budget_usd,
             fork: self.fork,
             worktree: self.worktree.clone(),
             preset: self.preset,
@@ -351,7 +354,7 @@ impl Runner {
                 true,
             )
             .await?;
-        let run = if self.output_schema.is_some() {
+        let run = if self.output_schema.is_some() || self.max_budget_usd.is_some() {
             // A later admitted user input owns its own answer, even if it
             // settles before the watcher can read this turn's durable rows.
             run.rsplit(|row| matches!(row, SessionMessageInfoDto::User(_)))
@@ -361,7 +364,7 @@ impl Runner {
             &run
         };
         if let Some(failure) = execution_failure(run) {
-            return Err(RunError::Execution(failure));
+            return Err(RunError::from_execution(failure, self.max_budget_usd));
         }
         if let Some(schema) = &self.output_schema {
             let answer =

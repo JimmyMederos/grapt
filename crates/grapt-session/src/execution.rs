@@ -121,6 +121,10 @@ pub enum Failure {
         spent: u32,
         granted: u32,
     },
+    /// The estimated spend reached this run's USD limit.
+    UsdBudgetExceeded(String),
+    /// Pricing or usage was unavailable for an opted-in USD limit.
+    UsdBudgetUnverifiable(String),
     /// Automatic continuation reached its total output-recovery ceiling.
     OutputLimit,
     /// A bounded provider-slot wait or queue limit, safe to retry from history.
@@ -164,6 +168,8 @@ impl Failure {
                     policy.as_str()
                 ),
             ),
+            Self::UsdBudgetExceeded(detail) => (grapt_types::USD_BUDGET_EXCEEDED, bounded_refusal(detail)),
+            Self::UsdBudgetUnverifiable(detail) => (grapt_types::USD_BUDGET_UNVERIFIABLE, bounded_refusal(detail)),
             Self::OutputLimit => ("ExecutionFailed", "The response reached the output limit and used its two automatic continuation Steps (at most ten extra physical attempts). Partial output is kept in the Session; send a new input to continue.".to_owned()),
             Self::ProviderCapacity => ("ProviderCapacity", "The provider slot wait reached its bound. This is retryable; work so far is kept in the Session. Send a follow-up prompt, or use followup_task to resume this child.".to_owned()),
             Self::ContextCapacity => ("ContextLimit", "Local context preparation is temporarily busy. The Session keeps its work so far. Send a follow-up prompt to retry.".to_owned()),
@@ -221,11 +227,9 @@ pub struct PublicFailure {
 }
 
 impl PublicFailure {
-    /// Whether the stored name is one of this build's own public failure
-    /// vocabulary, so the product may render it with the wording it owns.
-    /// A row carrying any other name — whatever build wrote it — is still
-    /// projected, and the display layer says so by rendering the stored
-    /// name instead of hiding it.
+    /// The existing names whose history presentation omits the type.
+    /// New failure types and types from later builds keep their names in
+    /// that projection.
     pub fn is_known_name(&self) -> bool {
         matches!(
             self.name.as_str(),

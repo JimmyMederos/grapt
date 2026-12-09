@@ -7,6 +7,7 @@ pub struct UserInputOptions<'a> {
     pub images: &'a [ArtifactRef],
     pub origin: UserInputOrigin,
     pub max_steps: Option<NonZeroU32>,
+    pub max_budget_usd: Option<grapt_types::UsdLimit>,
 }
 
 impl UserInputOptions<'_> {
@@ -17,6 +18,10 @@ impl UserInputOptions<'_> {
         }
         if let Some(maximum) = self.max_steps {
             metadata.get_or_insert_with(|| json!({}))["maxSteps"] = json!(maximum.get());
+        }
+        if let Some(limit) = self.max_budget_usd {
+            metadata.get_or_insert_with(|| json!({}))["maxBudgetUsd"] =
+                json!(limit.amount().amount());
         }
         Ok(metadata)
     }
@@ -33,4 +38,28 @@ pub fn max_steps(metadata: Option<&Value>) -> Result<Option<NonZeroU32>, &'stati
         .and_then(NonZeroU32::new)
         .map(Some)
         .ok_or("maxSteps must be an integer from 1 to 4294967295")
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("maxBudgetUsd must be a finite positive USD amount")]
+pub struct InvalidUsdBudget;
+
+/// Missing means uncapped. A malformed present cap is a refusal.
+pub fn max_budget_usd(
+    metadata: Option<&Value>,
+) -> Result<Option<grapt_types::UsdLimit>, InvalidUsdBudget> {
+    parse_usd_limit(metadata.and_then(|value| value.get("maxBudgetUsd")))
+}
+
+pub fn parse_usd_limit(
+    value: Option<&Value>,
+) -> Result<Option<grapt_types::UsdLimit>, InvalidUsdBudget> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    value
+        .as_f64()
+        .and_then(grapt_types::UsdLimit::new)
+        .map(Some)
+        .ok_or(InvalidUsdBudget)
 }

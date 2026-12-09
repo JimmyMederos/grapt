@@ -130,6 +130,7 @@ pub enum CliCommand {
         reasoning_effort: Option<String>,
         selection: crate::StartupSelection,
         max_steps: Option<std::num::NonZeroU32>,
+        max_budget_usd: Option<grapt_types::UsdLimit>,
         /// Fork the selected Session and run in the child (`--fork`).
         fork: bool,
         /// Keep session and harness state in memory for this foreground run.
@@ -258,6 +259,7 @@ struct Parsed {
     reasoning_effort: Option<String>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
+    max_budget_usd: Option<grapt_types::UsdLimit>,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
     auto: AutoReply,
@@ -380,6 +382,14 @@ impl Parsed {
                     .map_err(|_| CommandError::MaxSteps)?;
                 assign(&mut self.max_steps, maximum, "--max-steps")?;
             }
+            "--max-budget-usd" => {
+                let limit = string_value(arguments, index, "--max-budget-usd")?
+                    .parse()
+                    .ok()
+                    .and_then(grapt_types::UsdLimit::new)
+                    .ok_or(CommandError::MaxBudgetUsd)?;
+                assign(&mut self.max_budget_usd, limit, "--max-budget-usd")?;
+            }
             "--worktree" => assign(
                 &mut self.worktree,
                 path_value(arguments, index, "--worktree")?,
@@ -432,6 +442,7 @@ impl Parsed {
             || self.reasoning_effort.is_some()
             || !self.selection.is_empty()
             || self.max_steps.is_some()
+            || self.max_budget_usd.is_some()
             || self.has(Flag::Fork)
             || self.has(Flag::Ephemeral)
             || self.has(Flag::Background)
@@ -535,6 +546,11 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
     {
         return Err(CommandError::OutputSchemaTarget);
     }
+    if parsed.max_budget_usd.is_some()
+        && (parsed.has(Flag::Background) || parsed.has(Flag::Resident))
+    {
+        return Err(CommandError::BudgetTarget);
+    }
     let words = message(&parsed.message);
     let prompt = match (
         parsed.prompt.as_ref(),
@@ -586,6 +602,7 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         reasoning_effort: parsed.reasoning_effort.clone(),
         selection: parsed.selection.clone(),
         max_steps: parsed.max_steps,
+        max_budget_usd: parsed.max_budget_usd,
         fork: parsed.has(Flag::Fork),
         ephemeral: parsed.has(Flag::Ephemeral),
         background: parsed.has(Flag::Background),

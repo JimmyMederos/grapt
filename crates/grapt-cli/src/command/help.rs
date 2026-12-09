@@ -217,6 +217,9 @@ Other run options:
                            Repeat for up to four files and images combined.
       --output-schema <path-or-json>
                            Validate the final JSON response and print it alone.
+      --max-budget-usd <USD>
+                           Stop at the estimated USD limit using provider usage
+                           and bundled model prices.
   --ephemeral             Memory-only session/harness state; foreground headless only.
                           Requires --embedded --service <existing-provider-profile>
                           --product <binary> and a new session. No --project, fork,

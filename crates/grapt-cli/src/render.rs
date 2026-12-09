@@ -119,9 +119,14 @@ fn mcp_notice(row: &SessionMessageInfoDto) -> Option<(String, &str)> {
     })
 }
 
+pub(crate) enum ExecutionFailure<'a> {
+    System(&'a str),
+    Assistant(&'a str),
+}
+
 /// Prefer the execution's durable failure notice, which can carry the
 /// provider's reason alongside an assistant row with only a failure class.
-pub(crate) fn execution_failure(run: &[SessionMessageInfoDto]) -> Option<String> {
+pub(crate) fn execution_failure(run: &[SessionMessageInfoDto]) -> Option<ExecutionFailure<'_>> {
     let notice = run.iter().find_map(|row| {
         let SessionMessageInfoDto::System(system) = row else {
             return None;
@@ -131,19 +136,17 @@ pub(crate) fn execution_failure(run: &[SessionMessageInfoDto]) -> Option<String>
             .as_present()
             .and_then(|metadata| serde_json::to_value(metadata).ok())
             .is_some_and(|metadata| metadata["executionFailure"] == true);
-        failed.then(|| system.text().get().as_str())
+        failed.then(|| ExecutionFailure::System(system.text().get().as_str()))
     });
-    notice
-        .or_else(|| {
-            run.iter().rev().find_map(|row| match row {
-                SessionMessageInfoDto::Assistant(assistant) => assistant
-                    .error()
-                    .as_present()
-                    .map(|error| error.message().get().as_str()),
-                _ => None,
-            })
+    notice.or_else(|| {
+        run.iter().rev().find_map(|row| match row {
+            SessionMessageInfoDto::Assistant(assistant) => assistant
+                .error()
+                .as_present()
+                .map(|error| ExecutionFailure::Assistant(error.message().get().as_str())),
+            _ => None,
         })
-        .map(str::to_owned)
+    })
 }
 
 /// The not-run-yet notice for `admitted`: its prompt stays queued because
