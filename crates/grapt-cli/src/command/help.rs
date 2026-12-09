@@ -208,6 +208,8 @@ service starts when none is running):
 
 Session (choose at most one; omitted means new):
   --new
+      --plan, --mode plan                  Plan with read-only tools.
+      --mode implement                    Approve implementation with the Session's preset.
   -m, --model <provider/model>             Select for a new session only.
   --agent <id>                            Select for a new session only.
   -s, --session <id>                       Exact existing session.

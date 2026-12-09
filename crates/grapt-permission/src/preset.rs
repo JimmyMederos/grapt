@@ -319,6 +319,7 @@ const OWNER_FLOOR: &[Builtin] = &concat::<30>(&[
 pub enum LayerName {
     /// An explicit preset selection, never a configurable rule source.
     Bypass,
+    Plan,
     Owner,
     Preset,
     Config,
@@ -331,6 +332,7 @@ impl LayerName {
     pub fn label(self) -> &'static str {
         match self {
             Self::Bypass => "bypass",
+            Self::Plan => "plan",
             Self::Owner => "owner",
             Self::Preset => "preset",
             Self::Config => "configured",
@@ -360,6 +362,16 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Planning constrains even a Session with an explicit bypass preset.
+    pub fn plan() -> Self {
+        Self {
+            name: LayerName::Plan,
+            rules: Vec::new(),
+            floor: true,
+            compose: Compose::Narrow,
+        }
+    }
+
     pub fn owner() -> Self {
         Self {
             name: LayerName::Owner,
@@ -476,6 +488,14 @@ fn path_action(action: &str) -> bool {
 /// or the owner floor's; across resources the strictest result wins; with no
 /// opinion anywhere, ask.
 pub fn decide(action: &str, resources: &[&str], layers: &[Layer]) -> Decision {
+    if layers.iter().any(|layer| layer.name == LayerName::Plan)
+        && !crate::session_mode::READ_ACTIONS.contains(&action)
+    {
+        return Decision {
+            effect: Effect::Deny,
+            layer: Some(LayerName::Plan),
+        };
+    }
     if bypasses(layers) {
         return Decision {
             effect: Effect::Allow,

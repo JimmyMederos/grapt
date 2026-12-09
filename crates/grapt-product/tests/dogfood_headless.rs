@@ -834,6 +834,10 @@ mod stateengine_native;
 #[path = "dogfood_headless/preset_launch.rs"]
 mod preset_launch;
 
+#[cfg(unix)]
+#[path = "dogfood_headless/plan_mode.rs"]
+mod plan_mode;
+
 #[path = "dogfood_headless/permission_presets.rs"]
 mod permission_presets;
 

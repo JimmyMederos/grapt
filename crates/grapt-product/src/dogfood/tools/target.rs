@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) enum EffectTarget {
     Plan,
+    PlanGit(grapt_permission::session_mode::GitInspection),
     Ask(ask::Arguments),
     AgentFollowup {
         target: SessionId,

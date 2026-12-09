@@ -109,11 +109,7 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         command.args(["--jsonl", "hello"]);
         let (exit, stdout, stderr) = scratch.finish(command)?;
         assert_eq!(exit.success(), b > 0, "{stdout}{stderr}");
-        let primary_tier = if c > 0 {
-            Some("flex")
-        } else {
-            (b > 0).then_some("priority")
-        };
+        let primary_tier = (c > 0).then_some("flex").or((b > 0).then_some("priority"));
         assert_wire(&primary, a, "openai", primary_tier);
         assert_wire(&secondary, b, "custom", None);
         assert_wire(&third, c, "third", Some("flex"));

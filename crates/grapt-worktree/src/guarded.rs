@@ -4,6 +4,9 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod inspection;
 
+mod inspection_data;
+pub(super) use inspection_data::read_inspection_data;
+
 use std::collections::BTreeSet;
 use std::fs::File;
 #[cfg(windows)]
@@ -50,6 +53,10 @@ pub(super) fn read(root: &Path, relative: &Path, limit: usize) -> Result<Vec<u8>
             .file_name()
             .ok_or_else(|| WorktreeError::NotStarted("file path has no name".into()))?,
     )?;
+    bounded_read(file, relative, limit)
+}
+
+fn bounded_read(file: File, relative: &Path, limit: usize) -> Result<Vec<u8>, WorktreeError> {
     let metadata = file
         .metadata()
         .map_err(|e| WorktreeError::NotStarted(e.to_string()))?;

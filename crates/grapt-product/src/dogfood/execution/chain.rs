@@ -204,7 +204,9 @@ impl LiveLocation {
         admitted: &Admitted,
     ) -> Result<Arc<HookRuntime>, LocationError> {
         let refusal = |reason: String| self.refused(session, reason);
-        let hooks = Arc::new(
+        let hooks = Arc::new(if admitted.policy.mode == grapt_types::SessionMode::Plan {
+            HookRuntime::disabled(&admitted.tool_root)
+        } else {
             self.load_hooks(&admitted.tool_root)
                 .map_err(|error| refusal(error.to_string()))?
                 .with_notices(crate::dogfood::hooks::NoticeContext {
@@ -214,8 +216,8 @@ impl LiveLocation {
                     scope: grapt_session::notice::LifecycleHookScope::Execution(
                         admitted.principal.execution.clone(),
                     ),
-                }),
-        );
+                })
+        });
         let child = self
             .access
             .is_child(session)
@@ -436,7 +438,11 @@ impl LiveLocation {
                 Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
             ))
             .with_lifecycle(Arc::clone(&opening.hooks), session.clone());
-        if let Some(generation) = self.plugins.generation() {
+        if let Some(generation) = self
+            .plugins
+            .generation()
+            .filter(|_| opening.admitted.policy.mode == grapt_types::SessionMode::Implement)
+        {
             plan = plan.with_context_hook(
                 Arc::clone(&self.plugins),
                 generation,

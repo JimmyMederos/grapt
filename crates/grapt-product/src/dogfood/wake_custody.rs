@@ -28,12 +28,6 @@ pub(in crate::dogfood) enum WakeError {
     DrainUnavailable(#[source] tokio::sync::AcquireError),
     #[error("the Session wake capacity is unavailable")]
     SessionCapacity,
-    #[error("Session stop is in progress; wait for its completion")]
-    StopInProgress,
-    #[error("the Session has an admitted wake; wait for it before rewinding")]
-    AdmittedWake,
-    #[error("the Session has an admitted wake; wait for it before rewinding")]
-    IdleCapacity(#[source] tokio::sync::TryAcquireError),
     #[error("the active execution identity changed")]
     ExecutionChanged,
     #[error("Session stop is in progress; retry the prompt after it completes")]
@@ -62,6 +56,18 @@ pub(in crate::dogfood) enum WakeError {
     RestartCancelled,
     #[error("Interrupted execution has not released custody; the message remains queued.")]
     RestartTimeout(#[source] tokio::time::error::Elapsed),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum IdleReservationError {
+    #[error("the Session wake capacity is unavailable")]
+    ServiceCapacity,
+    #[error("Session stop is in progress; wait for its completion")]
+    Stopping,
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
+    AdmittedWork,
+    #[error("the Session has an admitted wake; wait for it before rewinding")]
+    Permits(#[source] tokio::sync::TryAcquireError),
 }
 
 impl From<WakeError> for String {
@@ -459,17 +465,17 @@ impl WakeSlots {
         self.1.claim(message)
     }
 
-    fn slot(&self, key: SlotKey) -> Result<Arc<Slot>, WakeError> {
+    fn slot(&self, key: SlotKey) -> Option<Arc<Slot>> {
         let mut slots = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         slots.retain(|_, slot| slot.strong_count() > 0);
-        Ok(match slots.get(&key).and_then(Weak::upgrade) {
+        Some(match slots.get(&key).and_then(Weak::upgrade) {
             Some(slot) => slot,
             None => {
                 if slots.len() >= 2 * MAX_ACTIVE_EXECUTIONS {
-                    return Err(WakeError::SessionCapacity);
+                    return None;
                 }
                 let slot = Arc::new(Slot {
                     custody: Arc::new(tokio::sync::Mutex::new(())),
@@ -493,19 +499,21 @@ impl WakeSlots {
     pub(in crate::dogfood) fn reserve_idle(
         &self,
         session: &SessionId,
-    ) -> Result<IdleReservation, WakeError> {
-        let slot = self.slot(SlotKey::Session(session.clone()))?;
+    ) -> Result<IdleReservation, IdleReservationError> {
+        let slot = self
+            .slot(SlotKey::Session(session.clone()))
+            .ok_or(IdleReservationError::ServiceCapacity)?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stopping {
-            return Err(WakeError::StopInProgress);
+            return Err(IdleReservationError::Stopping);
         }
         state.waiters.retain(|waiter| waiter.strong_count() > 0);
         if !state.waiters.is_empty() {
-            return Err(WakeError::AdmittedWake);
+            return Err(IdleReservationError::AdmittedWork);
         }
         let capacity = Arc::clone(&slot.capacity)
             .try_acquire_many_owned(PER_SESSION as u32)
-            .map_err(WakeError::IdleCapacity)?;
+            .map_err(IdleReservationError::Permits)?;
         state.idle = true;
         drop(state);
         Ok(IdleReservation {
@@ -524,7 +532,9 @@ impl WakeSlots {
         expected: Option<&ExecutionId>,
         interrupt: impl FnOnce() -> Result<(Option<ExecutionId>, T), E>,
     ) -> Result<StopAdmission<T>, StopAdmissionError<E>> {
-        let slot = self.slot(SlotKey::Session(session.clone()))?;
+        let slot = self
+            .slot(SlotKey::Session(session.clone()))
+            .ok_or(WakeError::SessionCapacity)?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(flight) = &mut state.stop {
             if expected.is_some_and(|expected| Some(expected) != flight.execution.as_ref()) {
@@ -562,7 +572,9 @@ impl WakeSlots {
         &self,
         session: &SessionId,
     ) -> Result<WakeReservation, WakeError> {
-        let slot = self.slot(SlotKey::Session(session.clone()))?;
+        let slot = self
+            .slot(SlotKey::Session(session.clone()))
+            .ok_or(WakeError::SessionCapacity)?;
         let mut state = slot.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.stopping {
             return Err(WakeError::PromptDuringStop);
@@ -973,7 +985,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rewind_reservation_excludes_active_and_admitted_wakes() -> Result<(), String> {
+    async fn rewind_reservation_excludes_active_and_admitted_wakes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let slots = WakeSlots::default();
         let session: SessionId = "ses_rewind_idle"
             .parse()

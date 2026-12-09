@@ -331,6 +331,7 @@ pub(super) fn needs_interactive_approver(tool: &str) -> bool {
     matches!(tool, ask::TOOL | sandbox_access::TOOL)
 }
 
+mod plan_mode;
 mod sandbox_access;
 mod target;
 use target::{EffectTarget, PreparedEffect};
@@ -553,6 +554,11 @@ impl PermissionToolRunner {
                             grapt_permission::PermissionHttpError::ApprovalUnavailable
                         ) {
                             ToolFailureReason::ApprovalUnavailable
+                        } else if matches!(
+                            error,
+                            grapt_permission::PermissionHttpError::Denied { layer: "plan", .. }
+                        ) {
+                            ToolFailureReason::PlanMode
                         } else {
                             ToolFailureReason::AuthorityUnavailable
                         };
@@ -990,6 +996,8 @@ fn decode_tool_input<T: for<'de> Deserialize<'de>>(
 
 #[derive(Debug, thiserror::Error)]
 enum PreparationError {
+    #[error("{}", grapt_permission::session_mode::REFUSAL)]
+    PlanMode,
     #[error("{0}")]
     Existing(String),
     #[error("{0}")]
