@@ -3,13 +3,14 @@ name = "grapt-tools"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Bounded diagnostics, public-web fetching, and JavaScript tool execution"
+description = "Bounded diagnostics, document tools, public-web fetching, and JavaScript execution"
 
 [features]
-codemode = ["dep:grapt-types", "dep:rquickjs", "dep:serde", "dep:serde_json", "dep:thiserror"]
-web = ["dep:htmd", "dep:markup5ever_rcdom", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:thiserror", "dep:tokio", "dep:url"]
+codemode = ["dep:grapt-types", "dep:rquickjs"]
+web = ["dep:htmd", "dep:markup5ever_rcdom", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio", "dep:url"]
 
 [dependencies]
+flate2 = { workspace = true }
 grapt-types = { path = "../grapt-types", optional = true }
 htmd = { version = "=0.5.4", optional = true }
 markup5ever_rcdom = { version = "=0.38.0", optional = true }
@@ -17,9 +18,9 @@ reqwest = { workspace = true, features = ["rustls-no-provider", "http2"], option
 rquickjs = { version = "=0.13.0", default-features = false, features = ["std"], optional = true }
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
-serde = { workspace = true, features = ["derive"], optional = true }
-serde_json = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "sync"], optional = true }
 url = { workspace = true, optional = true }
 
