@@ -678,7 +678,7 @@ impl PublishedConfig {
             bounds,
             source_bounds,
         )
-        .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
+        .map_err(|error| ConfigPublicationError::Load(error.into()))?;
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
@@ -743,7 +743,7 @@ impl PublishedConfig {
     ) -> Result<Self, ConfigPublicationError> {
         let (plan, bounds, source_bounds) = config_inputs(service_root)?;
         let session = ConfigSession::load(plan, reader, bounds, source_bounds)
-            .map_err(|error| ConfigPublicationError::Load(error.to_string().into()))?;
+            .map_err(|error| ConfigPublicationError::Load(error.into()))?;
         let generation = session.generation();
         let resolution = grapt_config::resolve(session.configuration());
         let mut spec = derive_spec_with_connections(&resolution, service_root, records)?;
@@ -926,3 +926,6 @@ impl PublishedConfig {
 mod derive;
 use derive::*;
 mod connections;
+
+#[cfg(test)]
+mod publication_error_tests;

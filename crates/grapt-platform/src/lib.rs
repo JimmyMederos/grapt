@@ -18,6 +18,9 @@ pub mod profile_configuration;
 mod provider_inputs;
 mod store;
 
+#[cfg(test)]
+mod scratch_root;
+
 use std::path::Path;
 
 use grapt_types::{ClockAuthority, IdAuthority, ResolvedModelTarget};

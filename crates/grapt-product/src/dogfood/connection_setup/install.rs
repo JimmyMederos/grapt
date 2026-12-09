@@ -187,13 +187,37 @@ fn replace_or_add(records: &mut Connections, proposed: Connection) {
 /// through [`std::error::Error::source`] instead of being folded into the
 /// message at this boundary.
 #[derive(Debug, thiserror::Error)]
-enum SelectionRefusal {
+pub(super) enum SelectionRefusal {
     #[error("{0}")]
     Diagnostic(&'static str),
     #[error("{0}")]
     Catalog(#[source] grapt_connections::catalog::CatalogError),
     #[error("{0}")]
     Inventory(#[source] grapt_platform::InventoryError),
+}
+
+/// Why installing a verified connection was refused. The selection refusal
+/// keeps its typed catalog/inventory causes through the worker; the wire DTO
+/// boundary is the only place either is rendered. Every other refusal
+/// arrives here already rendered at its point of failure.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum InstallRefusal {
+    #[error("{0}")]
+    Selection(#[from] SelectionRefusal),
+    #[error("{0}")]
+    Diagnostic(String),
+}
+
+impl From<&'static str> for InstallRefusal {
+    fn from(message: &'static str) -> Self {
+        Self::Diagnostic(message.to_owned())
+    }
+}
+
+impl From<String> for InstallRefusal {
+    fn from(message: String) -> Self {
+        Self::Diagnostic(message)
+    }
 }
 
 impl ConnectionSetup {
@@ -257,7 +281,7 @@ impl ConnectionSetup {
         before: Option<Connections>,
         source: KeySource,
         connection: ProviderId,
-    ) -> Result<(), String> {
+    ) -> Result<(), InstallRefusal> {
         let _protection = grapt_login::profile_security::ProtectionBatch::begin()
             .map_err(|_| "profile protection is unavailable")?;
         let _mutation = self
@@ -331,8 +355,7 @@ impl ConnectionSetup {
             ),
         };
         replace_or_add(&mut records, proposed);
-        self.select_default_model(&mut records, &connection, provider, &listing, model)
-            .map_err(|error| error.to_string())?;
+        self.select_default_model(&mut records, &connection, provider, &listing, model)?;
         let approval = grapt_platform::profile_configuration::ConnectionChange::prepare(
             &self.root,
             current.as_ref(),
@@ -357,6 +380,7 @@ impl ConnectionSetup {
         }
         .map_err(|error| error.to_string())?;
         self.publish_generation(prepared, approval, commit)
+            .map_err(InstallRefusal::from)
     }
 
     pub(super) fn prepare_generation(&self, records: &Connections) -> std::io::Result<Prepared> {
