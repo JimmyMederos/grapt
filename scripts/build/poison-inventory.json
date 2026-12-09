@@ -933,7 +933,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/background_child_tests.rs",
-   "line": 287,
+   "line": 290,
    "function": "prepare",
    "guard": "self.resume",
    "kind": "std-lock",
@@ -1185,7 +1185,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "let receipt = super::super::super::tools::image::prepare_input(png.into_inner())?;",
+   "snippet": "let receipt = crate::dogfood::tools::image::prepare_input(png.into_inner())",
    "test": true,
    "guard_type": null,
    "scope": "test",
@@ -1416,7 +1416,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 369,
+   "line": 377,
    "function": "set",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1433,7 +1433,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 379,
+   "line": 387,
    "function": "get",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1450,7 +1450,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/publication.rs",
-   "line": 390,
+   "line": 398,
    "function": "clear",
    "guard": "self.0",
    "kind": "std-lock",
@@ -1810,7 +1810,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/mcp/subscriptions.rs",
-   "line": 264,
+   "line": 262,
    "function": "track_resources",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -1827,7 +1827,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/mcp/subscriptions.rs",
-   "line": 279,
+   "line": 277,
    "function": "end_resource_subscriptions",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -1844,7 +1844,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/mcp/subscriptions.rs",
-   "line": 299,
+   "line": 297,
    "function": "close_resource_subscriptions",
    "guard": "self.resource_states",
    "kind": "std-lock",
@@ -2505,7 +2505,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_followup.rs",
-   "line": 29,
+   "line": 30,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2523,7 +2523,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_followup.rs",
-   "line": 45,
+   "line": 46,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2541,7 +2541,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_interrupt.rs",
-   "line": 24,
+   "line": 27,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2595,7 +2595,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_spawn.rs",
-   "line": 81,
+   "line": 84,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2613,7 +2613,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_spawn.rs",
-   "line": 82,
+   "line": 85,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2631,7 +2631,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/agent_spawn.rs",
-   "line": 91,
+   "line": 94,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2639,7 +2639,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "AgentId::new(name.into_inner()).ok_or_else(|| \"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\".to_owned())",
+   "snippet": "AgentId::new(name.into_inner()).ok_or(AgentSpawnError::InvalidAgentType)",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -2657,7 +2657,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "SubagentOperationId::new(cursor.into_inner())",
+   "snippet": "SubagentOperationId::new(cursor.into_inner()).ok_or(AgentListError::InvalidCursor)",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -2667,7 +2667,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/codemode/worker.rs",
-   "line": 154,
+   "line": 157,
    "function": "with_children_until",
    "guard": "self.children",
    "kind": "std-lock",
@@ -2684,7 +2684,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/effects.rs",
-   "line": 847,
+   "line": 871,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -2701,7 +2701,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/history.rs",
-   "line": 49,
+   "line": 52,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2719,7 +2719,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/read_history.rs",
-   "line": 47,
+   "line": 50,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2737,7 +2737,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/read_history.rs",
-   "line": 49,
+   "line": 52,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2755,7 +2755,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/read_history.rs",
-   "line": 58,
+   "line": 61,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -2773,7 +2773,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/shell_environment.rs",
-   "line": 312,
+   "line": 317,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",
@@ -2791,7 +2791,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/terminal/arguments.rs",
-   "line": 133,
+   "line": 134,
    "function": "decode_exec",
    "guard": null,
    "kind": "unresolved",
@@ -2809,7 +2809,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/terminal/arguments.rs",
-   "line": 152,
+   "line": 153,
    "function": "decode_stdin",
    "guard": null,
    "kind": "unresolved",
@@ -2845,7 +2845,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 235,
+   "line": 248,
    "function": "image_normalization_rejects_truncated_containers_and_never_upscales_metadata",
    "guard": null,
    "kind": "unresolved",
@@ -2863,7 +2863,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 286,
+   "line": 301,
    "function": "image_decoders_handle_each_format_and_bound_pixels_before_full_decode",
    "guard": null,
    "kind": "unresolved",
@@ -2881,7 +2881,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/tools/tests/image.rs",
-   "line": 341,
+   "line": 360,
    "function": "high_detail_rotates_exif_pixels_without_enlarging",
    "guard": null,
    "kind": "unresolved",

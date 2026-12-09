@@ -9,14 +9,14 @@ pub(super) fn prepare(
     published: &super::super::mcp::PublishedTools,
     input: &BoundedToolInput,
     nested: Option<grapt_runtime::NestedTools>,
-) -> Result<PreparedEffect, String> {
-    let args: ExecuteArguments = decode_input(input)?;
+) -> Result<PreparedEffect, CodeModeError> {
+    let args: ExecuteArguments = decode_tool_input(input)?;
     let _ = args.description;
     let request = catalog(published, args.code.0)?;
     if request.tools.is_empty() {
-        return Err("No CodeMode tools are available".into());
+        return Err(CodeModeError::NoTools);
     }
-    let nested = nested.ok_or("CodeMode requires supervised nested admission")?;
+    let nested = nested.ok_or(CodeModeError::Unsupervised)?;
     let resource = format!(
         "{}:{}",
         request.catalog.as_str(),
@@ -76,13 +76,13 @@ pub(super) fn argument_schema() -> String {
 // Tool_search declaration.
 pub(super) fn definition(
     published: &super::super::mcp::PublishedTools,
-) -> Result<Option<ToolDefinition>, String> {
+) -> Result<Option<ToolDefinition>, CodeModeError> {
     let request = catalog(published, String::new())?;
     if request.tools.is_empty() {
         return Ok(None);
     }
     let mut schema: serde_json::Value = serde_json::from_str(&ExecuteArguments::provider_schema())
-        .map_err(|_| "CodeMode argument schema encoding failed")?;
+        .map_err(CodeModeError::ArgumentSchema)?;
     schema["description"] = serde_json::Value::String(
         "Fresh bounded JavaScript guest for deferred MCP tools. Discover via catalog.search(query, limit) (ranked any-word search over names, descriptions and input schemas; default 8, max 16; omitted query lists names/short descriptions), then catalog.describe(name) for schemas. Built-in tools are called directly, outside this catalog. Call await tools[name](arguments) using the exact discovered name; return needed results. Catch individual rejected calls to inspect their {error,tool,message} refusal before deciding what to do next. Calls use ordinary approval. No imports, timers, filesystem, network or retained globals. Catalog queries execute no tools; unknown names are refused."
             .to_owned(),
@@ -101,7 +101,7 @@ pub(super) fn definition(
 fn catalog(
     published: &super::super::mcp::PublishedTools,
     code: String,
-) -> Result<ExecuteRequest, String> {
+) -> Result<ExecuteRequest, CodeModeError> {
     let mut tools = Vec::new();
     let mut identities = Vec::new();
     for definition in &published.definitions {
@@ -114,14 +114,14 @@ fn catalog(
         if ["__proto__", "constructor", "prototype", EXECUTE_TOOL]
             .contains(&definition.name.as_str())
         {
-            return Err("CodeMode catalog contains a reserved name".into());
+            return Err(CodeModeError::ReservedName);
         }
         // Every admitted name must fit 64 status rows in ordinary history,
         // including JSON escaping and room for the parent capture metadata.
         let row = serde_json::to_vec(&serde_json::json!({
             "tool":definition.name,"status":"completed"
         }))
-        .map_err(|_| "CodeMode progress encoding failed")?;
+        .map_err(CodeModeError::Progress)?;
         if row
             .len()
             .saturating_add(1)
@@ -129,13 +129,12 @@ fn catalog(
             .saturating_add(1024)
             > grapt_api::u3a::limits::MAX_METADATA_BYTES
         {
-            return Err("CodeMode tool name exceeds history progress capacity".into());
+            return Err(CodeModeError::NameTooLong);
         }
-        let input_schema = serde_json::from_str(&definition.input_schema)
-            .map_err(|_| "CodeMode schema is invalid JSON")?;
+        let input_schema =
+            serde_json::from_str(&definition.input_schema).map_err(CodeModeError::InputSchema)?;
         tools.push(CatalogTool {
-            name: ToolDefinitionId::new(&definition.name)
-                .ok_or("CodeMode tool identity invalid")?,
+            name: ToolDefinitionId::new(&definition.name).ok_or(CodeModeError::ToolIdentity)?,
             description: route
                 .description
                 .clone()
@@ -146,7 +145,7 @@ fn catalog(
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
-                .map_err(|_| "CodeMode output schema is invalid JSON")?,
+                .map_err(CodeModeError::OutputSchema)?,
         });
         let launch = grapt_store::event::canonical::canonical_hash_hex(&serde_json::json!({
             "program":route.launch.program,"arguments":route.launch.arguments,"cwd":route.launch.cwd,
@@ -162,12 +161,38 @@ fn catalog(
     let request = ExecuteRequest {
         code,
         tools,
-        catalog: ToolSchemaVersion::new(hash).ok_or("CodeMode catalog identity invalid")?,
+        catalog: ToolSchemaVersion::new(hash).ok_or(CodeModeError::CatalogIdentity)?,
     };
-    request
-        .validate()
-        .map_err(|_| "CodeMode catalog exceeds its bound or contains duplicate names")?;
+    request.validate().map_err(CodeModeError::InvalidCatalog)?;
     Ok(request)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CodeModeError {
+    #[error("No CodeMode tools are available")]
+    NoTools,
+    #[error("CodeMode requires supervised nested admission")]
+    Unsupervised,
+    #[error("CodeMode catalog contains a reserved name")]
+    ReservedName,
+    #[error("CodeMode tool name exceeds history progress capacity")]
+    NameTooLong,
+    #[error("CodeMode tool identity invalid")]
+    ToolIdentity,
+    #[error("CodeMode catalog identity invalid")]
+    CatalogIdentity,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("CodeMode argument schema encoding failed")]
+    ArgumentSchema(#[source] serde_json::Error),
+    #[error("CodeMode progress encoding failed")]
+    Progress(#[source] serde_json::Error),
+    #[error("CodeMode schema is invalid JSON")]
+    InputSchema(#[source] serde_json::Error),
+    #[error("CodeMode output schema is invalid JSON")]
+    OutputSchema(#[source] serde_json::Error),
+    #[error("CodeMode catalog exceeds its bound or contains duplicate names")]
+    InvalidCatalog(#[source] codemode::ProtocolError),
 }
 
 #[cfg(test)]
@@ -216,18 +241,25 @@ mod tests {
         published.routes.insert(name.into(), route.clone());
         published.codemode_servers.clear();
         published.codemode_servers.insert("stateengine".into());
-        let request = catalog(&published, String::new())?;
+        let request = catalog(&published, String::new()).map_err(|error| error.to_string())?;
         assert_eq!(request.tools.len(), 1);
         assert_eq!(request.tools[0].name.as_str(), name);
         assert_eq!(published.routes.get(name), Some(&route));
         published.codemode_servers.clear();
-        assert!(catalog(&published, String::new())?.tools.is_empty());
+        assert!(catalog(&published, String::new())
+            .map_err(|error| error.to_string())?
+            .tools
+            .is_empty());
         Ok(())
     }
 
     #[test]
     fn empty_catalog_offers_no_execute() -> Result<(), String> {
-        assert!(definition(&super::super::super::mcp::PublishedTools::default())?.is_none());
+        assert!(
+            definition(&super::super::super::mcp::PublishedTools::default())
+                .map_err(|error| error.to_string())?
+                .is_none()
+        );
         Ok(())
     }
 
@@ -265,7 +297,7 @@ mod tests {
     fn catalog_preserves_declared_discovery_and_changes_identity_with_its_sources(
     ) -> Result<(), String> {
         let published = fixture()?;
-        let original = catalog(&published, String::new())?;
+        let original = catalog(&published, String::new()).map_err(|error| error.to_string())?;
         assert_eq!(original.tools[0].description, "Add exact decimal operands");
         assert_eq!(
             original.tools[0].output_schema,
@@ -273,7 +305,8 @@ mod tests {
                 "type":"object","properties":{"sum":{"type":"number"}}
             }))
         );
-        let advertised = definition(&published)?
+        let advertised = definition(&published)
+            .map_err(|error| error.to_string())?
             .ok_or("execute missing")?
             .input_schema;
         assert!(!advertised.contains("Add exact decimal operands"));
@@ -291,12 +324,17 @@ mod tests {
                 _ => return Err("unknown fixture change".into()),
             }
             assert_eq!(
-                definition(&next)?.ok_or("execute missing")?.input_schema,
+                definition(&next)
+                    .map_err(|error| error.to_string())?
+                    .ok_or("execute missing")?
+                    .input_schema,
                 advertised,
                 "live {changed} must not rewrite the fixed discovery prefix"
             );
             assert_ne!(
-                catalog(&next, String::new())?.catalog,
+                catalog(&next, String::new())
+                    .map_err(|error| error.to_string())?
+                    .catalog,
                 original.catalog,
                 "{changed}"
             );
@@ -313,7 +351,14 @@ mod tests {
                 .get_mut("fixture_add")
                 .ok_or("route")?
                 .output_schema = Some(output.into());
-            assert!(catalog(&published, String::new()).is_err());
+            let error = catalog(&published, String::new())
+                .err()
+                .ok_or("invalid schema accepted")?;
+            if output == "not-json" {
+                let source = std::error::Error::source(&error).ok_or("missing parse cause")?;
+                assert!(source.is::<serde_json::Error>(), "{source}");
+                assert_eq!(error.to_string(), "CodeMode output schema is invalid JSON");
+            }
         }
         let mut duplicate = fixture()?;
         duplicate.definitions.push(duplicate.definitions[0].clone());

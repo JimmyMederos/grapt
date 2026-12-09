@@ -21,7 +21,7 @@ pub(crate) fn registry_with_forms(
     ids: std::sync::Arc<grapt_store::OsRandomIds>,
     clock: std::sync::Arc<grapt_store::SystemClock>,
     hub: std::sync::Arc<grapt_api::DogfoodEventHub>,
-) -> Result<super::McpRegistry, String> {
+) -> Result<super::McpRegistry, super::RegistryInitError> {
     let mut registry = super::registry(clock.clone())?;
     registry.catalog_emitter = Some(super::notifications::Emitter::new(
         ids.clone(),
@@ -30,8 +30,7 @@ pub(crate) fn registry_with_forms(
     ));
     registry.auth = auth_root
         .map(|root| super::auth::AuthManager::new(root, gateway.clone(), clock.clone()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
+        .transpose()?;
     registry.forms = Some(super::super::elicitation::FormProducer {
         gateway,
         ids,

@@ -133,8 +133,11 @@ fn msys_observation_belongs_to_the_owned_command_tree() -> Result<(), String> {
         !unrelated.observed_msys(),
         "another command's MSYS image leaked across job ownership"
     );
-    own.terminate_and_confirm(1)?;
-    unrelated.terminate_and_confirm(1)?;
+    own.terminate_and_confirm(1)
+        .map_err(|error| error.to_string())?;
+    unrelated
+        .terminate_and_confirm(1)
+        .map_err(|error| error.to_string())?;
     assert!(own.observed_msys(), "exit discarded the observation");
     let finished = || {
         [&own, &unrelated].iter().all(|job| {
@@ -163,10 +166,15 @@ fn msys_observation_belongs_to_the_owned_command_tree() -> Result<(), String> {
     )?;
     wait_file(&scratch.0.join("ordinary-ready"))?;
     assert!(
-        unavailable.active()? > 0,
+        unavailable
+            .active_observed()
+            .map_err(|error| error.to_string())?
+            > 0,
         "optional observation blocked command launch"
     );
-    unavailable.terminate_and_confirm(1)?;
+    unavailable
+        .terminate_and_confirm(1)
+        .map_err(|error| error.to_string())?;
     let note = crate::dogfood::tools::sandbox::msys::failure_note;
     assert!(note(128, own.observed_msys()).is_some());
     assert!(note(128, unrelated.observed_msys()).is_none());
@@ -208,7 +216,7 @@ fn a_breakaway_request_is_refused_and_every_child_dies_on_job_close() -> Result<
     let ordinary = processkit::ProcessGroup::new().map_err(|e| e.to_string())?;
     ordinary.adopt_external(pid).map_err(|e| e.to_string())?;
     assert_eq!(
-        job.active()?,
+        job.active_observed().map_err(|error| error.to_string())?,
         2,
         "root and ordinary child must both stay contained"
     );

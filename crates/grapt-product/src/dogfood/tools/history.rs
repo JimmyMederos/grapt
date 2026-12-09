@@ -36,10 +36,13 @@ impl ToolArguments for HistoryArguments {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: HistoryArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, HistoryArgumentError> {
+    let args: HistoryArguments = decode_tool_input(input)?;
     if args.call.is_none() && args.offset.is_some() {
-        return Err("history offset requires a call identity".to_owned());
+        return Err(HistoryArgumentError::OffsetWithoutCall);
     }
     // Models may fill every published field. A call unambiguously selects
     // output retrieval; the listing cursor has no meaning in that mode.
@@ -47,9 +50,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     let call = args
         .call
         .map(NonEmptyString::into_inner)
-        .map(|raw| {
-            ToolCallId::new(raw).ok_or_else(|| "history call identity is invalid".to_owned())
-        })
+        .map(|raw| ToolCallId::new(raw).ok_or(HistoryArgumentError::InvalidCall))
         .transpose()?;
     let resource = call.as_ref().map_or_else(
         || format!("{} from cursor {}", HISTORY_TOOL, cursor.unwrap_or(0)),
@@ -74,6 +75,16 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HistoryArgumentError {
+    #[error("history offset requires a call identity")]
+    OffsetWithoutCall,
+    #[error("history call identity is invalid")]
+    InvalidCall,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,7 +105,7 @@ mod tests {
         )?;
         let input = BoundedToolInput::new(value.to_string().into_bytes())
             .map_err(|error| error.to_string())?;
-        let prepared = prepare(Path::new("."), &input)?;
+        let prepared = prepare(Path::new("."), &input).map_err(|error| error.to_string())?;
         assert!(
             matches!(
                 prepared.target,

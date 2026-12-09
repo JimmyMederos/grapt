@@ -37,27 +37,30 @@ pub(in crate::dogfood) enum Request {
     Message { id: MessageId, offset: usize },
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: Arguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, ReadHistoryError> {
+    let args: Arguments = decode_tool_input(input)?;
     let request = match args.message {
         Some(message) => {
             if args.cursor.is_some() {
-                return Err("read_history message and cursor are mutually exclusive".into());
+                return Err(ReadHistoryError::MessageAndCursor);
             }
             let id = WireId::<MessageId>::parse(message.into_inner())
-                .ok_or("invalid history message identity")?
+                .ok_or(ReadHistoryError::MessageId)?
                 .into_inner();
             let offset = usize::try_from(args.offset.unwrap_or(0))
-                .map_err(|_| "history offset is too large")?;
+                .map_err(ReadHistoryError::OffsetTooLarge)?;
             Request::Message { id, offset }
         }
         None => {
             if args.offset.is_some() {
-                return Err("read_history offset requires message".into());
+                return Err(ReadHistoryError::OffsetWithoutMessage);
             }
             let cursor = args.cursor.map(NonEmptyString::into_inner);
             if cursor.as_ref().is_some_and(|cursor| cursor.len() > 1024) {
-                return Err("history cursor exceeds its bound".into());
+                return Err(ReadHistoryError::CursorTooLong);
             }
             Request::List { cursor }
         }
@@ -83,11 +86,11 @@ pub(super) fn run(
     seam: &crate::dogfood::subagent::ChildSeam,
     session: &SessionId,
     request: Request,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ReadHistoryError> {
     let app = seam
         .get()
         .and_then(std::sync::Weak::upgrade)
-        .ok_or("the history application is unavailable")?;
+        .ok_or(ReadHistoryError::ApplicationUnavailable)?;
     read(&app, session, request)
 }
 
@@ -95,13 +98,13 @@ pub(in crate::dogfood) fn read(
     app: &crate::dogfood::ServerApplication,
     session: &SessionId,
     request: Request,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ReadHistoryError> {
     let session = session.clone();
     // A pooled snapshot on file stores: carry checks and artifact reads
     // never occupy the writer.
     app.read_blocking(
         move |read| respond(read, &session, request),
-        |detail| detail,
+        ReadHistoryError::Snapshot,
     )
 }
 
@@ -109,40 +112,37 @@ fn respond(
     read: &crate::dogfood::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
     request: Request,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ReadHistoryError> {
     // The model cannot supply a Session or principal. The authenticated,
     // permission-governed runner supplies its own Session; use the same
     // bounded, redacted handlers as the public message routes.
-    let limits = grapt_api::u3a::U3aLimits::production().map_err(|error| error.to_string())?;
+    let limits = grapt_api::u3a::U3aLimits::production()?;
     let result = match request {
         Request::List { cursor } => {
-            let query = crate::dogfood::decode(serde_json::json!({"limit":"16", "cursor":cursor}))?;
+            let query = serde_json::from_value(serde_json::json!({"limit":"16", "cursor":cursor}))?;
             let page = crate::dogfood::history::messages_get(
                 read,
                 session,
                 query,
                 grapt_api::u3a::MessageListView::Durable,
             )
-            .map_err(|error| format!("history listing refused: {error:?}"))?;
+            .map_err(ReadHistoryError::Listing)?;
             // Keep the route's byte bound even though only its public identities
             // are returned here. Content is fetched on demand, never dumped whole.
-            let encoded =
-                grapt_api::u3a::encode_page(&page, limits).map_err(|error| error.to_string())?;
-            let page: serde_json::Value =
-                serde_json::from_slice(&encoded).map_err(|error| error.to_string())?;
-            let messages = page["data"].as_array().ok_or("history page has no data")?
+            let encoded = grapt_api::u3a::encode_page(&page, limits)?;
+            let page: serde_json::Value = serde_json::from_slice(&encoded)?;
+            let messages = page["data"].as_array().ok_or(ReadHistoryError::MissingPageData)?
                 .iter().map(|row| serde_json::json!({"id":row["id"], "type":row["type"], "time":row["time"]}))
                 .collect::<Vec<_>>();
             serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
         }
         Request::Message { id, offset } => {
             let message = crate::dogfood::history::message_get(read, session, &id)
-                .map_err(|error| format!("history message refused: {error:?}"))?;
-            let bytes =
-                grapt_api::u3a::encode_page(&message, limits).map_err(|error| error.to_string())?;
-            let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+                .map_err(ReadHistoryError::Message)?;
+            let bytes = grapt_api::u3a::encode_page(&message, limits)?;
+            let text = std::str::from_utf8(&bytes)?;
             if !text.is_char_boundary(offset) {
-                return Err("history offset is outside the message or splits UTF-8".into());
+                return Err(ReadHistoryError::OffsetOutsideText);
             }
             let mut end = offset.saturating_add(CHUNK_BYTES).min(text.len());
             while !text.is_char_boundary(end) {
@@ -152,7 +152,43 @@ fn respond(
                 "totalBytes":text.len(), "nextOffset":(end < text.len()).then_some(end)})
         }
     };
-    serde_json::to_vec(&result).map_err(|error| error.to_string())
+    serde_json::to_vec(&result).map_err(ReadHistoryError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ReadHistoryError {
+    #[error("read_history message and cursor are mutually exclusive")]
+    MessageAndCursor,
+    #[error("invalid history message identity")]
+    MessageId,
+    #[error("read_history offset requires message")]
+    OffsetWithoutMessage,
+    #[error("history cursor exceeds its bound")]
+    CursorTooLong,
+    #[error("the history application is unavailable")]
+    ApplicationUnavailable,
+    #[error("history page has no data")]
+    MissingPageData,
+    #[error("history offset is outside the message or splits UTF-8")]
+    OffsetOutsideText,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("history offset is too large")]
+    OffsetTooLarge(#[source] std::num::TryFromIntError),
+    #[error("{0}")]
+    Snapshot(String),
+    #[error("{0}")]
+    Limits(#[from] grapt_api::u3a::U3aLimitsError),
+    #[error("history listing refused: {0:?}")]
+    Listing(grapt_api::u3a::SessionMessagesApplicationError),
+    #[error("history message refused: {0:?}")]
+    Message(grapt_api::u3a::SessionMessageApplicationError),
+    #[error("{0}")]
+    Page(#[from] grapt_api::u3a::DtoCodecError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Utf8(#[from] std::str::Utf8Error),
 }
 
 #[cfg(test)]
@@ -184,7 +220,7 @@ mod tests {
             )?;
             let input = BoundedToolInput::new(value.to_string().into_bytes())
                 .map_err(|error| error.to_string())?;
-            let prepared = prepare(Path::new("."), &input)?;
+            let prepared = prepare(Path::new("."), &input).map_err(|error| error.to_string())?;
             assert_eq!(
                 matches!(
                     prepared.target,
@@ -198,7 +234,9 @@ mod tests {
         let input = BoundedToolInput::new(pair.to_string().into_bytes())
             .map_err(|error| error.to_string())?;
         assert_eq!(
-            prepare(Path::new("."), &input).err(),
+            prepare(Path::new("."), &input)
+                .err()
+                .map(|error| error.to_string()),
             Some("read_history message and cursor are mutually exclusive".to_owned())
         );
         Ok(())
@@ -221,7 +259,7 @@ mod tests {
     fn reader_uses_inspection_permission_and_obeys_history_denials() -> Result<(), String> {
         use grapt_permission::preset::{decide, Compose, Effect, Layer, LayerName, Preset, Rule};
         let input = BoundedToolInput::new(b"{}".to_vec()).map_err(|error| error.to_string())?;
-        let prepared = prepare(Path::new("/tmp"), &input)?;
+        let prepared = prepare(Path::new("/tmp"), &input).map_err(|error| error.to_string())?;
         let mut layers = vec![Layer::preset(Preset::Inspect)];
         assert_eq!(
             decide(&prepared.action, &[&prepared.resource], &layers).effect,

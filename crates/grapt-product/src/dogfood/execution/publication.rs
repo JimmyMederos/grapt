@@ -152,7 +152,12 @@ impl LiveExecutor {
         // across that point would make it unable to.
         let roots_revision = match self.mcp.roots_revision() {
             Ok(revision) => revision,
-            Err(reason) => return refused(Some(vec![Unavailable::new("MCP roots", &reason)])),
+            Err(reason) => {
+                return refused(Some(vec![Unavailable::new(
+                    "MCP roots",
+                    &reason.to_string(),
+                )]))
+            }
         };
         let Ok(record) = self.location.access.record(session).await else {
             return refused(None);
@@ -184,7 +189,10 @@ impl LiveExecutor {
             .configure_roots(&location, &roots, &declared, roots_revision)
             .await
         {
-            return refused(Some(vec![Unavailable::new("MCP roots", &reason)]));
+            return refused(Some(vec![Unavailable::new(
+                "MCP roots",
+                &reason.to_string(),
+            )]));
         }
         let project = |entries: &BTreeMap<String, mcp::ServerEntry>| {
             let mut published = mcp::tool_definitions_for_session(

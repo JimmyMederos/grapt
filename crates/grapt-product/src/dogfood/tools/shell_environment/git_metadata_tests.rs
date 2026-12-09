@@ -35,8 +35,8 @@ fn saved_msys_grant_cannot_remove_git_metadata_protection() -> Result<(), String
                 serde_json::to_vec(&arguments).map_err(|error| error.to_string())?,
             )
             .map_err(|error| error.to_string())?;
-            let prepared =
-                prepare_session(&workspace, &service, tool, &input, &[], &session, true)?;
+            let prepared = prepare_session(&workspace, &service, tool, &input, &[], &session, true)
+                .map_err(|error| error.to_string())?;
             let environment = match &prepared.target {
                 EffectTarget::Shell { environment, .. } => environment,
                 EffectTarget::TerminalExec(spec) => &spec.environment,
@@ -98,7 +98,8 @@ fn explicit_msys_request_refuses_before_a_git_protected_command_runs() -> Result
                 session_granted,
             )
             .err()
-            .ok_or("explicit MSYS request bypassed Git protection")?;
+            .ok_or("explicit MSYS request bypassed Git protection")?
+            .to_string();
             assert!(
                 reason.contains("cannot preserve read-only Git metadata"),
                 "{reason}"

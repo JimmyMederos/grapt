@@ -29,9 +29,8 @@ impl History {
         operation: &OperationId,
         state: TerminalState,
         cleanup_error: Option<String>,
-    ) -> Result<(), String> {
-        let fact = TerminalFact::new(session.clone(), operation.clone(), state, cleanup_error)
-            .map_err(|error| error.to_string())?;
+    ) -> Result<(), HistoryError> {
+        let fact = TerminalFact::new(session.clone(), operation.clone(), state, cleanup_error)?;
         let clock = Arc::clone(&self.clock);
         let ids = Arc::clone(&self.ids);
         // The terminal owner elects the Session writer and appends a Full observation.
@@ -39,16 +38,15 @@ impl History {
             .exclusive(move |inbox| {
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
                 grapt_session::terminal::record(inbox.store_mut(), &authorities, &fact)
-                    .map_err(|error| error.to_string())
             })
-            .await
-            .map_err(|error| error.to_string())?
+            .await??;
+        Ok(())
     }
     pub async fn missing(
         &self,
         session: &SessionId,
         operation: &OperationId,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, HistoryError> {
         let owned_session = session.clone();
         let owned_operation = operation.clone();
         let fact = self
@@ -56,9 +54,7 @@ impl History {
             .read_store(move |store| {
                 grapt_session::terminal::latest(store, &owned_session, &owned_operation)
             })
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .await??;
         let Some(fact) = fact else {
             return Ok(None);
         };
@@ -70,7 +66,7 @@ impl History {
             fact.state().clone()
         };
         let reason = match state {
-            TerminalState::Starting => return Err("terminal recovery did not settle its lost owner".into()),
+            TerminalState::Starting => return Err(HistoryError::OwnerNotSettled),
             TerminalState::Exited { code } => format!("terminal exited with status {code}"),
             TerminalState::TimedOut => "terminal timed out".into(),
             TerminalState::Cancelled => "terminal was cancelled".into(),
@@ -90,10 +86,13 @@ impl Entry {
         let Some(history) = &self.history else {
             return;
         };
-        let Ok(_ending) = self.ending.acquire().await else {
-            lock(&self.observation).persistence_error =
-                Some("terminal end could not be saved; its settlement owner is closed".into());
-            return;
+        let _ending = match self.ending.acquire().await {
+            Ok(permit) => permit,
+            Err(error) => {
+                lock(&self.observation).persistence_error =
+                    Some(Arc::new(CleanupFailure::PersistenceOwnerClosed(error)));
+                return;
+            }
         };
         let (state, cleanup) = {
             let data = lock(&self.observation);
@@ -116,7 +115,10 @@ impl Entry {
                     reason: reason.clone(),
                 },
             };
-            (state, data.cleanup_error.clone())
+            (
+                state,
+                data.cleanup_error.as_deref().map(ToString::to_string),
+            )
         };
         let result = history
             .record(&self.session, &self.operation, state, cleanup)
@@ -128,9 +130,7 @@ impl Entry {
                 data.persistence_error = None;
             }
             Err(error) => {
-                data.persistence_error = Some(format!(
-                    "terminal end could not be saved; its handle is retained: {error}"
-                ))
+                data.persistence_error = Some(Arc::new(CleanupFailure::Persistence(error)))
             }
         }
     }
@@ -153,4 +153,16 @@ impl TerminalRegistry {
             entry.persist_end().await;
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum HistoryError {
+    #[error("{0}")]
+    Payload(#[from] grapt_store::event::session_tool_terminal::PayloadError),
+    #[error("{0}")]
+    Writer(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Observation(#[from] grapt_session::terminal::TerminalError),
+    #[error("terminal recovery did not settle its lost owner")]
+    OwnerNotSettled,
 }

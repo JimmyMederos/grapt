@@ -263,7 +263,8 @@ fn contained_request(
         project,
         &input(&raw.to_string())?,
         shell_environment::Environment::parent()?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let EffectTarget::TerminalExec(spec) = prepared.target else {
         return Err("native shell was not prepared".into());
     };
@@ -274,11 +275,16 @@ fn contained_request(
     Ok(grapt_sandbox::ShellRequest {
         command_line: format!(
             "{} /D /S /C \"{}\"",
-            sandbox::windows::quote(terminal::launch_path(&spec.program)?.as_os_str())
-                .map_err(|error| error.to_string())?,
+            sandbox::windows::quote(
+                terminal::launch_path(&spec.program)
+                    .map_err(|error| error.to_string())?
+                    .as_os_str()
+            )
+            .map_err(|error| error.to_string())?,
             spec.command
         ),
-        working_directory: terminal::shell_cwd(&spec.cwd, spec.cmd_shell)?,
+        working_directory: terminal::shell_cwd(&spec.cwd, spec.cmd_shell)
+            .map_err(|error| error.to_string())?,
         environment: spec
             .environment
             .iter()

@@ -52,14 +52,14 @@ impl Waits {
         }
     }
 
-    pub(in crate::dogfood) fn begin(&self, kind: Kind) -> Result<(), String> {
+    pub(in crate::dogfood) fn begin(&self, kind: Kind) -> Result<(), WaitCountError> {
         let mut counts = self.lock();
         let total = counts
             .permissions
             .checked_add(counts.questions)
-            .ok_or("human input wait count overflow")?;
+            .ok_or(WaitCountError::Overflow)?;
         if total >= grapt_permission::MAX_PENDING_TOOL_PERMISSIONS as u32 {
-            return Err("human input wait bound exhausted".into());
+            return Err(WaitCountError::Capacity);
         }
         match kind {
             Kind::Permission => counts.permissions += 1,
@@ -69,20 +69,28 @@ impl Waits {
         Ok(())
     }
 
-    pub(in crate::dogfood) fn end(&self, kind: Kind) -> Result<(), String> {
+    pub(in crate::dogfood) fn end(&self, kind: Kind) -> Result<(), WaitCountError> {
         let mut counts = self.lock();
         let count = match kind {
             Kind::Permission => &mut counts.permissions,
             Kind::Question => &mut counts.questions,
         };
-        *count = count
-            .checked_sub(1)
-            .ok_or("human input wait was released twice")?;
+        *count = count.checked_sub(1).ok_or(WaitCountError::DoubleRelease)?;
         let total = counts
             .permissions
             .checked_add(counts.questions)
-            .ok_or("human input wait count overflow")?;
+            .ok_or(WaitCountError::Overflow)?;
         self.total.send_replace(total);
         Ok(())
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WaitCountError {
+    #[error("human input wait count overflow")]
+    Overflow,
+    #[error("human input wait bound exhausted")]
+    Capacity,
+    #[error("human input wait was released twice")]
+    DoubleRelease,
 }

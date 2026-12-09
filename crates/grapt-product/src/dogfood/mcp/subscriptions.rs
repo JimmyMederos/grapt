@@ -53,10 +53,10 @@ impl State {
         self: &Arc<Self>,
         session: &SessionId,
         uri: &str,
-    ) -> Result<Interest, String> {
+    ) -> Result<Interest, SubscriptionError> {
         let mut book = self.lock();
         if book.closed {
-            return Err("MCP connection ended; reconnect and retry".into());
+            return Err(SubscriptionError::ConnectionEnded);
         }
         let existing = book
             .resources
@@ -70,12 +70,10 @@ impl State {
                 .sum::<usize>()
                 >= MAX_INTERESTS
         {
-            return Err("MCP resource subscription owner limit reached".into());
+            return Err(SubscriptionError::OwnerCapacity);
         }
         if !book.resources.contains_key(uri) && book.resources.len() >= MAX_RESOURCES {
-            return Err(
-                "MCP resource subscription limit of 32 reached; unpin a resource first".into(),
-            );
+            return Err(SubscriptionError::ResourceCapacity);
         }
         let row = book.resources.entry(uri.to_owned()).or_default();
         let owner = row.owners.entry(session.clone()).or_insert(Owner {
@@ -85,7 +83,7 @@ impl State {
             retained: false,
         });
         if owner.pending >= super::MAX_QUEUED_CALLERS {
-            return Err("MCP resource acquisition limit reached".into());
+            return Err(SubscriptionError::PendingCapacity);
         }
         owner.pending += 1;
         Ok(Interest {
@@ -229,7 +227,7 @@ impl Interest {
         self.state
             .read(&self.session, &self.uri, &self.token, revision);
     }
-    pub(crate) fn keep(mut self) -> Result<(), String> {
+    pub(crate) fn keep(mut self) -> Result<(), SubscriptionError> {
         let present = self
             .state
             .settle(&self.session, &self.uri, &self.token, true);
@@ -237,7 +235,7 @@ impl Interest {
         if present {
             Ok(())
         } else {
-            Err("Resource subscription ended before completion; retry".into())
+            Err(SubscriptionError::InterestEnded)
         }
     }
 }
@@ -409,4 +407,18 @@ mod tests {
         assert!(state.reserve(&session, "memo://guide").is_err());
         Ok(())
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SubscriptionError {
+    #[error("MCP connection ended; reconnect and retry")]
+    ConnectionEnded,
+    #[error("MCP resource subscription owner limit reached")]
+    OwnerCapacity,
+    #[error("MCP resource subscription limit of {MAX_RESOURCES} reached; unpin a resource first")]
+    ResourceCapacity,
+    #[error("MCP resource acquisition limit reached")]
+    PendingCapacity,
+    #[error("Resource subscription ended before completion; retry")]
+    InterestEnded,
 }

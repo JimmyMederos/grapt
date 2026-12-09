@@ -53,7 +53,8 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
         &[],
         &session,
         false,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(ordinary.action, grapt_permission::SANDBOX_MSYS_ACTION);
     arguments["path"] = serde_json::json!(target);
     for session_granted in [false, true] {
@@ -69,7 +70,9 @@ fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
         .err()
         .ok_or("A file grant escaped containment through MSYS preparation")?;
         assert!(
-            refusal.contains("Sandbox cannot enforce this file grant for an MSYS command"),
+            refusal
+                .to_string()
+                .contains("Sandbox cannot enforce this file grant for an MSYS command"),
             "{refusal}"
         );
     }
@@ -98,7 +101,8 @@ async fn withdrawn_consent_refuses_a_prepared_retry_before_native_startup() -> R
     let input = BoundedToolInput::new(br#"{"cmd":"exit 0","yield_time_ms":250}"#.to_vec())
         .map_err(|error| error.to_string())?;
     let prepared =
-        terminal::prepare_exec(&scratch.0, &input, environment.with_write_target(target)?)?;
+        terminal::prepare_exec(&scratch.0, &input, environment.with_write_target(target)?)
+            .map_err(|error| error.to_string())?;
     let EffectTarget::TerminalExec(mut spec) = prepared.target else {
         return Err("Retry preparation did not produce a terminal command".into());
     };
@@ -110,10 +114,13 @@ async fn withdrawn_consent_refuses_a_prepared_retry_before_native_startup() -> R
     let operation = grapt_types::OperationId::new("op_withdraw_prepared")
         .ok_or("invalid operation identity")?;
     let terminals = TerminalRegistry::default();
-    terminals.prepare_grants(&project, &mut spec)?;
+    terminals
+        .prepare_grants(&project, &mut spec)
+        .map_err(|error| error.to_string())?;
     terminals
         .revoke_write_grant(&project, Some(&session), &path_text(&path), None)
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     let Err(refusal) = terminals.exec(&session, operation, spec).await else {
         return Err("A withdrawn approval started its prepared command".into());
     };
@@ -156,7 +163,7 @@ async fn the_real_shell_resolves_parent_cargo_and_git_without_secret_variables(
     let output = run_shell(
         &scratch.0,
         command,
-        &shell_program()?,
+        &shell_program().map_err(|error| error.to_string())?,
         &env,
         &input,
         &[],
@@ -278,7 +285,8 @@ async fn agent_commands_default_to_noninteractive_and_allow_explicit_overrides(
                 &[],
                 &session,
                 false,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             let EffectTarget::TerminalExec(mut spec) = prepared.target else {
                 return Err("wrong terminal target".into());
             };

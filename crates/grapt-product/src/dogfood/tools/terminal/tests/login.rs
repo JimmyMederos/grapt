@@ -9,6 +9,7 @@ fn decode(root: &Path, login: Option<bool>) -> Result<ExecSpec, String> {
     let input = BoundedToolInput::new(serde_json::to_vec(&input).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     arguments::decode_exec(root, &input, shell_environment::Environment::parent()?)
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -60,7 +61,8 @@ fn shell_argv_preserves_posix_powershell_and_cmd_startup_contracts() -> Result<(
                 "fixture",
                 login,
                 &shell_environment::Environment::parent()?,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             let expected = match name {
                 "cmd.exe" => vec!["/D", "/S", "/C", "fixture"],
                 "pwsh.exe" | "powershell.exe" if !login => {

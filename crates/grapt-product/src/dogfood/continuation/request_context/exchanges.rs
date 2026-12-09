@@ -289,7 +289,8 @@ impl RecordedExchange<'_> {
                 tool,
                 call.arguments.clone(),
                 permission.map(|held| held.tool.as_str()),
-            )?,
+            )
+            .map_err(|error| ContextError::Failed(error.to_string()))?,
         )?;
         conversation.push(output.seq, provider_output)
     }

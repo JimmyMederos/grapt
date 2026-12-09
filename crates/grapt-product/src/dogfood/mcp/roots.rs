@@ -3,7 +3,7 @@
 // Copyright 2025 OpenAI. Modified by Grapt; see licenses/openai-codex/.
 use super::{Declaration, McpRegistry};
 mod authority;
-use crate::dogfood::catalog_config::{user_owned, CatalogSources};
+use crate::dogfood::catalog_config::{user_owned, CatalogDocument, CatalogSources};
 pub(super) use authority::Authority;
 pub(crate) use authority::{EditGuard, Revision};
 use grapt_mcp::host::RootsError;
@@ -27,7 +27,7 @@ impl Config {
     pub(in crate::dogfood) fn read(
         sources: &CatalogSources,
         workspace: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, RootConfigurationError> {
         let mut additional = Vec::new();
         for document in &sources.documents {
             let Some(roots) = document.value.get("mcpRoots") else {
@@ -37,17 +37,19 @@ impl Config {
                 .value()
                 .as_array()
                 .filter(|roots| roots.len() <= 32)
-                .ok_or_else(|| document.refusal("mcpRoots must be an array of at most 32 paths"))?;
+                .ok_or_else(|| {
+                    RootConfigurationError::document(document, RootPathError::ArrayBounds)
+                })?;
             let paths = roots
                 .iter()
                 .map(|root| {
                     root.value()
                         .as_str()
-                        .ok_or("mcpRoots entries must be absolute directory paths")
+                        .ok_or(RootPathError::NonPathEntry)
                         .and_then(path)
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|reason| document.refusal(reason))?;
+                .map_err(|reason| RootConfigurationError::document(document, reason))?;
             // A repository can configure a server, but cannot disclose other
             // folders through a declaration that a model or checkout controls.
             if user_owned(document.origin) {
@@ -83,26 +85,26 @@ impl Config {
     }
 }
 
-fn absolute_path(value: &str) -> Result<&Path, &'static str> {
+fn absolute_path(value: &str) -> Result<&Path, RootPathError> {
     let path = Path::new(value);
     if value.len() > 4096 || value.chars().any(char::is_control) || !path.is_absolute() {
-        return Err("MCP roots require bounded absolute directory paths");
+        return Err(RootPathError::NotBoundedAbsolute);
     }
     Ok(path)
 }
 
-fn path(value: &str) -> Result<PathBuf, &'static str> {
+fn path(value: &str) -> Result<PathBuf, RootPathError> {
     let path = absolute_path(value)?;
     if path
         .components()
         .any(|part| matches!(part, Component::ParentDir))
     {
-        return Err("mcpRoots entries must not contain parent traversal");
+        return Err(RootPathError::ParentTraversal);
     }
     Ok(path.components().collect())
 }
 
-fn workspace_path(value: &str) -> Result<PathBuf, &'static str> {
+fn workspace_path(value: &str) -> Result<PathBuf, RootConfigurationError> {
     let path = absolute_path(value)?;
     if path
         .components()
@@ -110,7 +112,7 @@ fn workspace_path(value: &str) -> Result<PathBuf, &'static str> {
     {
         // Catalog preparation already reads this directory. Resolve only this
         // placement spelling here, never on the protocol reader or for a user root.
-        return std::fs::canonicalize(path).map_err(|_| "MCP workspace is unreadable");
+        return std::fs::canonicalize(path).map_err(RootConfigurationError::WorkspaceUnreadable);
     }
     Ok(path.components().collect())
 }
@@ -134,8 +136,11 @@ impl State {
         })))
     }
 
-    pub(crate) fn set(&self, config: Option<Config>) -> Result<(), String> {
-        let mut state = self.0.lock().map_err(|_| "MCP roots custody unavailable")?;
+    pub(crate) fn set(&self, config: Option<Config>) -> Result<(), RootAuthorityError> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| RootAuthorityError::CustodyUnavailable)?;
         let config = config.filter(|_| !state.retired);
         if state.config != config {
             state.config = config;
@@ -174,10 +179,10 @@ impl State {
 }
 
 impl McpRegistry {
-    pub(crate) fn roots_revision(&self) -> Result<Revision, String> {
+    pub(crate) fn roots_revision(&self) -> Result<Revision, RootAuthorityError> {
         self.roots_authority
             .lock()
-            .map_err(|_| "MCP roots custody unavailable")?
+            .map_err(|_| RootAuthorityError::CustodyUnavailable)?
             .revision()
     }
 
@@ -185,7 +190,7 @@ impl McpRegistry {
         &self,
         workspace: Option<&str>,
         server: &str,
-    ) -> Result<EditGuard, String> {
+    ) -> Result<EditGuard, RootAuthorityError> {
         Authority::edit(&self.roots_authority, workspace, server)
     }
 
@@ -195,7 +200,7 @@ impl McpRegistry {
         roots: &Config,
         declared: &BTreeMap<String, Declaration>,
         revision: Revision,
-    ) -> Result<(), String> {
+    ) -> Result<(), RootAuthorityError> {
         let runtime = self
             .runtime
             .lock()
@@ -207,7 +212,7 @@ impl McpRegistry {
         let mut authority = self
             .roots_authority
             .lock()
-            .map_err(|_| "MCP roots custody unavailable")?;
+            .map_err(|_| RootAuthorityError::CustodyUnavailable)?;
         authority.validate(revision)?;
         if !super::release_over_bound(
             &mut locations,
@@ -215,7 +220,7 @@ impl McpRegistry {
             self.retained_locations,
             self.clock.now().as_millis(),
         ) {
-            return Err("MCP location capacity reached".into());
+            return Err(RootAuthorityError::LocationCapacity);
         }
         let held = locations.entry(location.into()).or_default();
         authority.configure(location, roots, declared, &runtime)?;
@@ -258,4 +263,53 @@ impl grapt_mcp::host::WorkspaceRoots for State {
     fn take_changed(&self) -> Result<bool, RootsError> {
         State::take_changed(self)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RootConfigurationError {
+    #[error("{detail}")]
+    Document {
+        detail: String,
+        #[source]
+        source: RootPathError,
+    },
+    #[error("{0}")]
+    Path(#[from] RootPathError),
+    #[error("MCP workspace is unreadable")]
+    WorkspaceUnreadable(#[source] std::io::Error),
+}
+
+impl RootConfigurationError {
+    fn document(document: &CatalogDocument, source: RootPathError) -> Self {
+        Self::Document {
+            detail: document.refusal(&source.to_string()),
+            source,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RootPathError {
+    #[error("mcpRoots must be an array of at most 32 paths")]
+    ArrayBounds,
+    #[error("mcpRoots entries must be absolute directory paths")]
+    NonPathEntry,
+    #[error("MCP roots require bounded absolute directory paths")]
+    NotBoundedAbsolute,
+    #[error("mcpRoots entries must not contain parent traversal")]
+    ParentTraversal,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RootAuthorityError {
+    #[error("MCP roots custody unavailable")]
+    CustodyUnavailable,
+    #[error("MCP configuration is changing; retry roots discovery")]
+    RevisionUnavailable,
+    #[error("MCP configuration changed while reading roots; retry")]
+    RevisionChanged,
+    #[error("MCP configuration edit capacity reached")]
+    EditingCapacity,
+    #[error("MCP location capacity reached")]
+    LocationCapacity,
 }

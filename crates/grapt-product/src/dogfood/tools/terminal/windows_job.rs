@@ -8,6 +8,7 @@
 //! Both handles below refer to the SAME job: the spawner assigns before resume,
 //! and the observer confirms that the contained tree has emptied.
 use crate::dogfood::process_control::ShellCleanupError;
+use crate::tools_local::terminal::shim_protocol::{census_evidence, Evidence};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +28,7 @@ pub(in crate::dogfood::tools) struct ConfirmedJob {
 impl ConfirmedJob {
     #[cfg(test)]
     pub fn create() -> Result<Self, String> {
-        Self::create_inner()
+        Self::create_inner().map_err(|error| error.to_string())
     }
 
     pub(in crate::dogfood::tools) fn create_observed(
@@ -35,7 +36,7 @@ impl ConfirmedJob {
     ) -> Result<Self, SpawnFailure> {
         let capture = windows_spawn::diagnostics::Capture::new();
         Self::create_inner().map_err(|detail| {
-            let mut failure = SpawnFailure::from(detail);
+            let mut failure = SpawnFailure::caused_by(detail.to_string(), detail);
             failure.diagnostic = Some(context.failure(
                 capture.failure(),
                 None,
@@ -45,7 +46,7 @@ impl ConfirmedJob {
         })
     }
 
-    fn create_inner() -> Result<Self, String> {
+    fn create_inner() -> Result<Self, JobCreateError> {
         let mut limits = win32job::ExtendedLimitInfo::new();
         limits.limit_kill_on_job_close();
         let observer = win32job::Job::create_with_limit_info(&limits).map_err(job_error)?;
@@ -61,10 +62,9 @@ impl ConfirmedJob {
                 {
                     windows_spawn::diagnostics::record("DuplicateHandle(cleanup job)", source);
                 }
-                format!("terminal cleanup handle unavailable: {error}")
+                JobCreateError::Duplicate(error)
             })?;
-        let job = Job::from_handle(file.into())
-            .map_err(|error| format!("terminal cleanup job unavailable: {error}"))?;
+        let job = Job::from_handle(file.into()).map_err(JobCreateError::Handle)?;
         Ok(Self {
             job,
             observer: Arc::new(observer),
@@ -161,16 +161,11 @@ impl ConfirmedJob {
     }
 
     fn diagnostic_state(&self) -> serde_json::Value {
-        let active = match self.active() {
+        let active = match self.active_observed() {
             Ok(count) => serde_json::json!({"active":count}),
-            Err(error) => serde_json::json!({"unreadable":error}),
+            Err(error) => serde_json::json!({"unreadable":error.to_string()}),
         };
         serde_json::json!({"policy":"kill_on_close","members":active})
-    }
-
-    pub fn terminate(&self, exit_code: u32) -> Result<(), String> {
-        self.terminate_observed(exit_code)
-            .map_err(|error| error.to_string())
     }
 
     pub fn terminate_observed(&self, exit_code: u32) -> Result<(), ShellCleanupError> {
@@ -180,16 +175,16 @@ impl ConfirmedJob {
             .map_err(ShellCleanupError::JobTermination)
     }
 
-    /// True once no process remains in the job.
-    pub fn exited(&self) -> Result<bool, String> {
-        self.active().map(|count| count == 0)
+    pub fn observe_cleanup(&self, expired: bool) -> Evidence<ShellCleanupError> {
+        census_evidence(self.active_observed(), expired, |active| {
+            ShellCleanupError::JobMembersRemain {
+                active,
+                bound: CONFIRM_BOUND,
+            }
+        })
     }
 
     /// How many processes remain in the job.
-    pub fn active(&self) -> Result<usize, String> {
-        self.active_observed().map_err(|error| error.to_string())
-    }
-
     pub fn active_observed(&self) -> Result<usize, ShellCleanupError> {
         // The adapter refuses an inventory larger than 1025 entries; an
         // unreadable or oversized inventory never means empty.
@@ -201,17 +196,15 @@ impl ConfirmedJob {
 
     /// Terminate, then wait at most [`CONFIRM_BOUND`] for the job to empty.
     /// Blocking: for the shim's own thread, never an async worker.
-    pub fn terminate_and_confirm(&self, exit_code: u32) -> Result<(), String> {
-        self.terminate(exit_code)?;
+    pub fn terminate_and_confirm(&self, exit_code: u32) -> Result<(), ShellCleanupError> {
+        self.terminate_observed(exit_code)?;
         let deadline = tokio::time::Instant::now() + CONFIRM_BOUND;
         loop {
-            if self.exited()? {
-                return Ok(());
+            match self.observe_cleanup(tokio::time::Instant::now() >= deadline) {
+                Evidence::Confirmed => return Ok(()),
+                Evidence::Unconfirmed(error) => return Err(error),
+                Evidence::Pending => std::thread::sleep(CONFIRM_POLL),
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(unconfirmed(self.active().unwrap_or(0)));
-            }
-            std::thread::sleep(CONFIRM_POLL);
         }
     }
 }
@@ -222,7 +215,7 @@ impl Drop for ConfirmedJob {
     }
 }
 
-fn job_error(error: win32job::JobError) -> String {
+fn job_error(error: win32job::JobError) -> JobCreateError {
     let call = match &error {
         win32job::JobError::CreateFailed(_) => "CreateJobObjectW",
         win32job::JobError::SetInfoFailed(_) => "SetInformationJobObject",
@@ -242,15 +235,7 @@ fn job_error(error: win32job::JobError) -> String {
         };
         windows_spawn::diagnostics::record(call, &std::io::Error::from_raw_os_error(code));
     }
-    format!("terminal cleanup policy unavailable at {call}: {source}")
-}
-
-pub(in crate::dogfood::tools) fn unconfirmed(active: usize) -> String {
-    ShellCleanupError::JobMembersRemain {
-        active,
-        bound: CONFIRM_BOUND,
-    }
-    .to_string()
+    JobCreateError::Policy { call, source }
 }
 
 /// Borrows the adapter's live job handle solely for kernel duplication.
@@ -263,3 +248,17 @@ impl AsRawHandle for BorrowedJob<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, thiserror::Error)]
+enum JobCreateError {
+    #[error("terminal cleanup handle unavailable: {0}")]
+    Duplicate(#[source] filedescriptor::Error),
+    #[error("terminal cleanup job unavailable: {0}")]
+    Handle(#[source] std::io::Error),
+    #[error("terminal cleanup policy unavailable at {call}: {source}")]
+    Policy {
+        call: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+}

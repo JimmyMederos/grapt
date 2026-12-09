@@ -44,7 +44,7 @@ pub(super) fn capture(
             .decode(data)
             .map_err(|_| "image attachment base64 is invalid")?;
         // Decode the actual bytes rather than trusting the declared MIME header.
-        let receipt = tools::image::prepare_input(bytes)?;
+        let receipt = tools::image::prepare_input(bytes).map_err(|error| error.to_string())?;
         let bound = CaptureBound::new(1024 * 1024, 8192).ok_or("image capture bound is invalid")?;
         let captured = app
             .executor

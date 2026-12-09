@@ -126,7 +126,7 @@ async fn content_server(
 
 pub(crate) async fn resource_catalog(
     server: &super::mcp::content::ContentServer,
-) -> Result<(Vec<Value>, Vec<Value>), String> {
+) -> Result<(Vec<Value>, Vec<Value>), super::mcp::content::ContentError> {
     let mut resources = server.catalog(CatalogKind::Resources).await?;
     let mut templates = server.catalog(CatalogKind::Templates).await?;
     for row in resources.iter_mut().chain(templates.iter_mut()) {

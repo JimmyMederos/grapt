@@ -181,11 +181,13 @@ pub(in crate::dogfood::tools) fn log(record: &Value) {
     crate::diagnostics::report(format!("terminal_spawn_denied {record}"));
 }
 
-pub(in crate::dogfood::tools) fn log_failure(failure: super::process::SpawnFailure) -> String {
+pub(in crate::dogfood::tools) fn log_failure(
+    failure: super::process::SpawnFailure,
+) -> super::process::SpawnFailure {
     if let Some(record) = &failure.diagnostic {
         log(record);
     }
-    failure.detail
+    failure
 }
 
 /// A shim uses its parent's injected launch timestamp, never an ambient clock.
