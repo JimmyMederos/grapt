@@ -615,9 +615,9 @@ async fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Resu
     Ok(())
 }
 
-#[test]
-fn admission_keeps_usage_read_and_reconciliation_causes() -> Result<(), Box<dyn std::error::Error>>
-{
+#[tokio::test]
+async fn admission_keeps_usage_read_and_reconciliation_causes(
+) -> Result<(), Box<dyn std::error::Error>> {
     use crate::dogfood::continuation::admission::ConfirmedUsageError;
     use grapt_runtime::provider_source::ContextAdmissionRefusal;
     use grapt_store::event::session_message::UsageObservedFact;
@@ -625,6 +625,7 @@ fn admission_keeps_usage_read_and_reconciliation_causes() -> Result<(), Box<dyn 
     use std::error::Error;
 
     let fixture = seeded("admission-usage-causes")?;
+    fixture.record_exchange().await?;
     let reason = ContextAdmissionRefusal::Context(ContextFailure::CompactionFailed).to_string();
 
     // Conflicts are reconciled only after the durable read succeeds. The
@@ -632,7 +633,7 @@ fn admission_keeps_usage_read_and_reconciliation_causes() -> Result<(), Box<dyn 
     for (name, count) in [("conflict", 2), ("read_bound", 65)] {
         let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
         let planned = plan.plan(
-            StepNumber::new(1).ok_or("step")?,
+            StepNumber::new(2).ok_or("step")?,
             1,
             grapt_runtime::HistoryGeneration::new(1),
         )?;
