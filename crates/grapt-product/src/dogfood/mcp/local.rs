@@ -69,7 +69,7 @@ impl McpRegistry {
         let trace = super::startup_trace::StartupTrace::new(server, incarnation);
         let launched = match spawn_local(command, root, environment) {
             Ok(launched) => launched,
-            Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason)),
+            Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason.to_string())),
         };
         trace.mark("spawn");
         let (mut process, program) = launched;
@@ -79,7 +79,7 @@ impl McpRegistry {
         }
         let (reader, stdin, stdout) = match take_stdio(&mut process.child, &capture) {
             Ok(stdio) => stdio,
-            Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason)),
+            Err(reason) => return ServerEntry::unusable(Unusable::Failed(reason.to_string())),
         };
         let mut channel = McpChannel::new(
             Box::new(stdout) as BoxedRead,
@@ -139,14 +139,14 @@ fn take_stdio(
         tokio::process::ChildStdin,
         tokio::process::ChildStdout,
     ),
-    String,
+    StdioError,
 > {
     let Some(stderr) = child.stderr.take() else {
-        return Err("the local MCP server exposed no stderr pipe".into());
+        return Err(StdioError::MissingStderr);
     };
     let reader = super::stderr::Reader::start(stderr, capture.clone());
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("the local MCP server exposed no usable stdio".to_owned());
+        return Err(StdioError::MissingStdinOrStdout);
     };
     Ok((reader, stdin, stdout))
 }
@@ -167,4 +167,12 @@ async fn startup_failed(
         reason => reason,
     };
     ServerEntry::Unusable(reason, Some(failure.phase), tail)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum StdioError {
+    #[error("the local MCP server exposed no stderr pipe")]
+    MissingStderr,
+    #[error("the local MCP server exposed no usable stdio")]
+    MissingStdinOrStdout,
 }

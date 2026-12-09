@@ -4,10 +4,12 @@
 //! Both modes run inside a cleanup job whose job-wide exit is confirmed before
 //! cleanup is reported complete: pipes directly, a pseudoconsole through the
 //! terminal shim. Process cleanup is separate from the security sandbox.
-use super::super::stop::{Root, Step, Stop, StopKind, CONFIRM_BOUND, REPORT_GRACE};
 use super::super::{shim_protocol, windows_job, windows_shim};
 use super::*;
 use crate::dogfood::tools::sandbox::windows::{broker_directory, broker_environment};
+use crate::tools_local::terminal::stop::{
+    Root, Step, Stop, StopError, StopKind, CONFIRM_BOUND, REPORT_GRACE,
+};
 use conpty_oxide::{blocking, ConPtyBackend, PtyController, SessionOptions, Size};
 use shim_protocol::{Evidence, ShellLaunch};
 use std::io::{Read, Write};
@@ -51,13 +53,13 @@ enum Child {
 struct Settling {
     code: u32,
     deadline: tokio::time::Instant,
-    failure: Option<String>,
+    failure: Option<Arc<crate::dogfood::process_control::ShellCleanupError>>,
 }
 pub(in super::super) struct Control {
     child: Child,
     signallable: bool,
     settling: Option<Settling>,
-    stop: Stop,
+    stop: Stop<RootError>,
 }
 impl std::fmt::Debug for Control {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -82,44 +84,43 @@ impl Control {
     /// and confirms the shell's job itself; if it cannot be asked or does not
     /// finish in time the pseudoconsole is killed and cleanup stays
     /// unconfirmed.
-    pub fn cancel(&mut self) -> Result<(), String> {
+    pub fn cancel(&mut self) -> Result<(), ControlError> {
         if !self.signallable || self.settling.is_some() {
             return Ok(());
         }
         let now = tokio::time::Instant::now();
-        self.stop
-            .request(&mut self.child, StopKind::Terminate, now)
-            .map(|_| ())
+        self.stop.request(&mut self.child, StopKind::Terminate, now);
+        Ok(())
     }
     /// A console Ctrl-C was written but the command is still running: an
     /// ancestor may have disabled console Ctrl-C, which every descendant
     /// inherits. End the job with the Ctrl-C exit status instead, within the
     /// same bounds as a stop. `Ok(false)` when the root had already exited.
-    pub fn force_interrupt(&mut self) -> Result<bool, String> {
+    pub fn force_interrupt(&mut self) -> Result<bool, ControlError> {
         if !self.signallable || self.settling.is_some() {
             return Ok(false);
         }
         let now = tokio::time::Instant::now();
-        self.stop.request(&mut self.child, StopKind::Interrupt, now)
+        Ok(self.stop.request(&mut self.child, StopKind::Interrupt, now))
     }
-    pub fn interrupt(&mut self) -> Result<(), String> {
+    pub fn interrupt(&mut self) -> Result<(), ControlError> {
         if !self.signallable {
-            return Err("terminal process has already exited".into());
+            return Err(ControlError::AlreadyExited);
         }
         match &self.child {
-            Child::Terminal { .. } => Err("send terminal control characters through stdin".into()),
+            Child::Terminal { .. } => Err(ControlError::UseStdin),
             // A pipe child has no console control channel. Keep cancellation
             // available by terminating only its owned job, using Windows' native
             // control-C exit code. The tool description discloses this fallback.
             Child::Pipes { job, .. } => job
-                .terminate(0xC000_013A)
-                .map_err(|error| format!("terminal job interruption failed: {error}")),
+                .terminate_observed(0xC000_013A)
+                .map_err(ControlError::Interrupt),
         }
     }
     /// The root's exit and cleanup outcome, once job-wide exit is confirmed
     /// or its bound has expired. Until then the exit is withheld, so the
     /// terminal's capacity stays reserved.
-    pub fn poll(&mut self) -> Result<Option<(i32, Option<String>)>, String> {
+    pub fn poll(&mut self) -> Result<Option<ExitObservation>, ControlError> {
         if !self.signallable {
             return Ok(None);
         }
@@ -130,14 +131,14 @@ impl Control {
                 Step::Exited(code) => code,
                 // The supervisor settles this as a failure: cleanup stays
                 // unconfirmed and the terminal keeps its capacity.
-                Step::Failed(reason) => return Err(reason),
+                Step::Failed(reason) => return Err(ControlError::Stop(reason)),
             };
             self.settling = Some(match &self.child {
                 // The root's exit ends the command; its descendants stop now.
                 Child::Pipes { job, .. } => Settling {
                     code,
                     deadline: now + CONFIRM_BOUND,
-                    failure: job.terminate(1).err(),
+                    failure: job.terminate_observed(1).err().map(Arc::new),
                 },
                 Child::Terminal { .. } => Settling {
                     code,
@@ -149,28 +150,26 @@ impl Control {
         let Some(settling) = self.settling.as_ref() else {
             return Ok(None);
         };
+        let expired = now >= settling.deadline;
         let evidence = match (&settling.failure, &self.child) {
-            (Some(failure), _) => Evidence::Unconfirmed(failure.clone()),
-            (None, Child::Pipes { job, .. }) => match job.exited() {
-                Ok(true) => Evidence::Confirmed,
-                Ok(false) => Evidence::Pending,
-                Err(error) => Evidence::Unconfirmed(error),
-            },
+            (Some(failure), _) => Evidence::Unconfirmed(ProcessCleanup::Job(Arc::clone(failure))),
+            (None, Child::Pipes { job, .. }) => job
+                .observe_cleanup(expired)
+                .map_error(|error| ProcessCleanup::Job(Arc::new(error))),
             (None, Child::Terminal { link, .. }) => match link.heard() {
                 windows_shim::Heard::Nothing => Evidence::Pending,
                 windows_shim::Heard::Report(report) => {
                     shim_protocol::report_evidence(&report, settling.code)
+                        .map_error(ProcessCleanup::CleanupReport)
                 }
-                windows_shim::Heard::Closed(reason) => Evidence::Unconfirmed(reason),
+                windows_shim::Heard::Closed(reason) => {
+                    Evidence::Unconfirmed(ProcessCleanup::Shim(reason))
+                }
             },
         };
-        let expired = now >= settling.deadline;
-        let Some(cleanup) = shim_protocol::settle(evidence, expired, || match &self.child {
-            Child::Pipes { job, .. } => windows_job::unconfirmed(job.active().unwrap_or(0)),
-            Child::Terminal { .. } => {
-                "terminal shim did not report job-wide exit; its capacity stays reserved".into()
-            }
-        }) else {
+        let Some(cleanup) =
+            shim_protocol::settle(evidence, expired, || ProcessCleanup::ReportMissing)
+        else {
             return Ok(None);
         };
         let code = settling.code;
@@ -184,32 +183,30 @@ impl Control {
 }
 
 impl Root for Child {
-    fn exit(&mut self) -> Result<Option<u32>, String> {
-        let observed = |error: std::io::Error| format!("terminal exit observation failed: {error}");
+    type Error = RootError;
+
+    fn exit(&mut self) -> Result<Option<u32>, RootError> {
         Ok(match self {
             Child::Terminal { child, .. } => child
                 .try_wait()
-                .map_err(|error| format!("terminal exit observation failed: {error}"))?
+                .map_err(RootError::ObservePty)?
                 .map(|status| u32::from_ne_bytes(status.code().to_ne_bytes())),
-            Child::Pipes { child, .. } => match child.try_wait().map_err(observed)? {
+            Child::Pipes { child, .. } => match child.try_wait().map_err(RootError::Observe)? {
                 Some(status) => Some(u32::from_ne_bytes(
-                    status
-                        .code()
-                        .ok_or("terminal exit has no code")?
-                        .to_ne_bytes(),
+                    status.code().ok_or(RootError::NoExitCode)?.to_ne_bytes(),
                 )),
                 None => None,
             },
         })
     }
-    fn request(&mut self, kind: StopKind) -> Result<bool, String> {
+    fn request(&mut self, kind: StopKind) -> Result<bool, RootError> {
         Ok(match self {
             Child::Terminal { link, .. } => match kind {
                 StopKind::Terminate => link.request_terminate(),
                 StopKind::Interrupt => link.request_interrupt(),
             },
             Child::Pipes { job, .. } => {
-                job.terminate(match kind {
+                job.terminate_observed(match kind {
                     StopKind::Terminate => 1,
                     StopKind::Interrupt => shim_protocol::CONTROL_C_EXIT,
                 })?;
@@ -217,12 +214,10 @@ impl Root for Child {
             }
         })
     }
-    fn kill(&mut self) -> Result<(), String> {
+    fn kill(&mut self) -> Result<(), RootError> {
         match self {
-            Child::Terminal { child, .. } => child
-                .kill()
-                .map_err(|error| format!("terminal kill failed: {error}")),
-            Child::Pipes { job, .. } => job.terminate(1),
+            Child::Terminal { child, .. } => child.kill().map_err(RootError::KillPty),
+            Child::Pipes { job, .. } => job.terminate_observed(1).map_err(RootError::Job),
         }
     }
 }
@@ -243,8 +238,10 @@ pub(in super::super) fn spawn(
     if actual_cwd != spec.cwd || !actual_cwd.is_dir() {
         return Err("terminal workdir changed after authorization".into());
     }
-    let cwd = shell_cwd(&spec.cwd, spec.cmd_shell)?;
-    let program = launch_path(&spec.program)?;
+    let cwd = shell_cwd(&spec.cwd, spec.cmd_shell)
+        .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
+    let program = launch_path(&spec.program)
+        .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
     let mut launch = if spec.cmd_shell {
         ShellLaunch::Cmd {
             program: program.clone().into_os_string(),
@@ -303,13 +300,13 @@ pub(in super::super) fn spawn(
         spawned.enforcement = tokio::runtime::Handle::current()
             .block_on(pending.finish(expected_pid))
             .map_err(|reason| {
-                let reason = reason.to_string();
+                let detail = reason.to_string();
+                let effects_uncertain = serde_json::from_str::<serde_json::Value>(&detail)
+                    .ok()
+                    .is_none_or(|value| value["ran"] != false);
                 SpawnFailure {
-                    effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
-                        .ok()
-                        .is_none_or(|value| value["ran"] != false),
-                    detail: reason,
-                    diagnostic: None,
+                    effects_uncertain,
+                    ..SpawnFailure::caused_by(detail, reason)
                 }
             })?;
     }
@@ -328,14 +325,18 @@ fn sandbox_launch(
     let line = match &*launch {
         ShellLaunch::Cmd { program, command } => format!(
             "{} /D /S /C \"{}\"",
-            quote(program).map_err(|error| error.to_string())?,
+            quote(program).map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?,
             command.to_str().ok_or("sandbox source is not Unicode")?
         ),
         ShellLaunch::Exec { program, arguments } => {
-            let mut line = quote(program).map_err(|error| error.to_string())?;
+            let mut line = quote(program)
+                .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
             for argument in arguments {
                 line.push(' ');
-                line.push_str(&quote(argument).map_err(|error| error.to_string())?);
+                line.push_str(
+                    &quote(argument)
+                        .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?,
+                );
             }
             line
         }
@@ -347,7 +348,7 @@ fn sandbox_launch(
         &spec.environment,
         spec.timeout_ms,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| SpawnFailure::caused_by(error.to_string(), error))?;
     *launch = ShellLaunch::Exec {
         program: std::env::current_exe()
             .map_err(|e| format!("sandbox helper unavailable: {e}"))?
@@ -501,7 +502,7 @@ impl Start<'_> {
                 writer: Box::new(stdin),
             }),
             _ => {
-                let _kill = job.terminate(1);
+                let _kill = job.terminate_observed(1);
                 Err(SpawnFailure::uncertain(
                     "terminal pipes were absent after spawn".into(),
                 ))
@@ -513,30 +514,31 @@ impl Start<'_> {
 // Both cmd cwd and .NET Framework PowerShell executable paths need ordinary
 // Win32 spelling. Keep the approved canonical identity and verify the spelling
 // resolves to it before either the PTY shim or pipe child receives it.
-pub(in crate::dogfood) fn launch_path(canonical: &Path) -> Result<PathBuf, String> {
+pub(in crate::dogfood) fn launch_path(canonical: &Path) -> Result<PathBuf, LaunchPathError> {
     let path = ordinary_path(canonical)?;
     match std::fs::canonicalize(&path) {
         Ok(resolved) if resolved == canonical => {}
         Err(error) if super::super::shell_path::execution_alias(&path, &error) => {}
         Err(error) => {
-            return Err(format!(
-                "terminal launch path {path:?} is unavailable: {error}"
-            ))
+            return Err(LaunchPathError::Unavailable {
+                path,
+                source: error,
+            })
         }
-        Ok(_) => return Err("terminal launch spelling changed its authorized identity".into()),
+        Ok(_) => return Err(LaunchPathError::IdentityChanged),
     }
     Ok(path)
 }
 
-fn ordinary_path(canonical: &Path) -> Result<PathBuf, String> {
+fn ordinary_path(canonical: &Path) -> Result<PathBuf, LaunchPathError> {
     if !canonical.is_absolute() {
-        return Err("terminal launch path must be an absolute Windows path".into());
+        return Err(LaunchPathError::NotAbsolute);
     }
     // DOS paths trim trailing dots/spaces. Rust may itself add a verbatim
     // prefix during filesystem operations, so refuse these spellings explicitly.
     if canonical.components().any(|part| matches!(part, Component::Normal(name)
         if name.encode_wide().last().is_some_and(|last| last == u16::from(b'.') || last == u16::from(b' ')))) {
-        return Err("terminal launch path has an ambiguous DOS spelling".into());
+        return Err(LaunchPathError::Ambiguous);
     }
     let wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
     let path = match canonical.components().next() {
@@ -548,14 +550,17 @@ fn ordinary_path(canonical: &Path) -> Result<PathBuf, String> {
                 PathBuf::from(std::ffi::OsString::from_wide(&unc))
             }
             Prefix::Disk(_) | Prefix::UNC(_, _) => canonical.to_path_buf(),
-            _ => return Err("terminal launch requires a drive-letter or UNC path".into()),
+            _ => return Err(LaunchPathError::UnsupportedPrefix),
         },
-        _ => return Err("terminal launch path must be an absolute Windows path".into()),
+        _ => return Err(LaunchPathError::NotAbsolute),
     };
     Ok(path)
 }
 
-pub(in crate::dogfood) fn shell_cwd(canonical: &Path, cmd_shell: bool) -> Result<PathBuf, String> {
+pub(in crate::dogfood) fn shell_cwd(
+    canonical: &Path,
+    cmd_shell: bool,
+) -> Result<PathBuf, LaunchPathError> {
     if cmd_shell
         && !matches!(
             canonical.components().next(),
@@ -563,17 +568,80 @@ pub(in crate::dogfood) fn shell_cwd(canonical: &Path, cmd_shell: bool) -> Result
                 if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
         )
     {
-        return Err(
-            "cmd.exe requires a drive-letter workdir; select PowerShell for UNC paths".into(),
-        );
+        return Err(LaunchPathError::CmdRequiresDrive);
     }
     launch_path(canonical)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{launch_path, ordinary_path, shell_cwd};
-    use std::path::Path;
+    use super::{
+        launch_path, ordinary_path, shell_cwd, Child, Command, ConfirmedJob, Control,
+        CreationFlags, Settling, Stdio, Stop, CONFIRM_BOUND,
+    };
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    #[test]
+    fn pipe_cleanup_settles_when_the_job_empties_at_the_deadline(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let system = std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?;
+        let cmd = PathBuf::from(system).join("System32/cmd.exe");
+        let job = ConfirmedJob::create()?;
+        let mut member = Command::new(&cmd);
+        member
+            .args(["/D", "/C", "set /p witness="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut descendant = job.spawn(&mut member, CreationFlags::NO_WINDOW)?;
+        let mut command = Command::new(&cmd);
+        command.args(["/D", "/C", "exit /b 23"]);
+        let mut child = job.spawn(&mut command, CreationFlags::NO_WINDOW)?;
+        let root_deadline = tokio::time::Instant::now() + CONFIRM_BOUND;
+        let code = loop {
+            if let Some(status) = child.try_wait()? {
+                break status.code().ok_or("root exited without an exit code")?;
+            }
+            if tokio::time::Instant::now() >= root_deadline {
+                return Err("root did not exit".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(code, 23);
+        assert!(
+            descendant.try_wait()?.is_none(),
+            "owned descendant exited too early"
+        );
+        assert!(job.active_observed()? > 0);
+        let mut control = Control {
+            child: Child::Pipes { child, job },
+            signallable: true,
+            settling: Some(Settling {
+                code: u32::try_from(code)?,
+                deadline: tokio::time::Instant::now() + CONFIRM_BOUND,
+                failure: None,
+            }),
+            stop: Stop::default(),
+        };
+        assert!(
+            control.poll()?.is_none(),
+            "exit was published with a live job member"
+        );
+
+        let Child::Pipes { job, .. } = &control.child else {
+            return Err("pipe control changed child type".into());
+        };
+        job.terminate_and_confirm(1)?;
+        control
+            .settling
+            .as_mut()
+            .ok_or("exit was not pending")?
+            .deadline = tokio::time::Instant::now();
+        let observed = control.poll()?;
+        assert!(matches!(observed, Some((23, None))), "{observed:?}");
+        Ok(())
+    }
 
     #[test]
     fn verbatim_drive_and_unc_spellings_keep_their_windows_roots() -> Result<(), String> {
@@ -587,7 +655,10 @@ mod tests {
                 r"\\server\share\shell.exe",
             ),
         ] {
-            assert_eq!(ordinary_path(Path::new(given))?, Path::new(expected));
+            assert_eq!(
+                ordinary_path(Path::new(given)).map_err(|error| error.to_string())?,
+                Path::new(expected)
+            );
         }
         assert!(ordinary_path(Path::new(r"\\.\device")).is_err());
         assert!(ordinary_path(Path::new(r"C:relative")).is_err());
@@ -604,7 +675,7 @@ mod tests {
             std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
         )
         .map_err(|error| error.to_string())?;
-        let launched = launch_path(&canonical)?;
+        let launched = launch_path(&canonical).map_err(|error| error.to_string())?;
         assert!(!launched.to_string_lossy().starts_with(r"\\?\"));
         assert_eq!(
             std::fs::canonicalize(&launched).map_err(|error| error.to_string())?,
@@ -623,4 +694,50 @@ mod tests {
             assert!(shell_cwd(Path::new(cwd), true).is_err(), "{cwd}");
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum ControlError {
+    #[error("terminal process has already exited")]
+    AlreadyExited,
+    #[error("send terminal control characters through stdin")]
+    UseStdin,
+    #[error("terminal job interruption failed: {0}")]
+    Interrupt(#[source] crate::dogfood::process_control::ShellCleanupError),
+    #[error("{0}")]
+    Stop(#[source] StopError<RootError>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum RootError {
+    #[error("terminal exit has no code")]
+    NoExitCode,
+    #[error("terminal exit observation failed: {0}")]
+    Observe(#[source] std::io::Error),
+    #[error("terminal exit observation failed: {0}")]
+    ObservePty(#[source] conpty_oxide::Error),
+    #[error("terminal kill failed: {0}")]
+    KillPty(#[source] conpty_oxide::Error),
+    #[error("{0}")]
+    Job(#[from] crate::dogfood::process_control::ShellCleanupError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum LaunchPathError {
+    #[error("terminal launch path {path:?} is unavailable: {source}")]
+    Unavailable {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("terminal launch spelling changed its authorized identity")]
+    IdentityChanged,
+    #[error("terminal launch path must be an absolute Windows path")]
+    NotAbsolute,
+    #[error("terminal launch path has an ambiguous DOS spelling")]
+    Ambiguous,
+    #[error("terminal launch requires a drive-letter or UNC path")]
+    UnsupportedPrefix,
+    #[error("cmd.exe requires a drive-letter workdir; select PowerShell for UNC paths")]
+    CmdRequiresDrive,
 }

@@ -1,5 +1,5 @@
 //! Approval lifetime covers startup, retained scopes, and snapshot publication.
-use super::{Config, Declaration, Prepared, State};
+use super::{Config, Declaration, Prepared, RootAuthorityError, State};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
@@ -35,16 +35,16 @@ impl Default for Authority {
 }
 
 impl Authority {
-    pub(crate) fn revision(&self) -> Result<Revision, String> {
+    pub(crate) fn revision(&self) -> Result<Revision, RootAuthorityError> {
         self.revision
             .filter(|_| self.editing == 0)
             .map(Revision)
-            .ok_or_else(|| "MCP configuration is changing; retry roots discovery".into())
+            .ok_or(RootAuthorityError::RevisionUnavailable)
     }
 
-    pub(crate) fn validate(&self, revision: Revision) -> Result<(), String> {
+    pub(crate) fn validate(&self, revision: Revision) -> Result<(), RootAuthorityError> {
         if self.revision()? != revision {
-            return Err("MCP configuration changed while reading roots; retry".into());
+            return Err(RootAuthorityError::RevisionChanged);
         }
         Ok(())
     }
@@ -57,14 +57,14 @@ impl Authority {
         authority: &Arc<Mutex<Self>>,
         workspace: Option<&str>,
         server: &str,
-    ) -> Result<EditGuard, String> {
+    ) -> Result<EditGuard, RootAuthorityError> {
         let mut held = authority
             .lock()
-            .map_err(|_| "MCP roots custody unavailable")?;
+            .map_err(|_| RootAuthorityError::CustodyUnavailable)?;
         held.editing = held
             .editing
             .checked_add(1)
-            .ok_or("MCP configuration edit capacity reached")?;
+            .ok_or(RootAuthorityError::EditingCapacity)?;
         held.advance();
         held.leases.retain(|lease| {
             let Some(state) = lease.state.upgrade() else {
@@ -86,7 +86,7 @@ impl Authority {
         roots: &Config,
         declared: &BTreeMap<String, Declaration>,
         runtime: &BTreeMap<String, Declaration>,
-    ) -> Result<(), String> {
+    ) -> Result<(), RootAuthorityError> {
         for lease in &self.leases {
             if lease.location == location {
                 if let Some(state) = lease.state.upgrade() {

@@ -11,8 +11,6 @@ use grapt_types::FormId;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-use crate::dogfood::elicitation::Unsettled;
-
 pub(super) const TOOL: &str = "request_user_input";
 pub(super) const DESCRIPTION: &str = "Ask a person 1–4 questions and wait for explicit answers. Each needs 2–4 labelled options; free-text Other is always available. multi_select permits several answers. Returns answered, declined, or no_user_available. In headless/run sessions no user is available: proceed with a reasonable assumption or explain what is blocked; do not repeat the question tool.";
 
@@ -60,8 +58,11 @@ impl ToolArguments for Arguments {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: Arguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, QuestionError> {
+    let args: Arguments = decode_tool_input(input)?;
     let bounded = |text: &str, limit| !text.trim().is_empty() && text.len() <= limit;
     let mut ids = BTreeSet::new();
     if !(1..=4).contains(&args.questions.len())
@@ -79,7 +80,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
                 })
         })
     {
-        return Err("provide 1–4 questions with unique ids, headers and text, each with 2–4 distinct labelled options within the published bounds".into());
+        return Err(QuestionError::Bounds);
     }
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
@@ -116,32 +117,30 @@ impl Arguments {
         }).collect())
     }
 
-    fn answered(&self, content: Value) -> Result<Value, String> {
-        let content = content
-            .as_object()
-            .ok_or("question answer is not an object")?;
+    fn answered(&self, content: Value) -> Result<Value, QuestionError> {
+        let content = content.as_object().ok_or(QuestionError::NotObject)?;
         if content.len() != self.questions.len() {
-            return Err("question answer fields differ".into());
+            return Err(QuestionError::WrongAnswerCount);
         }
         let mut answers = serde_json::Map::new();
         for q in &self.questions {
-            let value = content.get(&q.id).ok_or("question answer absent")?;
+            let value = content.get(&q.id).ok_or(QuestionError::AnswerAbsent)?;
             let values = if q.multi_select {
                 value
                     .as_array()
                     .filter(|v| !v.is_empty() && v.len() <= 128)
-                    .ok_or("question selections absent or exceed bound")?
+                    .ok_or(QuestionError::SelectionCount)?
                     .iter()
                     .map(|v| {
                         v.as_str()
                             .map(str::to_owned)
-                            .ok_or("non-text question selection")
+                            .ok_or(QuestionError::NonTextSelection)
                     })
                     .collect::<Result<Vec<_>, _>>()?
             } else {
                 vec![value
                     .as_str()
-                    .ok_or("question answer is not text")?
+                    .ok_or(QuestionError::NonTextAnswer)?
                     .to_owned()]
             };
             answers.insert(q.id.clone(), json!({"answers":values}));
@@ -178,7 +177,7 @@ pub(super) async fn run(
     args: Arguments,
     hooks: Option<&super::super::hooks::HookRuntime>,
     call: &ToolCallId,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, QuestionError> {
     let Owner {
         session,
         feedback,
@@ -186,8 +185,8 @@ pub(super) async fn run(
         waiting,
     } = owner;
     let session = &session;
-    let encode = |v: Value| serde_json::to_vec(&v).map_err(|e| e.to_string());
-    if !approvals.available().map_err(|e| e.to_string())? {
+    let encode = |v: Value| serde_json::to_vec(&v).map_err(QuestionError::Json);
+    if !approvals.available()? {
         return encode(outcome("no_user_available", "No user available. Continue with a reasonable assumption or explain the blocker; do not ask again through this tool."));
     }
     let mut live = crate::dogfood::read_projection::blocking(|| {
@@ -216,15 +215,13 @@ pub(super) async fn run(
                 live.pending = false;
                 return encode(outcome("declined", "The user declined to answer."));
             }
-            FormState::Suspended(_) => {
-                return Err("question lost its live waiter; no answer consumed".into())
-            }
+            FormState::Suspended(_) => return Err(QuestionError::WaiterLost),
             FormState::Pending => {}
         }
-        if !approvals.available().map_err(|e| e.to_string())? {
+        if !approvals.available()? {
             let retired = tokio::task::spawn_blocking(move || live.retire())
                 .await
-                .map_err(|error| format!("question retirement task failed: {error}"))??;
+                .map_err(QuestionError::RetirementTask)??;
             match retired {
                 Some(FormState::Answered(answer)) => return encode(args.answered(answer)?),
                 Some(FormState::Cancelled) => {
@@ -238,7 +235,7 @@ pub(super) async fn run(
             ));
         }
         tokio::select! {
-            lost = approvals.unavailable() => { lost.map_err(|e| e.to_string())?; }
+            lost = approvals.unavailable() => { lost?; }
             () = tokio::time::sleep(Duration::from_millis(50)) => {}
         }
     }
@@ -251,20 +248,20 @@ struct LiveQuestion {
     pending: bool,
 }
 impl LiveQuestion {
-    fn event(&self) -> Result<EventId, String> {
+    fn event(&self) -> Result<EventId, QuestionError> {
         format!("evt_{}", self.producer.ids.mint().as_str())
             .parse()
-            .map_err(|_| "question event identity".into())
+            .map_err(QuestionError::EventId)
     }
     fn create(
         producer: super::super::elicitation::FormProducer,
         session: &SessionId,
         args: &Arguments,
         call: &ToolCallId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, QuestionError> {
         let id = format!("frm_{}", producer.ids.mint().as_str())
             .parse()
-            .map_err(|_| "question form identity")?;
+            .map_err(QuestionError::FormId)?;
         let mut live = Self {
             producer,
             session: session.clone(),
@@ -273,9 +270,9 @@ impl LiveQuestion {
         };
         let fields = args.fields();
         serde_json::from_value::<grapt_api::u3a::FormFieldsDto>(fields.clone())
-            .map_err(|e| format!("question field encoding refused before creation: {e}"))?;
+            .map_err(QuestionError::FieldEncoding)?;
         if let Some(error) = grapt_store::form::answer::validate_fields(&fields) {
-            return Err(error);
+            return Err(QuestionError::Fields(error));
         }
         let metadata = json!({"kind":TOOL,"callID":call.as_str()});
         let event = live.event()?;
@@ -283,47 +280,41 @@ impl LiveQuestion {
         let session = session.clone();
         let hub = Arc::clone(&live.producer.hub);
         let created = live.producer.clock.now().as_millis();
-        live.producer
-            .gateway
-            .exclusive_blocking(move |inbox| {
-                let pending = grapt_store::form::catalog::pending_forms(inbox.store())
-                    .map_err(|e| e.to_string())?;
-                if pending.len() >= grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS {
-                    return Err("pending form bound exhausted".into());
-                }
-                FormService::create_presented_on(
-                    inbox.store_mut(),
-                    &event,
-                    &form,
-                    &session,
-                    FormPresentation {
-                        title: "The assistant is asking",
-                        fields: &fields,
-                        metadata: Some(&metadata),
-                    },
-                    created,
-                )
-                .map_err(|e| e.to_string())?;
-                crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
-                Ok::<_, String>(())
-            })
-            .map_err(|error| error.to_string())??;
+        live.producer.gateway.exclusive_blocking(move |inbox| {
+            let pending = grapt_store::form::catalog::pending_forms(inbox.store())?;
+            if pending.len() >= grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS {
+                return Err(QuestionError::PendingFormCapacity);
+            }
+            FormService::create_presented_on(
+                inbox.store_mut(),
+                &event,
+                &form,
+                &session,
+                FormPresentation {
+                    title: "The assistant is asking",
+                    fields: &fields,
+                    metadata: Some(&metadata),
+                },
+                created,
+            )?;
+            crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+            Ok::<_, QuestionError>(())
+        })??;
         live.pending = true;
         Ok(live)
     }
-    async fn state(&self) -> Result<FormState, String> {
+    async fn state(&self) -> Result<FormState, QuestionError> {
         let session = self.session.clone();
         let form = self.id.clone();
         crate::dogfood::read_projection::on_inbox_writer(&self.producer.gateway, move |inbox| {
-            form_by_id(inbox.store(), &session, &form)
-                .map_err(|error| error.to_string())?
+            form_by_id(inbox.store(), &session, &form)?
                 .map(|form| form.state)
-                .ok_or_else(|| "live question disappeared".to_owned())
+                .ok_or(QuestionError::Disappeared)
         })
         .await
     }
 
-    fn retire(&mut self) -> Result<Option<FormState>, String> {
+    fn retire(&mut self) -> Result<Option<FormState>, QuestionError> {
         if !self.pending {
             return Ok(None);
         }
@@ -332,22 +323,16 @@ impl LiveQuestion {
         let session = self.session.clone();
         let hub = Arc::clone(&self.producer.hub);
         let created = self.producer.clock.now().as_millis();
-        let result = self
-            .producer
-            .gateway
-            .exclusive_blocking(move |inbox| {
-                let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)
-                    .map_err(|error| error.to_string())?;
-                if outcome == grapt_types::CasOutcome::Applied {
-                    crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
-                    return Ok(None);
-                }
-                form_by_id(inbox.store(), &session, &form)
-                    .map_err(|error| error.to_string())?
-                    .map(|form| Some(form.state))
-                    .ok_or_else(|| "question disappeared during settlement".to_owned())
-            })
-            .map_err(|error| error.to_string())??;
+        let result = self.producer.gateway.exclusive_blocking(move |inbox| {
+            let outcome = FormService::cancel_on(inbox.store_mut(), &event, &form, created)?;
+            if outcome == grapt_types::CasOutcome::Applied {
+                crate::dogfood::input_events::publish_id(inbox, &hub, &session, &event);
+                return Ok(None);
+            }
+            form_by_id(inbox.store(), &session, &form)?
+                .map(|form| Some(form.state))
+                .ok_or(QuestionError::DisappearedDuringSettlement)
+        })??;
         self.pending = false;
         Ok(result)
     }
@@ -372,9 +357,8 @@ pub(in crate::dogfood) fn recover(
     store: &mut grapt_store::EventStore,
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
-) -> Result<Vec<String>, String> {
-    let recoverable =
-        grapt_store::form::catalog::pending_forms_for_recovery(store).map_err(|e| e.to_string())?;
+) -> Result<Vec<String>, QuestionError> {
+    let recoverable = grapt_store::form::catalog::pending_forms_for_recovery(store)?;
     let mut warnings: Vec<String> = recoverable
         .skipped
         .iter()
@@ -386,9 +370,9 @@ pub(in crate::dogfood) fn recover(
         }
         match retire_lost(store, ids, clock, &row) {
             Ok(()) => {}
-            Err(Unsettled::Storage(reason)) => return Err(reason),
-            Err(Unsettled::Item(reason)) => warnings.push(format!(
-                "form {} in session {}: {reason}",
+            Err(error) if error.is_storage_failure() => return Err(error.into()),
+            Err(error) => warnings.push(format!(
+                "form {} in session {}: {error}",
                 row.id, row.session
             )),
         }
@@ -401,17 +385,71 @@ fn retire_lost(
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
     row: &grapt_store::form::catalog::PendingForm,
-) -> Result<(), Unsettled> {
+) -> Result<(), LostQuestionError> {
     let event: EventId = format!("evt_{}", ids.mint().as_str())
         .parse()
-        .map_err(|_| Unsettled::Item("question recovery identity".into()))?;
+        .map_err(LostQuestionError::Identity)?;
     let aggregate = grapt_store::AggregateId::Session(row.session.clone());
     store
         .elect_writer(&aggregate)
-        .map_err(|error| Unsettled::write(&error))?;
+        .map_err(LostQuestionError::Write)?;
     let result = FormService::cancel_on(store, &event, &row.id, clock.now().as_millis());
     store.release_held_writer(&aggregate);
-    result.map(|_| ()).map_err(|error| Unsettled::form(&error))
+    result.map(|_| ()).map_err(LostQuestionError::Form)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum QuestionError {
+    #[error("provide 1–4 questions with unique ids, headers and text, each with 2–4 distinct labelled options within the published bounds")]
+    Bounds,
+    #[error("question answer is not an object")]
+    NotObject,
+    #[error("question answer fields differ")]
+    WrongAnswerCount,
+    #[error("question answer absent")]
+    AnswerAbsent,
+    #[error("question selections absent or exceed bound")]
+    SelectionCount,
+    #[error("non-text question selection")]
+    NonTextSelection,
+    #[error("question answer is not text")]
+    NonTextAnswer,
+    #[error("question lost its live waiter; no answer consumed")]
+    WaiterLost,
+    #[error("pending form bound exhausted")]
+    PendingFormCapacity,
+    #[error("live question disappeared")]
+    Disappeared,
+    #[error("question disappeared during settlement")]
+    DisappearedDuringSettlement,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Approval(#[from] grapt_api::SseError),
+    #[error("{0}")]
+    Wait(#[from] crate::dogfood::human_input::WaitCountError),
+    #[error("question retirement task failed: {0}")]
+    RetirementTask(#[source] tokio::task::JoinError),
+    #[error("question event identity")]
+    EventId(#[source] grapt_types::IdError),
+    #[error("question form identity")]
+    FormId(#[source] grapt_types::IdError),
+    #[error("question field encoding refused before creation: {0}")]
+    FieldEncoding(#[source] serde_json::Error),
+    #[error("{0}")]
+    Fields(String),
+    #[error("{0}")]
+    Catalog(#[from] grapt_store::form::catalog::FormCatalogError),
+    #[error("{0}")]
+    Form(#[from] grapt_store::form::FormError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Writer(#[from] crate::dogfood::read_projection::InboxDispatchError),
+    #[error("{0}")]
+    Recovery(#[from] LostQuestionError),
 }
 
 #[cfg(test)]
@@ -467,5 +505,25 @@ mod reader_tests {
         live.pending = false;
         drop(held);
         Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum LostQuestionError {
+    #[error("question recovery identity")]
+    Identity(#[source] grapt_types::IdError),
+    #[error("{0}")]
+    Write(#[source] grapt_store::WriteError),
+    #[error("{0}")]
+    Form(#[source] grapt_store::form::FormError),
+}
+
+impl LostQuestionError {
+    fn is_storage_failure(&self) -> bool {
+        match self {
+            Self::Identity(_) => false,
+            Self::Write(error) => error.is_storage_failure(),
+            Self::Form(error) => error.is_storage_failure(),
+        }
     }
 }

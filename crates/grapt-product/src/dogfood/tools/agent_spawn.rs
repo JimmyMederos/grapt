@@ -45,8 +45,11 @@ pub(super) struct SpawnTask {
     agent_type: Option<AgentId>,
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: SpawnAgentArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, AgentSpawnError> {
+    let args: SpawnAgentArguments = decode_tool_input(input)?;
     if args.task_name.as_str().len() > 64
         || !args
             .task_name
@@ -54,10 +57,10 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Err("task_name must use 1–64 lowercase letters, digits or underscores".into());
+        return Err(AgentSpawnError::TaskName);
     }
     if args.message.as_str().trim().is_empty() || args.message.as_str().len() > 64 * 1024 {
-        return Err("agent message must contain text and fit within 64 KiB".into());
+        return Err(AgentSpawnError::MessageBounds);
     }
     let fork = args
         .fork_turns
@@ -68,7 +71,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     } else if fork.eq_ignore_ascii_case("all") || fork.parse::<std::num::NonZeroUsize>().is_ok() {
         true
     } else {
-        return Err("fork_turns must be none or all".into());
+        return Err(AgentSpawnError::ForkTurns);
     };
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
@@ -86,9 +89,9 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
             .agent_type
             .map(|name| {
                 if !crate::dogfood::agent_definitions::valid_name(name.as_str()) {
-                    return Err("agent_type must be a named agent".to_owned());
+                    return Err(AgentSpawnError::AgentTypeName);
                 }
-                AgentId::new(name.into_inner()).ok_or_else(|| "agent_type is invalid".to_owned())
+                AgentId::new(name.into_inner()).ok_or(AgentSpawnError::InvalidAgentType)
             })
             .transpose()?,
     };
@@ -112,26 +115,29 @@ pub(super) async fn run(
     principal: &SealedPrincipal,
     call: &ToolCallId,
     task: &SpawnTask,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AgentSpawnError> {
     use crate::dogfood::subagent::{admit_with_options, ChildOptions, SettleOnDrop};
     use grapt_api::u3a::WireId;
 
     let application = seam
         .get()
-        .ok_or("the child execution seam was never bound")?
+        .ok_or(AgentSpawnError::Unbound)?
         .upgrade()
-        .ok_or("the application is gone; no child can be started")?;
-    let request = crate::dogfood::support::decode(serde_json::json!({
+        .ok_or(AgentSpawnError::ApplicationGone)?;
+    let request = serde_json::from_value(serde_json::json!({
         "text": task.message,
         "delivery": "steer",
         "resume": true,
-    }))?;
+    }))
+    .map_err(AgentSpawnError::Request)?;
     let mut options = ChildOptions::new(grapt_session::subagent::SubagentMode::Background);
     if task.fork_history {
         options = options.with_history_before(call.clone());
     }
     let (mut custody, options) =
-        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree).await?;
+        SettleOnDrop::begin(application.clone(), parent.clone(), options, task.worktree)
+            .await
+            .map_err(AgentSpawnError::Custody)?;
     let admitted = admit_with_options(
         &application,
         parent,
@@ -139,29 +145,34 @@ pub(super) async fn run(
         &task.task_name,
         Some(call.clone()),
         &options,
-    )?;
+    )
+    .map_err(AgentSpawnError::Admission)?;
     custody.admitted(admitted.operation.clone());
     let directory = task
         .worktree
         .then(|| application.get_record(&admitted.session))
-        .transpose()?
+        .transpose()
+        .map_err(AgentSpawnError::ChildRecord)?
         .map(|record| record.placement.directory().to_owned());
     let child = WireId::parse(admitted.session.as_str().to_owned())
-        .ok_or("the admitted child has an invalid address")?;
+        .ok_or(AgentSpawnError::InvalidChildAddress)?;
     // Submission claims the child and transfers the owned future to the bounded
     // prompt driver before awaiting custody. Dropping this tool after that
     // claim leaves that owner responsible for the child and its terminal.
-    let execution = application.mint_execution()?;
+    let execution = application
+        .mint_execution()
+        .map_err(AgentSpawnError::ExecutionId)?;
     if let Err(error) = application
         .submit_child_prompt(principal.clone(), child, request, execution)
         .await
     {
-        let error = format!("the background child could not start: {error:?}");
+        let error = AgentSpawnError::Submission(error);
         custody
             .fail(grapt_session::subagent::SubagentTerminal::Failed {
-                error: error.clone(),
+                error: error.to_string(),
             })
-            .await?;
+            .await
+            .map_err(AgentSpawnError::Settlement)?;
         return Err(error);
     }
     custody.release();
@@ -172,7 +183,45 @@ pub(super) async fn run(
     if let Some(directory) = directory {
         result["directory"] = directory.into();
     }
-    serde_json::to_vec(&result).map_err(|error| error.to_string())
+    serde_json::to_vec(&result).map_err(AgentSpawnError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentSpawnError {
+    #[error("task_name must use 1–64 lowercase letters, digits or underscores")]
+    TaskName,
+    #[error("agent message must contain text and fit within 64 KiB")]
+    MessageBounds,
+    #[error("fork_turns must be none or all")]
+    ForkTurns,
+    #[error("agent_type must be a named agent")]
+    AgentTypeName,
+    #[error("agent_type is invalid")]
+    InvalidAgentType,
+    #[error("the child execution seam was never bound")]
+    Unbound,
+    #[error("the application is gone; no child can be started")]
+    ApplicationGone,
+    #[error("the admitted child has an invalid address")]
+    InvalidChildAddress,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Request(#[source] serde_json::Error),
+    #[error("{0}")]
+    Custody(#[source] crate::dogfood::subagent::SpawnCustodyError),
+    #[error("{0}")]
+    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
+    #[error("{0}")]
+    ChildRecord(#[source] crate::dogfood::WriterRefusal),
+    #[error("{0}")]
+    ExecutionId(String),
+    #[error("{0}")]
+    Settlement(#[source] crate::dogfood::subagent::SpawnCustodyError),
+    #[error("{0}")]
+    Json(#[source] serde_json::Error),
+    #[error("the background child could not start: {0:?}")]
+    Submission(grapt_api::u3a::SessionPromptApplicationError),
 }
 
 #[cfg(test)]
@@ -201,7 +250,7 @@ mod tests {
             }
             let input = BoundedToolInput::new(raw.to_string().into_bytes())
                 .map_err(|error| error.to_string())?;
-            let prepared = prepare(Path::new("/tmp"), &input)?;
+            let prepared = prepare(Path::new("/tmp"), &input).map_err(|error| error.to_string())?;
             let EffectTarget::AgentSpawn(task) = prepared.target else {
                 return Err("spawn target".into());
             };
@@ -219,7 +268,7 @@ mod tests {
             }
             let input = BoundedToolInput::new(raw.to_string().into_bytes())
                 .map_err(|error| error.to_string())?;
-            let effect = prepare(Path::new("/tmp"), &input)?;
+            let effect = prepare(Path::new("/tmp"), &input).map_err(|error| error.to_string())?;
             let EffectTarget::AgentSpawn(task) = effect.target else {
                 return Err("spawn prepared another effect".into());
             };
@@ -256,7 +305,7 @@ mod tests {
         )?;
         let input = BoundedToolInput::new(value.to_string().into_bytes())
             .map_err(|error| error.to_string())?;
-        let prepared = prepare(Path::new("/tmp"), &input)?;
+        let prepared = prepare(Path::new("/tmp"), &input).map_err(|error| error.to_string())?;
         let EffectTarget::AgentSpawn(task) = prepared.target else {
             return Err("spawn prepared another effect".into());
         };

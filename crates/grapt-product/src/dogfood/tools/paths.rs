@@ -68,16 +68,8 @@ pub(super) fn instruction_path(relative: &Path) -> bool {
         })
 }
 
-pub(super) fn resolve_existing(
-    root: &Path,
-    requested: &str,
-    writable: bool,
-) -> Result<PathBuf, String> {
-    resolve_existing_typed(root, requested, writable).map_err(|error| error.to_string())
-}
-
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ResolveError {
+pub(in crate::dogfood) enum ResolveError {
     #[error("{0}")]
     InvalidSpelling(#[from] SpellingError),
     #[error("tool path escapes the project root")]
@@ -144,7 +136,7 @@ pub(super) fn resolve_existing_typed(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::tools) enum SpellingError {
+pub(in crate::dogfood) enum SpellingError {
     #[cfg(windows)]
     #[error("tool path is not UTF-8")]
     NotUtf8,

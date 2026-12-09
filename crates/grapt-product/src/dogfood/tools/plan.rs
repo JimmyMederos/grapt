@@ -52,8 +52,8 @@ impl ToolArguments for UpdatePlanArgs {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: UpdatePlanArgs = decode_input(input)?;
+pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, PlanError> {
+    let args: UpdatePlanArgs = decode_tool_input(input)?;
     if args.plan.len() > 64
         || args
             .plan
@@ -64,10 +64,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
             .as_ref()
             .is_some_and(|text| text.len() > 4096)
     {
-        return Err(
-            "plan requires at most 64 nonempty steps of 1024 bytes and explanation of 4096 bytes"
-                .into(),
-        );
+        return Err(PlanError::Bounds);
     }
     if args
         .plan
@@ -76,7 +73,7 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
         .count()
         > 1
     {
-        return Err("at most one plan step may be in_progress".into());
+        return Err(PlanError::MultipleInProgress);
     }
     // Input and successful terminal are already committed by the tool owner.
     // Return a short acknowledgement, not another copy of the plan in
@@ -94,6 +91,16 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
         action: PLAN_TOOL.to_owned(),
         resource: "task checklist".to_owned(),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PlanError {
+    #[error("plan requires at most 64 nonempty steps of 1024 bytes and explanation of 4096 bytes")]
+    Bounds,
+    #[error("at most one plan step may be in_progress")]
+    MultipleInProgress,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
 }
 
 #[cfg(test)]

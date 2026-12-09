@@ -1,6 +1,6 @@
 //! One bounded human-input wait, shared by permissions and question forms.
 use crate::dogfood::{
-    human_input::{Kind, Waits},
+    human_input::{Kind, WaitCountError, Waits},
     session_status::RetryFeedback,
 };
 use std::sync::Arc;
@@ -12,7 +12,7 @@ pub(super) struct DecisionWait {
 }
 
 impl DecisionWait {
-    pub(super) fn begin(waiting: &Arc<Waits>, kind: Kind) -> Result<Self, String> {
+    pub(super) fn begin(waiting: &Arc<Waits>, kind: Kind) -> Result<Self, WaitCountError> {
         waiting.begin(kind)?;
         Ok(Self {
             waiting: Arc::clone(waiting),

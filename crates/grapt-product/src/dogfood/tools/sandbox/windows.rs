@@ -91,7 +91,7 @@ enum HelperError {
     #[error("sandbox policy is malformed")]
     PolicyMalformed(#[source] serde_json::Error),
     #[error("{0}")]
-    InterruptsUnavailable(String),
+    InterruptsUnavailable(#[source] crate::dogfood::tools::terminal::windows_shim::ShimError),
     #[error("Sandbox write target count exceeds bound")]
     WriteTargetCountExceedsBound,
     #[error("sandbox process observation failed: {0}")]

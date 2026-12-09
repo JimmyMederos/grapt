@@ -12,6 +12,10 @@ pub(super) struct EffectFailure {
 }
 
 impl EffectFailure {
+    pub(super) fn caused_by(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::from_source(ToolFailureReason::EffectFailed, error)
+    }
+
     pub(super) fn new(reason: ToolFailureReason, detail: String) -> Self {
         Self {
             reason,

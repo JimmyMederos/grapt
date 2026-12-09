@@ -16,13 +16,13 @@ impl TerminalRegistry {
         &self,
         project: &ProjectId,
         spec: &mut ExecSpec,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteGrantError> {
         if spec.environment.write_targets().is_empty() {
             return Ok(());
         }
         let entries = lock(&self.entries);
         if entries.grant_generation == u64::MAX {
-            return Err("Sandbox consent generation is exhausted; restart the service".into());
+            return Err(WriteGrantError::GenerationExhausted);
         }
         spec.grant = Some(GrantLease {
             project: project.clone(),
@@ -34,7 +34,7 @@ impl TerminalRegistry {
     pub(in crate::dogfood) fn running_write_grants(
         &self,
         session: &SessionId,
-    ) -> Result<Vec<RunningWriteGrant>, String> {
+    ) -> Result<Vec<RunningWriteGrant>, WriteGrantError> {
         let entries = lock(&self.entries);
         let mut grants = Vec::new();
         for entry in entries
@@ -48,7 +48,7 @@ impl TerminalRegistry {
             }
             for target in &entry.write_resources {
                 if grants.len() == 128 {
-                    return Err("Running sandbox grant list exceeds its bound".into());
+                    return Err(WriteGrantError::ListCapacity);
                 }
                 grants.push(RunningWriteGrant {
                     operation: entry.operation.clone(),
@@ -68,7 +68,7 @@ impl TerminalRegistry {
         session: Option<&SessionId>,
         resource: &str,
         operation: Option<&OperationId>,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteGrantError> {
         self.persist_completed().await;
         let affected = {
             let mut entries = lock(&self.entries);
@@ -108,28 +108,41 @@ impl TerminalRegistry {
                     let data = lock(&entry.observation);
                     if data.exit.is_some() && data.cleanup() == CleanupState::Complete {
                         if let Some(error) = data.observed_cleanup_error() {
-                            return Err(error);
+                            return Err(WriteGrantError::Cleanup(error));
                         }
                         break;
                     }
                 }
-                tokio::time::timeout_at(deadline, changed).await
-                    .map_err(|_| "Consent withdrawn; command cleanup remains unconfirmed. Retry revocation before relying on it.".to_owned())?;
+                tokio::time::timeout_at(deadline, changed)
+                    .await
+                    .map_err(WriteGrantError::CleanupTimeout)?;
             }
         }
         Ok(())
     }
 }
 
-pub(super) fn validate(entries: &Entries, spec: &ExecSpec) -> Result<(), String> {
+pub(super) fn validate(entries: &Entries, spec: &ExecSpec) -> Result<(), WriteGrantError> {
     if !spec.environment.write_targets().is_empty()
         && !spec.grant.as_ref().is_some_and(|lease| {
             lease.generation == entries.grant_generation && lease.generation != u64::MAX
         })
     {
-        return Err(
-            "Sandbox consent changed before command startup; request approval again".into(),
-        );
+        return Err(WriteGrantError::ConsentChanged);
     }
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum WriteGrantError {
+    #[error("Sandbox consent generation is exhausted; restart the service")]
+    GenerationExhausted,
+    #[error("Running sandbox grant list exceeds its bound")]
+    ListCapacity,
+    #[error("{0}")]
+    Cleanup(#[source] Arc<dyn std::error::Error + Send + Sync>),
+    #[error("Consent withdrawn; command cleanup remains unconfirmed. Retry revocation before relying on it.")]
+    CleanupTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("Sandbox consent changed before command startup; request approval again")]
+    ConsentChanged,
 }

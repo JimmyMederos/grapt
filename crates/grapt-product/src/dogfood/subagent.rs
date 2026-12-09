@@ -19,9 +19,8 @@ mod placement;
 #[cfg(test)]
 mod reader_tests;
 mod run_output;
-use admission::ChildAdmissionError;
-pub(super) use admission::{admit_with_options, ChildOptions};
-pub(super) use custody::{SettleOnDrop, SpawnCustody};
+pub(super) use admission::{admit_with_options, ChildAdmissionError, ChildOptions};
+pub(super) use custody::{SettleOnDrop, SpawnCustody, SpawnCustodyError};
 pub(super) use run_output::child_output_for_execution;
 
 #[derive(Debug, thiserror::Error)]

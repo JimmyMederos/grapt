@@ -143,17 +143,27 @@ pub fn encode_report(report: &ShimReport) -> Vec<u8> {
     line.into_bytes()
 }
 
-pub fn parse_report(bytes: &[u8]) -> Result<ShimReport, String> {
-    let malformed = || "terminal shim report is malformed".to_owned();
+#[derive(Debug, thiserror::Error)]
+#[error("terminal shim report is malformed")]
+pub enum ReportParseError {
+    Malformed,
+    Utf8(#[source] std::str::Utf8Error),
+    Json(#[source] serde_json::Error),
+    Exit(#[source] std::num::ParseIntError),
+}
+
+pub fn parse_report(bytes: &[u8]) -> Result<ShimReport, ReportParseError> {
+    let malformed = || ReportParseError::Malformed;
     if bytes.len() > MAX_REPORT_BYTES {
         return Err(malformed());
     }
     let line = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|text| text.strip_suffix('\n'))
+        .map_err(ReportParseError::Utf8)?
+        .strip_suffix('\n')
         .ok_or_else(malformed)?;
     if let Some(body) = line.strip_prefix(&format!("{DIAGNOSTIC_VERSION} ")) {
-        let value: serde_json::Value = serde_json::from_str(body).map_err(|_| malformed())?;
+        let value: serde_json::Value =
+            serde_json::from_str(body).map_err(ReportParseError::Json)?;
         let object = value
             .as_object()
             .filter(|object| object.len() == 3)
@@ -187,8 +197,9 @@ pub fn parse_report(bytes: &[u8]) -> Result<ShimReport, String> {
     }
     let exit = parts
         .next()
-        .and_then(|exit| exit.parse::<u32>().ok())
-        .ok_or_else(malformed)?;
+        .ok_or_else(malformed)?
+        .parse::<u32>()
+        .map_err(ReportParseError::Exit)?;
     let cleanup = match (parts.next(), parts.next()) {
         (Some("confirmed"), None) => Cleanup::Confirmed,
         (Some("unconfirmed"), Some(detail)) if !detail.is_empty() => {
@@ -205,34 +216,69 @@ pub fn parse_report(bytes: &[u8]) -> Result<ShimReport, String> {
 
 /// What is known so far about one root exit's job-wide cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Evidence {
+pub enum Evidence<E> {
     Pending,
     Confirmed,
-    Unconfirmed(String),
+    Unconfirmed(E),
+}
+
+#[cfg(windows)]
+impl<E> Evidence<E> {
+    pub fn map_error<F>(self, map: impl FnOnce(E) -> F) -> Evidence<F> {
+        match self {
+            Self::Pending => Evidence::Pending,
+            Self::Confirmed => Evidence::Confirmed,
+            Self::Unconfirmed(error) => Evidence::Unconfirmed(map(error)),
+        }
+    }
+}
+
+/// Classify one census at the decision boundary. A zero census always proves cleanup.
+pub fn census_evidence<E>(
+    observed: Result<usize, E>,
+    expired: bool,
+    remaining: impl FnOnce(usize) -> E,
+) -> Evidence<E> {
+    match observed {
+        Ok(0) => Evidence::Confirmed,
+        Ok(active) if expired => Evidence::Unconfirmed(remaining(active)),
+        Ok(_) => Evidence::Pending,
+        Err(error) => Evidence::Unconfirmed(error),
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ReportCleanupError {
+    #[error("terminal shim reported exit {reported} but the terminal exited with {observed}")]
+    ExitMismatch { reported: u32, observed: u32 },
+    #[error("{0}")]
+    ReportedFailure(String),
 }
 
 /// A shim report as evidence for the root exit the product observed.
-pub fn report_evidence(report: &ShimReport, observed_exit: u32) -> Evidence {
+pub fn report_evidence(report: &ShimReport, observed_exit: u32) -> Evidence<ReportCleanupError> {
     if report.exit != observed_exit {
-        return Evidence::Unconfirmed(format!(
-            "terminal shim reported exit {} but the terminal exited with {observed_exit}",
-            report.exit
-        ));
+        return Evidence::Unconfirmed(ReportCleanupError::ExitMismatch {
+            reported: report.exit,
+            observed: observed_exit,
+        });
     }
     match &report.cleanup {
         Cleanup::Confirmed => Evidence::Confirmed,
-        Cleanup::Unconfirmed(reason) => Evidence::Unconfirmed(reason.clone()),
+        Cleanup::Unconfirmed(reason) => {
+            Evidence::Unconfirmed(ReportCleanupError::ReportedFailure(reason.clone()))
+        }
     }
 }
 
 /// `None` while cleanup is still pending inside its bound: the exit is
 /// withheld and the terminal keeps its capacity. Otherwise the settled
 /// cleanup failure, if any; an expired bound is a failure that stays.
-pub fn settle(
-    evidence: Evidence,
+pub fn settle<E>(
+    evidence: Evidence<E>,
     expired: bool,
-    expiry: impl FnOnce() -> String,
-) -> Option<Option<String>> {
+    expiry: impl FnOnce() -> E,
+) -> Option<Option<E>> {
     match evidence {
         Evidence::Confirmed => Some(None),
         Evidence::Unconfirmed(reason) => Some(Some(reason)),
@@ -282,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_round_trip_with_every_exit_bit_and_bounded_detail() -> Result<(), String> {
+    fn reports_round_trip_with_every_exit_bit_and_bounded_detail() -> Result<(), ReportParseError> {
         for report in [
             ShimReport {
                 exit: 0,
@@ -361,6 +407,38 @@ mod tests {
     }
 
     #[test]
+    fn report_parse_errors_retain_utf8_and_json_causes() {
+        for bytes in [&b"\xff\n"[..], b"grapt-shim-report-v2 {\n"] {
+            let Err(error) = parse_report(bytes) else {
+                panic!("malformed report parsed");
+            };
+            assert_eq!(error.to_string(), "terminal shim report is malformed");
+            let source = std::error::Error::source(&error);
+            if bytes.starts_with(b"grapt-shim-report-v2") {
+                assert!(source.is_some_and(|source| source.is::<serde_json::Error>()));
+            } else {
+                assert!(source.is_some_and(|source| source.is::<std::str::Utf8Error>()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_nonempty_census_followed_by_zero_at_expiry_confirms_cleanup() {
+        let remaining = |_| "processes remain";
+        assert_eq!(census_evidence(Ok(1), false, remaining), Evidence::Pending);
+        let final_census = census_evidence(Ok(0), true, remaining);
+        assert_eq!(settle(final_census, true, || "missing"), Some(None));
+        assert_eq!(
+            census_evidence(Ok(1), true, remaining),
+            Evidence::Unconfirmed("processes remain")
+        );
+        assert_eq!(
+            census_evidence(Err("unreadable"), true, remaining),
+            Evidence::Unconfirmed("unreadable")
+        );
+    }
+
+    #[test]
     fn an_outliving_descendant_holds_the_exit_until_confirmation_or_a_recorded_expiry() {
         let expiry = || "1 process still active".to_owned();
         // A grandchild still runs after the shell exits: inside the bound the
@@ -388,10 +466,13 @@ mod tests {
             cleanup: Cleanup::Confirmed,
         };
         assert_eq!(report_evidence(&confirmed, 3), Evidence::Confirmed);
-        assert!(matches!(
+        assert_eq!(
             report_evidence(&confirmed, 4),
-            Evidence::Unconfirmed(_)
-        ));
+            Evidence::Unconfirmed(ReportCleanupError::ExitMismatch {
+                reported: 3,
+                observed: 4,
+            })
+        );
         let unconfirmed = ShimReport {
             exit: 3,
             diagnostic: None,
@@ -399,7 +480,7 @@ mod tests {
         };
         assert_eq!(
             report_evidence(&unconfirmed, 3),
-            Evidence::Unconfirmed("late".into())
+            Evidence::Unconfirmed(ReportCleanupError::ReportedFailure("late".into()))
         );
     }
 }

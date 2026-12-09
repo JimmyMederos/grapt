@@ -1,5 +1,6 @@
 use super::super::*;
 use crate::dogfood::mcp::tests::fixtures::{http_request as request, http_response as response};
+use grapt_mcp::McpProtocolError;
 use serde_json::json;
 use std::error::Error;
 use tokio::io::AsyncWriteExt;
@@ -310,4 +311,78 @@ async fn an_ambiguous_remote_call_is_never_replayed_or_lent_to_another_call() ->
 fn remote_declaration_debug_does_not_expose_query_credentials() {
     let declaration = declaration("https://example.com/mcp?token=private-query".to_owned());
     assert!(!format!("{declaration:?}").contains("private-query"));
+}
+
+#[tokio::test]
+async fn resource_refusal_keeps_the_remote_protocol_cause() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let peer = tokio::spawn(async move {
+        let mut posts = 0;
+        for _ in 0..5 {
+            let (mut stream, _) = listener.accept().await?;
+            let request = request(&mut stream).await?;
+            let answer = if request.starts_with("GET ") {
+                response("405 Method Not Allowed", "", "")
+            } else {
+                let (_, body) = request.split_once("\r\n\r\n").ok_or("missing POST body")?;
+                let message: Value = serde_json::from_str(body)?;
+                let answer = match posts {
+                    0 => response(
+                        "200 OK",
+                        "Content-Type: application/json\r\nMcp-Session-Id: remote-fixture\r\n",
+                        &json!({
+                            "jsonrpc":"2.0", "id":message["id"], "result":{
+                                "protocolVersion":"2025-06-18", "serverInfo":{"name":"remote-fixture"},
+                                "capabilities":{"tools":{},"resources":{}}
+                            }
+                        }).to_string(),
+                    ),
+                    3 => {
+                        assert_eq!(message["method"], "resources/read");
+                        response(
+                            "200 OK", "Content-Type: application/json\r\n",
+                            &json!({"jsonrpc":"2.0", "id":message["id"],
+                                "error":{"code":-32001,"message":"fixture resource refused"}}).to_string(),
+                        )
+                    }
+                    _ => reply(posts, &message, &request, false),
+                };
+                posts += 1;
+                answer
+            };
+            stream.write_all(answer.as_bytes()).await?;
+        }
+        assert_eq!(posts, 4);
+        Ok::<_, FixtureError>(())
+    });
+    let registry = registry(Arc::new(grapt_store::SystemClock))?;
+    let declared = BTreeMap::from([("remote".to_owned(), declaration(url))]);
+    let (_, result) = registry
+        .content_servers("/remote-fixture", "/remote-fixture", &declared)
+        .await
+        .into_iter()
+        .next()
+        .ok_or("server missing")?;
+    let error = result?
+        .resource("memo://fixture")
+        .await
+        .err()
+        .ok_or("read accepted")?;
+    let channel = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<Box<ChannelError>>())
+        .ok_or("missing channel source")?;
+    let source = channel
+        .source()
+        .and_then(|cause| cause.downcast_ref::<McpProtocolError>());
+    assert!(matches!(
+        source,
+        Some(McpProtocolError::ServerError { code: -32001, .. })
+    ));
+    assert_eq!(error.to_string(), format!("remote: {channel}"));
+    tokio::time::timeout(BUDGET, peer)
+        .await??
+        .map_err(|error| error as Box<dyn Error>)?;
+    Ok(())
 }

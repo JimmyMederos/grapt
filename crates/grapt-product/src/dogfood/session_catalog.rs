@@ -44,7 +44,10 @@ pub(in crate::dogfood) async fn select(
     application: &ServerApplication,
     query: &ProjectCurrentLocationQueryDto,
 ) -> Result<Selection, String> {
-    let roots_revision = application.mcp.roots_revision()?;
+    let roots_revision = application
+        .mcp
+        .roots_revision()
+        .map_err(|error| error.to_string())?;
     let service = application.catalog_snapshot().directory.clone();
     let Some(session) = query.session().as_present().map(|id| id.as_inner().clone()) else {
         let location = locations::resolve(&application.catalog_snapshot(), query).await?;

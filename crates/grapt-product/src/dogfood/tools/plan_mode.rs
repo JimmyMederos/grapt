@@ -1,7 +1,7 @@
 //! Admission for Plan mode's native exploration tools.
 
 use super::*;
-use grapt_permission::session_mode::{GitInspection, REFUSAL};
+use grapt_permission::session_mode::GitInspection;
 
 pub(super) fn allows_tool(tool: &str) -> bool {
     matches!(
@@ -24,13 +24,11 @@ pub(super) fn allows_tool(tool: &str) -> bool {
 pub(super) fn prepare_git(
     root: &Path,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, mcp_call::EffectFailure> {
-    let args: ShellArguments = decode_input_typed(input).map_err(|error| {
-        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
-    })?;
+) -> Result<PreparedEffect, PreparationError> {
+    let args: ShellArguments = decode_tool_input(input).map_err(PreparationError::native)?;
     let inspection = GitInspection::parse(args.command.as_str())
         .filter(|_| args.msys_unconfined != Some(true))
-        .ok_or_else(|| mcp_call::EffectFailure::new(ToolFailureReason::PlanMode, REFUSAL.into()))?;
+        .ok_or(PreparationError::PlanMode)?;
     let resource = path_text(root);
     Ok(PreparedEffect {
         capability: filesystem_capability(EffectClass::FilesystemRead, &resource, false),

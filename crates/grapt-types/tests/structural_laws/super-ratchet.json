@@ -277,17 +277,14 @@
     "crates/grapt-product/src/dogfood/tools/terminal/report.rs": {
       "super::super": 1
     },
-    "crates/grapt-product/src/dogfood/tools/terminal/shell_owners.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/dogfood/tools/terminal/shell_path.rs": {
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/tools/terminal/windows_process.rs": {
-      "super::super": 8
+      "super::super": 7
     },
     "crates/grapt-product/src/dogfood/tools/terminal/windows_shim.rs": {
-      "super::super": 3
+      "super::super": 2
     },
     "crates/grapt-product/src/session_cleanup/evidence/lifecycle.rs": {
       "super::super": 1

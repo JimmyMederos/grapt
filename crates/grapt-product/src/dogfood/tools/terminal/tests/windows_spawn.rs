@@ -26,7 +26,11 @@ async fn denied_process_creation_never_reports_command_effects_or_retains_capaci
         "{}",
         failure.detail
     );
-    assert!(registry.lookup(&owner, &operation).await?.evictable());
+    assert!(registry
+        .lookup(&owner, &operation)
+        .await
+        .map_err(|error| error.to_string())?
+        .evictable());
 
     // Independent simultaneous launch scopes must retain their own first OS
     // failure, and the next launch on each worker must start with no failure.

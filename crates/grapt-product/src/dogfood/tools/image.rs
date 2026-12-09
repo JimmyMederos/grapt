@@ -49,8 +49,11 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: Arguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, ImageReplayError> {
+    let args: Arguments = decode_tool_input(input)?;
     let target = resolve_existing(root, args.path.as_str(), false)?;
     let resource = path_text(&target);
     Ok(PreparedEffect {
@@ -78,23 +81,22 @@ pub(super) fn run(
     root: &Path,
     expected: &Path,
     input: &BoundedToolInput,
-) -> Result<Vec<u8>, String> {
-    let args: Arguments = decode_input(input)?;
+) -> Result<Vec<u8>, ImageReplayError> {
+    let args: Arguments = decode_tool_input(input)?;
     let target = resolve_existing(root, args.path.as_str(), false)?;
     if target != expected {
-        return Err("image target changed after authorization".into());
+        return Err(ImageReplayError::TargetChangedBeforeRead);
     }
-    let metadata =
-        std::fs::metadata(&target).map_err(|error| format!("image metadata: {error}"))?;
+    let metadata = std::fs::metadata(&target).map_err(ImageReplayError::Metadata)?;
     if !metadata.is_file() {
-        return Err("image path is not a regular file".into());
+        return Err(ImageReplayError::NotRegular);
     }
-    let bytes = super::coding::read_bounded(&target, 16 * 1024 * 1024)?;
+    let bytes = crate::tools_local::filesystem::read_bounded_typed(&target, 16 * 1024 * 1024)?;
     if resolve_existing(root, args.path.as_str(), false)? != target {
-        return Err("image target changed during reading".into());
+        return Err(ImageReplayError::TargetChangedDuringRead);
     }
     let detail = args.detail.unwrap_or(Detail::High);
-    let prepared = prepare_image::prepare(bytes, detail).map_err(|error| error.to_string())?;
+    let prepared = prepare_image::prepare(bytes, detail)?;
     let receipt = serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),
         data: base64::engine::general_purpose::STANDARD.encode(prepared.bytes),
@@ -103,16 +105,16 @@ pub(super) fn run(
         height: prepared.height,
         detail,
     })
-    .map_err(|error| format!("image receipt: {error}"))?;
+    .map_err(ImageReplayError::Receipt)?;
     if receipt.len() > FILE_EFFECT_MAX_BYTES as usize {
-        return Err("image receipt exceeds its capture bound".into());
+        return Err(ImageReplayError::CaptureBound);
     }
     Ok(receipt)
 }
 
 /// Explicitly supplied user bytes reuse preparation and the immutable receipt format.
-pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let image = prepare_image::prepare(bytes, Detail::High).map_err(|error| error.to_string())?;
+pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, ImageReplayError> {
+    let image = prepare_image::prepare(bytes, Detail::High)?;
     serde_json::to_vec(&Receipt {
         kind: "secode-image-v1".into(),
         data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
@@ -121,11 +123,31 @@ pub(in crate::dogfood) fn prepare_input(bytes: Vec<u8>) -> Result<Vec<u8>, Strin
         height: image.height,
         detail: Detail::High,
     })
-    .map_err(|e| format!("user image receipt: {e}"))
+    .map_err(ImageReplayError::InputReceipt)
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum ImageReplayError {
+    #[error("image target changed after authorization")]
+    TargetChangedBeforeRead,
+    #[error("image target changed during reading")]
+    TargetChangedDuringRead,
+    #[error("image path is not a regular file")]
+    NotRegular,
+    #[error("image receipt exceeds its capture bound")]
+    CaptureBound,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Path(#[from] super::paths::ResolveError),
+    #[error("{0}")]
+    Read(#[from] crate::tools_local::filesystem::BoundedReadError),
+    #[error("image metadata: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[error("image receipt: {0}")]
+    Receipt(#[source] serde_json::Error),
+    #[error("user image receipt: {0}")]
+    InputReceipt(#[source] serde_json::Error),
     #[error("image receipt exceeds its byte bound")]
     ReceiptBound,
     #[error("image receipt is corrupt: {0}")]

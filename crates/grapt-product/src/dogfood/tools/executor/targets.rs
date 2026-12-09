@@ -28,21 +28,21 @@ impl Dispatch {
         match target {
             EffectTarget::WebFetch(url) => web::run(url, cancellation)
                 .await
-                .map_err(mcp_call::EffectFailure::from),
+                .map_err(mcp_call::EffectFailure::caused_by),
             EffectTarget::AgentWait { timeout_ms } => {
                 agent_wait::run(child, parent, timeout_ms, cancellation)
                     .await
-                    .map_err(mcp_call::EffectFailure::from)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::AgentList { after } => {
                 agents::run_list(child, parent, after.as_ref(), cancellation)
                     .await
-                    .map_err(mcp_call::EffectFailure::from)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Ask(args) => {
                 ask::run(self.forms.clone(), owner, args, self.hooks.as_deref(), id)
                     .await
-                    .map_err(mcp_call::EffectFailure::from)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Plan => Ok(plan::ACKNOWLEDGEMENT.as_bytes().to_vec()),
             EffectTarget::PlanGit(inspection) => {
@@ -63,7 +63,7 @@ impl Dispatch {
                 run_read(&self.root, &expected, input).map_err(mcp_call::EffectFailure::from)
             }
             EffectTarget::Image(expected) => {
-                image::run(&self.root, &expected, input).map_err(mcp_call::EffectFailure::from)
+                image::run(&self.root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Edit(expected) => self.edit(&expected, call).await,
             EffectTarget::Coding(expected) => self.coding(&expected, call).await,
@@ -82,20 +82,21 @@ impl Dispatch {
             EffectTarget::IntegrationCommand { argv } => {
                 let root = self.root.clone();
                 self.terminals
-                    .run_helper_owned(parent.clone(), move |control| {
-                        effects::integration::run(root, argv, control)
+                    .run_helper_owned(parent.clone(), move |control| async move {
+                        effects::integration::run(root, argv, control).await
                     })
                     .await
-                    .map_err(mcp_call::EffectFailure::from)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Subagent { task } => self.subagent(&task, call).await,
             EffectTarget::AgentSpawn(task) => {
                 agent_spawn::run(child, parent, &self.agent, &self.principal, id, &task)
                     .await
-                    .map_err(mcp_call::EffectFailure::from)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::AgentInterrupt { child: target } => {
-                agent_interrupt::run(child, parent, &target).map_err(mcp_call::EffectFailure::from)
+                agent_interrupt::run(child, parent, &target)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::AgentFollowup { target, text } => {
                 agent_followup::run(child, parent, &target, &self.principal, id, &text)
@@ -107,9 +108,8 @@ impl Dispatch {
             EffectTarget::Skill(request) => skill::run(&self.plugins, &self.root, request)
                 .await
                 .map_err(mcp_call::EffectFailure::from),
-            EffectTarget::ReadHistory(request) => {
-                read_history::run(child, parent, request).map_err(mcp_call::EffectFailure::from)
-            }
+            EffectTarget::ReadHistory(request) => read_history::run(child, parent, request)
+                .map_err(mcp_call::EffectFailure::caused_by),
             EffectTarget::History {
                 call,
                 cursor,
@@ -348,13 +348,17 @@ impl Dispatch {
             Ok(outcome) => {
                 records.receipt = Some(sandbox::Receipt::started(outcome.enforcement.clone()));
                 if self.machine_output {
-                    outcome.tool_command_text()
+                    outcome
+                        .tool_command_text()
+                        .map_err(mcp_call::EffectFailure::from)
                 } else {
-                    outcome.model_output()
+                    outcome
+                        .model_output()
+                        .map_err(mcp_call::EffectFailure::caused_by)
                 }
-                .map_err(mcp_call::EffectFailure::from)
             }
-            Err(detail) => {
+            Err(error) => {
+                let detail = error.to_string();
                 records.receipt =
                     Some(
                         sandbox::Receipt::parse(&detail).unwrap_or_else(|| sandbox::Receipt {
@@ -366,7 +370,7 @@ impl Dispatch {
                             ran: None,
                         }),
                     );
-                Err(mcp_call::EffectFailure::from(detail))
+                Err(mcp_call::EffectFailure::caused_by(error))
             }
         }
     }
@@ -432,7 +436,7 @@ impl Dispatch {
             &call.cancellation,
         )
         .await
-        .map_err(mcp_call::EffectFailure::from)
+        .map_err(mcp_call::EffectFailure::caused_by)
     }
 
     async fn history(

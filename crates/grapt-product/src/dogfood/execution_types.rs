@@ -140,12 +140,12 @@ pub(crate) enum SpawnSettlementWriteError {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum TerminalStopError {
     #[error("{0}")]
-    Terminal(String),
+    Terminal(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{0}")]
     Shell(#[source] super::process_control::ShellStopError),
     #[error("{terminals}; {shells}")]
     Both {
-        terminals: String,
+        terminals: Box<dyn std::error::Error + Send + Sync>,
         #[source]
         shells: super::process_control::ShellStopError,
     },
@@ -156,12 +156,12 @@ pub(in crate::dogfood) enum ProcessStopError {
     #[error("{0}")]
     Terminal(#[source] TerminalStopError),
     #[error("{0}")]
-    Workers(String),
+    Workers(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("{terminals}; {workers}")]
     Both {
         #[source]
         terminals: TerminalStopError,
-        workers: String,
+        workers: Box<dyn std::error::Error + Send + Sync>,
     },
 }
 

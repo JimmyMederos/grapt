@@ -148,7 +148,7 @@ pub(super) fn prepare(
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {
-            let args: WriteArguments = decode_input_typed(input)?;
+            let args: WriteArguments = decode_tool_input(input)?;
             match write_target(root, args.path.as_str())? {
                 WriteTarget::New(path) => (CodingTarget::Write(path.clone()), path, true),
                 WriteTarget::Existing(path) => {
@@ -165,7 +165,7 @@ pub(super) fn prepare(
             }
         }
         GLOB_TOOL => {
-            let args: GlobArguments = decode_input_typed(input)?;
+            let args: GlobArguments = decode_tool_input(input)?;
             discovery::validate_glob(args.pattern.as_str()).map_err(CodingError::Discovery)?;
             let path = match search_root(root, args.path.as_ref()) {
                 Ok(path) => path,
@@ -180,7 +180,7 @@ pub(super) fn prepare(
             (CodingTarget::Glob(path.clone()), path, false)
         }
         GREP_TOOL => {
-            let args: GrepArguments = decode_input_typed(input)?;
+            let args: GrepArguments = decode_tool_input(input)?;
             compile_search(&args)?;
             discovery::validate_glob(args.glob.as_ref().map_or("**", NonEmptyString::as_str))
                 .map_err(CodingError::Discovery)?;
@@ -197,7 +197,7 @@ pub(super) fn prepare(
             (CodingTarget::Grep(path.clone()), path, false)
         }
         READ_LINES_TOOL => {
-            let args: ReadLinesArguments = decode_input_typed(input)?;
+            let args: ReadLinesArguments = decode_tool_input(input)?;
             let path = match exploration::read_target(root, args.path.as_str()) {
                 Ok(path) => path,
                 Err(error) => return Ok(prepare_missing(root, args.path.as_str(), error)?),
@@ -205,7 +205,7 @@ pub(super) fn prepare(
             (CodingTarget::ReadLines(path.clone()), path, false)
         }
         LIST_TOOL => {
-            let args: ListArguments = decode_input_typed(input)?;
+            let args: ListArguments = decode_tool_input(input)?;
             let path = match search_root(root, args.path.as_ref()) {
                 Ok(path) => path,
                 Err(error) => {
@@ -260,7 +260,7 @@ pub(super) fn run(
             Ok(file_effects::prepare_write(root, target, input)?.run_bytes(root)?)
         }
         CodingTarget::Glob(expected) => {
-            let args: GlobArguments = decode_input_typed(input)?;
+            let args: GlobArguments = decode_tool_input(input)?;
             let path = search_root(root, args.path.as_ref())?;
             if path != *expected {
                 return Err(CodingError::GlobRootChanged);
@@ -278,7 +278,7 @@ pub(super) fn run(
             .map_err(CodingError::Discovery)
         }
         CodingTarget::Grep(expected) => {
-            let args: GrepArguments = decode_input_typed(input)?;
+            let args: GrepArguments = decode_tool_input(input)?;
             let matcher = compile_search(&args)?;
             let path = grep_scope(root, args.path.as_ref())?;
             if path != *expected {
@@ -298,7 +298,7 @@ pub(super) fn run(
             .map_err(CodingError::Discovery)
         }
         CodingTarget::ReadLines(expected) => {
-            let args: ReadLinesArguments = decode_input_typed(input)?;
+            let args: ReadLinesArguments = decode_tool_input(input)?;
             let path = exploration::read_target(root, args.path.as_str())?;
             if path != *expected {
                 return Err(CodingError::ReadLinesTargetChanged);
@@ -313,7 +313,7 @@ pub(super) fn run(
             )?)
         }
         CodingTarget::List(expected) => {
-            let args: ListArguments = decode_input_typed(input)?;
+            let args: ListArguments = decode_tool_input(input)?;
             let path = search_root(root, args.path.as_ref())?;
             if path != *expected {
                 return Err(CodingError::ListRootChanged);
