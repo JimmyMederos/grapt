@@ -205,14 +205,14 @@ pub fn parse_report(bytes: &[u8]) -> Result<ShimReport, String> {
 
 /// What is known so far about one root exit's job-wide cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Evidence {
+pub enum Evidence<E> {
     Pending,
     Confirmed,
-    Unconfirmed(String),
+    Unconfirmed(E),
 }
 
 /// A shim report as evidence for the root exit the product observed.
-pub fn report_evidence(report: &ShimReport, observed_exit: u32) -> Evidence {
+pub fn report_evidence(report: &ShimReport, observed_exit: u32) -> Evidence<String> {
     if report.exit != observed_exit {
         return Evidence::Unconfirmed(format!(
             "terminal shim reported exit {} but the terminal exited with {observed_exit}",
@@ -228,11 +228,11 @@ pub fn report_evidence(report: &ShimReport, observed_exit: u32) -> Evidence {
 /// `None` while cleanup is still pending inside its bound: the exit is
 /// withheld and the terminal keeps its capacity. Otherwise the settled
 /// cleanup failure, if any; an expired bound is a failure that stays.
-pub fn settle(
-    evidence: Evidence,
+pub fn settle<E>(
+    evidence: Evidence<E>,
     expired: bool,
-    expiry: impl FnOnce() -> String,
-) -> Option<Option<String>> {
+    expiry: impl FnOnce() -> E,
+) -> Option<Option<E>> {
     match evidence {
         Evidence::Confirmed => Some(None),
         Evidence::Unconfirmed(reason) => Some(Some(reason)),

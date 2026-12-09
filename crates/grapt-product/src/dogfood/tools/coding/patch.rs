@@ -362,7 +362,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), St
     }
     let relative = relative_path(root, requested)?;
     reject_links(root, relative)?;
-    let path = resolve_existing(root, requested, true)?;
+    let path = resolve_existing(root, requested, true).map_err(|error| error.to_string())?;
     let metadata = std::fs::symlink_metadata(&path)
         .map_err(|error| format!("patch source metadata unavailable: {error}"))?;
     if !metadata.is_file() || is_link(&metadata) {

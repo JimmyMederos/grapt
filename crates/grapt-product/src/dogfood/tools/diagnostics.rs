@@ -200,7 +200,7 @@ fn document(
 
 fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), String> {
     let requested = path.to_str().ok_or("LSP path is not UTF-8")?;
-    let resolved = resolve_existing(root, requested, true)?;
+    let resolved = resolve_existing(root, requested, true).map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     coding::patch::open_stage(&resolved)
         .map_err(|_| "LSP document is not a readable regular file")?

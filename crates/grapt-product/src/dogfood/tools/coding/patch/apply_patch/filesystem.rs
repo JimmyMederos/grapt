@@ -50,7 +50,8 @@ impl<'a> Planner<'a> {
                 self.root,
                 relative.to_str().ok_or("patch parent is not UTF-8")?,
                 true,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             let respell = |path: &Path| {
                 path.strip_prefix(&existing)
                     .map(|tail| resolved.join(tail))
@@ -159,6 +160,7 @@ impl<'a> Planner<'a> {
                     requested.to_str().ok_or("patch path is not UTF-8")?,
                     true,
                 )
+                .map_err(|error| error.to_string())
             }
             Ok(metadata) if is_link(&metadata) => {
                 Err("patch target is a symlink or reparse point".into())

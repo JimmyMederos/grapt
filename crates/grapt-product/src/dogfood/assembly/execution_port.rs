@@ -194,7 +194,9 @@ impl ExecutionPort for LiveExecutor {
     }
 
     fn running_write_grants(&self, session: &SessionId) -> Result<Vec<RunningWriteGrant>, String> {
-        self.terminals().running_write_grants(session)
+        self.terminals()
+            .running_write_grants(session)
+            .map_err(|error| error.to_string())
     }
 
     fn revoke_write_grant<'a>(
@@ -209,6 +211,7 @@ impl ExecutionPort for LiveExecutor {
             terminals
                 .revoke_write_grant(project, session, resource, operation)
                 .await
+                .map_err(|error| error.to_string())
         })
     }
 

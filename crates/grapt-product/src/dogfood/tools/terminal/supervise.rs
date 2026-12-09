@@ -50,7 +50,10 @@ pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::Sp
         data.pipe = PipeState::Drained;
         drop(data);
         entry.cancel();
-        return Err(format!("terminal input worker failed: {error}").into());
+        return Err(process::SpawnFailure::caused_by(
+            format!("terminal input worker failed: {error}"),
+            error,
+        ));
     }
     let reader_count = readers.len();
     for (index, reader) in readers.into_iter().enumerate() {
@@ -64,7 +67,10 @@ pub(super) fn start(entry: Arc<Entry>, spec: ExecSpec) -> Result<(), process::Sp
             data.pipe = PipeState::TimedOut;
             drop(data);
             entry.cancel();
-            return Err(format!("terminal output worker failed: {error}").into());
+            return Err(process::SpawnFailure::caused_by(
+                format!("terminal output worker failed: {error}"),
+                error,
+            ));
         }
     }
     // A queued blocking spawn can outlive its caller or session. If cancellation
@@ -114,12 +120,13 @@ async fn supervise(entry: Arc<Entry>, control: Arc<Mutex<process::Control>>) {
             (None, Some((code, _))) => ShellTerminal::Exited(*code),
             (None, None) => ShellTerminal::Failed(
                 failure
-                    .clone()
+                    .as_deref()
+                    .map(ToString::to_string)
                     .unwrap_or_else(|| "terminal exit could not be observed".into()),
             ),
         });
         if let Some((_, Some(error))) = observed {
-            failure = Some(error);
+            failure = Some(Arc::new(CleanupFailure::Observed(error)));
         }
         if let Some(error) = failure.as_ref() {
             data.cleanup_error = Some(error.clone());
@@ -167,7 +174,7 @@ fn write_input(
     let mut tty_input = super::windows_input::WindowsTtyInputNormalizer::default();
     while let Some(input) = receiver.blocking_recv() {
         if writer_entry.cancelled.load(Ordering::Acquire) {
-            let _reply = input.reply.send(Err("terminal was cancelled".into()));
+            let _reply = input.reply.send(Err(InputWriteError::Cancelled));
             break;
         }
         #[cfg(windows)]
@@ -181,7 +188,7 @@ fn write_input(
         let result = writer
             .write_all(&bytes)
             .and_then(|()| writer.flush())
-            .map_err(|error| format!("terminal input write failed: {error}"));
+            .map_err(InputWriteError::Write);
         let failed = result.is_err();
         let _reply = input.reply.send(result);
         if failed {
@@ -210,7 +217,8 @@ fn read_output(entry: &Entry, mut reader: Box<dyn Read + Send>) {
                     data.output.append(&bytes[..count])
                 };
                 if let Err(error) = result {
-                    lock(&entry.observation).cleanup_error = Some(error.into());
+                    lock(&entry.observation).cleanup_error =
+                        Some(Arc::new(CleanupFailure::OutputAppend(error)));
                     entry.cancel();
                     break;
                 }
@@ -226,7 +234,7 @@ fn read_output(entry: &Entry, mut reader: Box<dyn Read + Send>) {
             Err(error) => {
                 let mut data = lock(&entry.observation);
                 data.pipe = PipeState::TimedOut;
-                data.cleanup_error = Some(format!("terminal output read failed: {error}"));
+                data.cleanup_error = Some(Arc::new(CleanupFailure::OutputRead(error)));
                 break;
             }
         }
@@ -244,10 +252,10 @@ fn read_output(entry: &Entry, mut reader: Box<dyn Read + Send>) {
 /// How the supervision wait for the process ended.
 struct WaitOutcome {
     /// The exit code and cleanup error the control observed.
-    observed: Option<(i32, Option<String>)>,
+    observed: Option<process::ExitObservation>,
     /// The ending requested by cancellation or the lifetime bound.
     requested: Option<ShellTerminal>,
-    failure: Option<String>,
+    failure: Option<Arc<CleanupFailure>>,
 }
 
 /// Poll the process until it exits, the run is cancelled, its lifetime
@@ -266,7 +274,7 @@ async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) ->
             Ok(Some(exit)) => break Some(exit),
             Ok(None) => (),
             Err(error) => {
-                failure = Some(error);
+                failure = Some(Arc::new(CleanupFailure::Poll(error)));
                 break None;
             }
         }
@@ -285,25 +293,25 @@ async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) ->
 
 async fn poll_control(
     control: &Arc<Mutex<process::Control>>,
-) -> Result<Option<(i32, Option<String>)>, String> {
+) -> Result<Option<process::ExitObservation>, ObservationError> {
     let control = Arc::clone(control);
-    tokio::task::spawn_blocking(move || lock(&control).poll())
+    Ok(tokio::task::spawn_blocking(move || lock(&control).poll())
         .await
-        .map_err(|error| format!("terminal observation task failed: {error}"))?
+        .map_err(ObservationError::Task)??)
 }
 
 /// Stop the process and wait, within the settle bound, for its exit to be
 /// confirmed. A stop or confirmation failure replaces `failure`.
 async fn stop_and_reap(
     control: &Arc<Mutex<process::Control>>,
-    failure: &mut Option<String>,
-) -> Option<(i32, Option<String>)> {
+    failure: &mut Option<Arc<CleanupFailure>>,
+) -> Option<process::ExitObservation> {
     let owner = Arc::clone(control);
     let stopped = tokio::task::spawn_blocking(move || lock(&owner).cancel()).await;
     match stopped {
         Ok(Ok(())) => (),
-        Ok(Err(error)) => *failure = Some(error),
-        Err(error) => *failure = Some(format!("terminal cancellation task failed: {error}")),
+        Ok(Err(error)) => *failure = Some(Arc::new(CleanupFailure::Control(error))),
+        Err(error) => *failure = Some(Arc::new(CleanupFailure::CancelTask(error))),
     }
     #[cfg(target_os = "linux")]
     let mut escalation = Some(tokio::time::Instant::now() + Duration::from_secs(1));
@@ -320,10 +328,8 @@ async fn stop_and_reap(
                 let owner = Arc::clone(control);
                 match tokio::task::spawn_blocking(move || lock(&owner).force_sandbox_stop()).await {
                     Ok(Ok(())) => (),
-                    Ok(Err(error)) => *failure = Some(error),
-                    Err(error) => {
-                        *failure = Some(format!("terminal sandbox stop task failed: {error}"))
-                    }
+                    Ok(Err(error)) => *failure = Some(Arc::new(CleanupFailure::Control(error))),
+                    Err(error) => *failure = Some(Arc::new(CleanupFailure::SandboxStopTask(error))),
                 }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -334,16 +340,21 @@ async fn stop_and_reap(
         Ok(Ok(exit)) => Some(exit),
         Ok(Err(error)) => {
             if failure.is_none() {
-                *failure = Some(error);
+                *failure = Some(Arc::new(CleanupFailure::Poll(error)));
             }
             None
         }
-        Err(_) => {
-            *failure = Some(format!(
-                "terminal cleanup did not confirm process exit within {} ms",
-                STOP_SETTLE_BOUND.as_millis()
-            ));
+        Err(error) => {
+            *failure = Some(Arc::new(CleanupFailure::ReapTimeout(error)));
             None
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ObservationError {
+    #[error("terminal observation task failed: {0}")]
+    Task(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Control(#[from] process::ControlError),
 }

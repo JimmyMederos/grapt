@@ -103,22 +103,23 @@ pub(super) fn decode_exec(
     root: &Path,
     input: &BoundedToolInput,
     environment: shell_environment::Environment,
-) -> Result<ExecSpec, String> {
-    let args: ExecArguments = decode_input(input)?;
+) -> Result<ExecSpec, TerminalInputError> {
+    let args: ExecArguments = decode_tool_input(input)?;
     let _ = args.description;
     if args.cmd.as_str().contains('\0') {
-        return Err("exec_command cmd must not contain NUL bytes".into());
+        return Err(TerminalInputError::NulCommand);
     }
     if args.cmd.as_str().trim().is_empty() || args.cmd.as_str().len() > 64 * 1024 {
-        return Err("exec_command cmd must contain 1..65536 bytes of shell source".into());
+        return Err(TerminalInputError::InvalidCommandLength);
     }
     let cwd = match args.workdir {
-        Some(path) => resolve_existing(root, path.as_str(), false)?,
-        None => std::fs::canonicalize(root)
-            .map_err(|error| format!("workspace is unreadable: {error}"))?,
+        Some(path) => {
+            resolve_existing(root, path.as_str(), false).map_err(TerminalInputError::Workdir)?
+        }
+        None => std::fs::canonicalize(root).map_err(TerminalInputError::WorkspaceUnreadable)?,
     };
     if !cwd.is_dir() {
-        return Err("exec_command workdir must be a workspace directory".into());
+        return Err(TerminalInputError::WorkdirNotDirectory);
     }
     let login = args.login.unwrap_or(false);
     let (program, arguments, cmd_shell) = super::command::resolve(
@@ -147,13 +148,13 @@ pub(super) fn decode_exec(
     })
 }
 
-pub(super) fn decode_stdin(input: &BoundedToolInput) -> Result<StdinSpec, String> {
-    let args: StdinArguments = decode_input(input)?;
+pub(super) fn decode_stdin(input: &BoundedToolInput) -> Result<StdinSpec, TerminalInputError> {
+    let args: StdinArguments = decode_tool_input(input)?;
     let operation = grapt_types::OperationId::new(args.session_id.into_inner())
-        .ok_or("invalid terminal session_id")?;
+        .ok_or(TerminalInputError::InvalidOperation)?;
     let chars = args.chars.unwrap_or_default();
     if chars.len() > 64 * 1024 {
-        return Err("write_stdin chars exceeds 64 KiB".into());
+        return Err(TerminalInputError::StdinTooLarge);
     }
     let wait_ms = match (chars.is_empty(), args.yield_time_ms.map(BoundedU64::get)) {
         (true, value) => value.unwrap_or(5_000).clamp(5_000, 300_000),
@@ -173,7 +174,7 @@ pub(in crate::dogfood::tools) fn prepare_exec(
     root: &Path,
     input: &BoundedToolInput,
     environment: shell_environment::Environment,
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, TerminalInputError> {
     let spec = decode_exec(root, input, environment)?;
     let resource = permission_resource(&spec);
     Ok(PreparedEffect {
@@ -226,6 +227,28 @@ pub(in crate::dogfood::tools) fn process_capability(root: &Path, spec: &ExecSpec
     ))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum TerminalInputError {
+    #[error("exec_command cmd must not contain NUL bytes")]
+    NulCommand,
+    #[error("exec_command cmd must contain 1..65536 bytes of shell source")]
+    InvalidCommandLength,
+    #[error("exec_command workdir must be a workspace directory")]
+    WorkdirNotDirectory,
+    #[error("invalid terminal session_id")]
+    InvalidOperation,
+    #[error("write_stdin chars exceeds 64 KiB")]
+    StdinTooLarge,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("workspace is unreadable: {0}")]
+    WorkspaceUnreadable(#[source] std::io::Error),
+    #[error("{0}")]
+    Workdir(#[source] crate::dogfood::tools::paths::PathError),
+    #[error("{0}")]
+    Command(#[from] super::command::CommandError),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,7 +261,12 @@ mod tests {
             }))
             .map_err(|error| error.to_string())?;
             let input = BoundedToolInput::new(encoded).map_err(|error| error.to_string())?;
-            assert_eq!(decode_stdin(&input)?.cursor, Some(cursor));
+            assert_eq!(
+                decode_stdin(&input)
+                    .map_err(|error| error.to_string())?
+                    .cursor,
+                Some(cursor)
+            );
         }
         Ok(())
     }

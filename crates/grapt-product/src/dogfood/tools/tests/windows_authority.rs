@@ -274,10 +274,15 @@ fn contained_request(
     Ok(grapt_sandbox::ShellRequest {
         command_line: format!(
             "{} /D /S /C \"{}\"",
-            sandbox::windows::quote(terminal::launch_path(&spec.program)?.as_os_str())?,
+            sandbox::windows::quote(
+                terminal::launch_path(&spec.program)
+                    .map_err(|error| error.to_string())?
+                    .as_os_str()
+            )?,
             spec.command
         ),
-        working_directory: terminal::shell_cwd(&spec.cwd, spec.cmd_shell)?,
+        working_directory: terminal::shell_cwd(&spec.cwd, spec.cmd_shell)
+            .map_err(|error| error.to_string())?,
         environment: spec
             .environment
             .iter()

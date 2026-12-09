@@ -29,7 +29,8 @@ pub(super) fn recover(
     ids: &dyn IdAuthority,
     clock: &dyn ClockAuthority,
 ) -> Result<Vec<String>, String> {
-    let mut warnings = super::tools::ask::recover(store, ids, clock)?;
+    let mut warnings =
+        super::tools::ask::recover(store, ids, clock).map_err(|error| error.to_string())?;
     let (records, skipped) =
         grapt_store::form::global_catalog::pending_global_forms_for_recovery(store)
             .map_err(|error| error.to_string())?;

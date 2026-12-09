@@ -28,7 +28,7 @@ pub(super) fn input(
             CaptureDisposition::Complete,
             "user image",
         )?;
-        let (_, one) = tools::image::replay(receipt.as_str())?;
+        let (_, one) = tools::image::replay(receipt.as_str()).map_err(|error| error.to_string())?;
         images.extend_from_slice(one.items());
     }
     Ok(CodexInputItem::ImageUser {

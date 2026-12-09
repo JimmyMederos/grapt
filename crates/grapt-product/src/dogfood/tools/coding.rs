@@ -173,8 +173,8 @@ pub(super) fn prepare(
                     return prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                        error,
                     )
+                    .ok_or(error)
                 }
             };
             (CodingTarget::Glob(path.clone()), path, false)
@@ -189,8 +189,8 @@ pub(super) fn prepare(
                     return prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                        error,
                     )
+                    .ok_or(error)
                 }
             };
             (CodingTarget::Grep(path.clone()), path, false)
@@ -199,7 +199,7 @@ pub(super) fn prepare(
             let args: ReadLinesArguments = decode_input(input)?;
             let path = match exploration::read_target(root, args.path.as_str()) {
                 Ok(path) => path,
-                Err(error) => return prepare_missing(root, args.path.as_str(), error),
+                Err(error) => return prepare_missing(root, args.path.as_str()).ok_or(error),
             };
             (CodingTarget::ReadLines(path.clone()), path, false)
         }
@@ -211,8 +211,8 @@ pub(super) fn prepare(
                     return prepare_missing(
                         root,
                         args.path.as_ref().map_or(".", NonEmptyString::as_str),
-                        error,
                     )
+                    .ok_or(error)
                 }
             };
             (CodingTarget::List(path.clone()), path, false)
@@ -326,15 +326,10 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn prepare_missing(
-    root: &Path,
-    requested: &str,
-    original: String,
-) -> Result<PreparedEffect, String> {
-    match missing::prepare(root, requested) {
-        Ok(Some(prepared)) => Ok(prepared),
-        Ok(None) | Err(_) => Err(original),
-    }
+pub(super) fn prepare_missing(root: &Path, requested: &str) -> Option<PreparedEffect> {
+    // This probe can refine a refusal for a missing target. Any error leaves
+    // the original preparation error in charge.
+    missing::prepare(root, requested).ok().flatten()
 }
 
 fn compile_search(args: &GrepArguments) -> Result<regex::Regex, String> {
@@ -369,7 +364,7 @@ fn outside_workspace(root: &Path) -> String {
 
 fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, String> {
     let path = Path::new(requested);
-    super::paths::validate_spelling(path)?;
+    super::paths::validate_spelling(path).map_err(|error| error.to_string())?;
     if requested.len() > PATH_BYTES
         || path
             .components()
@@ -490,7 +485,8 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
         root,
         parent.to_str().ok_or("write parent is not UTF-8")?,
         true,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     if !parent.is_dir() {
         return Err("write parent is not a directory".into());
     }
@@ -511,7 +507,8 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, String> {
                 root,
                 target.to_str().ok_or("write target is not UTF-8")?,
                 true,
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             Ok(WriteTarget::Existing(target))
         }
         Ok(_) => {
@@ -529,7 +526,8 @@ fn search_root(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBu
         root,
         relative.to_str().ok_or("search path is not UTF-8")?,
         false,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     if !target.is_dir() {
         return Err("search path is not a directory".into());
     }
@@ -544,7 +542,8 @@ fn grep_scope(root: &Path, requested: Option<&NonEmptyString>) -> Result<PathBuf
         root,
         relative.to_str().ok_or("search path is not UTF-8")?,
         false,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let metadata = std::fs::symlink_metadata(&target)
         .map_err(|error| format!("search path metadata unavailable: {error}"))?;
     if metadata.is_dir() {

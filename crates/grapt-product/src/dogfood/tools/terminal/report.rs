@@ -18,7 +18,7 @@ pub(super) struct ProcessReport {
 }
 
 impl ProcessReport {
-    pub fn encode(self) -> Result<Vec<u8>, String> {
+    pub fn encode(self) -> Result<Vec<u8>, ReportError> {
         let settled = self.exit.is_some()
             && self.pipe.is_settled()
             && (self.cleanup == CleanupState::Complete || self.cleanup_error.is_some());
@@ -28,7 +28,7 @@ impl ProcessReport {
                     .page
                     .bytes
                     .split_at_checked(at)
-                    .ok_or("process output omission lies outside the page")?;
+                    .ok_or(ReportError::InvalidOmission)?;
                 format!(
                     "{}\n[shell: omitted {} output bytes]\n{}",
                     String::from_utf8_lossy(head),
@@ -57,7 +57,7 @@ impl ProcessReport {
             result["sandbox_notes"] = serde_json::json!(self.sandbox_notes);
         }
         if let Some(origin) = self.origin {
-            result["recovery"] = serde_json::to_value(origin).map_err(|error| error.to_string())?;
+            result["recovery"] = serde_json::to_value(origin)?;
         }
         #[cfg(unix)]
         {
@@ -102,8 +102,16 @@ impl ProcessReport {
         if let Some(interrupt) = self.interrupt {
             result["interrupt"] = serde_json::json!(interrupt);
         }
-        serde_json::to_vec(&result).map_err(|error| error.to_string())
+        serde_json::to_vec(&result).map_err(ReportError::Json)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReportError {
+    #[error("process output omission lies outside the page")]
+    InvalidOmission,
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]
@@ -131,8 +139,10 @@ mod tests {
             total_bytes: 1000,
             page,
         };
-        let encoded = serde_json::from_slice::<serde_json::Value>(&report.encode()?)
-            .map_err(|error| error.to_string())?;
+        let encoded = serde_json::from_slice::<serde_json::Value>(
+            &report.encode().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         assert_eq!(
             encoded["output"],
             "\u{FFFD}\n[shell: omitted 10 output bytes]\nbb"
@@ -160,8 +170,10 @@ mod tests {
             total_bytes: 4,
             page,
         };
-        let encoded = serde_json::from_slice::<serde_json::Value>(&report.encode()?)
-            .map_err(|error| error.to_string())?;
+        let encoded = serde_json::from_slice::<serde_json::Value>(
+            &report.encode().map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
         assert_eq!(
             encoded["output"],
             "\u{FFFD}\n[shell: omitted 3 output bytes]\n\u{FFFD}\u{FFFD}"

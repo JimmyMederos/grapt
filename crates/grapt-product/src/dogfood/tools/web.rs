@@ -11,12 +11,14 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: FetchArguments = decode_input(input)?;
-    let url =
-        grapt_tools::web::WebUrl::parse(args.url.as_str()).map_err(|error| error.to_string())?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, WebToolError> {
+    let args: FetchArguments = decode_tool_input(input)?;
+    let url = grapt_tools::web::WebUrl::parse(args.url.as_str())?;
     let destination = grapt_types::EgressDestination::new(url.scheme(), url.host(), url.port())
-        .ok_or("web fetch origin is invalid")?;
+        .ok_or(WebToolError::InvalidOrigin)?;
     let resolved = ResolvedCapability::new(
         EffectClass::NetworkEgress,
         None,
@@ -35,14 +37,14 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
 pub(super) async fn run(
     url: grapt_tools::web::WebUrl,
     cancellation: &ToolCancellation,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WebToolError> {
     let mut cancellation = cancellation.clone();
     if cancellation.cancelled_by().is_some() {
-        return Err("web fetch cancelled".to_owned());
+        return Err(WebToolError::Cancelled);
     }
     let outcome = tokio::select! {
-        _ = cancellation.changed() => return Err("web fetch cancelled".to_owned()),
-        outcome = grapt_tools::web::fetch(url, Duration::from_secs(60)) => outcome.map_err(|error| error.to_string())?,
+        _ = cancellation.changed() => return Err(WebToolError::Cancelled),
+        outcome = grapt_tools::web::fetch(url, Duration::from_secs(60)) => outcome?,
     };
     let output = match outcome {
         grapt_tools::web::FetchOutcome::Page(page) => format!(
@@ -57,9 +59,23 @@ pub(super) async fn run(
         ),
     };
     if output.len() as u64 > grapt_runtime::TOOL_ARTIFACT_MAX_BYTES {
-        return Err("rendered web page exceeds the tool output limit".to_owned());
+        return Err(WebToolError::OutputTooLarge);
     }
     Ok(output.into_bytes())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WebToolError {
+    #[error("web fetch origin is invalid")]
+    InvalidOrigin,
+    #[error("web fetch cancelled")]
+    Cancelled,
+    #[error("rendered web page exceeds the tool output limit")]
+    OutputTooLarge,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Fetch(#[from] grapt_tools::web::FetchError),
 }
 
 #[cfg(test)]
@@ -70,7 +86,7 @@ mod tests {
         let bytes = serde_json::to_vec(&serde_json::json!({"url":url}))
             .map_err(|error| error.to_string())?;
         let input = BoundedToolInput::new(bytes).map_err(|error| error.to_string())?;
-        prepare(Path::new("."), &input)
+        prepare(Path::new("."), &input).map_err(|error| error.to_string())
     }
 
     #[test]

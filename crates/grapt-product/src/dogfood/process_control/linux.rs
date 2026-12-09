@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, Semaphore, SemaphorePermit, TryAcquireError};
 use tokio::time::Instant;
 
-use super::control::{lock, LinuxCensusError};
+use super::control::lock;
+pub(in crate::dogfood) use super::control::LinuxCensusError;
 
 const MAX_CENSUS_ENTRIES: usize = 65_536;
 const MAX_STAT_BYTES: u64 = 8192;

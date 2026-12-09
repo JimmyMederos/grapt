@@ -56,7 +56,8 @@ impl PreparedFile {
     fn verify(&self, root: &Path) -> Result<(), String> {
         match &self.check {
             Check::Edit { requested, before } => {
-                if resolve_existing(root, requested, true)? != self.path
+                if resolve_existing(root, requested, true).map_err(|error| error.to_string())?
+                    != self.path
                     || read_bounded(&self.path, FILE_EFFECT_MAX_BYTES)? != *before
                 {
                     return Err("edit target changed before replacement; reread the file".into());

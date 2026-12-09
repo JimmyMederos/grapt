@@ -12,6 +12,14 @@ pub(super) struct EffectFailure {
 }
 
 impl EffectFailure {
+    pub(super) fn caused_by(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self {
+            reason: ToolFailureReason::EffectFailed,
+            detail: error.to_string(),
+            source: Some(Box::new(error)),
+        }
+    }
+
     pub(super) fn new(reason: ToolFailureReason, detail: String) -> Self {
         Self {
             reason,
@@ -29,11 +37,7 @@ impl From<String> for EffectFailure {
 
 impl From<PluginRuntimeError> for EffectFailure {
     fn from(error: PluginRuntimeError) -> Self {
-        Self {
-            reason: ToolFailureReason::EffectFailed,
-            detail: error.to_string(),
-            source: Some(Box::new(error)),
-        }
+        Self::caused_by(error)
     }
 }
 impl From<&str> for EffectFailure {

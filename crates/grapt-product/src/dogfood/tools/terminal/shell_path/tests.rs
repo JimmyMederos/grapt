@@ -173,11 +173,32 @@ fn native_windows_app_execution_alias_is_kept_for_create_process() -> Result<(),
     let scratch = Scratch::new()?;
     let env = environment(&scratch.0, &[path.parent().ok_or("alias parent")?], false)?;
     assert_eq!(decode(&scratch.0, &alias, env.clone())?.program, path);
-    assert_eq!(super::super::process::launch_path(path)?, path);
+    assert_eq!(
+        super::super::process::launch_path(path).map_err(|error| error.to_string())?,
+        path
+    );
     let name = path
         .file_stem()
         .and_then(|name| name.to_str())
         .ok_or("alias stem")?;
     assert_eq!(decode(&scratch.0, name, env)?.program, path);
+    Ok(())
+}
+
+#[test]
+fn explicit_missing_shell_retains_the_io_cause() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let requested = root.path().join("missing-shell");
+    let requested = requested.to_str().ok_or("fixture path must be UTF-8")?;
+    let environment = shell_environment::Environment::read(root.path(), root.path(), &[])?;
+    let error = resolve(requested, &environment)
+        .err()
+        .ok_or("missing shell resolved")?;
+    let io = std::error::Error::source(&error)
+        .and_then(std::error::Error::source)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .ok_or("shell resolution lost its I/O cause")?;
+    assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains(&io.to_string()));
     Ok(())
 }

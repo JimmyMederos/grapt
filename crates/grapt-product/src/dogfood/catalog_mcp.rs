@@ -120,7 +120,10 @@ async fn prompt_catalogs(
     selection: &session_catalog::Selection,
     snapshot: &connections::McpSnapshot,
     warnings: &mut Vec<String>,
-) -> Vec<(String, Result<Vec<Value>, String>)> {
+) -> Vec<(
+    String,
+    Result<Vec<Value>, super::mcp::content::ContentError>,
+)> {
     let mut jobs = tokio::task::JoinSet::new();
     for (name, server) in application
         .mcp
@@ -206,7 +209,8 @@ fn fit_warnings(warnings: Vec<String>, bytes: usize) -> Vec<String> {
     result
 }
 
-fn warning(mut value: String) -> String {
+fn warning(value: impl ToString) -> String {
+    let mut value = value.to_string();
     if value.len() > 4096 {
         let mut end = 4093;
         while !value.is_char_boundary(end) {

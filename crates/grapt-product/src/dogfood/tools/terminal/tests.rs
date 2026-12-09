@@ -21,7 +21,8 @@ fn operation(value: &str) -> Result<OperationId, String> {
 fn spec(root: &Path, command: &str, tty: bool) -> Result<ExecSpec, String> {
     let environment = shell_environment::Environment::parent()?;
     let (program, arguments, cmd_shell) =
-        super::command::resolve(None, command, false, &environment)?;
+        super::command::resolve(None, command, false, &environment)
+            .map_err(|error| error.to_string())?;
     Ok(ExecSpec {
         origin: None,
         grant: None,
@@ -78,7 +79,9 @@ async fn settled_report(entry: &Entry) -> Result<serde_json::Value, String> {
             let changed = entry.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let (bytes, _) = observe(entry, 0, 40_000, Some(0)).await?;
+            let (bytes, _) = observe(entry, 0, 40_000, Some(0))
+                .await
+                .map_err(|error| error.to_string())?;
             let report = json(&bytes)?;
             if report["done"] == true {
                 return Ok(report);
@@ -101,11 +104,13 @@ async fn settled_report(entry: &Entry) -> Result<serde_json::Value, String> {
 async fn shell_fixture_completion_deadline_cancels_its_owned_entry() -> Result<(), String> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
-    let entry = registry.reserve(
-        session("ses_shell_deadline")?,
-        operation("op_shell_deadline")?,
-        spec(&scratch.0, "exit 31", false)?,
-    )?;
+    let entry = registry
+        .reserve(
+            session("ses_shell_deadline")?,
+            operation("op_shell_deadline")?,
+            spec(&scratch.0, "exit 31", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     let error = settled_report(&entry)
         .await
         .err()
@@ -157,7 +162,10 @@ async fn named_bash_and_login_false_reach_the_actual_child() -> Result<(), Strin
             .await
             .map_err(failure)?;
         delivery.captured();
-        let entry = registry.lookup(&owner, &id).await?;
+        let entry = registry
+            .lookup(&owner, &id)
+            .await
+            .map_err(|error| error.to_string())?;
         let output = settled_report(&entry).await?;
         assert_eq!(output["exit_code"], 0, "{output}");
         let text = output["output"].as_str().ok_or("shell output absent")?;
@@ -180,7 +188,11 @@ async fn reservations_and_foreign_handles_obey_session_and_global_bounds() -> Re
     let mut entries = Vec::new();
     for index in 0..SESSION_RESOURCES {
         let id = operation(&format!("op_terminal_{index}"))?;
-        entries.push(registry.reserve(owner.clone(), id, spec(&scratch.0, "printf ok", false)?)?);
+        entries.push(
+            registry
+                .reserve(owner.clone(), id, spec(&scratch.0, "printf ok", false)?)
+                .map_err(|error| error.to_string())?,
+        );
     }
     assert!(registry
         .reserve(
@@ -194,7 +206,7 @@ async fn reservations_and_foreign_handles_obey_session_and_global_bounds() -> Re
         .await
         .is_err());
     assert!(registry.lookup(&owner, &entries[0].operation).await.is_ok());
-    let _interaction = entries[0].acquire()?;
+    let _interaction = entries[0].acquire().map_err(|error| error.to_string())?;
     assert!(
         entries[0].acquire().is_err(),
         "parallel writes were admitted"
@@ -202,11 +214,13 @@ async fn reservations_and_foreign_handles_obey_session_and_global_bounds() -> Re
     for index in 1..=7 {
         let owner = session(&format!("ses_other_{index}"))?;
         for ordinal in 0..SESSION_RESOURCES {
-            registry.reserve(
-                owner.clone(),
-                operation(&format!("op_other_{index}_{ordinal}"))?,
-                spec(&scratch.0, "printf ok", false)?,
-            )?;
+            registry
+                .reserve(
+                    owner.clone(),
+                    operation(&format!("op_other_{index}_{ordinal}"))?,
+                    spec(&scratch.0, "printf ok", false)?,
+                )
+                .map_err(|error| error.to_string())?;
         }
     }
     assert!(registry
@@ -233,7 +247,10 @@ async fn real_pty_accepts_input_and_keeps_retryable_output_after_exit() -> Resul
         .map_err(failure)?;
     let first = json(&first)?;
     assert_eq!(first["status"], "running");
-    let entry = registry.lookup(&owner, &id).await?;
+    let entry = registry
+        .lookup(&owner, &id)
+        .await
+        .map_err(|error| error.to_string())?;
     await_output(&entry, "ready>").await?;
     assert_eq!(first["done"], false);
     delivery.captured();
@@ -284,7 +301,15 @@ async fn background_timeout_retains_output_and_does_not_confuse_exit_with_drain(
         .await
         .map_err(failure)?;
     assert_eq!(json(&first)?["status"], "running");
-    await_output(registry.lookup(&owner, &id).await?.as_ref(), "before").await?;
+    await_output(
+        registry
+            .lookup(&owner, &id)
+            .await
+            .map_err(|error| error.to_string())?
+            .as_ref(),
+        "before",
+    )
+    .await?;
     delivery.captured();
     let poll = StdinSpec {
         operation: id,
@@ -321,7 +346,15 @@ async fn discarded_spawn_result_stops_the_process_and_does_not_advance_output_cu
         )
         .await
         .map_err(failure)?;
-    await_output(registry.lookup(&owner, &id).await?.as_ref(), "saved").await?;
+    await_output(
+        registry
+            .lookup(&owner, &id)
+            .await
+            .map_err(|error| error.to_string())?
+            .as_ref(),
+        "saved",
+    )
+    .await?;
     drop(delivery);
     let poll = StdinSpec {
         operation: id,
@@ -346,11 +379,13 @@ async fn only_empty_owned_polls_use_the_read_only_permission_resource() -> Resul
     let registry = TerminalRegistry::default();
     let owner = session("ses_poll_permissions")?;
     let id = operation("op_poll_permissions")?;
-    registry.reserve(
-        owner.clone(),
-        id.clone(),
-        spec(&scratch.0, "approved command", false)?,
-    )?;
+    registry
+        .reserve(
+            owner.clone(),
+            id.clone(),
+            spec(&scratch.0, "approved command", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     let make_input = |chars: &str| {
         BoundedToolInput::new(
             serde_json::to_vec(&serde_json::json!({"session_id":id.as_str(),"chars":chars}))
@@ -360,12 +395,14 @@ async fn only_empty_owned_polls_use_the_read_only_permission_resource() -> Resul
     };
     let poll = registry
         .prepare_stdin(&scratch.0, &owner, &make_input("")?)
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     assert_eq!(poll.action, "shell.poll");
     assert_eq!(poll.resource, "session terminal output");
     let write = registry
         .prepare_stdin(&scratch.0, &owner, &make_input("rm file\n")?)
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     assert_eq!(write.action, "shell");
     assert!(write.resource.contains("approved command") && write.resource.contains("rm file"));
     assert_ne!(write.capability, poll.capability);
@@ -390,7 +427,9 @@ async fn split_terminal_input_is_decided_as_the_line_it_completes() -> Result<()
     let registry = TerminalRegistry::default();
     let owner = session("ses_split_input")?;
     let id = operation("op_split_input")?;
-    let entry = registry.reserve(owner.clone(), id.clone(), spec(&scratch.0, "bash", false)?)?;
+    let entry = registry
+        .reserve(owner.clone(), id.clone(), spec(&scratch.0, "bash", false)?)
+        .map_err(|error| error.to_string())?;
     let layers = [
         Layer::owner(),
         Layer::preset_in(Preset::Maintainer, Some(&root)),
@@ -411,7 +450,10 @@ async fn split_terminal_input_is_decided_as_the_line_it_completes() -> Result<()
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let write = registry.prepare_stdin(&scratch.0, &owner, &input).await?;
+        let write = registry
+            .prepare_stdin(&scratch.0, &owner, &input)
+            .await
+            .map_err(|error| error.to_string())?;
         let effect = decide(&write.action, &[&write.resource], &layers).effect;
         let EffectTarget::TerminalStdin(spec) = write.target else {
             return Err("stdin target".into());
@@ -449,20 +491,24 @@ async fn split_terminal_input_is_decided_as_the_line_it_completes() -> Result<()
     assert_eq!(send("\nls\n").await?, Effect::Ask);
     // Input delivered uncertainly, or never decided, leaves the line unknown.
     let unread = format!("\n{}", grapt_permission::command_safety::UNREAD_INPUT);
-    let other = registry.reserve(
-        owner.clone(),
-        operation("op_uncertain_input")?,
-        spec(&scratch.0, "bash", false)?,
-    )?;
+    let other = registry
+        .reserve(
+            owner.clone(),
+            operation("op_uncertain_input")?,
+            spec(&scratch.0, "bash", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     let (section, line) = other.input_line("ls\n");
     assert_eq!(section, "");
     other.record_input(Some(&line), false);
     assert_eq!(other.input_line("ls\n").0, unread);
-    let another = registry.reserve(
-        owner.clone(),
-        operation("op_undecided_input")?,
-        spec(&scratch.0, "bash", false)?,
-    )?;
+    let another = registry
+        .reserve(
+            owner.clone(),
+            operation("op_undecided_input")?,
+            spec(&scratch.0, "bash", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     another.record_input(None, true);
     assert_eq!(another.input_line("ls\n").0, unread);
     Ok(())
@@ -507,7 +553,10 @@ async fn a_real_shell_never_runs_a_delete_typed_around_its_decision() -> Result<
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let write = registry.prepare_stdin(&scratch.0, &owner, &input).await?;
+        let write = registry
+            .prepare_stdin(&scratch.0, &owner, &input)
+            .await
+            .map_err(|error| error.to_string())?;
         let effect = decide(&write.action, &[&write.resource], &layers).effect;
         let EffectTarget::TerminalStdin(spec) = write.target else {
             return Err("stdin target".into());
@@ -562,7 +611,10 @@ async fn a_real_shell_never_runs_a_delete_typed_around_its_decision() -> Result<
     assert_eq!(effect, Effect::Allow);
     let (_, delivery) = registry.stdin(&owner, &spec).await.map_err(failure)?;
     delivery.captured();
-    let entry = registry.lookup(&owner, &id).await?;
+    let entry = registry
+        .lookup(&owner, &id)
+        .await
+        .map_err(|error| error.to_string())?;
     await_output(&entry, "victim-alive").await?;
     assert!(victim.join("kept").exists());
     let (_, spec) = prepare("exit\n").await?;
@@ -577,18 +629,22 @@ async fn closing_a_session_cannot_return_capacity_while_cleanup_is_unconfirmed(
     let registry = TerminalRegistry::default();
     let owner = session("ses_quarantine_owner")?;
     let id = operation("op_quarantine")?;
-    let entry = registry.reserve(
-        owner.clone(),
-        id.clone(),
-        spec(&scratch.0, "printf ok", false)?,
-    )?;
+    let entry = registry
+        .reserve(
+            owner.clone(),
+            id.clone(),
+            spec(&scratch.0, "printf ok", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     {
         // The root exited and its pipes drained, but a descendant's exit was
         // never confirmed: the settled cleanup failure.
         let mut data = lock(&entry.observation);
         data.exit = Some(ShellTerminal::Exited(0));
         data.pipe = PipeState::Drained;
-        data.cleanup_error = Some("terminal job still had 1 active process(es)".into());
+        data.cleanup_error = Some(Arc::new(CleanupFailure::TestFixture(
+            "terminal job still had 1 active process(es)",
+        )));
     }
     drop(entry);
     registry.close_session(&owner);
@@ -600,11 +656,13 @@ async fn closing_a_session_cannot_return_capacity_while_cleanup_is_unconfirmed(
     // Every other Session together still cannot reclaim the held capacity.
     for index in 0..GLOBAL_RESOURCES - 1 {
         let other = session(&format!("ses_quarantine_{}", index / SESSION_RESOURCES))?;
-        registry.reserve(
-            other,
-            operation(&format!("op_quarantine_{index}"))?,
-            spec(&scratch.0, "printf ok", false)?,
-        )?;
+        registry
+            .reserve(
+                other,
+                operation(&format!("op_quarantine_{index}"))?,
+                spec(&scratch.0, "printf ok", false)?,
+            )
+            .map_err(|error| error.to_string())?;
     }
     let refused = registry.reserve(
         session("ses_quarantine_last")?,
@@ -621,11 +679,13 @@ async fn closing_a_session_cannot_return_capacity_while_cleanup_is_unconfirmed(
         data.cleanup = CleanupState::Complete;
         data.startup_settled = true;
     }
-    registry.reserve(
-        session("ses_quarantine_last")?,
-        operation("op_quarantine_after")?,
-        spec(&scratch.0, "printf ok", false)?,
-    )?;
+    registry
+        .reserve(
+            session("ses_quarantine_last")?,
+            operation("op_quarantine_after")?,
+            spec(&scratch.0, "printf ok", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     assert!(lock(&registry.entries).quarantine.is_empty());
     Ok(())
 }
@@ -647,10 +707,15 @@ async fn closing_a_session_stops_its_background_process_and_forgets_the_handle(
         .await
         .map_err(failure)?;
     delivery.captured();
-    let entry = registry.lookup(&owner, &id).await?;
+    let entry = registry
+        .lookup(&owner, &id)
+        .await
+        .map_err(|error| error.to_string())?;
     registry.close_session(&owner);
     assert!(registry.lookup(&owner, &id).await.is_err());
-    let (output, _) = observe(&entry, 5_000, 40_000, Some(0)).await?;
+    let (output, _) = observe(&entry, 5_000, 40_000, Some(0))
+        .await
+        .map_err(|error| error.to_string())?;
     let output = json(&output)?;
     assert_eq!(output["status"], "cancelled");
     assert_eq!(output["done"], true);
@@ -679,7 +744,10 @@ async fn child_exit_with_a_held_stdout_reports_incomplete_cleanup_until_io_close
         .await
         .map_err(failure)?;
     delivery.captured();
-    let entry = registry.lookup(&owner, &id).await?;
+    let entry = registry
+        .lookup(&owner, &id)
+        .await
+        .map_err(|error| error.to_string())?;
     let control = lock(&entry.control)
         .clone()
         .ok_or("process control absent")?;
@@ -747,11 +815,13 @@ async fn cancelled_reservation_cannot_start_a_later_process() -> Result<(), Stri
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     let owner = session("ses_cancelled_start")?;
-    let entry = registry.reserve(
-        owner.clone(),
-        operation("op_cancelled_start")?,
-        spec(&scratch.0, "exit 31", false)?,
-    )?;
+    let entry = registry
+        .reserve(
+            owner.clone(),
+            operation("op_cancelled_start")?,
+            spec(&scratch.0, "exit 31", false)?,
+        )
+        .map_err(|error| error.to_string())?;
     registry.close_session(&owner);
     assert!(supervise::start(Arc::clone(&entry), entry.spec.clone()).is_err());
     assert!(
@@ -768,11 +838,13 @@ async fn an_opaque_post_creation_failure_cannot_claim_no_effect_or_complete_clea
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     for (ordinal, uncertain) in [false, true].into_iter().enumerate() {
-        let entry = registry.reserve(
-            session("ses_spawn_failure")?,
-            operation(&format!("op_spawn_failure_{ordinal}"))?,
-            spec(&scratch.0, "exit 0", false)?,
-        )?;
+        let entry = registry
+            .reserve(
+                session("ses_spawn_failure")?,
+                operation(&format!("op_spawn_failure_{ordinal}"))?,
+                spec(&scratch.0, "exit 0", false)?,
+            )
+            .map_err(|error| error.to_string())?;
         let failure = if uncertain {
             process::SpawnFailure::uncertain("post-creation watcher failed".into())
         } else {
@@ -856,13 +928,16 @@ fn nul_command_refusal_keeps_literal_shell_escape_text_valid() -> Result<(), Str
         &input("echo before\0echo after")?,
         shell_environment::Environment::parent()?,
     );
-    assert!(invalid.err().is_some_and(|error| error.contains("NUL")));
+    assert!(invalid
+        .err()
+        .is_some_and(|error| error.to_string().contains("NUL")));
     let literal = r"printf '\0'";
     let prepared = arguments::decode_exec(
         &scratch.0,
         &input(literal)?,
         shell_environment::Environment::parent()?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     assert_eq!(prepared.command, literal);
     Ok(())
 }
@@ -928,11 +1003,13 @@ fn cancelling_a_queued_spawn_releases_its_session_reservation() -> Result<(), St
         );
         drop(entry);
         for index in 0..SESSION_RESOURCES {
-            registry.reserve(
-                owner.clone(),
-                operation(&format!("op_after_cancel_{index}"))?,
-                spec(&scratch.0, "exit 0", false)?,
-            )?;
+            registry
+                .reserve(
+                    owner.clone(),
+                    operation(&format!("op_after_cancel_{index}"))?,
+                    spec(&scratch.0, "exit 0", false)?,
+                )
+                .map_err(|error| error.to_string())?;
         }
         assert!(registry.lookup(&owner, &id).await.is_err());
         Ok(())
@@ -962,7 +1039,15 @@ async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_curso
         )
         .await
         .map_err(failure)?;
-    await_output(registry.lookup(&owner, &id).await?.as_ref(), OUTPUT).await?;
+    await_output(
+        registry
+            .lookup(&owner, &id)
+            .await
+            .map_err(|error| error.to_string())?
+            .as_ref(),
+        OUTPUT,
+    )
+    .await?;
     delivery.captured();
     // One successful poll makes the latest returned cursor deterministic:
     // it is the full fixture total whether the first response captured the

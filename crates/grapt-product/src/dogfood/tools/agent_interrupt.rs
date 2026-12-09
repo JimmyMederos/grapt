@@ -14,16 +14,19 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: InterruptAgentArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, AgentInterruptError> {
+    let args: InterruptAgentArguments = decode_tool_input(input)?;
     if args.target.as_str().len() > 512 {
-        return Err("agent target exceeds 512 bytes".into());
+        return Err(AgentInterruptError::TargetTooLong);
     }
     let child: SessionId = args
         .target
         .into_inner()
         .parse()
-        .map_err(|error| format!("invalid child agent id: {error}"))?;
+        .map_err(AgentInterruptError::InvalidChild)?;
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,
@@ -45,13 +48,14 @@ pub(super) fn run(
     seam: &crate::dogfood::subagent::ChildSeam,
     parent: &SessionId,
     child: &SessionId,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AgentInterruptError> {
     let application = seam
         .get()
-        .ok_or("the child execution seam was never bound")?
+        .ok_or(AgentInterruptError::Unbound)?
         .upgrade()
-        .ok_or("the application is gone; the child cannot be interrupted")?;
-    let context = crate::dogfood::subagent::interrupt_target_context(&application, parent, child)?;
+        .ok_or(AgentInterruptError::ApplicationGone)?;
+    let context = crate::dogfood::subagent::interrupt_target_context(&application, parent, child)
+        .map_err(AgentInterruptError::Context)?;
     application.agent_activity.send_replace(());
     let previous_status = match &context.status {
         OperationStatus::Admitted => "admitted",
@@ -62,8 +66,11 @@ pub(super) fn run(
                 .into_iter()
                 .find(|(session, _)| session == child)
                 .map(|(_, execution)| execution)
-                .ok_or("the child's execution is changing; retry after its next status update")?;
-            application.executor.interrupt(child, Some(&execution))?;
+                .ok_or(AgentInterruptError::ExecutionChanging)?;
+            application
+                .executor
+                .interrupt(child, Some(&execution))
+                .map_err(AgentInterruptError::Interrupt)?;
             "running"
         }
         OperationStatus::Terminal(terminal) => terminal.status_str(),
@@ -73,7 +80,29 @@ pub(super) fn run(
         "agent_id": child.as_str(),
         "previous_status": previous_status,
     }))
-    .map_err(|error| error.to_string())
+    .map_err(AgentInterruptError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentInterruptError {
+    #[error("agent target exceeds 512 bytes")]
+    TargetTooLong,
+    #[error("the child execution seam was never bound")]
+    Unbound,
+    #[error("the application is gone; the child cannot be interrupted")]
+    ApplicationGone,
+    #[error("the child's execution is changing; retry after its next status update")]
+    ExecutionChanging,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("invalid child agent id: {0}")]
+    InvalidChild(#[source] <SessionId as std::str::FromStr>::Err),
+    #[error("{0}")]
+    Context(String),
+    #[error("{0}")]
+    Interrupt(String),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]

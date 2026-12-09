@@ -1,6 +1,7 @@
 // Copyright 2025 OpenAI
 // Licensed under the Apache License, Version 2.0.
 // Modified by Grapt: existing bounded prompt custody and durable run claims.
+use super::agent_message::AgentMessageInputError;
 use super::*;
 
 pub(super) const FOLLOWUP_TASK_TOOL: &str = "followup_task";
@@ -13,22 +14,22 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: FollowupTaskArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, AgentMessageInputError> {
+    let args: FollowupTaskArguments = decode_tool_input(input)?;
     if args.target.as_str().len() > 512
         || args.message.as_str().len() > 64 * 1024
         || args.message.as_str().trim().is_empty()
     {
-        return Err(
-            "agent target must fit within 512 bytes and message must contain text within 64 KiB"
-                .into(),
-        );
+        return Err(AgentMessageInputError::Bounds);
     }
     let target: SessionId = args
         .target
         .into_inner()
         .parse()
-        .map_err(|error| format!("invalid agent address: {error}"))?;
+        .map_err(AgentMessageInputError::InvalidAddress)?;
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,

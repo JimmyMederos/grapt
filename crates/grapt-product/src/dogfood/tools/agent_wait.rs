@@ -14,8 +14,11 @@ tool_arguments! {
     }
 }
 
-pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedEffect, String> {
-    let args: WaitAgentArguments = decode_input(input)?;
+pub(super) fn prepare(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, ToolInputError> {
+    let args: WaitAgentArguments = decode_tool_input(input)?;
     let resolved = ResolvedCapability::new(
         EffectClass::ToolInvoke,
         None,
@@ -38,12 +41,12 @@ pub(in crate::dogfood) async fn run(
     parent: &SessionId,
     timeout_ms: u64,
     cancellation: &ToolCancellation,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AgentWaitError> {
     let application = seam
         .get()
-        .ok_or("the child execution seam was never bound")?
+        .ok_or(AgentWaitError::Unbound)?
         .upgrade()
-        .ok_or("the application is gone; agent mail is unavailable")?;
+        .ok_or(AgentWaitError::ApplicationGone)?;
     // Subscribe before the durable read: a later change either appears in that
     // read or remains an unseen advisory. Advisories never own mailbox truth.
     let mut activity = application.agent_activity.subscribe();
@@ -66,7 +69,7 @@ pub(in crate::dogfood) async fn run(
                 biased;
                 stop = limit.wait() => stop,
                 changed = activity.changed() => {
-                    changed.map_err(|_| "agent activity is unavailable")?;
+                    changed.map_err(AgentWaitError::Activity)?;
                     continue;
                 }
             },
@@ -75,19 +78,19 @@ pub(in crate::dogfood) async fn run(
         match stop {
             Stop::Deadline => break ("Wait timed out.", true),
             Stop::Cancelled(_) => {
-                return Err("agent wait cancelled".into());
+                return Err(AgentWaitError::Cancelled);
             }
         }
     };
     serde_json::to_vec(&serde_json::json!({"message":message,"timed_out":timed_out}))
-        .map_err(|error| error.to_string())
+        .map_err(AgentWaitError::Json)
 }
 
 fn observe(
     inbox: &mut grapt_session::inbox::LentInbox<'_>,
     parent: &SessionId,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<&'static str>, String> {
+) -> Result<Option<&'static str>, AgentWaitError> {
     match crate::dogfood::agent_mail::reconcile_on(inbox.store_mut(), parent, cancelled)? {
         Some(true) => return Ok(Some("Wait completed.")),
         None => return Ok(None),
@@ -96,7 +99,27 @@ fn observe(
     inbox
         .pending_inputs(parent)
         .map(|inputs| (!inputs.is_empty()).then_some("Wait interrupted by new input."))
-        .map_err(|error| error.to_string())
+        .map_err(AgentWaitError::PendingInput)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum AgentWaitError {
+    #[error("the child execution seam was never bound")]
+    Unbound,
+    #[error("the application is gone; agent mail is unavailable")]
+    ApplicationGone,
+    #[error("agent wait cancelled")]
+    Cancelled,
+    #[error("agent activity is unavailable")]
+    Activity(#[source] tokio::sync::watch::error::RecvError),
+    #[error("{0}")]
+    Observation(#[from] crate::dogfood::writer_observation::WriterObservationError),
+    #[error("{0}")]
+    Reconcile(#[from] crate::dogfood::agent_mail::MailReconcileError),
+    #[error("{0}")]
+    PendingInput(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]

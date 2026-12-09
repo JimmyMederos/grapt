@@ -253,7 +253,9 @@ pub(super) fn tool_state_json(
     .flatten()
     .transpose()?;
     let public_output = if native_image_receipt(projection) {
-        image_description = tools::image::replay(&projection.output)?.0;
+        image_description = tools::image::replay(&projection.output)
+            .map_err(|error| error.to_string())?
+            .0;
         image_description.as_str()
     } else if projection.error.is_some() {
         failure_detail.unwrap_or("")

@@ -10,7 +10,7 @@ pub(in crate::dogfood) fn context_call(
     tool: ToolName,
     arguments: CodexToolText,
     permission_tool: Option<&str>,
-) -> Result<CodexInputItem, String> {
+) -> Result<CodexInputItem, grapt_provider::CodexToolTextTooLarge> {
     if tool.as_str() == "apply_patch" && permission_tool.is_none_or(|action| action == "patch") {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments.as_str()) {
             if let Some(text) = value
@@ -22,8 +22,7 @@ pub(in crate::dogfood) fn context_call(
                 return Ok(CodexInputItem::TextToolCall {
                     call,
                     tool,
-                    input: CodexToolText::try_new(text.to_owned())
-                        .map_err(|error| error.to_string())?,
+                    input: CodexToolText::try_new(text.to_owned())?,
                 });
             }
         }

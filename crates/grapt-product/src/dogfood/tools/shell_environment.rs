@@ -9,8 +9,9 @@ use grapt_types::{
 };
 
 use super::{
-    decode_input, path_text, protected_paths, sandbox, sandbox_access, shell_program, terminal,
-    EffectTarget, PreparedEffect, ShellArguments, SHELL_TOOL,
+    decode_input, decode_tool_input, path_text, protected_paths, sandbox, sandbox_access,
+    shell_program, terminal, EffectTarget, PreparationError, PreparedEffect, ShellArguments,
+    SHELL_TOOL,
 };
 use crate::dogfood::catalog_config::{CatalogEnvironment, CatalogSources};
 pub(super) use crate::dogfood::shell_environment::secret_name;
@@ -226,22 +227,29 @@ pub(super) fn prepare_session(
     credentials: &[String],
     session: &SessionId,
     msys_session_granted: bool,
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, PreparationError> {
     let requested = match tool {
-        SHELL_TOOL => decode_input::<ShellArguments>(input)?
+        SHELL_TOOL => decode_tool_input::<ShellArguments>(input)
+            .map_err(PreparationError::native)?
             .msys_unconfined
             .unwrap_or(false),
-        terminal::EXEC_COMMAND => decode_input::<terminal::ExecArguments>(input)?
+        terminal::EXEC_COMMAND => decode_tool_input::<terminal::ExecArguments>(input)
+            .map_err(PreparationError::native)?
             .msys_unconfined
             .unwrap_or(false),
         _ => false,
     };
-    let environment = Environment::read(service, root, credentials)?.with_session(session)?;
+    let environment = Environment::read(service, root, credentials)
+        .and_then(|environment| environment.with_session(session))
+        .map_err(PreparationError::Existing)?;
     let mut prepared = match tool {
-        SHELL_TOOL => prepare_shell_with_environment(root, input, environment),
-        terminal::EXEC_COMMAND => terminal::prepare_exec(root, input, environment),
+        SHELL_TOOL => prepare_shell_with_environment(root, input, environment)
+            .map_err(PreparationError::Existing),
+        terminal::EXEC_COMMAND => {
+            terminal::prepare_exec(root, input, environment).map_err(PreparationError::native)
+        }
         sandbox_access::TOOL => sandbox_access::prepare(root, input, environment),
-        _ => Err("Session shell preparation requires a shell tool".into()),
+        _ => Err(PreparationError::NotSessionShellTool),
     }?;
     let environment = match &mut prepared.target {
         EffectTarget::Shell {
@@ -251,26 +259,23 @@ pub(super) fn prepare_session(
         } => {
             // Legacy Windows execution always uses cmd.exe. The fallback
             // parses its one literal command, not cmd's raw argument framing.
-            environment.prepare_msys(
-                command,
-                program,
-                &[],
-                true,
-                msys_session_granted,
-                requested,
-            )?;
+            environment
+                .prepare_msys(command, program, &[], true, msys_session_granted, requested)
+                .map_err(PreparationError::Existing)?;
             prepared.capability = shell_capability(root, command, program, environment);
             environment
         }
         EffectTarget::TerminalExec(spec) => {
-            spec.environment.prepare_msys(
-                &spec.command,
-                &spec.program,
-                &spec.arguments,
-                spec.cmd_shell,
-                msys_session_granted,
-                requested,
-            )?;
+            spec.environment
+                .prepare_msys(
+                    &spec.command,
+                    &spec.program,
+                    &spec.arguments,
+                    spec.cmd_shell,
+                    msys_session_granted,
+                    requested,
+                )
+                .map_err(PreparationError::Existing)?;
             if let Some(launch) = spec.environment.msys_launch() {
                 spec.program = launch.program.clone();
                 spec.arguments = launch.arguments.clone();
@@ -279,7 +284,7 @@ pub(super) fn prepare_session(
             prepared.capability = terminal::process_capability(root, spec);
             &mut spec.environment
         }
-        _ => return Err("Session shell preparation returned another effect".into()),
+        _ => return Err(PreparationError::NotSessionShellEffect),
     };
     if !environment.msys_executables().is_empty() {
         prepared.action = grapt_permission::SANDBOX_MSYS_ACTION.into();
@@ -296,7 +301,7 @@ fn prepare_shell_with_environment(
     if args.command.as_str().trim().is_empty() {
         return Err("shell command must not be empty".into());
     }
-    let program = shell_program()?;
+    let program = shell_program().map_err(|error| error.to_string())?;
     let capability = shell_capability(root, args.command.as_str(), &program, &environment);
     Ok(PreparedEffect {
         target: EffectTarget::Shell {

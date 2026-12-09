@@ -62,10 +62,22 @@ pub(super) fn relative<'a>(
     target: &'a Path,
     outside: impl FnOnce() -> String,
 ) -> Result<&'a Path, String> {
+    relative_identity(root, target).map_err(|error| match error {
+        RelativeError::Outside => outside(),
+        #[cfg(windows)]
+        other @ (RelativeError::Workspace(_)
+        | RelativeError::Target(_)
+        | RelativeError::AliasSuffix(_)) => other.to_string(),
+    })
+}
+
+pub(super) fn relative_identity<'a>(
+    root: &Path,
+    target: &'a Path,
+) -> Result<&'a Path, RelativeError> {
     #[cfg(windows)]
     {
-        let identity = same_file::Handle::from_path(root)
-            .map_err(|error| format!("workspace identity is unreadable: {error}"))?;
+        let identity = same_file::Handle::from_path(root).map_err(RelativeError::Workspace)?;
         // Extended Windows paths can contain far more than 64 components.
         // Bound identity probing by the platform path-length ceiling instead
         // of the separate scoped-instruction discovery limit.
@@ -74,17 +86,19 @@ pub(super) fn relative<'a>(
                 Ok(candidate) if candidate == identity => {
                     return target
                         .strip_prefix(ancestor)
-                        .map_err(|_| "workspace alias has no relative suffix".into());
+                        .map_err(RelativeError::AliasSuffix);
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("target identity is unreadable: {error}")),
+                Err(error) => return Err(RelativeError::Target(error)),
             }
         }
-        Err(outside())
+        Err(RelativeError::Outside)
     }
     #[cfg(not(windows))]
-    target.strip_prefix(root).map_err(|_| outside())
+    target
+        .strip_prefix(root)
+        .map_err(|_| RelativeError::Outside)
 }
 
 /// The native regression measures a real short basename, without changing volume policy.
@@ -122,4 +136,19 @@ pub(super) fn short_alias(target: &Path) -> Result<Option<std::path::PathBuf>, S
         "short alias changed object"
     );
     Ok(Some(short))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RelativeError {
+    #[error("tool path resolves outside the project root")]
+    Outside,
+    #[cfg(windows)]
+    #[error("workspace identity is unreadable: {0}")]
+    Workspace(#[source] std::io::Error),
+    #[cfg(windows)]
+    #[error("target identity is unreadable: {0}")]
+    Target(#[source] std::io::Error),
+    #[cfg(windows)]
+    #[error("workspace alias has no relative suffix")]
+    AliasSuffix(#[source] std::path::StripPrefixError),
 }

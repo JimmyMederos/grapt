@@ -28,13 +28,15 @@ pub(super) async fn format(
         deadline,
     };
     match context.process_owner {
-        Some((terminals, session)) => {
-            terminals
-                .run_helper_owned(session.clone(), move |control| async move {
-                    stage.run(Some(&control)).await
-                })
-                .await
-        }
+        Some((terminals, session)) => terminals
+            .run_helper_owned(session.clone(), move |control| async move {
+                stage
+                    .run(Some(&control))
+                    .await
+                    .map_err(crate::dogfood::tools::terminal::IntegrationFailure)
+            })
+            .await
+            .map_err(|error| error.to_string()),
         None => stage.run(None).await,
     }
 }
@@ -79,7 +81,8 @@ impl Stage {
             root,
             parent.to_str().ok_or("formatter parent is not UTF-8")?,
             true,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let mut copy = tempfile::Builder::new()
             .prefix(".grapt-format-")
             .suffix(&suffix)

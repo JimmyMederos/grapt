@@ -7,19 +7,19 @@ pub(super) fn resolve(
     command: &str,
     login: bool,
     environment: &shell_environment::Environment,
-) -> Result<(PathBuf, Vec<String>, bool), String> {
+) -> Result<(PathBuf, Vec<String>, bool), CommandError> {
     let (path, name) = match requested {
         Some(path) => {
             let path = PathBuf::from(path);
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .ok_or("shell filename is not UTF-8")?
+                .ok_or(CommandError::NameNotUtf8)?
                 .to_ascii_lowercase();
             (path, name)
         }
         None => (
-            shell_program()?,
+            shell_program().map_err(CommandError::Default)?,
             if cfg!(windows) { "cmd" } else { "sh" }.into(),
         ),
     };
@@ -41,12 +41,28 @@ pub(super) fn resolve(
             vec!["/D".into(), "/S".into(), "/C".into(), command.into()],
             true,
         ),
-        _ => return Err(format!(
-            "shell {:?} is unsupported; use sh, bash, zsh, dash, pwsh, powershell or cmd; available shells: {}",
-            path, super::shell_path::available(environment)
-        )),
+        _ => {
+            return Err(CommandError::Unsupported {
+                path,
+                available: super::shell_path::available(environment),
+            })
+        }
     };
     let path =
-        super::shell_path::resolve(path.to_str().ok_or("shell path is not UTF-8")?, environment)?;
+        super::shell_path::resolve(path.to_str().ok_or(CommandError::PathNotUtf8)?, environment)?;
     Ok((path, arguments, cmd_shell))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum CommandError {
+    #[error("shell filename is not UTF-8")]
+    NameNotUtf8,
+    #[error("shell path is not UTF-8")]
+    PathNotUtf8,
+    #[error("shell {path:?} is unsupported; use sh, bash, zsh, dash, pwsh, powershell or cmd; available shells: {available}")]
+    Unsupported { path: PathBuf, available: String },
+    #[error("{0}")]
+    Default(#[source] crate::dogfood::tools::effects::ShellProgramError),
+    #[error("{0}")]
+    Resolve(#[from] super::shell_path::ShellPathError),
 }

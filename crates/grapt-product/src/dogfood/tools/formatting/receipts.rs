@@ -29,7 +29,8 @@ impl Context<'_> {
                     Ok(_) => {}
                 }
                 let requested = path.to_str().ok_or("formatter diff path is not UTF-8")?;
-                let target = resolve_existing(self.root, requested, true)?;
+                let target = resolve_existing(self.root, requested, true)
+                    .map_err(|error| error.to_string())?;
                 let mut bytes = Vec::new();
                 coding::patch::open_stage(&target)
                     .map_err(|_| "formatter diff preimage open failed")?

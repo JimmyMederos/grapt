@@ -37,15 +37,18 @@ fn viewed_pixels_replay_after_the_source_is_deleted_without_public_base64() -> R
     let scratch = Scratch::new()?;
     std::fs::write(scratch.0.join("image.png"), png(7, 5)?).map_err(|error| error.to_string())?;
     let input = input(r#"{"path":"image.png"}"#)?;
-    let prepared = super::super::image::prepare(&scratch.0, &input)?;
+    let prepared =
+        super::super::image::prepare(&scratch.0, &input).map_err(|error| error.to_string())?;
     let EffectTarget::Image(expected) = prepared.target else {
         return Err("image effect missing".into());
     };
     assert_eq!(prepared.action, "read");
-    let output = super::super::image::run(&scratch.0, &expected, &input)?;
+    let output = super::super::image::run(&scratch.0, &expected, &input)
+        .map_err(|error| error.to_string())?;
     std::fs::remove_file(scratch.0.join("image.png")).map_err(|error| error.to_string())?;
     let output = std::str::from_utf8(&output).map_err(|error| error.to_string())?;
-    let (description, images) = super::super::image::replay(output)?;
+    let (description, images) =
+        super::super::image::replay(output).map_err(|error| error.to_string())?;
     assert_eq!(description.as_str(), "Viewed 7x5 image/png image.");
     assert_eq!(images.items()[0].dimensions(), (7, 5));
     let mut projection = crate::dogfood::continuation::ToolProjection {
@@ -135,8 +138,10 @@ fn image_formats_limits_and_original_bytes_are_enforced() -> Result<(), String> 
     let source = png(9, 6)?;
     std::fs::write(scratch.0.join("image.png"), &source).map_err(|error| error.to_string())?;
     let args = input(r#"{"path":"image.png","detail":"original"}"#)?;
-    let target = resolve_existing(&scratch.0, "image.png", false)?;
-    let output = super::super::image::run(&scratch.0, &target, &args)?;
+    let target =
+        resolve_existing(&scratch.0, "image.png", false).map_err(|error| error.to_string())?;
+    let output =
+        super::super::image::run(&scratch.0, &target, &args).map_err(|error| error.to_string())?;
     let (_, images) = super::super::image::replay(
         std::str::from_utf8(&output).map_err(|error| error.to_string())?,
     )?;
@@ -152,7 +157,8 @@ fn image_formats_limits_and_original_bytes_are_enforced() -> Result<(), String> 
     std::fs::write(&target, png(4097, 1)?).map_err(|error| error.to_string())?;
     assert!(super::super::image::run(&scratch.0, &target, &args).is_err());
     let high = input(r#"{"path":"image.png","detail":"high"}"#)?;
-    let output = super::super::image::run(&scratch.0, &target, &high)?;
+    let output =
+        super::super::image::run(&scratch.0, &target, &high).map_err(|error| error.to_string())?;
     let (_, images) = super::super::image::replay(
         std::str::from_utf8(&output).map_err(|error| error.to_string())?,
     )?;
@@ -177,19 +183,22 @@ fn image_authorization_rechecks_the_target_and_refuses_outside_links() -> Result
     std::fs::write(scratch.0.join("first.png"), png(3, 2)?).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("other.png"), png(4, 2)?).map_err(|error| error.to_string())?;
     let args = input(r#"{"path":"first.png"}"#)?;
-    let expected = resolve_existing(&scratch.0, "first.png", false)?;
+    let expected =
+        resolve_existing(&scratch.0, "first.png", false).map_err(|error| error.to_string())?;
     std::fs::remove_file(&expected).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink(scratch.0.join("other.png"), &expected)
         .map_err(|error| error.to_string())?;
     let refusal = super::super::image::run(&scratch.0, &expected, &args)
         .err()
-        .ok_or("changed target read")?;
+        .ok_or("changed target read")?
+        .to_string();
     assert!(refusal.contains("changed after authorization"), "{refusal}");
     std::fs::remove_file(&expected).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink("/etc/hosts", &expected).map_err(|error| error.to_string())?;
     let refusal = super::super::image::prepare(&scratch.0, &args)
         .err()
-        .ok_or("outside link admitted")?;
+        .ok_or("outside link admitted")?
+        .to_string();
     assert!(refusal.contains("outside the project root"), "{refusal}");
     Ok(())
 }
@@ -199,8 +208,10 @@ fn image_replay_refuses_forged_pixels_dimensions_and_foreign_references() -> Res
     let scratch = Scratch::new()?;
     std::fs::write(scratch.0.join("receipt.png"), png(9, 6)?).map_err(|e| e.to_string())?;
     let args = input(r#"{"path":"receipt.png"}"#)?;
-    let expected = resolve_existing(&scratch.0, "receipt.png", false)?;
-    let output = super::super::image::run(&scratch.0, &expected, &args)?;
+    let expected =
+        resolve_existing(&scratch.0, "receipt.png", false).map_err(|error| error.to_string())?;
+    let output = super::super::image::run(&scratch.0, &expected, &args)
+        .map_err(|error| error.to_string())?;
     let value: serde_json::Value = serde_json::from_slice(&output).map_err(|e| e.to_string())?;
     for (key, bad) in [
         ("data", serde_json::json!("YWJj")),
@@ -255,9 +266,11 @@ fn image_normalization_rejects_truncated_containers_and_never_upscales_metadata(
     extended.extend_from_slice(&crc.finalize().to_be_bytes());
     extended.extend_from_slice(original.get(end..).ok_or("missing PNG suffix")?);
     std::fs::write(&target, extended).map_err(|e| e.to_string())?;
-    let output = super::super::image::run(&scratch.0, &target, &args)?;
+    let output =
+        super::super::image::run(&scratch.0, &target, &args).map_err(|error| error.to_string())?;
     let (_, images) =
-        super::super::image::replay(std::str::from_utf8(&output).map_err(|e| e.to_string())?)?;
+        super::super::image::replay(std::str::from_utf8(&output).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     assert_eq!(images.items()[0].dimensions(), (64, 32));
     assert!(images.items()[0].encoded().len() < 16 * 1024);
     Ok(())
@@ -285,9 +298,11 @@ fn image_decoders_handle_each_format_and_bound_pixels_before_full_decode() -> Re
             .map_err(|e| e.to_string())?;
         let original = encoded.into_inner();
         std::fs::write(&path, &original).map_err(|e| e.to_string())?;
-        let receipt = super::super::image::run(&scratch.0, &path, &args)?;
+        let receipt = super::super::image::run(&scratch.0, &path, &args)
+            .map_err(|error| error.to_string())?;
         let (_, images) =
-            super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)?;
+            super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)
+                .map_err(|error| error.to_string())?;
         assert_eq!(images.items()[0].dimensions(), (17, 11));
         if format == ::image::ImageFormat::Gif {
             assert_eq!(images.items()[0].media(), grapt_provider::ImageMedia::Png);
@@ -310,7 +325,7 @@ fn image_decoders_handle_each_format_and_bound_pixels_before_full_decode() -> Re
     let error = super::super::image::run(&scratch.0, &path, &args)
         .err()
         .ok_or("pixel bomb accepted")?;
-    assert!(error.contains("32 megapixel"), "{error}");
+    assert!(error.to_string().contains("32 megapixel"), "{error}");
     Ok(())
 }
 
@@ -320,10 +335,12 @@ fn image_high_compresses_large_sources_and_refuses_oversized_files() -> Result<(
     let path = scratch.0.join("large.png");
     std::fs::write(&path, png(3000, 2000)?).map_err(|e| e.to_string())?;
     let args = input(r#"{"path":"large.png"}"#)?;
-    let receipt = super::super::image::run(&scratch.0, &path, &args)?;
+    let receipt =
+        super::super::image::run(&scratch.0, &path, &args).map_err(|error| error.to_string())?;
     assert!(receipt.len() <= 1024 * 1024);
     let (_, images) =
-        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)?;
+        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     assert_eq!(images.items()[0].dimensions(), (2048, 1365));
     std::fs::write(&path, vec![0_u8; 16 * 1024 * 1024 + 1]).map_err(|e| e.to_string())?;
     assert!(super::super::image::run(&scratch.0, &path, &args).is_err());
@@ -348,9 +365,11 @@ fn high_detail_rotates_exif_pixels_without_enlarging() -> Result<(), String> {
     oriented.extend_from_slice(&source[2..]);
     std::fs::write(&path, oriented).map_err(|e| e.to_string())?;
     let args = input(r#"{"path":"portrait.jpg","detail":"high"}"#)?;
-    let receipt = super::super::image::run(&scratch.0, &path, &args)?;
+    let receipt =
+        super::super::image::run(&scratch.0, &path, &args).map_err(|error| error.to_string())?;
     let (_, images) =
-        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)?;
+        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     assert_eq!(images.items()[0].dimensions(), (10, 20));
     Ok(())
 }
@@ -374,11 +393,13 @@ fn opaque_noisy_png_uses_bounded_jpeg_without_enlarging() -> Result<(), String> 
     let error = super::super::image::run(&scratch.0, &path, &original)
         .err()
         .ok_or("oversized original accepted")?;
-    assert!(error.contains("use high detail"), "{error}");
+    assert!(error.to_string().contains("use high detail"), "{error}");
     let high = input(r#"{"path":"noise.png","detail":"high"}"#)?;
-    let receipt = super::super::image::run(&scratch.0, &path, &high)?;
+    let receipt =
+        super::super::image::run(&scratch.0, &path, &high).map_err(|error| error.to_string())?;
     let (_, images) =
-        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)?;
+        super::super::image::replay(std::str::from_utf8(&receipt).map_err(|e| e.to_string())?)
+            .map_err(|error| error.to_string())?;
     let image = &images.items()[0];
     assert_eq!(image.media(), grapt_provider::ImageMedia::Jpeg);
     assert_eq!(image.dimensions(), (512, 512));

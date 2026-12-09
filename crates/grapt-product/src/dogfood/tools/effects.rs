@@ -21,13 +21,12 @@ use crate::tools_local::read_window;
 use grapt_runtime::BoundedToolInput;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-#[cfg(windows)]
 use super::terminal;
 use super::{
-    coding, decode_input, native_failure, protected_paths, resolve_existing, sandbox,
-    shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect, ReadArguments,
-    ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL, SHELL_DEFAULT_TIMEOUT_MS,
-    SHELL_STREAM_MAX_BYTES,
+    coding, decode_input, decode_tool_input, native_failure, protected_paths, resolve_existing,
+    sandbox, shell_environment, BoundedU64, EditArguments, EffectTarget, PreparedEffect,
+    ReadArguments, ShellArguments, FILE_EFFECT_MAX_BYTES, INTEGRATION_COMMAND_TOOL,
+    SHELL_DEFAULT_TIMEOUT_MS, SHELL_STREAM_MAX_BYTES,
 };
 use crate::dogfood::process_control::{
     CleanupResult, ShellCleanup, ShellCleanupError, ShellControl,
@@ -48,7 +47,7 @@ pub(super) fn run_read(
     input: &BoundedToolInput,
 ) -> Result<Vec<u8>, String> {
     let args: ReadArguments = decode_input(input)?;
-    let target = resolve_existing(root, &args.path, false)?;
+    let target = resolve_existing(root, &args.path, false).map_err(|error| error.to_string())?;
     if target != expected {
         return Err("read target changed after authorization".to_owned());
     }
@@ -81,7 +80,7 @@ pub(super) fn prepare_edit(
     input: &BoundedToolInput,
 ) -> Result<coding::file_effects::PreparedFile, String> {
     let args: EditArguments = decode_input(input)?;
-    let target = resolve_existing(root, &args.path, true)?;
+    let target = resolve_existing(root, &args.path, true).map_err(|error| error.to_string())?;
     if target != expected {
         return Err("edit target changed after authorization".to_owned());
     }
@@ -239,6 +238,7 @@ pub(super) async fn run_shell(
         },
     )
     .await
+    .map_err(|error| error.to_string())
 }
 
 /// The session shell owner retains this future through cleanup receipt capture.
@@ -250,18 +250,20 @@ pub(super) async fn run_shell_cancellable(
     input: &BoundedToolInput,
     credentials: &[String],
     control: ShellControl,
-) -> Result<ShellOutcome, String> {
+) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
     if control.cancellation.cancelled_by().is_some() {
-        return Err("shell cancelled before launch; no command ran".into());
+        return Err(terminal::ShellWorkFailure::Run(
+            "shell cancelled before launch; no command ran".into(),
+        ));
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     if environment.sandbox().is_some() {
-        return Err(sandbox::unsupported_platform_refusal());
+        return Err(sandbox::unsupported_platform_refusal().into());
     }
-    let args: ShellArguments = decode_input(input)?;
+    let args: ShellArguments = decode_tool_input(input)?;
     let _ = args.description;
     if args.command.as_str() != expected {
-        return Err("shell argv changed after authorization".to_owned());
+        return Err("shell argv changed after authorization".to_owned().into());
     }
     let timeout_ms = args
         .timeout_ms
@@ -305,7 +307,10 @@ struct ShellLaunch<'a> {
 
 impl ShellLaunch<'_> {
     #[cfg(not(windows))]
-    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, String> {
+    async fn supervise(
+        &self,
+        control: ShellControl,
+    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -336,8 +341,7 @@ impl ShellLaunch<'_> {
             // The installed helper starts before isolation: never load a
             // dynamic linker or shell hook from the command environment here.
             command = tokio::process::Command::new(
-                std::env::current_exe()
-                    .map_err(|error| format!("sandbox helper unavailable: {error}"))?,
+                std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?,
             );
             command
                 .args(pending.arguments())
@@ -362,10 +366,14 @@ impl ShellLaunch<'_> {
             Some(control),
         )
         .await
+        .map_err(terminal::ShellWorkFailure::Run)
     }
 
     #[cfg(windows)]
-    async fn supervise(&self, control: ShellControl) -> Result<ShellOutcome, String> {
+    async fn supervise(
+        &self,
+        control: ShellControl,
+    ) -> Result<ShellOutcome, terminal::ShellWorkFailure> {
         let Self {
             root,
             program,
@@ -403,8 +411,7 @@ impl ShellLaunch<'_> {
                 environment,
                 timeout_ms,
             )?;
-            let image =
-                std::env::current_exe().map_err(|e| format!("sandbox helper unavailable: {e}"))?;
+            let image = std::env::current_exe().map_err(terminal::ShellWorkFailure::Helper)?;
             command = windows_spawn::Command::new(&image);
             command
                 .args(pending.arguments())
@@ -417,6 +424,7 @@ impl ShellLaunch<'_> {
         };
         windows_shell::supervise_prepared(command, pending, timeout_ms, credentials, Some(control))
             .await
+            .map_err(terminal::ShellWorkFailure::Run)
     }
 }
 
@@ -809,17 +817,15 @@ pub(super) fn path_text(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-pub(super) fn shell_program() -> Result<PathBuf, String> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "SystemRoot is unavailable for the shell adapter".to_owned())?;
+pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    let root = std::env::var_os("SystemRoot").ok_or(ShellProgramError::MissingSystemRoot)?;
     std::fs::canonicalize(PathBuf::from(root).join("System32/cmd.exe"))
-        .map_err(|error| format!("Windows shell could not be resolved: {error}"))
+        .map_err(ShellProgramError::Windows)
 }
 
 #[cfg(not(windows))]
-pub(super) fn shell_program() -> Result<PathBuf, String> {
-    std::fs::canonicalize("/bin/sh")
-        .map_err(|error| format!("POSIX shell could not be resolved: {error}"))
+pub(super) fn shell_program() -> Result<PathBuf, ShellProgramError> {
+    std::fs::canonicalize("/bin/sh").map_err(ShellProgramError::Posix)
 }
 
 #[cfg(not(windows))]
@@ -892,4 +898,17 @@ pub(super) fn prepare_integration_command(
         // standing shell approval never covers it.
         action: INTEGRATION_COMMAND_TOOL.to_owned(),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ShellProgramError {
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for the shell adapter")]
+    MissingSystemRoot,
+    #[cfg(windows)]
+    #[error("Windows shell could not be resolved: {0}")]
+    Windows(#[source] std::io::Error),
+    #[cfg(not(windows))]
+    #[error("POSIX shell could not be resolved: {0}")]
+    Posix(#[source] std::io::Error),
 }

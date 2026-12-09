@@ -13,7 +13,7 @@ fn shell_catalog_names_the_native_shell_and_inherited_environment() -> Result<()
     assert!(description.contains("shell_environment_policy"));
     assert!(description.contains("credentials removed"));
     if cfg!(windows) {
-        let program = shell_program()?;
+        let program = shell_program().map_err(|error| error.to_string())?;
         assert!(program
             .file_name()
             .and_then(|name| name.to_str())

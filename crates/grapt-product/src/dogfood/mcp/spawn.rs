@@ -22,10 +22,8 @@ pub(crate) struct LocalProcess {
 
 impl LocalProcess {
     /// Stop the whole tree now, ahead of the drop.
-    pub(crate) fn kill_tree(&self) -> Result<(), String> {
-        self.group
-            .kill_all()
-            .map_err(|error| format!("the local MCP server tree could not be stopped: {error}"))
+    pub(crate) fn kill_tree(&self) -> Result<(), LocalProcessError> {
+        self.group.kill_all().map_err(LocalProcessError::Stop)
     }
 }
 
@@ -49,10 +47,10 @@ pub(crate) fn spawn_local(
     command: &[String],
     cwd: &Path,
     environment: &BTreeMap<String, String>,
-) -> Result<(LocalProcess, String), String> {
+) -> Result<(LocalProcess, String), LocalProcessError> {
     let (program, arguments) = command
         .split_first()
-        .ok_or_else(|| "a local MCP command needs a program".to_owned())?;
+        .ok_or(LocalProcessError::MissingProgram)?;
     // Resolve the program against the PARENT's PATH before spawning.
     //
     // Two things make a bare `npx` unstartable otherwise, and `npx` is the form
@@ -98,12 +96,17 @@ pub(crate) fn spawn_local(
     // is the difference between an operator fixing a typo in seconds and
     // reading their whole configuration looking for it — and with several
     // servers declared, it does not even say which one failed.
-    let group = processkit::ProcessGroup::new().map_err(|error| {
-        format!("the local MCP server {program:?} has no process containment: {error}")
-    })?;
-    let spawned = group.spawn(child).map_err(|error| {
-        format!("the local MCP server {program:?} could not be started: {error}")
-    })?;
+    let group =
+        processkit::ProcessGroup::new().map_err(|error| LocalProcessError::Containment {
+            program: program.clone(),
+            source: error,
+        })?;
+    let spawned = group
+        .spawn(child)
+        .map_err(|error| LocalProcessError::Spawn {
+            program: program.clone(),
+            source: error,
+        })?;
     Ok((
         LocalProcess {
             child: spawned,
@@ -154,16 +157,75 @@ pub(crate) fn resolve_program(program: &str) -> Option<std::ffi::OsString> {
 }
 
 #[cfg(windows)]
-fn allow_server_environment(command: &mut tokio::process::Command) -> Result<(), String> {
+fn allow_server_environment(
+    command: &mut tokio::process::Command,
+) -> Result<(), LocalProcessError> {
     // The same single name the shell adapter admits. Windows cannot start a
     // process without it; nothing else is inherited.
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "SystemRoot is unavailable for the MCP adapter".to_owned())?;
+    let root = std::env::var_os("SystemRoot").ok_or(LocalProcessError::MissingSystemRoot)?;
     command.env("SystemRoot", root);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn allow_server_environment(_command: &mut tokio::process::Command) -> Result<(), String> {
+fn allow_server_environment(
+    _command: &mut tokio::process::Command,
+) -> Result<(), LocalProcessError> {
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LocalProcessError {
+    #[error("the local MCP server tree could not be stopped: {0}")]
+    Stop(#[source] processkit::Error),
+    #[error("a local MCP command needs a program")]
+    MissingProgram,
+    #[error("the local MCP server {program:?} has no process containment: {source}")]
+    Containment {
+        program: String,
+        #[source]
+        source: processkit::Error,
+    },
+    #[error("the local MCP server {program:?} could not be started: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: processkit::Error,
+    },
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for the MCP adapter")]
+    MissingSystemRoot,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn missing_server_executable_preserves_the_process_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let program = root
+            .path()
+            .join("missing-server")
+            .to_string_lossy()
+            .into_owned();
+        let error = spawn_local(
+            std::slice::from_ref(&program),
+            root.path(),
+            &BTreeMap::new(),
+        )
+        .err()
+        .ok_or("the missing executable started")?;
+        let source = error
+            .source()
+            .and_then(|source| source.downcast_ref::<processkit::Error>())
+            .ok_or("missing processkit cause")?;
+        assert_eq!(
+            error.to_string(),
+            format!("the local MCP server {program:?} could not be started: {source}")
+        );
+        Ok(())
+    }
 }

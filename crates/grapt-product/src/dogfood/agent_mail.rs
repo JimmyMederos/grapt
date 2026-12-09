@@ -8,10 +8,11 @@ pub(super) fn reconcile_on(
     store: &mut grapt_store::EventStore,
     parent: &SessionId,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<bool>, String> {
-    let limits = DeliveryLimits::new(64, 1024 * 1024).ok_or("invalid agent mailbox bounds")?;
-    subagent_service::reconcile_mail_on(store, parent, limits, cancelled)
-        .map_err(|error| error.to_string())
+) -> Result<Option<bool>, MailReconcileError> {
+    let limits = DeliveryLimits::new(64, 1024 * 1024).ok_or(MailReconcileError::Bounds)?;
+    Ok(subagent_service::reconcile_mail_on(
+        store, parent, limits, cancelled,
+    )?)
 }
 
 pub(super) fn prepare(
@@ -22,7 +23,8 @@ pub(super) fn prepare(
     let parent = parent.clone();
     super::read_projection::blocking(|| {
         gateway.exclusive_blocking(move |inbox| {
-            reconcile_on(inbox.store_mut(), &parent, &|| false)?;
+            reconcile_on(inbox.store_mut(), &parent, &|| false)
+                .map_err(|error| error.to_string())?;
             prepare_on(inbox.store(), &parent, step)
         })
     })
@@ -50,4 +52,12 @@ fn prepare_on(
     };
     OperationMailBatch::prepare_with_priority(store, parent, step, cause.as_ref())
         .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum MailReconcileError {
+    #[error("invalid agent mailbox bounds")]
+    Bounds,
+    #[error("{0}")]
+    Reconcile(#[from] grapt_session::subagent::SubagentError),
 }

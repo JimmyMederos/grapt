@@ -304,3 +304,27 @@ impl ServerApplication {
         )
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum InboxWriterError {
+    #[error("inbox writer task failed: {0}")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+}
+
+pub(in crate::dogfood) async fn try_on_inbox_writer<T, E>(
+    gateway: &grapt_session::inbox::InboxGateway,
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: std::error::Error + From<InboxWriterError> + Send + 'static,
+{
+    let gateway = gateway.clone();
+    let result = tokio::task::spawn_blocking(move || gateway.exclusive_blocking(work))
+        .await
+        .map_err(InboxWriterError::Join)?
+        .map_err(InboxWriterError::Gateway)?;
+    result
+}

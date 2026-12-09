@@ -117,10 +117,10 @@ pub(super) fn build(
     root: &Path,
     prepared: &PreparedEffect,
     input: &BoundedToolInput,
-) -> Result<Option<Value>, String> {
-    let shell = |command: &str, cwd: &Path, program: &Path| -> Result<Value, String> {
-        let cwd = cwd.to_str().ok_or("approval cwd is not UTF-8")?;
-        let shell = program.to_str().ok_or("approval shell is not UTF-8")?;
+) -> Result<Option<Value>, PreviewError> {
+    let shell = |command: &str, cwd: &Path, program: &Path| -> Result<Value, PreviewError> {
+        let cwd = cwd.to_str().ok_or(PreviewError::CwdNotUtf8)?;
+        let shell = program.to_str().ok_or(PreviewError::ShellNotUtf8)?;
         Ok(json!({"type":"shell", "command":command, "cwd":cwd, "shell":shell, "truncated":false}))
     };
     let value = match &prepared.target {
@@ -135,7 +135,7 @@ pub(super) fn build(
             preview
         }
         EffectTarget::Edit(_) => {
-            let args: EditArguments = decode_input(input)?;
+            let args: EditArguments = decode_tool_input(input)?;
             let mut patch = format!(
                 "--- {}\n+++ {}\n@@ replacement{} @@\n",
                 args.path,
@@ -151,31 +151,28 @@ pub(super) fn build(
             patch_value("replacement", &patch)
         }
         EffectTarget::Coding(coding::CodingTarget::Patch(_)) => {
-            let value: Value =
-                serde_json::from_slice(input.as_bytes()).map_err(|e| e.to_string())?;
+            let value: Value = serde_json::from_slice(input.as_bytes())?;
             if let Some(text) = value.get("input").and_then(Value::as_str) {
                 patch_value("apply-patch", text)
             } else {
-                let operations = value.get("operations").ok_or("patch operations missing")?;
-                patch_value(
-                    "operations",
-                    &serde_json::to_string_pretty(operations).map_err(|e| e.to_string())?,
-                )
+                let operations = value
+                    .get("operations")
+                    .ok_or(PreviewError::MissingPatchOperations)?;
+                patch_value("operations", &serde_json::to_string_pretty(operations)?)
             }
         }
         EffectTarget::Coding(
             coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. },
         ) => {
-            let value: Value =
-                serde_json::from_slice(input.as_bytes()).map_err(|e| e.to_string())?;
+            let value: Value = serde_json::from_slice(input.as_bytes())?;
             let path = value
                 .get("path")
                 .and_then(Value::as_str)
-                .ok_or("write path missing")?;
+                .ok_or(PreviewError::MissingWritePath)?;
             let content = value
                 .get("content")
                 .and_then(Value::as_str)
-                .ok_or("write content missing")?;
+                .ok_or(PreviewError::MissingWriteContent)?;
             let mut patch = format!("+++ {path}\n@@ complete replacement content @@\n");
             marked(&mut patch, '+', content);
             patch_value("write", &patch)
@@ -197,6 +194,24 @@ fn marked(output: &mut String, sign: char, text: &str) {
 
 fn patch_value(format: &str, text: &str) -> Value {
     json!({"type":"patch", "format":format, "patch":text, "truncated":false})
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum PreviewError {
+    #[error("approval cwd is not UTF-8")]
+    CwdNotUtf8,
+    #[error("approval shell is not UTF-8")]
+    ShellNotUtf8,
+    #[error("patch operations missing")]
+    MissingPatchOperations,
+    #[error("write path missing")]
+    MissingWritePath,
+    #[error("write content missing")]
+    MissingWriteContent,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]

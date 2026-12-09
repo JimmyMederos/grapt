@@ -72,29 +72,26 @@ pub(super) fn resolve_existing(
     root: &Path,
     requested: &str,
     writable: bool,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, PathError> {
     let requested = Path::new(requested);
     validate_spelling(requested)?;
     if requested
         .components()
         .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err("tool path escapes the project root".to_owned());
+        return Err(PathError::ParentTraversal);
     }
-    let target = std::fs::canonicalize(root.join(requested)).map_err(|error| {
-        format!(
-            "tool path '{}' could not be resolved: {error}",
-            requested.display()
-        )
-    })?;
-    let relative = crate::dogfood::authority_path::relative(root, &target, || {
-        "tool path resolves outside the project root".into()
-    })?;
+    let target =
+        std::fs::canonicalize(root.join(requested)).map_err(|source| PathError::Resolve {
+            requested: requested.to_owned(),
+            source,
+        })?;
+    let relative = crate::dogfood::authority_path::relative_identity(root, &target)?;
     // A profile contains credentials as well as executable configuration.
     // Unlike instruction files, it is not a model-readable surface. Check
     // every component so nested profiles and canonical aliases agree.
     if profile_path(relative) {
-        return Err("tool path names protected control metadata".to_owned());
+        return Err(PathError::ProtectedMetadata);
     }
     if writable {
         let protected = relative.components().next().is_some_and(|component| {
@@ -103,20 +100,20 @@ pub(super) fn resolve_existing(
             ))
         });
         if protected || instruction_path(relative) {
-            return Err("tool path names protected control metadata".to_owned());
+            return Err(PathError::ProtectedMetadata);
         }
     }
     Ok(root.join(relative))
 }
 
 /// Keep file effects out of alternate streams and ambiguous Win32 namespaces.
-pub(super) fn validate_spelling(path: &Path) -> Result<(), String> {
+pub(super) fn validate_spelling(path: &Path) -> Result<(), PathError> {
     #[cfg(windows)]
     for component in path.components() {
         use std::path::Prefix;
         let invalid = match component {
             Component::Normal(name) => {
-                let name = name.to_str().ok_or("tool path is not UTF-8")?;
+                let name = name.to_str().ok_or(PathError::NotUtf8)?;
                 name.contains(':') || name.ends_with(['.', ' '])
             }
             Component::Prefix(prefix) => !matches!(
@@ -129,10 +126,32 @@ pub(super) fn validate_spelling(path: &Path) -> Result<(), String> {
             _ => false,
         };
         if invalid {
-            return Err("tool path contains an ambiguous Windows filename or namespace".into());
+            return Err(PathError::AmbiguousWindowsPath);
         }
     }
     #[cfg(not(windows))]
     let _ = path;
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum PathError {
+    #[error("tool path escapes the project root")]
+    ParentTraversal,
+    #[error("tool path '{}' could not be resolved: {source}", requested.display())]
+    Resolve {
+        requested: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Relative(#[from] crate::dogfood::authority_path::RelativeError),
+    #[error("tool path names protected control metadata")]
+    ProtectedMetadata,
+    #[cfg(windows)]
+    #[error("tool path is not UTF-8")]
+    NotUtf8,
+    #[cfg(windows)]
+    #[error("tool path contains an ambiguous Windows filename or namespace")]
+    AmbiguousWindowsPath,
 }

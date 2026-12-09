@@ -42,7 +42,7 @@ pub(in crate::dogfood) struct ToolRunnerServices {
 pub(super) struct EditQueue(Mutex<BTreeMap<PathBuf, Weak<Semaphore>>>);
 
 impl EditQueue {
-    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, String> {
+    async fn enter(&self, path: &Path) -> Result<OwnedSemaphorePermit, tokio::sync::AcquireError> {
         let permit = {
             let mut active = lock(&self.0);
             active.retain(|_, queue| queue.strong_count() > 0);
@@ -54,10 +54,7 @@ impl EditQueue {
                 queue
             }
         };
-        permit
-            .acquire_owned()
-            .await
-            .map_err(|error| error.to_string())
+        permit.acquire_owned().await
     }
 }
 
@@ -341,7 +338,11 @@ impl PermissionToolRunner {
         }
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
-                return self.early_failure(&tool, ToolFailureReason::EffectFailed, detail.into());
+                return self.early_failure(
+                    &tool,
+                    ToolFailureReason::EffectFailed,
+                    detail.to_string(),
+                );
             }
         }
         let runner = self.clone();
@@ -499,7 +500,7 @@ impl PermissionToolRunner {
         if self.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
                 return self
-                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.into())
+                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.to_string())
                     .await;
             }
         }
@@ -531,8 +532,9 @@ impl PermissionToolRunner {
             self.terminals
                 .prepare_stdin(&self.root, &self.session, &input)
                 .await
+                .map_err(PreparationError::native)
         } else if tool == EXECUTE_TOOL {
-            codemode::prepare(&self.published, &input, nested)
+            codemode::prepare(&self.published, &input, nested).map_err(PreparationError::native)
         } else if matches!(
             tool.as_str(),
             SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
@@ -560,6 +562,7 @@ impl PermissionToolRunner {
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
+                let error = error.to_string();
                 if options.hook.input.is_some() {
                     return self.rejected_hook_input(&tool, &error).await;
                 }
@@ -579,7 +582,11 @@ impl PermissionToolRunner {
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
             if let Err(error) = self.terminals.prepare_grants(&self.project, spec) {
                 return self
-                    .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                    .early_failure(
+                        &tool,
+                        ToolFailureReason::AuthorityUnavailable,
+                        error.to_string(),
+                    )
                     .await;
             }
         }
@@ -601,7 +608,11 @@ impl PermissionToolRunner {
                 Ok(permit) => Some(permit),
                 Err(error) => {
                     return self
-                        .early_failure(&tool, ToolFailureReason::AuthorityUnavailable, error)
+                        .early_failure(
+                            &tool,
+                            ToolFailureReason::AuthorityUnavailable,
+                            error.to_string(),
+                        )
                         .await;
                 }
             }
@@ -878,10 +889,16 @@ fn msys_refusal_receipt(target: &EffectTarget) -> Option<sandbox::Receipt> {
 async fn announce_wait(
     hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
     session: &SessionId,
-) -> Result<(), String> {
+) -> Result<(), crate::dogfood::hooks::HookDispatchError> {
     match hooks {
         Some(hooks) => hooks
-            .fire(crate::dogfood::hooks::Event::WaitingForInput, session, None)
+            .dispatch(
+                crate::dogfood::hooks::Event::WaitingForInput,
+                session,
+                None,
+                None,
+                None,
+            )
             .await
             .map(drop),
         None => Ok(()),

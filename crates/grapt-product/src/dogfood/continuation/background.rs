@@ -107,7 +107,8 @@ fn notice_on(
             }
             projection.output
         };
-        let Some(record) = Record::decode(&call, &output)? else {
+        let Some(record) = Record::decode(&call, &output).map_err(|error| error.to_string())?
+        else {
             continue;
         };
         // Newest observation of a command wins, even if it is final. An old
@@ -252,7 +253,9 @@ pub(in crate::dogfood::continuation) fn nested_output(
     )?
     .as_str()
     .to_owned();
-    Ok(Record::decode(call, &text)?.map(|_| text))
+    Ok(Record::decode(call, &text)
+        .map_err(|error| error.to_string())?
+        .map(|_| text))
 }
 
 fn render(records: Vec<Record>, scanned_out: bool) -> Result<Option<String>, String> {
@@ -290,7 +293,11 @@ mod tests {
                 "recovery":{"started_ms":index, "host":"local/linux/fixture"},
             })
             .to_string();
-            records.push(Record::decode(&call, &output)?.ok_or("record")?);
+            records.push(
+                Record::decode(&call, &output)
+                    .map_err(|error| error.to_string())?
+                    .ok_or("record")?,
+            );
         }
         let text = render(records, true)?.ok_or("notice")?;
         assert!(text.len() <= NOTICE_BYTES);

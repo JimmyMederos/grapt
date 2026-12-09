@@ -15,10 +15,13 @@ use std::time::Duration;
 #[path = "windows_process.rs"]
 mod windows;
 /// OS creation APIs can fail after a child has run but before handles return.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{detail}")]
 pub(in crate::dogfood::tools) struct SpawnFailure {
     pub detail: String,
     pub effects_uncertain: bool,
+    #[source]
+    pub(super) source: Option<Box<dyn std::error::Error + Send + Sync>>,
     #[cfg(windows)]
     pub diagnostic: Option<serde_json::Value>,
 }
@@ -28,6 +31,7 @@ impl SpawnFailure {
         Self {
             detail,
             effects_uncertain: true,
+            source: None,
             #[cfg(windows)]
             diagnostic: None,
         }
@@ -38,6 +42,7 @@ impl From<String> for SpawnFailure {
         Self {
             detail,
             effects_uncertain: false,
+            source: None,
             #[cfg(windows)]
             diagnostic: None,
         }
@@ -48,21 +53,26 @@ impl From<&str> for SpawnFailure {
         detail.to_owned().into()
     }
 }
-impl std::fmt::Display for SpawnFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
+impl SpawnFailure {
+    pub(super) fn caused_by(
+        detail: String,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            source: Some(Box::new(source)),
+            ..Self::from(detail)
+        }
     }
 }
-impl std::error::Error for SpawnFailure {}
 
 #[cfg(not(windows))]
 use std::io::{Read, Write};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 #[cfg(windows)]
-pub(in crate::dogfood) use windows::{launch_path, shell_cwd};
+pub(in crate::dogfood) use windows::{launch_path, shell_cwd, LaunchPathError};
 #[cfg(windows)]
-pub(super) use windows::{spawn, Control};
+pub(super) use windows::{spawn, Control, ControlError};
 
 #[cfg(not(windows))]
 pub(super) struct Spawned {
@@ -100,30 +110,32 @@ pub(super) struct Control {
 #[cfg(target_os = "linux")]
 struct TargetCleanup {
     code: i32,
-    prior: Option<String>,
-    result: tokio::sync::oneshot::Receiver<Result<(), String>>,
+    prior: Option<ProcessCleanup>,
+    result: tokio::sync::oneshot::Receiver<
+        Result<(), crate::dogfood::process_control::SandboxSettleError>,
+    >,
 }
 
 #[cfg(target_os = "linux")]
 struct GroupCleanup {
     deadline: tokio::time::Instant,
-    signal_error: Option<String>,
+    signal_error: Option<Arc<ControlError>>,
     observation: Option<crate::dogfood::process_control::linux::Observation>,
 }
 
 #[cfg(target_os = "linux")]
 impl GroupCleanup {
-    fn poll(&mut self, pid: u32) -> Result<Option<bool>, String> {
+    fn poll(
+        &mut self,
+        pid: u32,
+    ) -> Result<Option<bool>, crate::dogfood::process_control::linux::LinuxCensusError> {
         if self.observation.is_none() {
-            self.observation = crate::dogfood::process_control::linux::start(pid, self.deadline)
-                .map_err(|error| error.to_string())?;
+            self.observation = crate::dogfood::process_control::linux::start(pid, self.deadline)?;
         }
         let Some(observation) = self.observation.as_mut() else {
             return Ok(None);
         };
-        let result = observation
-            .poll(self.deadline)
-            .map_err(|error| error.to_string());
+        let result = observation.poll(self.deadline);
         if !matches!(&result, Ok(None)) {
             self.observation = None;
         }
@@ -142,7 +154,7 @@ impl std::fmt::Debug for Control {
 
 #[cfg(not(windows))]
 impl Control {
-    pub fn cancel(&mut self) -> Result<(), String> {
+    pub fn cancel(&mut self) -> Result<(), ControlError> {
         if !self.signallable {
             return Ok(());
         }
@@ -159,58 +171,60 @@ impl Control {
             };
             match nix::sys::signal::killpg(pid, signal) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-                Err(error) => Err(format!("terminal group cleanup failed: {error}")),
+                Err(error) => Err(ControlError::GroupCleanup(error)),
             }
         }
     }
 
     #[cfg(target_os = "linux")]
-    pub fn force_sandbox_stop(&mut self) -> Result<(), String> {
+    pub fn force_sandbox_stop(&mut self) -> Result<(), ControlError> {
         if self.signallable && self.sandbox.is_some() {
             let pid = self.owned_process_group()?;
             match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL) {
                 Ok(()) | Err(nix::errno::Errno::ESRCH) => (),
-                Err(error) => return Err(format!("terminal sandbox group kill failed: {error}")),
+                Err(error) => return Err(ControlError::SandboxKill(error)),
             }
         }
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
-    fn poll_targets(&mut self) -> Option<(i32, Option<String>)> {
+    fn poll_targets(&mut self) -> Option<ExitObservation> {
         use tokio::sync::oneshot::error::TryRecvError;
 
         let mut settling = self.settling.take()?;
         let failure = match settling.result.try_recv() {
-            Ok(result) => result.err(),
-            Err(TryRecvError::Closed) => Some("sandbox target cleanup task stopped".into()),
+            Ok(result) => result.err().map(ProcessCleanup::SandboxTarget),
+            Err(error @ TryRecvError::Closed) => Some(ProcessCleanup::TargetTaskClosed(error)),
             Err(TryRecvError::Empty) => {
                 self.settling = Some(settling);
                 return None;
             }
         };
         let prior = match (settling.prior, failure) {
-            (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+            (Some(first), Some(second)) => {
+                Some(ProcessCleanup::Multiple(Box::new(first), Box::new(second)))
+            }
             (first, second) => first.or(second),
         };
         Some((settling.code, prior))
     }
 
-    pub fn interrupt(&mut self) -> Result<(), String> {
+    pub fn interrupt(&mut self) -> Result<(), ControlError> {
         if !self.signallable {
-            return Err("terminal process has already exited".into());
+            return Err(ControlError::AlreadyExited);
         }
         #[cfg(unix)]
         {
             let pid = self.owned_process_group()?;
             nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGINT)
-                .map_err(|error| format!("terminal interrupt failed: {error}"))
+                .map_err(ControlError::Interrupt)
         }
     }
 
     #[cfg(unix)]
-    fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, String> {
-        let pid = i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+    fn owned_process_group(&mut self) -> Result<nix::unistd::Pid, ControlError> {
+        let pid = i32::try_from(self.pid).map_err(ControlError::PidBound)?;
         // A zombie still reserves the group. A missing child revokes the
         // numeric identity before any cancellation or interrupt can use it.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -236,25 +250,24 @@ impl Control {
     /// and private sessions remain reserved until a bounded blocking census
     /// confirms no live members.
     /// Signalling is disabled before releasing the leader PID by reaping it.
-    pub fn poll(&mut self) -> Result<Option<(i32, Option<String>)>, String> {
+    pub fn poll(&mut self) -> Result<Option<ExitObservation>, ControlError> {
         #[cfg(target_os = "linux")]
         if self.settling.is_some() {
             return Ok(self.poll_targets());
         }
         if !self.signallable {
-            return Err("terminal process exit ownership has already ended".into());
+            return Err(ControlError::ExitOwnershipEnded);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let pid =
-                i32::try_from(self.pid).map_err(|_| "terminal PID exceeds platform bounds")?;
+            let pid = i32::try_from(self.pid).map_err(ControlError::PidBound)?;
             let Some(code) = self.observe_exit(pid)? else {
                 return Ok(None);
             };
             #[cfg(target_os = "macos")]
-            let cleanup = macos::cancel(pid).err().map(|error| error.to_string());
+            let cleanup = macos::cancel(pid).err().map(ProcessCleanup::MacOs);
             #[cfg(target_os = "linux")]
-            let cleanup = self.cancel().err();
+            let cleanup = self.cancel().err().map(Arc::new);
             #[cfg(target_os = "linux")]
             let cleanup = if self.sandbox.is_none() {
                 let Some(cleanup) = self.confirm_group_exit(cleanup)? else {
@@ -262,22 +275,17 @@ impl Control {
                 };
                 cleanup
             } else {
-                cleanup
+                cleanup.map(ProcessCleanup::GroupSignal)
             };
             self.signallable = false;
             self.master.take();
-            self.child
-                .wait()
-                .map_err(|error| format!("terminal reap failed: {error}"))?;
+            self.child.wait().map_err(ControlError::Reap)?;
             #[cfg(target_os = "linux")]
             if let Some(plan) = self.sandbox.take() {
                 let (finished, result) = tokio::sync::oneshot::channel();
                 let _task = tokio::spawn(async move {
-                    let _delivered = finished.send(
-                        super::super::sandbox::posix::settle(&plan)
-                            .await
-                            .map_err(|error| error.to_string()),
-                    );
+                    let _delivered =
+                        finished.send(super::super::sandbox::posix::settle(&plan).await);
                 });
                 self.settling = Some(TargetCleanup {
                     code,
@@ -290,19 +298,14 @@ impl Control {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let status = self
-                .child
-                .try_wait()
-                .map_err(|error| format!("terminal exit observation failed: {error}"))?;
+            let status = self.child.try_wait().map_err(ControlError::ExitIo)?;
             let Some(status) = status else {
                 return Ok(None);
             };
-            let cleanup =
-                Some("descendant cleanup after exit is unavailable on this platform".to_owned());
+            let cleanup = Some(ProcessCleanup::Unsupported);
             self.signallable = false;
             self.master.take();
-            let code = i32::try_from(status.exit_code())
-                .map_err(|_| "terminal exit code exceeds bounds")?;
+            let code = i32::try_from(status.exit_code()).map_err(ControlError::ExitCodeBound)?;
             Ok(Some((code, cleanup)))
         }
     }
@@ -310,20 +313,18 @@ impl Control {
     /// The leader's exit code once it has exited, observed without reaping it
     /// so its PID stays reserved for group cleanup.
     #[cfg(target_os = "linux")]
-    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, String> {
+    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, ControlError> {
         use nix::sys::wait::{waitid, Id, WaitPidFlag, WaitStatus};
         let status = match waitid(
             Id::Pid(nix::unistd::Pid::from_raw(pid)),
             WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
         ) {
             Ok(status) => status,
-            Err(nix::errno::Errno::ECHILD) => {
+            Err(error @ nix::errno::Errno::ECHILD) => {
                 self.signallable = false;
-                return Err(
-                    "terminal child was reaped outside its owner; cleanup cannot be proved".into(),
-                );
+                return Err(ControlError::ReapedExternally(error));
             }
-            Err(error) => return Err(format!("terminal exit observation failed: {error}")),
+            Err(error) => return Err(ControlError::ExitObservation(error)),
         };
         if matches!(status, WaitStatus::StillAlive) {
             return Ok(None);
@@ -331,40 +332,33 @@ impl Control {
         match status {
             WaitStatus::Exited(_, code) => Ok(Some(code)),
             WaitStatus::Signaled(_, signal, _) => Ok(Some(128 + signal as i32)),
-            _ => Err("terminal exit observation was not terminal".into()),
+            _ => Err(ControlError::NonterminalObservation),
         }
     }
 
     /// The leader's exit code once it has exited, observed without reaping it
     /// so its PID stays reserved for group cleanup.
     #[cfg(target_os = "macos")]
-    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, String> {
+    fn observe_exit(&mut self, pid: i32) -> Result<Option<i32>, ControlError> {
         use rustix::process::{waitid, WaitId, WaitIdOptions};
-        let pid = rustix::process::Pid::from_raw(pid)
-            .ok_or("terminal PID is not a positive native identity")?;
+        let pid = rustix::process::Pid::from_raw(pid).ok_or(ControlError::InvalidPid)?;
         let status = match waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(status)) => status,
             Ok(None) => return Ok(None),
-            Err(rustix::io::Errno::CHILD) => {
+            Err(error @ rustix::io::Errno::CHILD) => {
                 self.signallable = false;
-                return Err(
-                    "terminal child was reaped outside its owner; cleanup cannot be proved".into(),
-                );
+                return Err(ControlError::ReapedExternally(error));
             }
-            Err(error) => {
-                return Err(format!(
-                    "terminal descendant cleanup is unavailable: exit observation failed: {error}"
-                ))
-            }
+            Err(error) => return Err(ControlError::ExitObservation(error)),
         };
         status
             .exit_status()
             .or_else(|| status.terminating_signal().map(|signal| 128 + signal))
             .map(Some)
-            .ok_or_else(|| "terminal exit observation was not terminal".into())
+            .ok_or(ControlError::NonterminalObservation)
     }
 
     /// Run the bounded census of a native process group after its leader
@@ -373,8 +367,8 @@ impl Control {
     #[cfg(target_os = "linux")]
     fn confirm_group_exit(
         &mut self,
-        signal_error: Option<String>,
-    ) -> Result<Option<Option<String>>, String> {
+        signal_error: Option<Arc<ControlError>>,
+    ) -> Result<Option<Option<ProcessCleanup>>, ControlError> {
         let group = self.group_cleanup.get_or_insert_with(|| GroupCleanup {
             deadline: tokio::time::Instant::now() + STOP_SETTLE_BOUND,
             signal_error: None,
@@ -385,14 +379,16 @@ impl Control {
         }
         let running = group
             .poll(self.pid)
-            .map_err(|reason| match &group.signal_error {
-                Some(signal) => format!("{signal}; {reason}"),
-                None => reason,
+            .map_err(|source| ControlError::Census {
+                signal: group.signal_error.clone(),
+                source,
             })?;
         if running != Some(false) {
             return Ok(None);
         }
-        Ok(Some(group.signal_error.clone()))
+        Ok(Some(
+            group.signal_error.clone().map(ProcessCleanup::GroupSignal),
+        ))
     }
 }
 
@@ -417,8 +413,9 @@ pub(super) fn spawn(spec: &ExecSpec) -> Result<Spawned, SpawnFailure> {
 
     #[cfg(not(windows))]
     let _cmd_shell = spec.cmd_shell;
-    let actual_cwd = std::fs::canonicalize(&spec.cwd)
-        .map_err(|error| format!("terminal workdir is unreadable: {error}"))?;
+    let actual_cwd = std::fs::canonicalize(&spec.cwd).map_err(|error| {
+        SpawnFailure::caused_by(format!("terminal workdir is unreadable: {error}"), error)
+    })?;
     if actual_cwd != spec.cwd || !actual_cwd.is_dir() {
         return Err("terminal workdir changed after authorization".into());
     }
@@ -570,9 +567,9 @@ impl Launch<'_> {
             use std::os::unix::process::CommandExt;
             command.args(self.arguments).process_group(0);
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("terminal spawn failed: {error}"))?;
+        let mut child = command.spawn().map_err(|error| {
+            SpawnFailure::caused_by(format!("terminal spawn failed: {error}"), error)
+        })?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -612,18 +609,20 @@ fn finish_sandbox(
             let stopped = control.cancel();
             let reaped = runtime.block_on(tokio::time::timeout(STOP_SETTLE_BOUND, async {
                 loop {
-                    if let Some((_, cleanup)) = control.poll()? {
-                        return cleanup.map_or(Ok(()), Err);
+                    if let Some((_, cleanup)) = control.poll().map_err(|error| error.to_string())? {
+                        return cleanup.map_or(Ok(()), |error| Err(error.to_string()));
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }));
             let cleanup = match (stopped, reaped) {
-                (Err(error), _) | (_, Ok(Err(error))) => Some(error),
+                (Err(error), _) => Some(error.to_string()),
+                (_, Ok(Err(error))) => Some(error),
                 (_, Err(_)) => Some("sandbox startup cleanup was not confirmed".into()),
                 _ => None,
             };
             Err(SpawnFailure {
+                source: None,
                 effects_uncertain: serde_json::from_str::<serde_json::Value>(&reason)
                     .ok()
                     .is_none_or(|value| value["ran"] != false),
@@ -640,4 +639,97 @@ impl Spawned {
     pub fn disarm(&mut self) {
         self.armed = false;
     }
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ControlError {
+    #[error("terminal process has already exited")]
+    AlreadyExited,
+    #[error("terminal process exit ownership has already ended")]
+    ExitOwnershipEnded,
+    #[cfg(unix)]
+    #[error("terminal group cleanup failed: {0}")]
+    GroupCleanup(#[source] nix::errno::Errno),
+    #[cfg(target_os = "linux")]
+    #[error("terminal sandbox group kill failed: {0}")]
+    SandboxKill(#[source] nix::errno::Errno),
+    #[cfg(unix)]
+    #[error("terminal interrupt failed: {0}")]
+    Interrupt(#[source] nix::errno::Errno),
+    #[cfg(unix)]
+    #[error("terminal PID exceeds platform bounds")]
+    PidBound(#[source] std::num::TryFromIntError),
+    #[cfg(target_os = "macos")]
+    #[error("terminal PID is not a positive native identity")]
+    InvalidPid,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[error("terminal reap failed: {0}")]
+    Reap(#[source] std::io::Error),
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[error("terminal exit observation failed: {0}")]
+    ExitIo(#[source] std::io::Error),
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[error("terminal exit code exceeds bounds")]
+    ExitCodeBound(#[source] std::num::TryFromIntError),
+    #[cfg(target_os = "linux")]
+    #[error("terminal child was reaped outside its owner; cleanup cannot be proved")]
+    ReapedExternally(#[source] nix::errno::Errno),
+    #[cfg(target_os = "macos")]
+    #[error("terminal child was reaped outside its owner; cleanup cannot be proved")]
+    ReapedExternally(#[source] rustix::io::Errno),
+    #[cfg(target_os = "linux")]
+    #[error("terminal exit observation failed: {0}")]
+    ExitObservation(#[source] nix::errno::Errno),
+    #[cfg(target_os = "macos")]
+    #[error("terminal descendant cleanup is unavailable: exit observation failed: {0}")]
+    ExitObservation(#[source] rustix::io::Errno),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[error("terminal exit observation was not terminal")]
+    NonterminalObservation,
+    #[cfg(target_os = "linux")]
+    #[error("{}{source}", signal_failure(.signal.as_deref()))]
+    Census {
+        signal: Option<Arc<ControlError>>,
+        #[source]
+        source: crate::dogfood::process_control::linux::LinuxCensusError,
+    },
+}
+
+#[cfg(target_os = "linux")]
+fn signal_failure(error: Option<&ControlError>) -> String {
+    error.map_or_else(String::new, |error| format!("{error}; "))
+}
+
+pub(super) type ExitObservation = (i32, Option<ProcessCleanup>);
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ProcessCleanup {
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    GroupSignal(#[source] Arc<ControlError>),
+    #[cfg(target_os = "linux")]
+    #[error("{0}")]
+    SandboxTarget(#[source] crate::dogfood::process_control::SandboxSettleError),
+    #[cfg(target_os = "linux")]
+    #[error("sandbox target cleanup task stopped")]
+    TargetTaskClosed(#[source] tokio::sync::oneshot::error::TryRecvError),
+    #[cfg(target_os = "linux")]
+    #[error("{0}; {1}")]
+    Multiple(#[source] Box<ProcessCleanup>, Box<ProcessCleanup>),
+    #[cfg(target_os = "macos")]
+    #[error("{0}")]
+    MacOs(#[source] macos::MacCensusError),
+    #[cfg(windows)]
+    #[error("{0}")]
+    WindowsJob(#[source] Arc<crate::dogfood::process_control::ShellCleanupError>),
+    #[cfg(windows)]
+    #[error("{0}")]
+    WindowsShim(#[source] Arc<crate::dogfood::tools::terminal::windows_shim::ShimError>),
+    #[cfg(windows)]
+    #[error("{0}")]
+    WindowsReport(String),
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[error("descendant cleanup after exit is unavailable on this platform")]
+    Unsupported,
 }

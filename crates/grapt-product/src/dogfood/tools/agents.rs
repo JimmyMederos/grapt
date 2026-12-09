@@ -32,16 +32,15 @@ impl ToolArguments for ListAgentsArguments {
 pub(super) fn prepare_list(
     root: &Path,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
-    let args: ListAgentsArguments = decode_input(input)?;
+) -> Result<PreparedEffect, AgentListError> {
+    let args: ListAgentsArguments = decode_tool_input(input)?;
     let after = args
         .cursor
         .map(|cursor| {
             if cursor.as_str().len() > 512 {
-                return Err("agent cursor exceeds 512 bytes".to_owned());
+                return Err(AgentListError::CursorTooLong);
             }
-            SubagentOperationId::new(cursor.into_inner())
-                .ok_or_else(|| "invalid agent cursor".to_owned())
+            SubagentOperationId::new(cursor.into_inner()).ok_or(AgentListError::InvalidCursor)
         })
         .transpose()?;
     let resolved = ResolvedCapability::new(
@@ -64,22 +63,25 @@ pub(super) async fn run_list(
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
     cancellation: &ToolCancellation,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AgentListError> {
     let application = seam
         .get()
-        .ok_or("the child execution seam was never bound")?
+        .ok_or(AgentListError::Unbound)?
         .upgrade()
-        .ok_or("the application is gone; child states are unavailable")?;
+        .ok_or(AgentListError::ApplicationGone)?;
     let parent = parent.clone();
     let after = after.cloned();
     let (queued, _live) = tokio::sync::oneshot::channel::<()>();
     let cancellation = cancellation.clone();
-    crate::dogfood::read_projection::on_inbox_writer(&application.inbox_gateway(), move |inbox| {
-        if queued.is_closed() || cancellation.cancelled_by().is_some() {
-            return Err("agent list cancelled before reading".into());
-        }
-        list_on(inbox.store(), &parent, after.as_ref())
-    })
+    crate::dogfood::read_projection::try_on_inbox_writer(
+        &application.inbox_gateway(),
+        move |inbox| {
+            if queued.is_closed() || cancellation.cancelled_by().is_some() {
+                return Err(AgentListError::Cancelled);
+            }
+            list_on(inbox.store(), &parent, after.as_ref())
+        },
+    )
     .await
 }
 
@@ -87,17 +89,15 @@ fn list_on(
     store: &grapt_store::EventStore,
     parent: &SessionId,
     after: Option<&SubagentOperationId>,
-) -> Result<Vec<u8>, String> {
-    let page = grapt_session::subagent::service::list_children_on(store, parent, after)
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<u8>, AgentListError> {
+    let page = grapt_session::subagent::service::list_children_on(store, parent, after)?;
     let agents: Vec<_> = page
         .children
         .iter()
         .map(|child| {
-            let queued = grapt_session::subagent::service::queued_followups_on(store, &child.child)
-                .map_err(|error| error.to_string())?;
-            let latest = grapt_session::subagent::service::latest_followup_on(store, &child.child)
-                .map_err(|error| error.to_string())?;
+            let queued =
+                grapt_session::subagent::service::queued_followups_on(store, &child.child)?;
+            let latest = grapt_session::subagent::service::latest_followup_on(store, &child.child)?;
             Ok(serde_json::json!({
                 "agent_id": child.child.as_str(),
                 "operation_id": child.operation.as_str(),
@@ -107,16 +107,37 @@ fn list_on(
                 "latest_followup": latest.as_ref().map(crate::dogfood::followup::receipt_json),
             }))
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    let caller = grapt_session::subagent::service::child_context_on(store, parent)
-        .map_err(|error| error.to_string())?;
+        .collect::<Result<Vec<_>, AgentListError>>()?;
+    let caller = grapt_session::subagent::service::child_context_on(store, parent)?;
     serde_json::to_vec(&serde_json::json!({
         "agent_id": parent.as_str(),
         "parent_agent_id": caller.as_ref().map(|context| context.parent.as_str()),
         "agents": agents,
         "next_cursor": page.next.as_ref().map(SubagentOperationId::as_str),
     }))
-    .map_err(|error| error.to_string())
+    .map_err(AgentListError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum AgentListError {
+    #[error("agent cursor exceeds 512 bytes")]
+    CursorTooLong,
+    #[error("invalid agent cursor")]
+    InvalidCursor,
+    #[error("the child execution seam was never bound")]
+    Unbound,
+    #[error("the application is gone; child states are unavailable")]
+    ApplicationGone,
+    #[error("agent list cancelled before reading")]
+    Cancelled,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Writer(#[from] crate::dogfood::read_projection::InboxWriterError),
+    #[error("{0}")]
+    Service(#[from] grapt_session::subagent::SubagentError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 #[cfg(test)]
@@ -152,7 +173,7 @@ mod tests {
         )?;
         let input = BoundedToolInput::new(value.to_string().into_bytes())
             .map_err(|error| error.to_string())?;
-        prepare_list(Path::new("/tmp"), &input)?;
+        prepare_list(Path::new("/tmp"), &input).map_err(|error| error.to_string())?;
         Ok(())
     }
 }

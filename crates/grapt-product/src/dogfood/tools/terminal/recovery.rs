@@ -54,30 +54,29 @@ impl Record {
     pub(in crate::dogfood) fn decode(
         call: &ToolCallId,
         output: &str,
-    ) -> Result<Option<Self>, String> {
+    ) -> Result<Option<Self>, RecoveryError> {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(output) else {
             return Ok(None);
         };
         let Some(origin) = value.get("recovery") else {
             return Ok(None);
         };
-        let origin: Origin = serde_json::from_value(origin.clone())
-            .map_err(|_| "terminal recovery origin is corrupt")?;
+        let origin: Origin =
+            serde_json::from_value(origin.clone()).map_err(RecoveryError::InvalidOrigin)?;
         if origin.host.is_empty()
             || origin.host.len() > MAX_HOST + 64
             || origin.host.chars().any(char::is_control)
         {
-            return Err("terminal recovery host exceeds its bound or contains controls".into());
+            return Err(RecoveryError::InvalidHost);
         }
         let id = value
             .get("session_id")
             .and_then(serde_json::Value::as_str)
-            .ok_or("terminal recovery command identity is absent")?;
+            .ok_or(RecoveryError::MissingOperation)?;
         if id.len() > MAX_ID || id.chars().any(char::is_control) {
-            return Err("terminal recovery command identity exceeds its bound".into());
+            return Err(RecoveryError::OperationTooLongOrContainsControls);
         }
-        let operation =
-            OperationId::new(id).ok_or("terminal recovery command identity is invalid")?;
+        let operation = OperationId::new(id).ok_or(RecoveryError::InvalidOperation)?;
         let status = value
             .get("status")
             .and_then(serde_json::Value::as_str)
@@ -87,11 +86,11 @@ impl Record {
                     "running" | "exited" | "timed_out" | "cancelled" | "failed"
                 )
             })
-            .ok_or("terminal recovery observation is invalid")?;
+            .ok_or(RecoveryError::InvalidObservation)?;
         let done = value
             .get("done")
             .and_then(serde_json::Value::as_bool)
-            .ok_or("terminal recovery settlement is absent")?;
+            .ok_or(RecoveryError::MissingSettlement)?;
         Ok(Some(Self {
             operation,
             call: call.clone(),
@@ -116,6 +115,24 @@ impl Record {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RecoveryError {
+    #[error("terminal recovery host exceeds its bound or contains controls")]
+    InvalidHost,
+    #[error("terminal recovery command identity is absent")]
+    MissingOperation,
+    #[error("terminal recovery command identity exceeds its bound")]
+    OperationTooLongOrContainsControls,
+    #[error("terminal recovery command identity is invalid")]
+    InvalidOperation,
+    #[error("terminal recovery observation is invalid")]
+    InvalidObservation,
+    #[error("terminal recovery settlement is absent")]
+    MissingSettlement,
+    #[error("terminal recovery origin is corrupt")]
+    InvalidOrigin(#[source] serde_json::Error),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,7 +155,9 @@ mod tests {
     #[test]
     fn invalid_marked_records_refuse_instead_of_becoming_no_previous_work() -> Result<(), String> {
         let call = ToolCallId::new("recover-fixture").ok_or("call")?;
-        assert!(Record::decode(&call, "ordinary historical output")?.is_none());
+        assert!(Record::decode(&call, "ordinary historical output")
+            .map_err(|error| error.to_string())?
+            .is_none());
         for value in [
             serde_json::json!({"recovery": {}}),
             serde_json::json!({"recovery":{"host":"bad\nhost", "started_ms": 7}}),

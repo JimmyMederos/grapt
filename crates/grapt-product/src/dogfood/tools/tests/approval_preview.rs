@@ -31,7 +31,9 @@ fn shell_preview_uses_the_prepared_command_program_and_workdir_without_running(
         ),
     ] {
         let (effect, input) = prepared(&scratch.0, tool, value)?;
-        let preview = build(&scratch.0, &effect, &input)?.ok_or("preview")?;
+        let preview = build(&scratch.0, &effect, &input)
+            .map_err(|error| error.to_string())?
+            .ok_or("preview")?;
         assert_eq!(preview["type"], "shell");
         assert_eq!(preview["command"], "echo approval-preview");
         assert_eq!(preview["cwd"], expected.to_str().ok_or("cwd")?);
@@ -48,7 +50,9 @@ fn patch_and_replacement_previews_are_the_proposed_input_without_file_writes() -
     let scratch = Scratch::new()?;
     let patch = "*** Begin Patch\n*** Add File: new.txt\n+proposed\n*** End Patch";
     let (effect, input) = prepared(&scratch.0, APPLY_PATCH_TOOL, json!({"input":patch}))?;
-    let preview = build(&scratch.0, &effect, &input)?.ok_or("patch preview")?;
+    let preview = build(&scratch.0, &effect, &input)
+        .map_err(|error| error.to_string())?
+        .ok_or("patch preview")?;
     assert_eq!(preview["format"], "apply-patch");
     assert_eq!(preview["patch"], patch);
     assert!(!scratch.0.join("new.txt").exists());
@@ -58,7 +62,9 @@ fn patch_and_replacement_previews_are_the_proposed_input_without_file_writes() -
         EDIT_TOOL,
         json!({"path":"edit.txt","old_text":"before","new_text":"after"}),
     )?;
-    let preview = build(&scratch.0, &effect, &input)?.ok_or("edit preview")?;
+    let preview = build(&scratch.0, &effect, &input)
+        .map_err(|error| error.to_string())?
+        .ok_or("edit preview")?;
     let text = preview["patch"].as_str().ok_or("patch text")?;
     assert!(text.contains("-before\n") && text.contains("+after\n"));
     assert_eq!(preview["format"], "replacement");
@@ -79,7 +85,9 @@ fn patch_and_replacement_previews_are_the_proposed_input_without_file_writes() -
         ),
     ] {
         let (effect, input) = prepared(&scratch.0, tool, value)?;
-        let preview = build(&scratch.0, &effect, &input)?.ok_or("file preview")?;
+        let preview = build(&scratch.0, &effect, &input)
+            .map_err(|error| error.to_string())?
+            .ok_or("file preview")?;
         assert_eq!(preview["format"], expected);
         assert!(preview["patch"]
             .as_str()

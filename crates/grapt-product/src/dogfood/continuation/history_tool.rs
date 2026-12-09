@@ -187,6 +187,7 @@ fn corrupt_image_receipt(call: &StoredCall, output: &RawStoredOutput) -> Option<
     (image_read && output.error.is_none())
         .then(|| image::replay(receipt).err())
         .flatten()
+        .map(|error| error.to_string())
 }
 
 pub(super) fn stored_calls(

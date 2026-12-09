@@ -542,14 +542,14 @@ impl McpRegistry {
         location: &str,
         name: String,
         declaration: Declaration,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryEditError> {
         let mut runtime = self.runtime.lock().await;
         let existing = runtime
             .get(location)
             .and_then(|declarations| declarations.get(&name));
         let count = runtime.values().map(BTreeMap::len).sum::<usize>();
         if existing.is_none() && count >= 256 {
-            return Err("runtime MCP catalog exceeds 256 servers".to_owned());
+            return Err(RegistryEditError::RuntimeCapacity);
         }
         let changed = existing != Some(&declaration);
         runtime
@@ -582,7 +582,7 @@ impl McpRegistry {
         location: &str,
         server: &str,
         declared: &BTreeMap<String, Declaration>,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryEditError> {
         let declaration = {
             let runtime = self.runtime.lock().await;
             runtime
@@ -592,7 +592,7 @@ impl McpRegistry {
                 .cloned()
         };
         if declaration.is_none() || matches!(declaration, Some(Declaration::Disabled)) {
-            return Err("Reconnect requires an enabled MCP server at this location".into());
+            return Err(RegistryEditError::AbsentOrDisabled);
         }
         if let Some(held) = self.entries.lock().await.get_mut(location) {
             if let Some(token) = held
@@ -801,9 +801,9 @@ impl McpRegistry {
 /// so there is no second place for them to drift.
 pub(crate) fn registry(
     clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
-) -> Result<McpRegistry, String> {
-    let bounds = McpBounds::conservative().map_err(|error| error.to_string())?;
-    let session_bounds = SessionBounds::conservative().map_err(|error| error.to_string())?;
+) -> Result<McpRegistry, RegistryInitError> {
+    let bounds = McpBounds::conservative()?;
+    let session_bounds = SessionBounds::conservative()?;
     Ok(McpRegistry::new(
         bounds,
         session_bounds,
@@ -817,3 +817,21 @@ mod tests;
 
 #[cfg(test)]
 mod resolution_tests;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RegistryInitError {
+    #[error("{0}")]
+    ProtocolBounds(#[from] grapt_mcp::McpBoundsError),
+    #[error("{0}")]
+    SessionBounds(#[from] grapt_mcp::session::SessionBoundsError),
+    #[error("{0}")]
+    Auth(#[from] auth::AuthError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RegistryEditError {
+    #[error("runtime MCP catalog exceeds 256 servers")]
+    RuntimeCapacity,
+    #[error("Reconnect requires an enabled MCP server at this location")]
+    AbsentOrDisabled,
+}

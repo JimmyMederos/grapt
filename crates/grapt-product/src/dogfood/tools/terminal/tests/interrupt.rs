@@ -52,12 +52,16 @@ async fn a_forced_interrupt_reaches_the_result_and_is_absent_otherwise() -> Resu
         data.pipe = PipeState::Drained;
         data.cleanup = CleanupState::Complete;
     }
-    let (plain, _) = observe(&entry, 0, 40_000, Some(0)).await?;
+    let (plain, _) = observe(&entry, 0, 40_000, Some(0))
+        .await
+        .map_err(|error| error.to_string())?;
     let plain: serde_json::Value =
         serde_json::from_slice(&plain).map_err(|error| error.to_string())?;
     assert!(plain.get("interrupt").is_none(), "{plain}");
     lock(&entry.observation).forced_interrupt = true;
-    let (forced, _) = observe(&entry, 0, 40_000, Some(0)).await?;
+    let (forced, _) = observe(&entry, 0, 40_000, Some(0))
+        .await
+        .map_err(|error| error.to_string())?;
     let forced: serde_json::Value =
         serde_json::from_slice(&forced).map_err(|error| error.to_string())?;
     assert_eq!(

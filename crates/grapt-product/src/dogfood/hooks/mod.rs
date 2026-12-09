@@ -168,7 +168,7 @@ impl HookRuntime {
             .map_err(String::from)
     }
 
-    async fn dispatch(
+    pub(in crate::dogfood) async fn dispatch(
         &self,
         event: Event,
         session: &SessionId,

@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, String> {
     let relative = relative_path(root, requested)?;
     reject_links(root, relative)?;
-    let path = resolve_existing(root, requested, false)?;
+    let path = resolve_existing(root, requested, false).map_err(|error| error.to_string())?;
     let metadata = std::fs::symlink_metadata(&path)
         .map_err(|error| format!("read_lines metadata unavailable: {error}"))?;
     if !metadata.is_file() || is_link(&metadata) {

@@ -33,24 +33,25 @@ pub enum StopKind {
 
 /// The OS side of one terminal root.
 pub trait Root {
+    type Error: std::error::Error;
     /// The root's exit status, without waiting.
-    fn exit(&mut self) -> Result<Option<u32>, String>;
+    fn exit(&mut self) -> Result<Option<u32>, Self::Error>;
     /// Ask for a stop. `Ok(false)` when the request could not be delivered.
-    fn request(&mut self, kind: StopKind) -> Result<bool, String>;
+    fn request(&mut self, kind: StopKind) -> Result<bool, Self::Error>;
     /// The last resort.
-    fn kill(&mut self) -> Result<(), String>;
+    fn kill(&mut self) -> Result<(), Self::Error>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step<E> {
     Running,
     Exited(u32),
     /// The root could not be stopped within the bounds; it may still run.
-    Failed(String),
+    Failed(StopError<E>),
 }
 
 #[derive(Debug, Default)]
-enum Phase {
+enum Phase<E> {
     #[default]
     Idle,
     Requested {
@@ -59,32 +60,38 @@ enum Phase {
     },
     Killed {
         deadline: Instant,
-        failure: Option<String>,
+        failure: Option<std::sync::Arc<E>>,
     },
 }
 
-#[derive(Debug, Default)]
-pub struct Stop {
-    phase: Phase,
+#[derive(Debug)]
+pub struct Stop<E> {
+    phase: Phase<E>,
 }
 
-impl Stop {
+impl<E> Default for Stop<E> {
+    fn default() -> Self {
+        Self { phase: Phase::Idle }
+    }
+}
+
+impl<E: std::error::Error> Stop<E> {
     /// Ask the root to stop. `Ok(false)` when it had already exited, so
     /// nothing was requested. A later stop never extends an earlier bound.
     pub fn request(
         &mut self,
-        root: &mut impl Root,
+        root: &mut impl Root<Error = E>,
         kind: StopKind,
         now: Instant,
-    ) -> Result<bool, String> {
+    ) -> bool {
         // Only an observed exit makes a stop moot. A failed observation is
         // not an exit: the stop is still requested and its bound armed, and
         // a persisting failure settles through `step`.
         if matches!(root.exit(), Ok(Some(_))) {
-            return Ok(false);
+            return false;
         }
         match &mut self.phase {
-            Phase::Killed { .. } => return Ok(true),
+            Phase::Killed { .. } => return true,
             Phase::Requested { terminate_sent, .. } => {
                 if kind == StopKind::Terminate && !*terminate_sent {
                     *terminate_sent = true;
@@ -92,7 +99,7 @@ impl Stop {
                         self.kill(root, now);
                     }
                 }
-                return Ok(true);
+                return true;
             }
             Phase::Idle => {}
         }
@@ -104,38 +111,47 @@ impl Stop {
         } else {
             self.kill(root, now);
         }
-        Ok(true)
+        true
     }
 
     /// Observe the root, escalating a stop whose bound has passed.
-    pub fn step(&mut self, root: &mut impl Root, now: Instant) -> Step {
+    pub fn step(&mut self, root: &mut impl Root<Error = E>, now: Instant) -> Step<E> {
         match root.exit() {
             Ok(Some(code)) => return Step::Exited(code),
             Ok(None) => {}
-            Err(error) => return Step::Failed(error),
+            Err(error) => return Step::Failed(StopError::Observation(error)),
         }
         match &self.phase {
             Phase::Requested { deadline, .. } if now >= *deadline => {
                 self.kill(root, now);
                 Step::Running
             }
-            Phase::Killed { deadline, failure } if now >= *deadline => Step::Failed(match failure {
-                Some(failure) => format!("terminal stop could not be confirmed: {failure}"),
-                None => format!(
-                    "terminal stop could not be confirmed: the root had not exited {} ms after it was killed",
-                    REAP_BOUND.as_millis()
-                ),
-            }),
+            Phase::Killed { deadline, failure } if now >= *deadline => {
+                Step::Failed(match failure {
+                    Some(error) => StopError::Kill(error.clone()),
+                    None => StopError::ReapTimeout,
+                })
+            }
             _ => Step::Running,
         }
     }
 
-    fn kill(&mut self, root: &mut impl Root, now: Instant) {
+    fn kill(&mut self, root: &mut impl Root<Error = E>, now: Instant) {
         self.phase = Phase::Killed {
             deadline: now + REAP_BOUND,
-            failure: root.kill().err(),
+            failure: root.kill().err().map(std::sync::Arc::new),
         };
     }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StopError<E> {
+    #[error("{0}")]
+    Observation(#[source] E),
+    #[error("terminal stop could not be confirmed: {0}")]
+    Kill(#[source] std::sync::Arc<E>),
+    #[error("terminal stop could not be confirmed: the root had not exited {} ms after it was killed", REAP_BOUND.as_millis())]
+    ReapTimeout,
 }
 
 #[cfg(test)]
@@ -171,15 +187,20 @@ mod tests {
         kills: usize,
     }
 
+    #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+    #[error("{0}")]
+    struct InjectedFailure(&'static str);
+
     impl Root for FakeRoot {
-        fn exit(&mut self) -> Result<Option<u32>, String> {
+        type Error = InjectedFailure;
+        fn exit(&mut self) -> Result<Option<u32>, InjectedFailure> {
             if self.exit_errors > 0 {
                 self.exit_errors -= 1;
-                return Err("exit observation failed".into());
+                return Err(InjectedFailure("exit observation failed"));
             }
             Ok(self.exited)
         }
-        fn request(&mut self, kind: StopKind) -> Result<bool, String> {
+        fn request(&mut self, kind: StopKind) -> Result<bool, InjectedFailure> {
             self.requests.push(kind);
             if matches!(self.delivery, RequestDelivery::Honoured) {
                 self.exited = Some(match kind {
@@ -189,10 +210,10 @@ mod tests {
             }
             Ok(!matches!(self.delivery, RequestDelivery::Unavailable))
         }
-        fn kill(&mut self) -> Result<(), String> {
+        fn kill(&mut self) -> Result<(), InjectedFailure> {
             self.kills += 1;
             match self.kill_effect {
-                KillEffect::Denied => return Err("access denied".into()),
+                KillEffect::Denied => return Err(InjectedFailure("access denied")),
                 KillEffect::Exits => self.exited = Some(1),
                 KillEffect::Ineffective => {}
             }
@@ -213,7 +234,7 @@ mod tests {
         let now = Instant::now();
         let mut root = working();
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         assert_eq!(stop.step(&mut root, now), Step::Exited(0xC000_013A));
         assert_eq!(root.kills, 0);
     }
@@ -228,7 +249,7 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         assert_eq!(root.kills, 1);
         assert_eq!(stop.step(&mut root, now), Step::Exited(1));
     }
@@ -243,7 +264,7 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         assert_eq!(stop.step(&mut root, now + STOP_BOUND / 2), Step::Running);
         assert_eq!(root.kills, 0, "killed before the bound");
         assert_eq!(stop.step(&mut root, now + STOP_BOUND), Step::Running);
@@ -262,7 +283,7 @@ mod tests {
                 ..FakeRoot::default()
             };
             let mut stop = Stop::default();
-            assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+            assert!(stop.request(&mut root, StopKind::Interrupt, now));
             let killed_at = now + STOP_BOUND;
             assert_eq!(stop.step(&mut root, killed_at), Step::Running);
             assert_eq!(
@@ -272,6 +293,7 @@ mod tests {
             let Step::Failed(reason) = stop.step(&mut root, killed_at + REAP_BOUND) else {
                 panic!("an unconfirmed kill did not settle");
             };
+            let reason = reason.to_string();
             assert!(reason.contains("could not be confirmed"), "{reason}");
             assert_eq!(
                 reason.contains("access denied"),
@@ -291,7 +313,7 @@ mod tests {
             ..working()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(false));
+        assert!(!stop.request(&mut root, StopKind::Interrupt, now));
         assert!(root.requests.is_empty());
         // (d): exits on its own after an unconsumed request, before the bound.
         let mut root = FakeRoot {
@@ -300,7 +322,7 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         root.exited = Some(0);
         assert_eq!(stop.step(&mut root, now + STOP_BOUND * 2), Step::Exited(0));
         assert_eq!(root.kills, 0, "an exited root was killed");
@@ -316,7 +338,7 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         assert_eq!(root.requests, vec![StopKind::Interrupt]);
         // Later observations succeed and show it still running: the bound holds.
         assert_eq!(stop.step(&mut root, now + STOP_BOUND / 2), Step::Running);
@@ -335,7 +357,7 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Terminate, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Terminate, now));
         let confirmed = now + CONFIRM_BOUND;
         assert_eq!(stop.step(&mut root, confirmed), Step::Running);
         root.exited = Some(1);
@@ -364,12 +386,9 @@ mod tests {
             ..FakeRoot::default()
         };
         let mut stop = Stop::default();
-        assert_eq!(stop.request(&mut root, StopKind::Interrupt, now), Ok(true));
+        assert!(stop.request(&mut root, StopKind::Interrupt, now));
         let later = now + STOP_BOUND / 2;
-        assert_eq!(
-            stop.request(&mut root, StopKind::Terminate, later),
-            Ok(true)
-        );
+        assert!(stop.request(&mut root, StopKind::Terminate, later));
         assert_eq!(
             root.requests,
             vec![StopKind::Interrupt, StopKind::Terminate]
@@ -378,10 +397,7 @@ mod tests {
         assert_eq!(stop.step(&mut root, now + STOP_BOUND), Step::Running);
         assert_eq!(root.kills, 1);
         // A second timeout or cancel adds nothing.
-        assert_eq!(
-            stop.request(&mut root, StopKind::Terminate, now + STOP_BOUND),
-            Ok(false)
-        );
+        assert!(!stop.request(&mut root, StopKind::Terminate, now + STOP_BOUND));
         assert_eq!(root.requests.len(), 2);
     }
 }
