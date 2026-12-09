@@ -1,54 +1,35 @@
 use super::*;
+use std::error::Error;
 
 #[test]
 fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
-    use std::error::Error;
-
-    let scratch = Scratch::new("typed-regex")?;
-    let input = input(serde_json::json!({"pattern":"[","regex":true}))?;
-    let error = prepare_effect_inner(
-        &scratch.0,
-        GREP_TOOL,
-        &input,
-        &Default::default(),
-        None,
-        None,
-        &[],
-    )
-    .err()
-    .ok_or("invalid regex was prepared")?;
-    assert!(error
-        .detail
-        .starts_with("grep regex is invalid or exceeds its compile bound: "));
-    assert!(matches!(
-        error
-            .source()
-            .and_then(Error::source)
-            .and_then(|source| source.downcast_ref::<regex::Error>()),
-        Some(regex::Error::Syntax(_))
-    ));
+    let root = &Scratch::new("typed-regex")?.0;
+    let args = input(serde_json::json!({"pattern":"[","regex":true}))?;
+    let tools = Default::default();
+    let error = prepare_effect_inner(root, GREP_TOOL, &args, &tools, None, None, &[])
+        .err()
+        .ok_or("invalid regex was prepared")?;
+    let source = error.source().and_then(Error::source);
+    let cause = source.and_then(<dyn Error>::downcast_ref::<regex::Error>);
+    let prefix = "grep regex is invalid or exceeds its compile bound: ";
+    assert!(error.detail.starts_with(prefix));
+    assert!(matches!(cause, Some(regex::Error::Syntax(_))));
     Ok(())
 }
 
 #[test]
 fn checkpoint_annotation_preserves_the_json_cause_and_recovery_guidance() -> Result<(), String> {
-    use std::error::Error;
-
     let failure = checkpoints::without_undo(b"[".to_vec())
         .err()
-        .ok_or("malformed checkpoint output was annotated")?;
-    let cause = failure
-        .source()
-        .and_then(Error::source)
-        .and_then(Error::source)
-        .and_then(|error| error.downcast_ref::<serde_json::Error>())
-        .ok_or("checkpoint annotation lost its JSON source")?;
+        .ok_or("annotation succeeded")?;
+    let undo = failure.source().and_then(Error::source);
+    let source = undo.and_then(Error::source);
+    let cause = source.and_then(<dyn Error>::downcast_ref::<serde_json::Error>);
+    let cause = cause.ok_or("checkpoint annotation lost its JSON source")?;
+    let detail = format!("File effect completed, but its undo-unavailable annotation failed: {cause}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.");
     assert!(cause.is_eof());
     assert_eq!(failure.reason, ToolFailureReason::EffectUnknown);
-    assert_eq!(
-        failure.detail,
-        format!("File effect completed, but its undo-unavailable annotation failed: {cause}. Inspect files before retrying; file undo is unavailable in ephemeral sessions.")
-    );
+    assert_eq!(failure.detail, detail);
     Ok(())
 }
 
