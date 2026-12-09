@@ -291,7 +291,7 @@ pub(crate) enum ContentError {
     Exchange {
         server: String,
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: Box<ChannelError>,
     },
 }
 

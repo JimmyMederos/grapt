@@ -371,7 +371,7 @@ async fn resource_refusal_keeps_the_remote_protocol_cause() -> TestResult {
         .ok_or("read accepted")?;
     let channel = error
         .source()
-        .and_then(|cause| cause.downcast_ref::<ChannelError>())
+        .and_then(|cause| cause.downcast_ref::<Box<ChannelError>>())
         .ok_or("missing channel source")?;
     let source = channel
         .source()

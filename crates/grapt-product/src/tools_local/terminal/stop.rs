@@ -76,7 +76,7 @@ impl<E> Default for Stop<E> {
 }
 
 impl<E: std::error::Error> Stop<E> {
-    /// Ask the root to stop. `Ok(false)` when it had already exited, so
+    /// Ask the root to stop. Returns `false` when it had already exited, so
     /// nothing was requested. A later stop never extends an earlier bound.
     pub fn request(
         &mut self,
