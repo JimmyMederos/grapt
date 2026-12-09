@@ -217,7 +217,7 @@ impl AcpService {
         let Some(selected) = SessionMode::parse(mode) else {
             // Older ACP clients selected the agent through set_mode. An
             // agent selection has no authority to change enforcement mode.
-            return self.select_agent(session, mode).await;
+            return self.select_attached_agent(session, mode).await;
         };
         let gate = self.prompt_gates.get(session).await;
         let _selection = gate.reserve_admission().await;
@@ -233,7 +233,7 @@ impl AcpService {
         Ok(current)
     }
 
-    async fn select_agent(
+    async fn select_attached_agent(
         &self,
         session: &SessionId,
         agent: &str,
@@ -277,7 +277,7 @@ impl AcpService {
                 return Ok(json!({"configOptions": selected.options()}));
             }
             "agent" => {
-                let selected = self.select_agent(&session, value).await?;
+                let selected = self.select_attached_agent(&session, value).await?;
                 return Ok(json!({"configOptions": selected.options()}));
             }
             _ => {
