@@ -13,7 +13,7 @@ pub(in crate::dogfood) enum ExecutionRefusal {
     #[error("live provider execution refused: {0}")]
     RunSource(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("live provider execution refused: {0}")]
-    PublishedFailure(String),
+    PublishedFailure(#[source] grapt_runtime::CoordinatorError),
 }
 
 impl ExecutionRefusal {
@@ -29,10 +29,22 @@ impl ExecutionRefusal {
         Self::RunSource(Box::new(error))
     }
 
+    pub(in crate::dogfood) fn settled_run(
+        error: grapt_runtime::CoordinatorError,
+        published: bool,
+    ) -> Self {
+        if published {
+            Self::PublishedFailure(error)
+        } else {
+            Self::run_source(error)
+        }
+    }
+
     /// The product-authored reason, without the refusal's own label.
     pub(in crate::dogfood) fn reason(self) -> String {
         match self {
-            Self::Compose(reason) | Self::Run(reason) | Self::PublishedFailure(reason) => reason,
+            Self::Compose(reason) | Self::Run(reason) => reason,
+            Self::PublishedFailure(error) => error.to_string(),
             Self::ComposeSource(error) | Self::RunSource(error) => error.to_string(),
         }
     }

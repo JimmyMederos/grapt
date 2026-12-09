@@ -121,7 +121,7 @@ fn create_now(
         |id| {
             grapt_session::SessionStore::over(inbox.store())
                 .record(id)
-                .map_err(|error| error.to_string())
+                .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
         },
     )
     .map_err(invalid_request)?;

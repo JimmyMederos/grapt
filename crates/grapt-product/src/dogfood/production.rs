@@ -268,8 +268,7 @@ impl ProductPlan {
         boundary: &mut RequestBoundary,
     ) -> Result<(), PlanRefusal> {
         if let Some(hook) = &self.context_hook {
-            apply_session_context_hook(hook, target, input, tools, boundary)
-                .map_err(|error| context_trim::refusal(error.to_string()))?;
+            apply_session_context_hook(hook, target, input, tools, boundary)?;
         }
         Ok(())
     }

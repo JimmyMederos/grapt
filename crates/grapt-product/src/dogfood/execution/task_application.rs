@@ -93,23 +93,18 @@ impl LiveApplication {
             .exclusive(move |inbox| {
                 let subagent =
                     grapt_session::subagent::service::child_context_on(inbox.store(), &child)
-                        .map_err(|error| error.to_string())?
+                        .map_err(|error| CoordinatorError::inbox_failure(&child, error))?
                         .is_some();
                 let mail = match &started_by {
                     Some(input) => inbox
                         .is_seat_mail_wake(&child, input)
-                        .map_err(|error| error.to_string())?,
+                        .map_err(|error| CoordinatorError::inbox_failure(&child, error))?,
                     None => false,
                 };
-                Ok::<_, String>(subagent || mail)
+                Ok::<_, CoordinatorError>(subagent || mail)
             })
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|read| read)
-            .map_err(|reason| CoordinatorError::Inbox {
-                session: session.as_str().into(),
-                reason,
-            })?;
+            .map_err(|error| CoordinatorError::inbox_failure(session, error))??;
         let task = single_task
             .then(|| {
                 trigger.clone().ok_or_else(|| CoordinatorError::Run {

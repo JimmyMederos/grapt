@@ -21,6 +21,8 @@ pub enum ProductRefusal {
     Compose(String),
     #[error("product composition refused: {0}")]
     PluginBinding(#[from] PluginBindingError),
+    #[error("product composition refused: {0}")]
+    DogfoodComposition(#[from] crate::dogfood::ServerRefusal),
     #[error("listener bind refused: {0}")]
     Bind(String),
     #[error("authenticated self-probe refused: {0}")]

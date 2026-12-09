@@ -133,13 +133,13 @@ impl SessionStatusEmitter {
         store: &mut grapt_store::EventStore,
         clock: &SystemClock,
         ids: &OsRandomIds,
-        first: &mut dyn FnMut(&mut grapt_store::EventStore, &SessionId) -> Result<(), String>,
+        first: &mut service_state::BeforeDisconnect<'_>,
     ) {
         let recovery = match service_state::recover(
             store,
             &grapt_types::DeterministicAuthorities::new(clock, ids),
             crate::dogfood::wake_custody::MAX_ACTIVE_EXECUTIONS,
-            &mut |store, session| first(store, session).map_err(Into::into),
+            first,
         ) {
             Ok(recovery) => recovery,
             Err(error) => {

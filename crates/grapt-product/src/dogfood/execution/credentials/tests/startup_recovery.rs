@@ -56,3 +56,52 @@ fn direct_startup_finishes_a_committed_switch_before_account_pinning() -> TestRe
     assert_eq!(std::fs::read(profile.0.join("grapt.jsonc"))?, config_before);
     Ok(())
 }
+
+#[test]
+fn composition_preserves_the_sqlite_cause_of_a_recovery_refusal() -> TestResult {
+    use std::error::Error;
+
+    let profile = Profile::new("startup-recovery-source", i64::MAX)?;
+    let mut parts = PlatformOwner::prepare(&profile.0)?.into_provider_parts()?;
+    let secondary = parts.take_secondary_credentials();
+    let (mut store, targets, _, credential, _) = parts.into_components();
+    grapt_store::form::FormService::initialize(&mut store)?;
+    // A SQLite BLOB in the session column is unreadable as a Session ID.
+    store.connection().execute(
+        "INSERT INTO form_request (id, session_id, title, status)
+         VALUES ('form_recovery_source', X'00', 'fixture', 'pending')",
+        [],
+    )?;
+    let capacity = std::num::NonZeroUsize::new(2).ok_or("provider capacity")?;
+    let error = crate::dogfood_composition::open_production_application(
+        &profile.0,
+        store,
+        targets,
+        credential,
+        secondary,
+        crate::dogfood::provider_endpoint::provider_endpoint()?,
+        crate::dogfood::provider_limits::ProductionProviderLimits {
+            connect: Duration::from_secs(1),
+            response_head: Duration::from_secs(1),
+            active_attempts: capacity,
+            child_attempts: capacity,
+        },
+        crate::dogfood::event_hub()?,
+        false,
+    )
+    .err()
+    .ok_or("composition accepted an unreadable recovery row")?;
+    let mut cause: &dyn Error = &error;
+    let sqlite = loop {
+        if let Some(sqlite) = cause.downcast_ref::<rusqlite::Error>() {
+            break sqlite;
+        }
+        cause = cause.source().ok_or("SQLite cause was lost")?;
+    };
+    assert!(matches!(sqlite, rusqlite::Error::InvalidColumnType(..)));
+    assert_eq!(
+        error.to_string(),
+        format!("product composition refused: dogfood composition refused: pre-recovery form row failed: {sqlite}"),
+    );
+    Ok(())
+}

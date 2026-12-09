@@ -87,16 +87,15 @@ pub(super) fn recover(
         ));
     }
     let mut status_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
-        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)
-            .map_err(|error| error.to_string())?;
+        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)?;
         auto_resume::enqueue_if_eligible(
             store,
             session,
             &pre_recovery_forms,
             clock.as_ref(),
             ids.as_ref(),
-        )
-        .map_err(|error| error.to_string())
+        )?;
+        Ok(())
     };
     super::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);
     Ok(())

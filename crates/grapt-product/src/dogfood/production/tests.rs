@@ -692,3 +692,49 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+
+    let family = ProtocolFamily::ChatGptCodex;
+    let mut concrete = targets(family)?;
+    Arc::get_mut(&mut concrete)
+        .ok_or("target fixture has multiple owners")?
+        .registry
+        .supersede(
+            ModelCatalogVersion::new("replacement-catalog").ok_or("replacement version")?,
+            vec![ModelCatalogRecord::new(
+                ProviderId::new("openai").ok_or("provider")?,
+                ModelId::new("replacement").ok_or("replacement model")?,
+                BaseModelId::new("replacement").ok_or("replacement base")?,
+                ModelFamilyId::new("openai").ok_or("family")?,
+                None,
+            )],
+        )
+        .ok_or("replacement catalog was refused")?;
+    let step = StepNumber::new(1).ok_or("Step number")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("target-source")?;
+    let mut plan = ProductPlan::new(
+        family,
+        "hello".into(),
+        cache_key("target_source")?,
+        None,
+        concrete,
+        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let refusal = plan
+        .coding_request(step)
+        .err()
+        .ok_or("coding plan issued a target absent from the registry")?;
+    let source = refusal
+        .source()
+        .and_then(|cause| cause.downcast_ref::<TargetError>())
+        .ok_or("target cause was lost")?;
+    assert!(matches!(source, TargetError::Fixture(_)));
+    assert_eq!(refusal.to_string(), source.to_string());
+    Ok(())
+}

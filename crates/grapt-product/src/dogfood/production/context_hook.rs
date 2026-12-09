@@ -56,20 +56,6 @@ pub(super) fn apply_session_context_hook(
 
     let (system, messages, structural) = project_context_input(input);
     let original_messages = serde_json::Value::Array(messages.clone());
-    let mut tool_map = serde_json::Map::new();
-    for tool in tools.iter() {
-        let schema: serde_json::Value =
-            serde_json::from_str(&tool.input_schema).map_err(|source| {
-                ContextHookError::ToolSchema {
-                    name: tool.name.clone(),
-                    source,
-                }
-            })?;
-        tool_map.insert(
-            tool.name.clone(),
-            serde_json::json!({"description":tool.description,"input":schema}),
-        );
-    }
     let value = serde_json::json!({
         "sessionID":hook.session.as_str(),
         "agent":hook.agent.as_str(),
@@ -80,7 +66,7 @@ pub(super) fn apply_session_context_hook(
         },
         "system":system,
         "messages":messages,
-        "tools":tool_map,
+        "tools":project_tools(tools)?,
     });
     let authority = grapt_plugin::CallAuthority::Scoped {
         scope: Arc::new(super::super::plugins::PluginCallScope {
@@ -143,6 +129,32 @@ pub(super) fn apply_session_context_hook(
 }
 
 /// The tool definitions a context hook's result leaves, in their original order.
+impl From<ContextHookError> for PlanRefusal {
+    fn from(error: ContextHookError) -> Self {
+        Self::from_source(error)
+    }
+}
+
+fn project_tools(
+    tools: &[grapt_provider::ToolDefinition],
+) -> Result<serde_json::Map<String, serde_json::Value>, ContextHookError> {
+    let mut tool_map = serde_json::Map::new();
+    for tool in tools.iter() {
+        let schema: serde_json::Value =
+            serde_json::from_str(&tool.input_schema).map_err(|source| {
+                ContextHookError::ToolSchema {
+                    name: tool.name.clone(),
+                    source,
+                }
+            })?;
+        tool_map.insert(
+            tool.name.clone(),
+            serde_json::json!({"description":tool.description,"input":schema}),
+        );
+    }
+    Ok(tool_map)
+}
+
 fn updated_tools(
     tools: &[grapt_provider::ToolDefinition],
     value: &serde_json::Value,
@@ -321,6 +333,43 @@ mod tests {
         );
         value["messages"] = json!([]);
         assert!(transformed_input(&input, &value, structural, &original_messages).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn invalid_tool_schema_keeps_the_hook_and_json_causes_in_the_plan_refusal(
+    ) -> Result<(), Box<dyn Error>> {
+        let error = project_tools(&[grapt_provider::ToolDefinition {
+            input_format: grapt_provider::ToolInputFormat::Json,
+            name: "schema_fixture".into(),
+            description: None,
+            input_schema: "{".into(),
+        }])
+        .map_err(PlanRefusal::from)
+        .err()
+        .ok_or("the hook accepted an invalid JSON schema")?;
+        let hook = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<ContextHookError>())
+            .ok_or("context hook cause was lost")?;
+        assert!(
+            matches!(hook, ContextHookError::ToolSchema { name, .. } if name == "schema_fixture")
+        );
+        let json = hook
+            .source()
+            .and_then(|cause| cause.downcast_ref::<serde_json::Error>())
+            .ok_or("JSON cause was lost")?;
+        assert!(json.is_eof());
+        assert_eq!(
+            error.to_string(),
+            format!("tool schema_fixture has invalid input schema: {json}")
+        );
         Ok(())
     }
 }

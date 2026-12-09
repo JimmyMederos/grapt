@@ -56,7 +56,7 @@ pub(in crate::dogfood) enum PluginEffectError {
     #[error("integration command call identity is invalid")]
     IntegrationId,
     #[error("{0}")]
-    Policy(String),
+    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
     #[error("{0}")]
     Artifact(String),
     #[error("{0}")]
@@ -338,7 +338,7 @@ impl LiveExecutor {
             self.location
                 .access
                 .record_blocking(id)
-                .map_err(|error| error.to_string())
+                .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
         })
         .map_err(PluginEffectError::Policy)
     }

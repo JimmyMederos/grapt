@@ -40,7 +40,7 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     Agent(String),
     #[error("{0}")]
-    Policy(String),
+    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
 }
 
 /// The key a Session's MCP connections are held under.
@@ -148,7 +148,7 @@ impl LiveLocation {
             super::super::permission_preset::effective(&self.service_root, &record, |id| {
                 self.access
                     .record_blocking(id)
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
             })
             .map_err(PreparationError::Policy)?;
         Ok(Preflight {

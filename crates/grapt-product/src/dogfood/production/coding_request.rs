@@ -49,10 +49,7 @@ impl ProductPlan {
     ) -> Result<PlannedAttempt, PlanRefusal> {
         let target = match self.first_target.take() {
             Some(target) => target,
-            None => self
-                .targets
-                .issue()
-                .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?,
+            None => self.targets.issue().map_err(PlanRefusal::from_source)?,
         };
         self.admission_diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target) {

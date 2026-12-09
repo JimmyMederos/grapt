@@ -139,16 +139,27 @@ impl LiveExecutor {
         // could cover them truthfully. Whatever fails from here on is recorded
         // as this execution's failure (below), as for a queued admission.
         run.started.settle(Ok(()));
-        let child_hooks = self.child_hooks(session, execution);
-        let child_started = match &child_hooks {
-            Ok(Some(hooks)) => tokio::select! {
-                biased;
-                _ = cancelled.wait_for(|interrupted| *interrupted) => Ok(Vec::new()),
-                result = hooks.fire(crate::dogfood::hooks::Event::SubagentStart, session, None) => result,
+        let (child_hooks, child_started) = match self.child_hooks(session, execution) {
+            Ok(Some(hooks)) => {
+                let started = tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|interrupted| *interrupted) => Ok(Vec::new()),
+                    result = hooks.fire(crate::dogfood::hooks::Event::SubagentStart, session, None) => result,
+                };
+                let started =
+                    started
+                        .map(|_| ())
+                        .map_err(|reason| grapt_runtime::CoordinatorError::Run {
+                            session: session.as_str().into(),
+                            reason,
+                        });
+                (Some(hooks), started)
             }
-            .map(|_| ()),
-            Ok(None) => Ok(()),
-            Err(reason) => Err(reason.to_string()),
+            Ok(None) => (None, Ok(())),
+            Err(error) => (
+                None,
+                Err(grapt_runtime::CoordinatorError::run_failure(session, error)),
+            ),
         };
         // Snapshot the MCP catalog BEFORE planning begins. This is the async
         // boundary; everything after it plans synchronously. An interrupt
@@ -174,13 +185,7 @@ impl LiveExecutor {
         self.location.compaction_recovery.take_failure(session);
         let (woke, scoped_interrupted) = match child_started {
             Ok(()) => self.wake_task(session, &mut cancelled).await,
-            Err(reason) => (
-                Err(grapt_runtime::CoordinatorError::Run {
-                    session: session.as_str().into(),
-                    reason,
-                }),
-                false,
-            ),
+            Err(error) => (Err(error), false),
         };
         let failure = woke
             .as_ref()
@@ -191,7 +196,6 @@ impl LiveExecutor {
         if let Err(error) = &woke {
             self.note_context_stop(session, execution, error);
         }
-        let result = woke.map_err(|error| ExecutionRefusal::Run(error.to_string()));
         self.report_dispatch_samples();
         let was_interrupted = self.interrupted.take(session) || scoped_interrupted;
         #[cfg(feature = "handover-crash-fixture")]
@@ -199,7 +203,7 @@ impl LiveExecutor {
             crate::fixture_seam::hold(crate::fixture_seam::HoldPoint::ExecutionInterrupted).await;
         }
         let settlement = Settlement {
-            result,
+            result: woke,
             was_interrupted,
             failure,
         };
@@ -212,10 +216,7 @@ impl LiveExecutor {
         &self,
         run: &Execution<'_>,
         settlement: Settlement,
-        child_hooks: Result<
-            Option<Arc<crate::dogfood::hooks::HookRuntime>>,
-            super::plugin::HookError,
-        >,
+        child_hooks: Option<Arc<crate::dogfood::hooks::HookRuntime>>,
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
         let Settlement {
             result,
@@ -243,7 +244,7 @@ impl LiveExecutor {
         self.location.persist_calibration(session);
         // This observer follows settlement even when preparation or the provider failed.
         // Its failure cannot turn an already completed child into a retry.
-        if let Ok(Some(hooks)) = child_hooks {
+        if let Some(hooks) = child_hooks {
             if let Err(reason) = hooks
                 .fire(crate::dogfood::hooks::Event::SubagentStop, session, None)
                 .await
@@ -253,21 +254,11 @@ impl LiveExecutor {
                 ));
             }
         }
-        let outcome = result.map_err(|refusal| match refusal {
-            refusal @ (ExecutionRefusal::Run(_) | ExecutionRefusal::RunSource(_))
-                if matches!(
-                    terminal,
-                    Ok(observations::ObservationPublication::Published)
-                ) =>
-            {
-                ExecutionRefusal::PublishedFailure(refusal.reason())
-            }
-            ExecutionRefusal::Run(_)
-            | ExecutionRefusal::RunSource(_)
-            | ExecutionRefusal::Compose(_)
-            | ExecutionRefusal::ComposeSource(_)
-            | ExecutionRefusal::PublishedFailure(_) => refusal,
-        })?;
+        let published = matches!(
+            terminal,
+            Ok(observations::ObservationPublication::Published)
+        );
+        let outcome = result.map_err(|error| ExecutionRefusal::settled_run(error, published))?;
         terminal?;
         // Session-scoped diagnostics are consumed by their own run and never
         // promoted into provider/runtime failure after commit.
@@ -354,7 +345,7 @@ struct Execution<'a> {
 
 /// What running the wake established, before its terminal is recorded.
 struct Settlement {
-    result: Result<WakeOutcome, ExecutionRefusal>,
+    result: Result<WakeOutcome, grapt_runtime::CoordinatorError>,
     was_interrupted: bool,
     failure: grapt_session::execution::Failure,
 }
@@ -368,5 +359,44 @@ pub(super) fn failed_start_refusal(
         Ok(true) => None,
         Ok(false) => Some("another writer holds this Session".to_owned()),
         Err(error) => Some(format!("its writer could not be confirmed ({error})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dogfood::backend_result::ExecutionFailure;
+    use crate::dogfood::execution::plugin::HookError;
+    use std::error::Error;
+
+    #[test]
+    fn published_hook_failure_keeps_its_filesystem_error() -> Result<(), Box<dyn Error>> {
+        let session = "ses_hook_failure".parse()?;
+        let workspace = tempfile::tempdir()?;
+        let missing = workspace.path().join("missing-child-workspace");
+        let io = std::fs::canonicalize(missing)
+            .err()
+            .ok_or("fixture exists")?;
+        let reason = format!("live provider execution refused: run failed for {session}: Session hook directory is unreadable: {io}");
+        let error =
+            grapt_runtime::CoordinatorError::run_failure(&session, HookError::Directory(io));
+        let failure = ExecutionFailure::from(ExecutionRefusal::settled_run(error, true));
+        assert!(matches!(failure, ExecutionFailure::Published(_)));
+        let coordinator = failure
+            .source()
+            .and_then(Error::source)
+            .ok_or("coordinator error missing")?;
+        let hook = coordinator
+            .source()
+            .and_then(|cause| cause.downcast_ref::<HookError>())
+            .ok_or("hook error missing")?;
+        assert_eq!(
+            hook.source()
+                .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+        );
+        assert_eq!(failure.to_string(), reason);
+        Ok(())
     }
 }

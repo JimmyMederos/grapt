@@ -217,7 +217,7 @@ pub(crate) fn preset_get(
                 permission_preset::effective(read.app().plugins.service_root(), &selected, |id| {
                     SessionStore::over(read.inbox().store())
                         .record(id)
-                        .map_err(|error| error.to_string())
+                        .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
                 })
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
             decode(json!({"data":{"selected":selected.preset,"effective":policy.preset.name()}}))
