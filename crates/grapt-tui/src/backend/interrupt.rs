@@ -5,12 +5,36 @@ use grapt_client::{
     wire::{ExecutionWireId, SessionWireId, Spelled},
     Bounds, Client, ClientError, Connection,
 };
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    mpsc::{self, Receiver, SyncSender},
+    Arc,
+};
 
 const MAX_STOPS: usize = 4;
 /// The service's refusal when a fenced stop's execution is no longer running.
 const ENDED: &str = "the active execution identity changed";
-type Reply = SyncSender<Result<(), String>>;
+type Reply = super::QuitReply;
+
+/// Why a session stop was not confirmed.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum StopError {
+    /// The service or its connection refused the stop. Shared, because the
+    /// one refusal answers both the stop's own reply and a quit waiting on it.
+    #[error("{0}")]
+    Refused(#[source] Arc<ClientError>),
+    #[error("Session stop worker ended without confirmation; retry stop.")]
+    WorkerEnded,
+}
+
+impl StopError {
+    /// Only a fenced stop can learn that its execution already ended.
+    fn execution_ended(&self) -> bool {
+        match self {
+            Self::Refused(error) => error.to_string().contains(ENDED),
+            Self::WorkerEnded => false,
+        }
+    }
+}
 
 pub(super) fn submission_refused() -> ClientError {
     ClientError::InvalidInput(
@@ -28,7 +52,7 @@ struct Pending {
     session: SessionWireId,
     /// The stop named the execution it was aimed at.
     fenced: bool,
-    result: Receiver<Result<(), String>>,
+    result: Receiver<Result<(), StopError>>,
     reply: Option<Reply>,
 }
 
@@ -108,12 +132,13 @@ impl Stops {
         match result {
             Ok(()) => "Stopping session…".into(),
             Err(error) => {
-                let error = error.to_string();
                 if let Some(reply) = reply {
-                    let _ = reply.try_send(Err(error.clone()));
-                    format!("Cannot stop session; terminal kept open: {error}")
+                    let notice = format!("Cannot stop session; terminal kept open: {error}");
+                    let refused = StopError::Refused(Arc::new(error));
+                    let _ = reply.try_send(Err(super::QuitError::Stop(refused)));
+                    notice
                 } else {
-                    error
+                    error.to_string()
                 }
             }
         }
@@ -152,7 +177,8 @@ impl Stops {
                         (false, None) => client.interrupt_session(&request.session),
                     }
                 });
-                let _ = result_sender.try_send(result.map_err(|error| error.to_string()));
+                let _ = result_sender
+                    .try_send(result.map_err(|error| StopError::Refused(Arc::new(error))));
             })
             .map_err(|_| {
                 ClientError::InvalidInput("Session stop worker could not start; retry stop.")
@@ -176,9 +202,7 @@ impl Stops {
                     index += 1;
                     continue;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Err("Session stop worker ended without confirmation; retry stop.".into())
-                }
+                Err(mpsc::TryRecvError::Disconnected) => Err(StopError::WorkerEnded),
             };
             let pending = self.pending.swap_remove(index);
             if let Err(error) = &result {
@@ -188,9 +212,9 @@ impl Stops {
                     .is_some_and(|quit| quit.request.session == pending.session)
                 {
                     if let Some(quit) = self.quit.take() {
-                        let _ = quit.reply.try_send(Err(format!(
-                            "Earlier stop was not confirmed; retry quit after status recovers: {error}"
-                        )));
+                        let _ = quit
+                            .reply
+                            .try_send(Err(super::QuitError::EarlierStop(error.clone())));
                     }
                 }
             }
@@ -200,14 +224,14 @@ impl Stops {
                     format!("Cannot stop session; terminal kept open: {error}")
                 }
                 // Only a stop that named its execution can learn that it ended.
-                Err(error) if pending.fenced && error.contains(ENDED) => format!(
+                Err(error) if pending.fenced && error.execution_ended() => format!(
                     "Session {} had already finished; nothing was stopped",
                     pending.session.spelled()
                 ),
                 Err(error) => format!("Session {} stop failed: {error}", pending.session.spelled()),
             };
             if let Some(reply) = pending.reply {
-                let _ = reply.try_send(result);
+                let _ = reply.try_send(result.map_err(super::QuitError::Stop));
             }
             notices.push(notice);
         }
@@ -223,9 +247,9 @@ impl Stops {
                 if let Err(error) =
                     self.start(quit.peer, quit.request, Some(quit.reply.clone()), quit.wake)
                 {
-                    let error = error.to_string();
-                    let _ = quit.reply.try_send(Err(error.clone()));
                     notices.push(format!("Cannot stop session; terminal kept open: {error}"));
+                    let refused = StopError::Refused(Arc::new(error));
+                    let _ = quit.reply.try_send(Err(super::QuitError::Stop(refused)));
                 }
             }
         }

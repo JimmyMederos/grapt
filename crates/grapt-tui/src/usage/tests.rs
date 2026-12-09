@@ -132,8 +132,9 @@ pub(crate) fn measured() -> std::result::Result<Snapshot, Box<dyn std::error::Er
         false,
     )?))
 }
-fn key(ui: &mut Ui, backend: &Backend, code: KeyCode) -> std::result::Result<(), String> {
-    keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), ui, backend).map(|_| ())
+fn key(ui: &mut Ui, backend: &Backend, code: KeyCode) -> crate::test_support::Result {
+    keys::handle_key(KeyEvent::new(code, KeyModifiers::NONE), ui, backend)?;
+    Ok(())
 }
 fn paint(
     terminal: &mut Terminal<TestBackend>,

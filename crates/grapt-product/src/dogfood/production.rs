@@ -543,20 +543,21 @@ impl ProductPlan {
             },
         };
         self.context_admission_at(planned, durable)
-            .map_err(ContextAdmissionRefusal::from)
     }
 
     fn context_admission_at(
         &mut self,
         planned: &PlannedAttempt,
         durable: DurableAdmission,
-    ) -> Result<Option<grapt_types::CompactionTrigger>, grapt_types::ContextFailure> {
+    ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::dogfood::continuation::admission;
         let budget = self
             .targets
             .context_tokens()
             .ok_or(grapt_types::ContextFailure::CompactionFailed)?;
-        let confirmed = durable.confirmed?;
+        let confirmed = durable
+            .confirmed
+            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
         // A compacted/rebuilt context no longer contains the old request;
         // its pre-compaction usage must not trigger another compaction.
         let context_usage = confirmed
@@ -663,8 +664,10 @@ impl ProductPlan {
 
 /// What context admission reads from the Session's durable history.
 struct DurableAdmission {
-    confirmed:
-        Result<Option<super::continuation::admission::ConfirmedUsage>, grapt_types::ContextFailure>,
+    confirmed: Result<
+        Option<super::continuation::admission::ConfirmedUsage>,
+        super::continuation::admission::ConfirmedUsageError,
+    >,
     /// Whether anything new since the last compaction could be compacted;
     /// its read failure counts only where admission asks.
     compactable: Result<bool, grapt_types::ContextFailure>,
@@ -787,9 +790,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         _generation: HistoryGeneration,
     ) -> Result<PlannedAttempt, PlanRefusal> {
         if let Some(hooks) = &self.lifecycle {
-            hooks
-                .check()
-                .map_err(|detail| PlanRefusal::new(detail, None))?;
+            hooks.check().map_err(PlanRefusal::from_source)?;
         }
         self.preparation_progress
             .send_replace(grapt_runtime::step::ContextPreparationStage::Request);

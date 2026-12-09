@@ -405,13 +405,15 @@ fn opening_failure(error: LocalError) -> TransportError {
 /// have acted, so a missing answer is never read as "nothing happened".
 fn failure(error: LocalError) -> TransportError {
     match error {
-        LocalError::TimedOut | LocalError::Dropped | LocalError::Failed(_) => {
-            TransportError::AfterSend {
-                reason: error.to_string(),
-            }
-        }
+        LocalError::TimedOut
+        | LocalError::Dropped
+        | LocalError::Failed(_)
+        | LocalError::StreamFailed(_) => TransportError::AfterSendLocal(error),
         LocalError::TooLarge { bound, .. } => TransportError::ResponseTooLarge { bound },
-        LocalError::RefusalUnread { status, .. } => TransportError::Status { status },
+        LocalError::RefusalUnread { status, source } => TransportError::LocalStatus {
+            status,
+            source: *source,
+        },
         LocalError::Releasing => releasing(),
         LocalError::InsideRuntime | LocalError::Invalid(_) | LocalError::Start(_) => {
             TransportError::Io {
@@ -476,6 +478,7 @@ impl Connection for LocalConnection {
             Ok(()) => {}
             Err(
                 refusal @ (TransportError::Status { .. }
+                | TransportError::LocalStatus { .. }
                 | TransportError::ServerTooOld { .. }
                 | TransportError::Unavailable { .. }),
             ) => self.refusal = Some(refusal),
@@ -632,5 +635,29 @@ impl Connection for LocalConnection {
     }
     fn cancel_tool_read(&mut self) {
         self.pending_tools = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    #[test]
+    fn an_unreadable_local_refusal_keeps_its_status_and_cause() {
+        let err = failure(LocalError::RefusalUnread {
+            status: 502,
+            source: Box::new(LocalError::TimedOut),
+        });
+        let status = TransportError::Status { status: 502 };
+        assert_eq!(err.to_string(), status.to_string());
+        assert_eq!(err.is_transient(), status.is_transient());
+        assert_eq!(err.is_after_send(), status.is_after_send());
+        assert_eq!(
+            err.source()
+                .and_then(|cause| cause.downcast_ref::<LocalError>()),
+            Some(&LocalError::TimedOut)
+        );
     }
 }

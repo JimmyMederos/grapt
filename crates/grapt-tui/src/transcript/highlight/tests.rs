@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn held_highlighting_keeps_requests_nonblocking_and_bounded() -> Result<(), String> {
+fn held_highlighting_keeps_requests_nonblocking_and_bounded() -> crate::test_support::Result {
     let (requests, input) = mpsc::sync_channel(MAX_PENDING);
     let (output, results) = mpsc::sync_channel(MAX_PENDING);
     let mut highlighter = Highlighter {
@@ -46,7 +46,8 @@ fn held_highlighting_keeps_requests_nonblocking_and_bounded() -> Result<(), Stri
 }
 
 #[test]
-fn completed_highlighting_bounds_cache_and_reports_a_stopped_worker() -> Result<(), String> {
+fn completed_highlighting_bounds_cache_and_reports_a_stopped_worker() -> crate::test_support::Result
+{
     let (requests, input) = mpsc::sync_channel(MAX_PENDING);
     let (output, results) = mpsc::sync_channel(MAX_PENDING);
     let mut highlighter = Highlighter {
@@ -78,7 +79,7 @@ fn completed_highlighting_bounds_cache_and_reports_a_stopped_worker() -> Result<
 }
 
 #[test]
-fn seventeen_fences_settle_without_completion_renewing_work() -> Result<(), String> {
+fn seventeen_fences_settle_without_completion_renewing_work() -> crate::test_support::Result {
     let (requests, input) = mpsc::sync_channel(MAX_PENDING);
     let (output, results) = mpsc::sync_channel(MAX_PENDING);
     let mut highlighter = Highlighter {
@@ -119,7 +120,7 @@ fn seventeen_fences_settle_without_completion_renewing_work() -> Result<(), Stri
 }
 
 #[test]
-fn worker_panic_closes_results_before_waking_an_idle_ui() -> Result<(), String> {
+fn worker_panic_closes_results_before_waking_an_idle_ui() -> crate::test_support::Result {
     let (wake, ready) = mpsc::sync_channel(1);
     let (requests, _input) = mpsc::sync_channel(MAX_PENDING);
     let (output, results) = mpsc::sync_channel(MAX_PENDING);
@@ -149,7 +150,8 @@ fn worker_panic_closes_results_before_waking_an_idle_ui() -> Result<(), String> 
 }
 
 #[test]
-fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases() -> Result<(), String> {
+fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases(
+) -> crate::test_support::Result {
     let full = two_face::syntax::extra_newlines();
     let themes = ThemeSet::load_defaults();
     let packed = theme(false)?;
@@ -218,7 +220,7 @@ fn bundled_grammars_preserve_the_full_bundle_colors_and_language_aliases() -> Re
 }
 
 #[test]
-fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> Result<(), String> {
+fn queued_highlights_cross_batch_boundaries_and_accept_later_work() -> crate::test_support::Result {
     let (wake, ready) = mpsc::sync_channel(1);
     let mut highlighter = Highlighter::default();
     highlighter.set_wake(wake);

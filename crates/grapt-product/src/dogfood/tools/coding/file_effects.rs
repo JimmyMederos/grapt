@@ -1,5 +1,6 @@
 //! Planned ordinary file effects share patch capture and publication primitives.
 use super::*;
+use patch::PatchError;
 use std::collections::BTreeMap;
 
 pub(in crate::dogfood::tools) struct PreparedFile {
@@ -42,29 +43,33 @@ impl PreparedFile {
     pub(in crate::dogfood::tools) fn planned(
         &self,
         root: &Path,
-    ) -> Result<patch::PlannedSteps, String> {
+    ) -> Result<patch::PlannedSteps, PatchError> {
         let relative = self
             .path
             .strip_prefix(root)
-            .map_err(|_| "file effect escaped workspace")?;
+            .map_err(|_| PatchError::FileEffectEscaped)?;
         Ok(patch::PlannedSteps::single(
             relative.to_path_buf(),
             self.content.clone(),
         ))
     }
 
-    fn verify(&self, root: &Path) -> Result<(), String> {
+    fn verify(&self, root: &Path) -> Result<(), PatchError> {
         match &self.check {
             Check::Edit { requested, before } => {
-                if resolve_existing(root, requested, true)? != self.path
-                    || read_bounded(&self.path, FILE_EFFECT_MAX_BYTES)? != *before
+                if crate::dogfood::tools::paths::resolve_existing_typed(root, requested, true)?
+                    != self.path
+                    || crate::tools_local::filesystem::read_bounded_typed(
+                        &self.path,
+                        FILE_EFFECT_MAX_BYTES,
+                    )? != *before
                 {
-                    return Err("edit target changed before replacement; reread the file".into());
+                    return Err(PatchError::EditTargetChanged);
                 }
             }
             Check::Create { requested } => {
                 if create_target(root, requested)? != self.path {
-                    return Err("write target changed after authorization".into());
+                    return Err(PatchError::WriteTargetChanged);
                 }
             }
             Check::Overwrite { requested, before } => {
@@ -74,15 +79,19 @@ impl PreparedFile {
         Ok(())
     }
 
+    pub(in crate::dogfood::tools) fn run_bytes(self, root: &Path) -> Result<Vec<u8>, PatchError> {
+        self.run(root, None)?.output
+    }
+
     pub(in crate::dogfood::tools) fn run(
         self,
         root: &Path,
         expected_modes: Option<&BTreeMap<PathBuf, u32>>,
-    ) -> Result<patch::FileExecution, String> {
+    ) -> Result<patch::FileExecution, PatchError> {
         let relative = self
             .path
             .strip_prefix(root)
-            .map_err(|_| "file effect escaped workspace")?
+            .map_err(|_| PatchError::FileEffectEscaped)?
             .to_path_buf();
         let mut progress = patch::Progress::default();
         let mut given_mode = None;
@@ -93,21 +102,20 @@ impl PreparedFile {
                 None
             } else {
                 Some(patch::mode(
-                    &std::fs::symlink_metadata(&self.path).map_err(|error| error.to_string())?,
+                    &std::fs::symlink_metadata(&self.path).map_err(PatchError::Io)?,
                 ))
             };
             if let (Some(modes), Some(mode)) = (expected_modes, mode) {
                 if modes.get(&relative) != Some(&mode) {
-                    return Err("file mode changed after automatic capture".into());
+                    return Err(PatchError::FileModeChangedAfterCapture);
                 }
             }
             let verify = || {
                 self.verify(root)?;
                 if let Some(mode) = mode {
-                    let current =
-                        std::fs::symlink_metadata(&self.path).map_err(|error| error.to_string())?;
+                    let current = std::fs::symlink_metadata(&self.path).map_err(PatchError::Io)?;
                     if patch::mode(&current) != mode {
-                        return Err("file mode changed before replacement".into());
+                        return Err(PatchError::FileModeChangedBeforeReplace);
                     }
                 }
                 Ok(())
@@ -155,15 +163,15 @@ pub(in crate::dogfood::tools) fn prepare_write(
     root: &Path,
     target: &CodingTarget,
     input: &BoundedToolInput,
-) -> Result<PreparedFile, String> {
-    let args: WriteArguments = decode_input(input)?;
+) -> Result<PreparedFile, PatchError> {
+    let args: WriteArguments = patch::decode(input)?;
     let (path, check, output) = match target {
         CodingTarget::Write(expected) => {
             let path = create_target(root, args.path.as_str())?;
             if path != *expected {
-                return Err("write target changed after authorization".into());
+                return Err(PatchError::WriteTargetChanged);
             }
-            let output = encode(
+            let output = patch::encode_output(
                 &serde_json::json!({"path":args.path.as_str(),"bytes":args.content.len(),"created":true}),
             )?;
             (
@@ -182,12 +190,13 @@ pub(in crate::dogfood::tools) fn prepare_write(
                     old,
                     old,
                     &args.content,
-                )?,
+                )
+                .map_err(PatchError::EditMetadata)?,
                 Err(_) => serde_json::json!({"type":"update","relativePath":args.path.as_str(),
                     "filePath":args.path.as_str(),"patch":"","additions":null,"deletions":null,
                     "countsAvailable":false,"patchOmitted":true,"omittedReason":"binary content replaced; no diff"}),
             };
-            let output = encode(
+            let output = patch::encode_output(
                 &serde_json::json!({"path":args.path.as_str(),"bytes":args.content.len(),
                 "created":false,"overwritten":true,"beforeBytes":old.len(),"files":[file]}),
             )?;
@@ -200,7 +209,7 @@ pub(in crate::dogfood::tools) fn prepare_write(
                 output,
             )
         }
-        _ => return Err("file effect received a non-write target".into()),
+        _ => return Err(PatchError::NonWriteTarget),
     };
     Ok(PreparedFile {
         path,

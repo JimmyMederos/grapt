@@ -122,11 +122,13 @@ fn retry_body(error: TransportError) -> TransportError {
         other @ (TransportError::Unavailable { .. }
         | TransportError::UnavailableFraming(_)
         | TransportError::Status { .. }
+        | TransportError::LocalStatus { .. }
         | TransportError::Contract(_)
         | TransportError::NotConnected
         | TransportError::Io { .. }
         | TransportError::Http(_)
         | TransportError::AfterSendHttp(_)
+        | TransportError::AfterSendLocal(_)
         | TransportError::ResponseTooLarge { .. }
         | TransportError::FrameTooLarge { .. }
         | TransportError::NotUtf8 { .. }

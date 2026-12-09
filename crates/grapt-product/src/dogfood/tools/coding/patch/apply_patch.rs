@@ -32,20 +32,18 @@ pub(in crate::dogfood::tools) fn definition() -> grapt_provider::ToolDefinition 
 pub(in crate::dogfood::tools) fn prepare(
     root: &Path,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
-    prepare_plan(root, plan(root, input)?)
+) -> Result<PreparedEffect, PatchError> {
+    Ok(prepare_plan(root, plan(root, input)?))
 }
 
-pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, String> {
-    let args: Arguments = decode_input(input)?;
-    let parsed = parse_patch(args.input.as_str()).map_err(|error| error.to_string())?;
+pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> {
+    let args: Arguments = decode(input)?;
+    let parsed = parse_patch(args.input.as_str())?;
     if parsed.environment_id.is_some() {
-        return Err(
-            "this workspace has no alternate patch environment; omit Environment ID".into(),
-        );
+        return Err(PatchError::AlternateEnvironment);
     }
     if parsed.hunks.is_empty() {
-        return Err("No files were modified.".into());
+        return Err(PatchError::EmptyHunks);
     }
     let mut state = filesystem::Planner::new(root);
     for hunk in parsed.hunks {
@@ -59,9 +57,9 @@ pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, S
             } => {
                 let requested = text_path(&path)?;
                 let (path, bytes) = state.source(requested)?;
-                let before = String::from_utf8(bytes)
-                    .map_err(|error| format!("patch source is not UTF-8: {error}"))?;
-                let content = updated(&before, requested, &chunks)?;
+                let before = String::from_utf8(bytes).map_err(PatchError::TextSourceUtf8)?;
+                let content =
+                    updated(&before, requested, &chunks).map_err(PatchError::TextUpdate)?;
                 if let Some(moved) = move_path {
                     state.move_to(path, before.as_bytes(), text_path(&moved)?, content)?;
                 } else {
@@ -72,9 +70,8 @@ pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, S
     }
     Ok(PatchPlan(state.finish(), InputFormat::TextPatch))
 }
-fn text_path(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .ok_or_else(|| "patch path is not UTF-8".into())
+fn text_path(path: &Path) -> Result<&str, PatchError> {
+    path.to_str().ok_or(PatchError::PathNotUtf8)
 }
 #[cfg(test)]
 mod tests {

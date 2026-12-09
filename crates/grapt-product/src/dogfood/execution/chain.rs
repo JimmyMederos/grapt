@@ -224,7 +224,7 @@ impl LiveLocation {
         if !child {
             self.session_ends
                 .remember(session, &hooks)
-                .map_err(refusal)?;
+                .map_err(|error| refusal(error.to_string()))?;
         }
         Ok(hooks)
     }
@@ -330,7 +330,7 @@ impl LiveLocation {
             Arc::clone(&self.terminals),
         )
         .await
-        .map_err(|reason| self.refused(session, reason))?;
+        .map_err(|error| self.refused(session, error.to_string()))?;
         Ok(DurableContinuation::new(
             opening.gateway.clone(),
             Arc::clone(&self.tool_artifacts),

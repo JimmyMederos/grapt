@@ -2,6 +2,7 @@
 //! Copyright 2025 OpenAI.
 //! SPDX-License-Identifier: Apache-2.0
 //! Modified by Grapt: explicit user overrides win; CI identifies this harness.
+use super::EnvironmentError;
 use super::{insert, Policy};
 
 // These affect command children only, never the service or R TUI environment.
@@ -26,7 +27,7 @@ const AGENT_ENV: [(&str, &str); 12] = [
 
 impl Policy {
     // Hooks use their existing user-authority policy and never enter this path.
-    pub(super) fn for_agent(mut self, windows: bool) -> Result<Self, String> {
+    pub(super) fn for_agent(mut self, windows: bool) -> Result<Self, EnvironmentError> {
         let overrides = std::mem::take(&mut self.set);
         for (name, value) in AGENT_ENV {
             insert(&mut self.set, name.into(), value.into(), windows)?;

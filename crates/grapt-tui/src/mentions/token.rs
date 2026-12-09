@@ -2,6 +2,21 @@
 use crate::editor::Editor as TextArea;
 use ratatui_textarea::CursorMove;
 
+/// Why a chosen file was not inserted into the draft.
+#[derive(Debug, thiserror::Error)]
+pub enum InsertError {
+    #[error("File query changed; choose a current result")]
+    QueryChanged,
+    #[error("File path contains controls")]
+    ControlInPath,
+    #[error("{0}")]
+    Quote(#[source] serde_json::Error),
+    #[error("Draft exceeds 64 KiB; file reference kept out")]
+    DraftTooLarge,
+    #[error("File reference exceeds editor coordinate bounds")]
+    OutOfEditorBounds,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Token {
     row: usize,
@@ -38,15 +53,15 @@ impl Token {
         })
     }
 
-    pub fn insert(&self, editor: &mut TextArea<'static>, path: &str) -> Result<(), String> {
+    pub fn insert(&self, editor: &mut TextArea<'static>, path: &str) -> Result<(), InsertError> {
         if Self::at(editor).as_ref() != Some(self) {
-            return Err("File query changed; choose a current result".into());
+            return Err(InsertError::QueryChanged);
         }
         if path.chars().any(char::is_control) {
-            return Err("File path contains controls".into());
+            return Err(InsertError::ControlInPath);
         }
         let quoted = if path.chars().any(char::is_whitespace) || path.contains('"') {
-            serde_json::to_string(path).map_err(|e| e.to_string())?
+            serde_json::to_string(path).map_err(InsertError::Quote)?
         } else {
             path.to_owned()
         };
@@ -57,13 +72,13 @@ impl Token {
             .saturating_add(quoted.len() + 1)
             > crate::MAX_DRAFT
         {
-            return Err("Draft exceeds 64 KiB; file reference kept out".into());
+            return Err(InsertError::DraftTooLarge);
         }
         let line = &editor.lines()[self.row];
         let start = line[..self.start].chars().count();
         let end = line[..self.end].chars().count();
         if self.row > u16::MAX as usize || end > u16::MAX as usize {
-            return Err("File reference exceeds editor coordinate bounds".into());
+            return Err(InsertError::OutOfEditorBounds);
         }
         editor.edit(|area| {
             area.cancel_selection();

@@ -130,18 +130,20 @@ pub(super) fn compaction_json(
             if artifact.length() > MAX_PUBLIC_SUMMARY_BYTES {
                 return Err("compaction summary exceeds its public bound".to_owned());
             }
-            let text = super::continuation::read_text(
+            let text = super::continuation::read_artifact_text(
                 application.app().executor.artifacts(),
                 artifact,
                 CaptureDisposition::Complete,
                 "compaction summary",
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
             super::continuation::se_summary_notice(text.as_str())
         }
         CompactionSummary::ProviderBound { .. } => super::continuation::provider_compaction_notice(
             application.app().executor.artifacts(),
             &descriptor,
-        )?,
+        )
+        .map_err(|error| error.to_string())?,
     };
     let reason = match descriptor.trigger() {
         CompactionTrigger::UserRequested => "manual",

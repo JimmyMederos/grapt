@@ -68,9 +68,23 @@ pub(crate) enum Content {
     Literal(String),
     Image(crate::images::Attachment, Option<String>),
 }
+/// Why a clipboard action produced nothing to apply.
+#[derive(Debug, thiserror::Error)]
+pub enum ClipboardError {
+    /// The platform clipboard's own refusal, already worded for the footer.
+    #[error("{0}")]
+    Platform(&'static str),
+    #[error("{0}")]
+    Image(#[from] grapt_image::ImageError),
+    #[error("{0}")]
+    Attachment(#[from] crate::images::AttachmentError),
+    #[error("Could not start clipboard worker")]
+    Start(#[source] std::io::Error),
+}
+
 struct Reply {
     epoch: u64,
-    result: Result<Option<Content>, String>,
+    result: Result<Option<Content>, ClipboardError>,
 }
 
 pub struct Worker {
@@ -81,7 +95,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn start(wake: SyncSender<()>) -> Result<Self, ClipboardError> {
         let (requests, receiver) = mpsc::sync_channel::<Request>(1);
         let (sender, replies) = mpsc::sync_channel(1);
         let _worker = std::thread::Builder::new()
@@ -102,7 +116,7 @@ impl Worker {
                     let _ = wake.try_send(());
                 }
             })
-            .map_err(|_| "Could not start clipboard worker")?;
+            .map_err(ClipboardError::Start)?;
         Ok(Self {
             requests,
             replies,
@@ -144,7 +158,7 @@ impl Worker {
                     Ok(None) => state.notice("Copied", now),
                     Ok(Some(content)) if can_paste => apply(state, content),
                     Ok(Some(_)) => state.notice("Paste cancelled: composer is not active", now),
-                    Err(error) => state.notice(&error, now),
+                    Err(error) => state.notice(&error.to_string(), now),
                 }
                 changed = true;
             }
@@ -260,31 +274,30 @@ fn paste_text(text: String) -> Result<String, &'static str> {
 }
 
 impl Platform {
-    fn perform(&mut self, action: Action) -> Result<Option<Content>, String> {
+    fn perform(&mut self, action: Action) -> Result<Option<Content>, ClipboardError> {
         match action {
             Action::PastedPath { path, text } => Ok(Some(match crate::images::from_path(&path) {
                 Ok(image) => Content::Image(image, None),
                 Err(_) => Content::Literal(text),
             })),
-            Action::Attach { path, draft } => crate::images::from_path(&path)
-                .map(|image| Content::Image(image, draft))
-                .map(Some),
+            Action::Attach { path, draft } => Ok(Some(Content::Image(
+                crate::images::from_path(&path)?,
+                draft,
+            ))),
             Action::Paste => {
-                if let Some(bytes) = read::read_image().map_err(str::to_owned)? {
-                    let image = grapt_image::prepare(bytes, grapt_image::Detail::High)
-                        .map_err(|error| error.to_string())?;
-                    return crate::images::prepared("Clipboard image".into(), image)
-                        .map(|image| Content::Image(image, None))
-                        .map(Some);
+                if let Some(bytes) = read::read_image().map_err(ClipboardError::Platform)? {
+                    let image = grapt_image::prepare(bytes, grapt_image::Detail::High)?;
+                    let image = crate::images::prepared("Clipboard image".into(), image)?;
+                    return Ok(Some(Content::Image(image, None)));
                 }
                 self.text(Action::Paste)
                     .map(|text| text.map(Content::Text))
-                    .map_err(str::to_owned)
+                    .map_err(ClipboardError::Platform)
             }
             Action::Copy(text) => self
                 .text(Action::Copy(text))
                 .map(|text| text.map(Content::Text))
-                .map_err(str::to_owned),
+                .map_err(ClipboardError::Platform),
         }
     }
 }
@@ -293,8 +306,8 @@ impl Platform {
 mod tests {
     use super::*;
     #[test]
-    fn ordinary_paste_and_failed_automatic_paths_preserve_the_original_text() -> Result<(), String>
-    {
+    fn ordinary_paste_and_failed_automatic_paths_preserve_the_original_text(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut ui = crate::ui::Ui::new(false);
         let prose = "please inspect screenshot.png";
         assert!(crate::keys::paste(prose, &mut ui));

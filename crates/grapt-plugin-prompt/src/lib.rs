@@ -10,17 +10,48 @@ pub struct Paths<'a> {
     pub data: &'a str,
     pub project: &'a str,
 }
-fn append(output: &mut String, value: &str) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpansionError {
+    InputBound,
+    OutputBound,
+    EmptyCommand,
+    ArgumentCount,
+    UnclosedQuote,
+}
+
+impl std::fmt::Display for ExpansionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InputBound => "Plugin command or arguments exceed 64 KiB; draft kept",
+            Self::OutputBound => "expanded plugin prompt exceeds 64 KiB",
+            Self::EmptyCommand => "Plugin command is empty; draft kept",
+            Self::ArgumentCount => "Command exceeds 64 arguments; draft kept",
+            Self::UnclosedQuote => "Unclosed quoted command argument; draft kept",
+        })
+    }
+}
+
+impl std::error::Error for ExpansionError {}
+
+fn append(output: &mut String, value: &str) -> Result<(), ExpansionError> {
     if output.len().saturating_add(value.len()) > MAX_BYTES {
-        return Err("expanded plugin prompt exceeds 64 KiB".into());
+        return Err(ExpansionError::OutputBound);
     }
     output.push_str(value);
     Ok(())
 }
 
 pub fn expand(template: &str, arguments: &str, paths: &Paths<'_>) -> Result<String, String> {
+    expand_typed(template, arguments, paths).map_err(|error| error.to_string())
+}
+
+pub fn expand_typed(
+    template: &str,
+    arguments: &str,
+    paths: &Paths<'_>,
+) -> Result<String, ExpansionError> {
     if template.len() > MAX_BYTES || arguments.len() > MAX_BYTES {
-        return Err("Plugin command or arguments exceed 64 KiB; draft kept".into());
+        return Err(ExpansionError::InputBound);
     }
     let mut rest = template;
     let mut output = String::new();
@@ -74,7 +105,7 @@ pub fn expand(template: &str, arguments: &str, paths: &Paths<'_>) -> Result<Stri
         append(&mut output, &expand_paths(arguments, paths)?)?;
     }
     if output.trim().is_empty() {
-        return Err("Plugin command is empty; draft kept".into());
+        return Err(ExpansionError::EmptyCommand);
     }
     Ok(output)
 }
@@ -87,7 +118,7 @@ fn path<'a>(rest: &str, paths: &'a Paths<'_>) -> Option<(&'static str, &'a str)>
     .into_iter()
     .find(|(name, _)| rest.starts_with(name))
 }
-fn expand_paths(text: &str, paths: &Paths<'_>) -> Result<String, String> {
+fn expand_paths(text: &str, paths: &Paths<'_>) -> Result<String, ExpansionError> {
     let mut rest = text;
     let mut output = String::new();
     while let Some(offset) = rest.find('$') {
@@ -129,15 +160,15 @@ fn argument(rest: &str) -> Option<(usize, Option<usize>)> {
 
 #[cfg(test)]
 #[test]
-fn zero_based_arguments_missing_positions_and_escapes_keep_claude_semantics() -> Result<(), String>
-{
+fn zero_based_arguments_missing_positions_and_escapes_keep_claude_semantics(
+) -> Result<(), ExpansionError> {
     let paths = Paths {
         root: "/plugins $0 ${CLAUDE_PROJECT_DIR}",
         data: "/data",
         project: "/repo",
     };
     assert_eq!(
-        expand(
+        expand_typed(
             "$0 $ARGUMENTS[1] $2 $ARGUMENTS",
             "\"hello world\" second",
             &paths
@@ -145,7 +176,7 @@ fn zero_based_arguments_missing_positions_and_escapes_keep_claude_semantics() ->
         "hello world second $2 \"hello world\" second"
     );
     assert_eq!(
-        expand(
+        expand_typed(
             r"\$0 $0 $1",
             "'$ARGUMENTS from yesterday' '${CLAUDE_PLUGIN_ROOT}'",
             &paths
@@ -153,13 +184,13 @@ fn zero_based_arguments_missing_positions_and_escapes_keep_claude_semantics() ->
         "$0 $ARGUMENTS from yesterday /plugins $0 ${CLAUDE_PROJECT_DIR}"
     );
     assert_eq!(
-        expand("No placeholder", "value", &paths)?,
+        expand_typed("No placeholder", "value", &paths)?,
         "No placeholder\n\nARGUMENTS: value"
     );
     Ok(())
 }
 
-fn split(arguments: &str) -> Result<Vec<String>, String> {
+fn split(arguments: &str) -> Result<Vec<String>, ExpansionError> {
     let mut values = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -186,7 +217,7 @@ fn split(arguments: &str) -> Result<Vec<String>, String> {
                 values.push(std::mem::take(&mut word));
                 active = false;
                 if values.len() > 64 {
-                    return Err("Command exceeds 64 arguments; draft kept".into());
+                    return Err(ExpansionError::ArgumentCount);
                 }
             }
         } else {
@@ -195,13 +226,13 @@ fn split(arguments: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("Unclosed quoted command argument; draft kept".into());
+        return Err(ExpansionError::UnclosedQuote);
     }
     if active {
         values.push(word);
     }
     if values.len() > 64 {
-        return Err("Command exceeds 64 arguments; draft kept".into());
+        return Err(ExpansionError::ArgumentCount);
     }
     Ok(values)
 }

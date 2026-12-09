@@ -15,6 +15,15 @@ use tokio::time::Instant;
 #[cfg(test)]
 pub(super) use update::deliver;
 
+/// Why the terminal loop ended without a confirmed quit.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LoopError {
+    #[error("{0}")]
+    Send(#[from] backend::SendError),
+    #[error("{0}")]
+    Quit(#[from] backend::QuitError),
+}
+
 type Screen<'a> = Terminal<CrosstermBackend<output::Output<'a, io::BufWriter<io::Stdout>>>>;
 
 pub(super) struct TerminalLoop<'a> {
@@ -47,7 +56,7 @@ struct InputBatch {
 }
 
 impl TerminalLoop<'_> {
-    pub(super) fn run(mut self) -> Result<(), String> {
+    pub(super) fn run(mut self) -> Result<(), LoopError> {
         let mut guard = PanicClose::new(self.backend);
         loop {
             crate::transcript::profile::iteration();
@@ -70,7 +79,7 @@ impl TerminalLoop<'_> {
                     // Leave the unusable terminal alone on imminent process exit.
                     std::mem::forget(self.terminal);
                 }
-                return exit;
+                return exit.map_err(LoopError::from);
             }
             if self.paint(now, observed.other_input) {
                 self.wait_for_work(now);
@@ -111,7 +120,7 @@ impl TerminalLoop<'_> {
             self.ui.clipboard.reset();
         }
         if let Some(notice) = self.ui.connect.notice.take() {
-            self.ui.command_notice = Some(notice);
+            self.ui.service_notice(notice);
         }
         self.refresh_connections |= refresh_models;
         if self.refresh_connections {
@@ -121,7 +130,7 @@ impl TerminalLoop<'_> {
         }
     }
 
-    fn read_input(&mut self) -> Result<InputBatch, String> {
+    fn read_input(&mut self) -> Result<InputBatch, backend::SendError> {
         let mut observed = InputBatch::default();
         // Input has its own bounded queue and is always consumed before model data.
         for _ in 0..128 {
@@ -172,9 +181,9 @@ impl TerminalLoop<'_> {
 
     fn handle_input(
         &mut self,
-        value: Result<Event, String>,
+        value: Result<Event, startup_input::InputError>,
         observed: &mut InputBatch,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, backend::SendError> {
         if let Ok(event) = &value {
             self.notifier
                 .set_enabled(self.ui.preferences.values.notifications);
@@ -183,7 +192,7 @@ impl TerminalLoop<'_> {
         match value {
             Err(error) => {
                 self.ui.launch.cancel();
-                self.ui.status = error;
+                self.ui.status = error.to_string();
                 observed.other_input = true;
                 self.dirty = true;
             }
@@ -239,7 +248,11 @@ impl TerminalLoop<'_> {
         Ok(true)
     }
 
-    fn handle_key(&mut self, key: KeyEvent, observed: &mut InputBatch) -> Result<bool, String> {
+    fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        observed: &mut InputBatch,
+    ) -> Result<bool, backend::SendError> {
         mouse::cancel(&mut self.ui);
         if self.ui.selection.pressed() {
             self.ui.selection.clear();
@@ -258,7 +271,7 @@ impl TerminalLoop<'_> {
                     self.backend,
                     self.input_started.elapsed(),
                 ) {
-                    self.ui.status = error;
+                    self.ui.status = error.to_string();
                 }
             }
             observed.other_input = true;
@@ -281,7 +294,7 @@ impl TerminalLoop<'_> {
                 self.backend,
                 self.input_started.elapsed(),
             ) {
-                self.ui.status = error;
+                self.ui.status = error.to_string();
             }
         }
         self.dirty = true;
@@ -337,7 +350,7 @@ impl TerminalLoop<'_> {
             if let Err(error) =
                 crate::ui_ops::slash::request_catalog(&mut self.ui.slash, &draft, self.backend)
             {
-                self.ui.status = error;
+                self.ui.status = error.to_string();
                 self.dirty = true;
             }
         }
@@ -378,7 +391,7 @@ impl TerminalLoop<'_> {
         if self.ui.launch.waiting_to_send() {
             if let Err(error) = self.input.probe() {
                 self.ui.launch.cancel();
-                self.ui.status = error;
+                self.ui.status = error.to_string();
                 self.dirty = true;
             }
             if drained && self.input.drained() {
@@ -408,13 +421,17 @@ impl TerminalLoop<'_> {
         match self.ui.transcript.refresh_highlights() {
             Ok(changed) => self.dirty |= changed,
             Err(error) => {
-                self.ui.status = error;
+                self.ui.status = error.to_string();
                 self.dirty = true;
             }
         }
     }
 
-    fn advance(&mut self, now: Instant, other_input: &mut bool) -> Option<Result<(), String>> {
+    fn advance(
+        &mut self,
+        now: Instant,
+        other_input: &mut bool,
+    ) -> Option<Result<(), backend::QuitError>> {
         let binding_context = crate::ui_ops::keybindings::context(&self.ui);
         self.dirty |= self.ui.chords.expire(
             binding_context,
@@ -450,7 +467,7 @@ impl TerminalLoop<'_> {
         None
     }
 
-    fn poll_quit(&mut self, now: Instant) -> Option<Result<(), String>> {
+    fn poll_quit(&mut self, now: Instant) -> Option<Result<(), backend::QuitError>> {
         if let Some(stopped) = crate::ui_ops::quit::poll(
             &mut self.ui.quit,
             self.backend,
@@ -469,7 +486,7 @@ impl TerminalLoop<'_> {
                     return Some(Ok(()));
                 }
                 Err(error) => {
-                    self.ui.status = error;
+                    self.ui.status = error.to_string();
                     self.dirty = true;
                 }
             }

@@ -9,7 +9,7 @@ const RECEIPT_BYTES: usize = 64 * 1024;
 const SIDE_BYTES: usize = 8 * 1024;
 const SIDE_LINES: usize = 128;
 
-pub(super) fn prepare(root: &Path, plan: &PatchPlan) -> Result<Vec<Value>, String> {
+pub(super) fn prepare(root: &Path, plan: &PatchPlan) -> Result<Vec<Value>, PatchError> {
     // The checkpoint owner already derives exact postimages for every step.
     // Reuse it rather than interpreting the patch a second way for display.
     let planned = receipt::planned_images(root, plan)?;
@@ -65,29 +65,30 @@ pub(super) fn prepare(root: &Path, plan: &PatchPlan) -> Result<Vec<Value>, Strin
     for (path, hash) in originals {
         let path = path
             .strip_prefix(root)
-            .map_err(|_| "diff path escaped workspace")?;
+            .map_err(|_| PatchError::DiffPathEscaped)?;
         let before = if let Some(hash) = hash {
-            let (_, bytes) = source_content(root, path.to_str().ok_or("diff path is not UTF-8")?)?;
+            let (_, bytes) =
+                source_content(root, path.to_str().ok_or(PatchError::DiffPathNotUtf8)?)?;
             source_bytes = source_bytes.saturating_add(bytes.len());
             if source_bytes > SOURCE_BYTES {
-                return Err("diff preimage byte limit".into());
+                return Err(PatchError::DiffPreimageBound);
             }
             if !sha256(&bytes).eq_ignore_ascii_case(hash) {
-                return Err("diff preimage differs from approved snapshot".into());
+                return Err(PatchError::DiffPreimageChanged);
             }
             Some(bytes)
         } else {
             None
         };
-        let next = after.get(path).ok_or("diff postimage absent")?;
+        let next = after.get(path).ok_or(PatchError::DiffPostimageMissing)?;
         let mut file = metadata(&path_text(path), before.as_deref(), *next);
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
+        let bytes = serde_json::to_vec(&file).map_err(PatchError::Json)?.len();
         if bytes > remaining {
             file["diff"] = Value::Null;
             file["patchOmitted"] = true.into();
             file["omittedReason"] = "diff receipt byte limit".into();
         }
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?.len();
+        let bytes = serde_json::to_vec(&file).map_err(PatchError::Json)?.len();
         remaining = remaining.saturating_sub(bytes);
         files.push(file);
     }

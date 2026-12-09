@@ -1,6 +1,7 @@
 //! Publish committed stream content through the bounded live hub.
-use super::tool_events::{ToolPublicationError, ToolReadError};
+use super::tool_events::ToolPublicationError;
 use super::*;
+use crate::dogfood::continuation::progress::{self, ProgressError};
 
 /// What a refusal for size alone says: the public content, or the frame
 /// that would carry it, outgrew its bound. Every frame already queued is
@@ -52,27 +53,16 @@ impl LiveSink {
         let session = self.session.clone();
         let progress = self
             .access
-            .read_blocking::<_, ToolReadError>(move |inbox| {
+            .read_blocking::<_, ProgressError>(move |inbox| {
                 let parent = match named {
                     Ok(parent) => Some(parent),
-                    Err(call) => crate::dogfood::continuation::progress::parent(
-                        inbox.store(),
-                        &session,
-                        &call,
-                    )
-                    .map_err(ToolReadError)?,
+                    Err(call) => progress::parent(inbox.store(), &session, &call)?,
                 };
                 let Some(parent) = parent else {
                     return Ok(None);
                 };
-                Ok(crate::dogfood::continuation::progress::snapshot(
-                    inbox.store(),
-                    &session,
-                    &parent,
-                    true,
-                )
-                .map_err(ToolReadError)?
-                .map(|metadata| (parent, metadata)))
+                Ok(progress::snapshot(inbox.store(), &session, &parent, true)?
+                    .map(|metadata| (parent, metadata)))
             })?;
         let Some((parent, metadata)) = progress else {
             return Ok(());

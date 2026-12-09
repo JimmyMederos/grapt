@@ -26,7 +26,8 @@ pub(super) fn materialize(
             if row.version.value() != 1 {
                 return Err(corrupt("unknown inherited mail presentation version"));
             }
-            let capture = OperationMailPresented::decode(&row.data).map_err(corrupt)?;
+            let capture = OperationMailPresented::decode(&row.data)
+                .map_err(SessionLifecycleError::ForkMailPresentation)?;
             let source = i64::try_from(capture.source_seq.value())
                 .map_err(|_| corrupt("inherited mail source exceeds SQLite range"))?;
             if capture.session != *parent || source >= row.seq {
@@ -51,7 +52,8 @@ pub(super) fn materialize(
             {
                 return Err(corrupt("inherited mail differs from its captured source"));
             }
-            let text = grapt_store::operation_mail::render_quoted_input(&data).map_err(corrupt)?;
+            let text = grapt_store::operation_mail::quote_input(&data)
+                .map_err(SessionLifecycleError::ForkMailQuote)?;
             // This becomes an ordinary historical synthetic input; retain that
             // owner's text bound as well as the fork's row and total bounds.
             if text.len() > 256 * 1024 {

@@ -37,7 +37,7 @@ pub(super) fn prepare(
     credentials: &[String],
     session: &SessionId,
     msys_session_granted: bool,
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, mcp_call::EffectFailure> {
     ensure_supported(tool)?;
     if tool == SHELL_TOOL {
         // Configuration is read-only; bounded shell output remains in pipes.
@@ -50,7 +50,8 @@ pub(super) fn prepare(
             credentials,
             session,
             msys_session_granted,
-        );
+        )
+        .map_err(mcp_call::EffectFailure::from);
     }
     // Neither plugins nor published external routes participate, including
     // before/after callbacks and plugin-originated integration commands.
@@ -74,7 +75,9 @@ pub(super) fn run_coding(
     // Bypass Workspace::open entirely: it provisions a filesystem restore
     // journal even with a memory artifact backend. No before-images or patch
     // receipts are retained, so file undo cannot be offered for these effects.
-    let output = coding::run(root, target, input).map_err(mcp_call::EffectFailure::from)?;
+    let output = coding::run(root, target, input).map_err(|error| {
+        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+    })?;
     if matches!(
         target,
         coding::CodingTarget::Write(_)
@@ -125,7 +128,7 @@ mod tests {
             )
             .err()
             .ok_or("unsafe tool prepared")?;
-            assert!(error.contains("no effect ran"));
+            assert!(error.detail.contains("no effect ran"));
         }
         assert!(!service.exists());
         Ok(())
@@ -147,7 +150,8 @@ mod tests {
             &[],
             &session,
             false,
-        )?;
+        )
+        .map_err(|error| error.detail)?;
         let EffectTarget::Coding(target) = prepared.target else {
             return Err("patch did not prepare coding target".into());
         };

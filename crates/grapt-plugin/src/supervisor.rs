@@ -136,17 +136,14 @@ impl PluginHostContext {
 }
 
 pub trait PluginHost: Send + Sync + 'static {
-    /// One host operation from one bridge process. The `Err` text is wire
-    /// payload: it is serialized verbatim (bounded to 4096 bytes) into the
-    /// bridge's host-response frame, so this seam is deliberately a plain
-    /// string rather than a typed error. The product host implements it
-    /// with its own domain diagnostics.
+    /// One host operation from one bridge process. Implementations return
+    /// their domain error. The bridge renders it when it writes the reply.
     fn call(
         &self,
         context: &PluginHostContext,
         operation: HostOperation,
         payload: Value,
-    ) -> Result<Value, String>;
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>>;
 
     fn generation_closed(&self, _generation: PluginGenerationId) {}
 }
@@ -154,16 +151,18 @@ pub trait PluginHost: Send + Sync + 'static {
 #[derive(Debug)]
 struct RefusingPluginHost;
 
+#[derive(Debug, thiserror::Error)]
+#[error("plugin host operation {0:?} is unavailable")]
+struct UnavailableHostOperation(HostOperation);
+
 impl PluginHost for RefusingPluginHost {
     fn call(
         &self,
         _context: &PluginHostContext,
         operation: HostOperation,
         _payload: Value,
-    ) -> Result<Value, String> {
-        Err(format!(
-            "plugin host operation {operation:?} is unavailable"
-        ))
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err(Box::new(UnavailableHostOperation(operation)))
     }
 }
 

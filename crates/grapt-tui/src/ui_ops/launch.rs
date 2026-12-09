@@ -34,7 +34,7 @@ pub fn finish(ui: &mut Ui, backend: &Backend) -> bool {
             ui.pending = Some(text);
             ui.status = "Submitting seat startup prompt".into();
         }
-        Err(error) => ui.status = error,
+        Err(error) => ui.status = error.to_string(),
     }
     true
 }

@@ -311,7 +311,7 @@ impl Driver<'_> {
                 self.settle_submissions();
             }
             Some(Err(notice)) => {
-                self.status = notice;
+                self.status = notice.to_string();
                 self.publish = true;
             }
             None => {}
@@ -383,9 +383,7 @@ impl Driver<'_> {
         if self.lane.submitting() {
             self.closing.push(reply);
         } else if self.imports.busy() {
-            let _ = reply.try_send(Err(
-                "Import is still running; wait for its result before closing.".into(),
-            ));
+            let _ = reply.try_send(Err(crate::backend::QuitError::ImportRunning));
         } else if let Some(session) = started {
             // The prompt's own Session, wherever the selection is now.
             self.status = self.stops.dispatch(

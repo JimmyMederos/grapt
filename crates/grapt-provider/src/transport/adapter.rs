@@ -324,11 +324,8 @@ impl ProviderAdapter {
         let family = input.request.family();
 
         verify_scope(&input, family)?;
-        let projected = request_body(&input, self.compatible_protocol).map_err(|reason| {
-            CodexError::RequestBuild {
-                reason: reason.to_owned(),
-            }
-        })?;
+        let projected = request_body(&input, self.compatible_protocol)
+            .map_err(CodexError::RequestProjection)?;
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
         })?;
@@ -529,7 +526,7 @@ pub fn placement_for(family: ProtocolFamily) -> CredentialPlacement {
 fn request_body(
     input: &AttemptInput,
     compatible: crate::CompatibleProtocol,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<serde_json::Value, crate::RequestEncodingError> {
     crate::RequestEncoding::new(
         compatible,
         input.endpoint.cloudflare().cloned(),

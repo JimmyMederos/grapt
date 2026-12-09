@@ -33,7 +33,7 @@ pub struct Highlighter {
     pending: Vec<Key>,
     cached: VecDeque<(Key, Vec<Line<'static>>)>,
     failed: bool,
-    error: Option<String>,
+    error: Option<HighlightError>,
     remaining: usize,
 }
 
@@ -66,6 +66,18 @@ impl Drop for NotifyOnExit {
     }
 }
 
+/// Why syntax highlighting fell back to plain text.
+#[derive(Debug, thiserror::Error)]
+pub enum HighlightError {
+    #[error("Syntax highlighting unavailable: {0}")]
+    Unavailable(#[source] std::io::Error),
+    #[error("Syntax highlighting worker stopped; showing plain text")]
+    Stopped,
+}
+
+/// A bundled grammar or theme dump that would not load.
+type DumpError = Box<dyn std::error::Error>;
+
 impl Highlighter {
     /// Completion paints cannot renew this budget, even when a source contains
     /// more distinct fences than the cache holds. Overflow stays plain until
@@ -78,7 +90,7 @@ impl Highlighter {
         self.wake = Some(wake);
     }
 
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), std::io::Error> {
         let (requests, input) = mpsc::sync_channel::<Key>(MAX_PENDING);
         let (output, results) = mpsc::sync_channel(MAX_PENDING);
         let wake = self.wake.clone();
@@ -119,8 +131,7 @@ impl Highlighter {
                         }
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            })?;
         self.worker = Some(Worker { requests, results });
         Ok(())
     }
@@ -148,7 +159,7 @@ impl Highlighter {
         if self.worker.is_none() {
             if let Err(error) = self.start() {
                 self.failed = true;
-                self.error = Some(format!("Syntax highlighting unavailable: {error}"));
+                self.error = Some(HighlightError::Unavailable(error));
                 return None;
             }
         }
@@ -161,15 +172,14 @@ impl Highlighter {
                 Err(mpsc::TrySendError::Full(_)) => {}
                 Err(mpsc::TrySendError::Disconnected(_)) => {
                     self.failed = true;
-                    self.error =
-                        Some("Syntax highlighting worker stopped; showing plain text".into());
+                    self.error = Some(HighlightError::Stopped);
                 }
             }
         }
         None
     }
 
-    pub fn refresh(&mut self) -> Result<bool, String> {
+    pub fn refresh(&mut self) -> Result<bool, HighlightError> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
@@ -191,7 +201,7 @@ impl Highlighter {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         self.failed = true;
-                        return Err("Syntax highlighting worker stopped; showing plain text".into());
+                        return Err(HighlightError::Stopped);
                     }
                 }
             }
@@ -214,21 +224,21 @@ pub fn plain(source: &str, palette: Palette) -> Vec<Line<'static>> {
 
 /// Every bundled grammar as one set. Each grammar's contexts stay compressed
 /// until a fence in that language is highlighted.
-fn grammars() -> Result<SyntaxSet, String> {
+fn grammars() -> Result<SyntaxSet, DumpError> {
     syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
         env!("OUT_DIR"),
         "/grammars.bin"
     )))
-    .map_err(|e| e.to_string())
+    .map_err(DumpError::from)
 }
 
-fn theme(light: bool) -> Result<ThemeSet, String> {
+fn theme(light: bool) -> Result<ThemeSet, DumpError> {
     let bytes: &[u8] = if light {
         include_bytes!(concat!(env!("OUT_DIR"), "/theme-light.bin"))
     } else {
         include_bytes!(concat!(env!("OUT_DIR"), "/theme-dark.bin"))
     };
-    syntect::dumps::from_uncompressed_data(bytes).map_err(|e| e.to_string())
+    syntect::dumps::from_uncompressed_data(bytes).map_err(DumpError::from)
 }
 
 fn render(key: &Key, syntaxes: &SyntaxSet, themes: &ThemeSet) -> Vec<Line<'static>> {

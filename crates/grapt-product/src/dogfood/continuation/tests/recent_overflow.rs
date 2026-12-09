@@ -172,7 +172,7 @@ fn a_latest_exchange_past_the_budget_alone_is_refused() -> Result<(), String> {
     .err()
     .ok_or("an exchange past the budget was published")?;
     assert_eq!(
-        error,
+        error.to_string(),
         "the latest recent exchange exceeds the request context bound"
     );
     Ok(())
@@ -277,7 +277,7 @@ fn a_walk_that_reaches_the_read_start_is_refused() -> Result<(), String> {
     .err()
     .ok_or("a walk past the read start was published")?;
     assert_eq!(
-        error,
+        error.to_string(),
         "the latest recent exchange exceeds the request context bound"
     );
     Ok(())
@@ -329,7 +329,7 @@ fn starts_over_row(
         .map_err(|error| error.to_string())?;
     }
     on_fixture(&fixture, |inbox, _, session| {
-        user_inputs_after(inbox.store(), session, 0, 1)
+        user_inputs_after(inbox.store(), session, 0, 1).map_err(String::from)
     })
 }
 

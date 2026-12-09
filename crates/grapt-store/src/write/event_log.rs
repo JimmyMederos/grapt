@@ -754,7 +754,7 @@ fn validate_append_payload(input: &AppendInput<'_>) -> Result<(), WriteError> {
                 reason: "unsupported operation mail version".into(),
             });
         }
-        crate::event::operation_mail_presented::OperationMailPresented::decode_typed(input.data)
+        crate::event::operation_mail_presented::OperationMailPresented::decode(input.data)
             .map_err(WriteError::OperationMailCapture)?;
     }
     Ok(())

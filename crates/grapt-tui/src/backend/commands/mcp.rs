@@ -4,6 +4,27 @@ use crate::backend::step::Turn;
 use grapt_api::u3a::McpContentRequestDto;
 use grapt_client::{client::McpContent, Accepted, Client, ClientError, Connection, Done};
 
+/// Why an MCP content or prompt command could not become a request.
+#[derive(Debug, thiserror::Error)]
+enum McpCommandError {
+    #[error("{0}")]
+    Split(#[from] crate::slash::expand::SplitError),
+    #[error("{0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("Use /mcp resources <server> or /mcp read/pin/unpin <server> <uri>; quote names or URIs containing spaces.")]
+    Usage,
+    #[error("Use name=value for every named prompt argument; draft kept.")]
+    UnnamedArgument,
+    #[error("Unknown prompt argument {0}; draft kept.")]
+    UnknownArgument(String),
+    #[error("Duplicate prompt argument {0}; draft kept.")]
+    DuplicateArgument(String),
+    #[error("Too many prompt arguments; quote multiword values. Draft kept.")]
+    TooManyArguments,
+    #[error("Prompt needs argument <{0}>; draft kept.")]
+    MissingArgument(String),
+}
+
 pub(super) const STAGED_IMAGES: &str = "MCP content commands cannot include staged images. Send or remove the images first; draft kept.";
 
 pub(super) fn content_command<C: Connection>(
@@ -23,18 +44,28 @@ pub(super) fn content_command<C: Connection>(
         done.notice = STAGED_IMAGES.into();
         return true;
     }
-    let request = (|| -> Result<_, String> {
+    let request = (|| -> Result<_, McpCommandError> {
         let words = crate::slash::expand::split(args)?;
         match words.as_slice() {
-            [action, server] if action == "resources" => Ok((server.clone(), McpContentRequestDto::Resources {})),
-            [action, server, uri] if action == "pin" || action == "unpin" => Ok((server.clone(), serde_json::from_value(serde_json::json!({"action":"pin_resource", "uri":uri,"pinned":action == "pin"})).map_err(|error| error.to_string())?)),
-            [action, server, uri] if action == "read" => Ok((server.clone(), serde_json::from_value(serde_json::json!({"action":"read_resource", "uri":uri})).map_err(|error| error.to_string())?)),
-            _ => Err("Use /mcp resources <server> or /mcp read/pin/unpin <server> <uri>; quote names or URIs containing spaces.".into()),
+            [action, server] if action == "resources" => {
+                Ok((server.clone(), McpContentRequestDto::Resources {}))
+            }
+            [action, server, uri] if action == "pin" || action == "unpin" => Ok((
+                server.clone(),
+                serde_json::from_value(
+                    serde_json::json!({"action":"pin_resource", "uri":uri,"pinned":action == "pin"}),
+                )?,
+            )),
+            [action, server, uri] if action == "read" => Ok((
+                server.clone(),
+                serde_json::from_value(serde_json::json!({"action":"read_resource", "uri":uri}))?,
+            )),
+            _ => Err(McpCommandError::Usage),
         }
     })();
     match request {
         Ok((server, request)) => begin_content(client, &server, request, done),
-        Err(error) => done.notice = error,
+        Err(error) => done.notice = error.to_string(),
     }
     true
 }
@@ -49,18 +80,18 @@ pub(super) fn prompt<C: Connection>(
         serde_json::from_value(
             serde_json::json!({"action":"prompt","name":binding.name,"arguments":arguments}),
         )
-        .map_err(|error| error.to_string())
+        .map_err(McpCommandError::from)
     });
     match request {
         Ok(request) => begin_content(client, &binding.server, request, done),
-        Err(error) => done.notice = error,
+        Err(error) => done.notice = error.to_string(),
     }
 }
 
 fn arguments(
     binding: &grapt_client::wire::McpPrompt,
     args: &str,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
+) -> Result<std::collections::BTreeMap<String, String>, McpCommandError> {
     let words = crate::slash::expand::split(args)?;
     let named = words.iter().any(|word| {
         word.split_once('=')
@@ -71,17 +102,17 @@ fn arguments(
         for word in words {
             let (name, value) = word
                 .split_once('=')
-                .ok_or("Use name=value for every named prompt argument; draft kept.")?;
+                .ok_or(McpCommandError::UnnamedArgument)?;
             if !binding.arguments.iter().any(|arg| arg.name == name) {
-                return Err(format!("Unknown prompt argument {name}; draft kept."));
+                return Err(McpCommandError::UnknownArgument(name.to_owned()));
             }
             if values.insert(name.to_owned(), value.to_owned()).is_some() {
-                return Err(format!("Duplicate prompt argument {name}; draft kept."));
+                return Err(McpCommandError::DuplicateArgument(name.to_owned()));
             }
         }
     } else {
         if words.len() > binding.arguments.len() {
-            return Err("Too many prompt arguments; quote multiword values. Draft kept.".into());
+            return Err(McpCommandError::TooManyArguments);
         }
         values.extend(
             binding
@@ -93,7 +124,7 @@ fn arguments(
     }
     for arg in &binding.arguments {
         if arg.required && values.get(&arg.name).is_none_or(|value| value.is_empty()) {
-            return Err(format!("Prompt needs argument <{}>; draft kept.", arg.name));
+            return Err(McpCommandError::MissingArgument(arg.name.clone()));
         }
     }
     Ok(values)
@@ -272,8 +303,8 @@ pub(in crate::backend) fn complete<C: Connection>(
 mod tests {
     use super::*;
     #[test]
-    fn declared_arguments_keep_quoted_code_and_refuse_ambiguous_named_values() -> Result<(), String>
-    {
+    fn declared_arguments_keep_quoted_code_and_refuse_ambiguous_named_values(
+    ) -> crate::test_support::Result {
         let binding = grapt_client::wire::McpPrompt {
             server: "book".into(),
             name: "review".into(),

@@ -589,14 +589,16 @@ async fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Resu
     assert_eq!(
         continuation
             .confirmed_usage(&attempt)
-            .map(|usage| usage.input),
-        Ok(Some(41))
+            .map_err(|error| error.to_string())?
+            .input,
+        Some(41)
     );
     assert_eq!(
         continuation
             .confirmed_usage(&foreign)
-            .map(|usage| usage.input),
-        Ok(Some(99))
+            .map_err(|error| error.to_string())?
+            .input,
+        Some(99)
     );
     append_malformed_session_event(
         &fixture,
@@ -610,6 +612,93 @@ async fn swr_c4_prior_attempt_usage_ignores_unrelated_session_lifetime() -> Resu
         .confirmed_usage(&attempt)
         .map_err(|error| format!("a malformed sibling row hid this attempt: {error:?}"))?;
     assert_eq!(confirmed.input, Some(41));
+    Ok(())
+}
+
+#[tokio::test]
+async fn admission_keeps_usage_read_and_reconciliation_causes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::dogfood::continuation::admission::ConfirmedUsageError;
+    use grapt_runtime::provider_source::ContextAdmissionRefusal;
+    use grapt_store::event::session_message::UsageObservedFact;
+    use grapt_types::{AttemptUsage, ContextFailure, UsageObservationPhase};
+    use std::error::Error;
+
+    let fixture = seeded("admission-usage-causes")?;
+    fixture.record_exchange().await?;
+    let reason = ContextAdmissionRefusal::Context(ContextFailure::CompactionFailed).to_string();
+
+    // Conflicts are reconciled only after the durable read succeeds. The
+    // second case exceeds the per-attempt read bound before reconciliation.
+    for (name, count) in [("conflict", 2), ("read_bound", 65)] {
+        let mut plan = product_plan(&fixture, fixture.input.clone(), "use the tool")?;
+        let planned = plan.plan(
+            StepNumber::new(2).ok_or("step")?,
+            1,
+            grapt_runtime::HistoryGeneration::new(1),
+        )?;
+        assert_eq!(plan.context_admission(&planned)?, None);
+        let attempt = PhysicalAttemptId::new(name).ok_or("attempt ID")?;
+        let (session, recorded_attempt) = (fixture.session.clone(), attempt.clone());
+        fixture.on_writer(move |inbox| -> Result<(), String> {
+            let aggregate = AggregateId::Session(session.clone());
+            let held = inbox.store().held_writers();
+            let tx = inbox
+                .store_mut()
+                .governed_transaction()
+                .map_err(|error| error.to_string())?;
+            for index in 0..count {
+                let event: EventId = format!("evt_usage_{name}_{index}")
+                    .parse()
+                    .map_err(|error: grapt_types::IdError| error.to_string())?;
+                let usage = AttemptUsage::observed(
+                    UsageField::reported(
+                        TokenCount::new(index).map_err(|error| error.to_string())?,
+                    ),
+                    UsageField::ABSENT,
+                    UsageField::ABSENT,
+                    UsageField::ABSENT,
+                    UsageField::ABSENT,
+                    UsageField::ABSENT,
+                    UsageField::ABSENT,
+                    UsageObservationPhase::Terminal,
+                );
+                grapt_store::session_message::record_observed(
+                    &tx,
+                    &session,
+                    &event,
+                    held.token(&aggregate).map_err(|error| error.to_string())?,
+                    FixedClock.now().as_millis(),
+                    &UsageObservedFact::new(recorded_attempt.clone(), usage),
+                    &mut [],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            tx.commit().map_err(|error| error.to_string())?.discard();
+            Ok(())
+        })??;
+        plan.admitted(&attempt);
+        let refusal = plan
+            .context_admission(&planned)
+            .err()
+            .ok_or("admission accepted bad usage")?;
+        assert_eq!(refusal.to_string(), reason);
+        let usage = refusal
+            .source()
+            .and_then(|cause| cause.downcast_ref::<ConfirmedUsageError>())
+            .ok_or("admission lost its usage error")?;
+        let cause = usage.source().ok_or("usage lost its underlying cause")?;
+        if name == "conflict" {
+            assert!(matches!(usage, ConfirmedUsageError::ConflictingUsage(_)));
+            assert!(cause.is::<grapt_types::usage::UsageReconciliationError>());
+        } else {
+            assert!(matches!(usage, ConfirmedUsageError::UnreadableHistory(_)));
+            assert!(matches!(
+                cause.downcast_ref::<grapt_session::HistoryReadError>(),
+                Some(grapt_session::HistoryReadError::AttemptUsageTooLong { .. })
+            ));
+        }
+    }
     Ok(())
 }
 

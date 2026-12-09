@@ -2,7 +2,7 @@ use super::{Environment, Policy, MAX_ENTRIES, MAX_VALUE_BYTES};
 use grapt_types::SessionId;
 use std::ffi::{OsStr, OsString};
 
-fn policy(raws: &[&str]) -> Result<Policy, String> {
+fn policy(raws: &[&str]) -> Result<Policy, Box<dyn std::error::Error>> {
     let documents = raws
         .iter()
         .map(|raw| {
@@ -11,7 +11,7 @@ fn policy(raws: &[&str]) -> Result<Policy, String> {
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Policy::from_user_values(documents.iter())
+    Ok(Policy::from_user_values(documents.iter())?)
 }
 
 fn parent(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
@@ -22,7 +22,8 @@ fn parent(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 }
 
 #[test]
-fn credentials_cannot_be_restored_by_overrides_or_include_filters() -> Result<(), String> {
+fn credentials_cannot_be_restored_by_overrides_or_include_filters(
+) -> Result<(), Box<dyn std::error::Error>> {
     let policy = policy(&[
         r#"{"provider":{"credential":"env:PROVIDER_SESSION"},"shell_environment_policy":{
       "set":{"mixed_Key":"secret-sentinel","some_SECRET":"secret-sentinel","auth_toKen":"secret-sentinel",
@@ -54,7 +55,8 @@ fn credentials_cannot_be_restored_by_overrides_or_include_filters() -> Result<()
 }
 
 #[test]
-fn launcher_identity_cannot_be_restored_by_overrides_or_include_filters() -> Result<(), String> {
+fn launcher_identity_cannot_be_restored_by_overrides_or_include_filters(
+) -> Result<(), Box<dyn std::error::Error>> {
     let policy = policy(
         &[r#"{"shell_environment_policy":{"include_only":["*"],"set":{
         "STATEENGINE_AGENT_ID":"identity-sentinel",
@@ -84,7 +86,7 @@ fn launcher_identity_cannot_be_restored_by_overrides_or_include_filters() -> Res
 
 #[test]
 fn loaded_credential_name_stays_private_after_configuration_reference_is_removed(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut policy =
         policy(&[r#"{"shell_environment_policy":{"set":{"UNUSUAL_AUTH":"sentinel"}}}"#])?;
     policy.credentials = vec!["unusual_auth".into()];
@@ -102,7 +104,8 @@ fn loaded_credential_name_stays_private_after_configuration_reference_is_removed
 }
 
 #[test]
-fn ordered_config_filters_and_overrides_follow_codex_order() -> Result<(), String> {
+fn ordered_config_filters_and_overrides_follow_codex_order(
+) -> Result<(), Box<dyn std::error::Error>> {
     let policy = policy(&[
         r#"{"shell_environment_policy":{"inherit":"none","set":{"PATH":"base","BASE":"kept"},"exclude":["*NO*"]}}"#,
         r#"{"shell_environment_policy":{"inherit":"all","exclude":["remove_*"],"set":{"PATH":"project","RESTORED":"override"},"include_only":["p?th","BASE","RESTORED"]}}"#,
@@ -129,12 +132,13 @@ fn ordered_config_filters_and_overrides_follow_codex_order() -> Result<(), Strin
     Ok(())
 }
 
-fn policy_for_none() -> Result<Policy, String> {
+fn policy_for_none() -> Result<Policy, Box<dyn std::error::Error>> {
     policy(&[r#"{"shell_environment_policy":{"inherit":"none","set":{"ONLY":"explicit"}}}"#])
 }
 
 #[test]
-fn core_and_windows_names_preserve_path_and_respect_case() -> Result<(), String> {
+fn core_and_windows_names_preserve_path_and_respect_case() -> Result<(), Box<dyn std::error::Error>>
+{
     let policy =
         policy(&[r#"{"shell_environment_policy":{"inherit":"core","set":{"PATH":"override"}}}"#])?;
     for windows in [false, true] {
@@ -166,7 +170,8 @@ fn core_and_windows_names_preserve_path_and_respect_case() -> Result<(), String>
 }
 
 #[test]
-fn malformed_or_oversized_configuration_refuses_without_echoing_values() -> Result<(), String> {
+fn malformed_or_oversized_configuration_refuses_without_echoing_values(
+) -> Result<(), Box<dyn std::error::Error>> {
     for raw in [
         r#"{"shell_environment_policy":null}"#,
         r#"{"shell_environment_policy":{"inherit":"sentinel-private"}}"#,
@@ -178,7 +183,7 @@ fn malformed_or_oversized_configuration_refuses_without_echoing_values() -> Resu
         let Err(error) = policy(&[raw]) else {
             return Err("malformed environment policy accepted".into());
         };
-        assert!(!error.contains("sentinel-private"));
+        assert!(!error.to_string().contains("sentinel-private"));
     }
     let huge = "x".repeat(MAX_VALUE_BYTES + 1);
     assert!(Environment::from_parent(
@@ -198,7 +203,8 @@ fn malformed_or_oversized_configuration_refuses_without_echoing_values() -> Resu
 
 #[cfg(unix)]
 #[test]
-fn non_utf8_values_survive_without_non_utf8_name_bypass() -> Result<(), String> {
+fn non_utf8_values_survive_without_non_utf8_name_bypass() -> Result<(), Box<dyn std::error::Error>>
+{
     use std::os::unix::ffi::OsStringExt;
     let bytes = OsString::from_vec(vec![0xff]);
     let env = Environment::from_parent(
@@ -215,7 +221,8 @@ fn non_utf8_values_survive_without_non_utf8_name_bypass() -> Result<(), String> 
 }
 
 #[test]
-fn runtime_session_replaces_launcher_identity_after_every_policy_filter() -> Result<(), String> {
+fn runtime_session_replaces_launcher_identity_after_every_policy_filter(
+) -> Result<(), Box<dyn std::error::Error>> {
     for inherit in ["all", "core", "none"] {
         let policy = policy(&[&format!(
             r#"{{"shell_environment_policy":{{"inherit":"{inherit}","exclude":["*"],"include_only":["CODEX_THREAD_ID","CLAUDE_CODE_SESSION_ID"],"set":{{"SECODE_SESSION_ID":"launcher-session","STATEENGINE_SEAT_SURFACE":"codex","STATEENGINE_AGENT_ID":"launcher-agent","CODEX_THREAD_ID":"launcher-codex","CLAUDE_CODE_SESSION_ID":"launcher-claude"}}}}}}"#

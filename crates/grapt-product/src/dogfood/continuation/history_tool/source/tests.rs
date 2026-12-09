@@ -1,4 +1,4 @@
-use super::history_snapshot;
+use super::{history_snapshot, HistoryPageError};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::gateway::GatewayError;
 use grapt_store::read_pool::{READ_CAPACITY, READ_WAIT};
@@ -63,7 +63,14 @@ async fn history_tool_reports_busy_without_waiting_for_the_shared_writer(
         result = history.as_mut() => panic!("reader did not wait for capacity: {result:?}"),
     }
     let answer = history.await;
-    assert_eq!(answer, Err(GatewayError::Busy.to_string()));
+    assert!(matches!(
+        &answer,
+        Err(HistoryPageError::GatewayFailed(GatewayError::Busy))
+    ));
+    assert_eq!(
+        answer.map_err(String::from),
+        Err(GatewayError::Busy.to_string())
+    );
     release.send(())?;
     writer.await??;
     Ok(())

@@ -44,7 +44,7 @@ impl LiveExecutor {
             let active = self
                 .active
                 .register(session.clone(), execution.clone(), max)
-                .map_err(ExecutionRefusal::Run)?;
+                .map_err(ExecutionRefusal::run_source)?;
             let location = self
                 .location
                 .resolved(&session)
@@ -151,7 +151,7 @@ impl LiveExecutor {
                         .map(|_| ())
                         .map_err(|reason| grapt_runtime::CoordinatorError::Run {
                             session: session.as_str().into(),
-                            reason,
+                            reason: reason.to_string(),
                         });
                 (Some(hooks), started)
             }

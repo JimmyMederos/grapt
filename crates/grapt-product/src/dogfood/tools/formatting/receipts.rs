@@ -1,7 +1,7 @@
 //! Original-to-final display receipts, independent of durable checkpoint ownership.
 use super::*;
 use std::io::Read;
-pub(super) type Originals = BTreeMap<PathBuf, Result<Vec<u8>, String>>;
+pub(super) type Originals = BTreeMap<PathBuf, Result<Vec<u8>, ReceiptError>>;
 
 impl Context<'_> {
     pub(super) fn preimages(&self, planned: &PlannedSteps) -> Originals {
@@ -25,19 +25,20 @@ impl Context<'_> {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         return Ok(Vec::new())
                     }
-                    Err(_) => return Err("formatter diff preimage metadata unavailable".into()),
+                    Err(error) => return Err(ReceiptError::Metadata(error)),
                     Ok(_) => {}
                 }
-                let requested = path.to_str().ok_or("formatter diff path is not UTF-8")?;
-                let target = resolve_existing(self.root, requested, true)?;
+                let requested = path.to_str().ok_or(ReceiptError::PathNotUtf8)?;
+                let target = paths::resolve_existing_typed(self.root, requested, true)
+                    .map_err(ReceiptError::PathResolution)?;
                 let mut bytes = Vec::new();
                 coding::patch::open_stage(&target)
-                    .map_err(|_| "formatter diff preimage open failed")?
+                    .map_err(ReceiptError::Open)?
                     .take((remaining as u64).min(FILE_EFFECT_MAX_BYTES) + 1)
                     .read_to_end(&mut bytes)
-                    .map_err(|_| "formatter diff preimage read failed")?;
+                    .map_err(ReceiptError::Read)?;
                 if bytes.len() > remaining || bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
-                    return Err("formatter diff preimages exceed byte bound".into());
+                    return Err(ReceiptError::PreimagesBound);
                 }
                 remaining -= bytes.len();
                 Ok(bytes)
@@ -50,14 +51,14 @@ impl Context<'_> {
 
 pub(super) fn metadata(
     path: &Path,
-    original: Option<&Result<Vec<u8>, String>>,
+    original: Option<&Result<Vec<u8>, ReceiptError>>,
     after: &[u8],
 ) -> Value {
     let before = match original {
         Some(Ok(before)) => before,
         _ => {
             return json!({"relativePath":path,"patchOmitted":true,"countsAvailable":false,"diff":null,
-            "omittedReason":original.and_then(|result| result.as_ref().err()).map(String::as_str).unwrap_or("formatter diff preimage absent")})
+            "omittedReason":original.and_then(|result| result.as_ref().err()).map(ToString::to_string).unwrap_or_else(|| "formatter diff preimage absent".into())})
         }
     };
     let path = path.to_string_lossy();
@@ -68,14 +69,14 @@ pub(super) fn annotate(
     output: &[u8],
     feedback: Vec<Value>,
     images: &BTreeMap<PathBuf, Vec<u8>>,
-) -> Result<Vec<u8>, String> {
-    let mut value: Value = serde_json::from_slice(output).map_err(|e| e.to_string())?;
+) -> Result<Vec<u8>, ReceiptError> {
+    let mut value: Value = serde_json::from_slice(output).map_err(ReceiptError::Json)?;
     if value.get("files").is_none() {
         value["files"] = json!([]);
     }
     let files = value["files"]
         .as_array_mut()
-        .ok_or("file result files is not an array")?;
+        .ok_or(ReceiptError::FilesNotArray)?;
     for file in feedback.iter().filter_map(|item| item.get("file")) {
         if let Some(existing) = files
             .iter_mut()
@@ -94,5 +95,25 @@ pub(super) fn annotate(
         }
     }
     value["formatting"] = feedback.into();
-    serde_json::to_vec(&value).map_err(|e| e.to_string())
+    serde_json::to_vec(&value).map_err(ReceiptError::Json)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReceiptError {
+    #[error("formatter diff path is not UTF-8")]
+    PathNotUtf8,
+    #[error("formatter diff preimages exceed byte bound")]
+    PreimagesBound,
+    #[error("file result files is not an array")]
+    FilesNotArray,
+    #[error("formatter diff preimage metadata unavailable")]
+    Metadata(#[source] std::io::Error),
+    #[error("formatter diff preimage open failed")]
+    Open(#[source] std::io::Error),
+    #[error("formatter diff preimage read failed")]
+    Read(#[source] std::io::Error),
+    #[error("{0}")]
+    PathResolution(#[source] paths::ResolveError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }

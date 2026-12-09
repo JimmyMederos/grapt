@@ -234,3 +234,26 @@ async fn history_reads_answer_while_the_writer_is_held() -> TestResult {
     assert!(!page.is_empty(), "the history read answered nothing");
     Ok(())
 }
+
+#[test]
+fn a_missing_writer_record_keeps_its_session_store_cause() -> TestResult {
+    use std::error::Error;
+    let fixture = fixture(false)?;
+    let missing = "ses_missing".parse()?;
+    let error = fixture
+        .app
+        .get_record(&missing)
+        .err()
+        .ok_or("session unexpectedly exists")?;
+    let port = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<grapt_runtime::SessionPortError>())
+        .ok_or("record refusal lost its port error")?;
+    assert_eq!(error.to_string(), port.to_string());
+    assert!(matches!(
+        port.source()
+            .and_then(|cause| cause.downcast_ref::<grapt_session::SessionStoreError>()),
+        Some(grapt_session::SessionStoreError::Unknown { .. })
+    ));
+    Ok(())
+}

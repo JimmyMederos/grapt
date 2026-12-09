@@ -1,5 +1,6 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // Modified for bounded native action bindings and crossterm normalization.
+use super::BindingError;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,9 +28,9 @@ impl Stroke {
         stroke
     }
 
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub fn parse(raw: &str) -> Result<Self, BindingError> {
         if raw.is_empty() || raw.len() > 64 || !raw.is_ascii() {
-            return Err("Use a key such as ctrl-p, shift-enter or f3".into());
+            return Err(BindingError::KeyShape);
         }
         let text = raw.to_ascii_lowercase().replace('+', "-");
         let mut key = text.as_str();
@@ -46,7 +47,7 @@ impl Stroke {
             .find_map(|(prefix, modifier)| key.strip_prefix(prefix).map(|rest| (rest, modifier)));
             let Some((rest, modifier)) = next else { break };
             if modifiers.contains(modifier) {
-                return Err(format!("Repeated modifier in {raw}"));
+                return Err(BindingError::RepeatedModifier(raw.to_owned()));
             }
             modifiers.insert(modifier);
             key = rest;
@@ -68,9 +69,9 @@ impl Stroke {
             "space" | "spacebar" => KeyCode::Char(' '),
             "minus" => KeyCode::Char('-'),
             key if key.len() == 1 => {
-                let ch = key.chars().next().ok_or("Missing key")?;
+                let ch = key.chars().next().ok_or(BindingError::MissingKey)?;
                 if ch.is_ascii_control() || ch.is_ascii_whitespace() || ch == '-' {
-                    return Err(format!("Invalid key {raw}"));
+                    return Err(BindingError::InvalidKey(raw.to_owned()));
                 }
                 KeyCode::Char(ch)
             }
@@ -79,14 +80,14 @@ impl Stroke {
                     .strip_prefix('f')
                     .and_then(|n| n.parse::<u8>().ok())
                     .filter(|n| (1..=24).contains(n))
-                    .ok_or_else(|| format!("Unknown key {raw}"))?;
+                    .ok_or_else(|| BindingError::UnknownKey(raw.to_owned()))?;
                 KeyCode::F(number)
             }
         };
         if modifiers == KeyModifiers::CONTROL
             && matches!(code, KeyCode::Char('i' | 'm' | '[' | '?'))
         {
-            return Err("Use a named Backspace, Tab, Enter or Esc in a chord; terminal control aliases are ambiguous".into());
+            return Err(BindingError::AmbiguousControl);
         }
         Ok(Self { code, modifiers })
     }

@@ -12,7 +12,7 @@ use ratatui::{
 #[derive(Debug)]
 pub struct Snapshot {
     pub session: SessionWireId,
-    pub rows: Result<Vec<SandboxGrantDto>, String>,
+    pub rows: Result<Vec<SandboxGrantDto>, std::sync::Arc<grapt_client::client::GrantError>>,
     pub policy: String,
     pub notice: String,
 }
@@ -22,8 +22,7 @@ impl Snapshot {
         let session = client.selected()?.clone();
         let rows = client
             .sandbox_grants()
-            .map(|rows| rows.unwrap_or_default().to_vec())
-            .map_err(|error| error.to_string());
+            .map(|rows| rows.unwrap_or_default().to_vec());
         Some(Self {
             session,
             rows,

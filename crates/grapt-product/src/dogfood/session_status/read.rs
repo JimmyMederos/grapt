@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 enum ReadError {
     Unreadable(grapt_session::service_state::ServiceStateError),
     Unconfirmed(ConfirmationError),
-    Encoding(String),
+    Encoding(super::StatusError),
 }
 
 fn session_state(
@@ -35,7 +35,7 @@ pub(crate) fn fields(
     expected: Option<&ExecutionId>,
 ) -> Map<String, Value> {
     let result = session_state(active, connection, session, expected).and_then(|state| {
-        serde_json::to_value(state).map_err(|error| ReadError::Encoding(error.to_string()))
+        serde_json::to_value(state).map_err(|error| ReadError::Encoding(error.into()))
     });
     let (key, value) = match result {
         Ok(state) => ("state", state),

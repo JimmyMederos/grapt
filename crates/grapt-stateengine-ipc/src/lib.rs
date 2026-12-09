@@ -43,7 +43,10 @@ pub use binary::verify_binary;
 pub use connection::Connection;
 pub use digest::Sha256Hex;
 pub use endpoint::{discover, Endpoint};
-pub use error::IpcError;
+pub use error::{
+    CredentialError, EndpointError, FrameError, HandshakeOptionsError, IpcError, RequestError,
+    StateDirError,
+};
 pub use event_stream::EventStream;
 pub use events::{
     Event, EventCursor, EventKind, StreamFrame, SubscribeRequest, EVENTS_CAPABILITY,
@@ -59,8 +62,8 @@ pub use server_peer::VerifiedPeer;
 #[cfg(any(target_os = "linux", windows))]
 pub use server_peer::{connect, NativeStream};
 pub use turn::{
-    CommitState, NestedAgentLabel, PublishTurn, PublishTurnReceipt, TurnCommit, TurnDecision,
-    TurnDiff, TurnModel, TurnNesting, TurnRole, TurnUsage, PUBLISH_TURN_CAPABILITY,
+    CommitState, NestedAgentLabel, PublishTurn, PublishTurnError, PublishTurnReceipt, TurnCommit,
+    TurnDecision, TurnDiff, TurnModel, TurnNesting, TurnRole, TurnUsage, PUBLISH_TURN_CAPABILITY,
 };
 #[cfg(windows)]
 pub use windows_proc::observe_self;

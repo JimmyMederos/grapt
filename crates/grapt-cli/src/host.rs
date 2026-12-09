@@ -22,7 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::client::terminal::{HostedTerminal, TerminalHost, TerminalStart};
-use crate::{ApiClient, ExitClass, HostFailure};
+use crate::{ApiClient, CommandFailure, ExitClass, HostFailure};
 
 /// A host's answer, awaited by the CLI.
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -105,7 +105,7 @@ pub trait CliHost: Send + Sync {
 #[non_exhaustive]
 pub struct Finished {
     /// Why a service did not stop cleanly, if one did not.
-    pub failure: Option<HostFailure>,
+    pub failure: Option<CommandFailure>,
     /// Whether a service may still be running on a thread nothing waits
     /// for. The CLI then holds the installation's shared guard until the
     /// process exits, which ends that thread with it.
@@ -113,7 +113,7 @@ pub struct Finished {
 }
 
 impl Finished {
-    pub fn new(failure: Option<HostFailure>, detached: bool) -> Self {
+    pub fn new(failure: Option<CommandFailure>, detached: bool) -> Self {
         Self { failure, detached }
     }
 }
@@ -154,9 +154,9 @@ impl Host {
         let code = match failure {
             None => code,
             Some(failure) => {
-                eprintln!("grapt: {}", failure.message);
+                eprintln!("grapt: {failure}");
                 if code == 0 {
-                    i32::from(failure.class.code())
+                    i32::from(failure.exit_class().code())
                 } else {
                     code
                 }

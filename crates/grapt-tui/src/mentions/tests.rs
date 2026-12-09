@@ -12,7 +12,8 @@ fn key(code: KeyCode) -> KeyEvent {
 }
 
 #[test]
-fn cursor_local_unicode_completion_preserves_other_mentions_and_undo() -> Result<(), String> {
+fn cursor_local_unicode_completion_preserves_other_mentions_and_undo() -> crate::test_support::Result
+{
     let mut text = editor("界 @old\nread @srcSuffix then @other");
     text.move_cursor(CursorMove::Jump(1, 9));
     let token = Token::at(&text).ok_or("missing token")?;
@@ -47,7 +48,7 @@ fn email_controls_and_overlong_queries_are_not_mentions() {
 }
 
 #[test]
-fn escape_dismissal_survives_refresh_until_token_changes() -> Result<(), String> {
+fn escape_dismissal_survives_refresh_until_token_changes() -> crate::test_support::Result {
     let mut picker = Mentions::default();
     let mut text = editor("@src");
     assert!(picker.sync(&text, true));
@@ -69,7 +70,8 @@ fn escape_dismissal_survives_refresh_until_token_changes() -> Result<(), String>
 }
 
 #[test]
-fn enter_and_tab_insert_only_a_selected_path_and_respect_draft_bound() -> Result<(), String> {
+fn enter_and_tab_insert_only_a_selected_path_and_respect_draft_bound() -> crate::test_support::Result
+{
     for code in [KeyCode::Enter, KeyCode::Tab] {
         let mut picker = Mentions::default();
         let mut text = editor("look @ma");
@@ -112,7 +114,7 @@ fn stale_results_and_old_workspace_never_replace_current_matches() -> Result<(),
             request: stale,
             token: old,
             root: root.clone(),
-            result: Err("stale error".into()),
+            result: Err(grapt_client::file_finder::SearchError::Query),
         })
         .map_err(|e| e.to_string())?;
     let stale_replacement = picker
@@ -121,7 +123,7 @@ fn stale_results_and_old_workspace_never_replace_current_matches() -> Result<(),
         .ok_or("missing replacement search")?
         .request;
     picker.poll();
-    assert!(!picker.note.contains("stale error"));
+    assert!(!picker.note.contains("file search query"));
     let active = picker.active.clone().ok_or("missing active")?;
     let stale = stale_replacement;
     picker.workspace(Some(other.to_str().ok_or("non-UTF-8 workspace")?));
@@ -131,11 +133,11 @@ fn stale_results_and_old_workspace_never_replace_current_matches() -> Result<(),
             request: stale,
             token: active,
             root: root.clone(),
-            result: Err("wrong workspace".into()),
+            result: Err(grapt_client::file_finder::SearchError::Root),
         })
         .map_err(|e| e.to_string())?;
     picker.poll();
-    assert!(!picker.note.contains("wrong workspace"));
+    assert!(!picker.note.contains("file search root"));
     Ok(())
 }
 
@@ -218,7 +220,7 @@ fn workspace_search_worker_returns_an_ignored_filtered_path_that_tab_inserts(
 }
 
 #[test]
-fn canceled_search_releases_dispatch_capacity_with_a_wake() -> Result<(), String> {
+fn canceled_search_releases_dispatch_capacity_with_a_wake() -> crate::test_support::Result {
     use std::{sync::mpsc, time::Duration};
     let (wake, notification) = mpsc::sync_channel(1);
     let worker = Worker::start(wake)?;

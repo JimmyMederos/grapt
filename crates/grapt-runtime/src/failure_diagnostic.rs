@@ -24,6 +24,21 @@
 /// string cannot fill a log.
 const MAX_DETAIL: usize = 512;
 
+/// Give each cause room in the Step log even when the other is oversized.
+pub(crate) fn compaction_settlement_detail(settlement: &str, prior: &str) -> String {
+    const SEPARATOR: &str = "; original compaction failure: ";
+    const PART_LIMIT: usize = (MAX_DETAIL - SEPARATOR.len()) / 2;
+    let clip = |text: &str| {
+        let mut chars = text.chars();
+        let mut prefix: String = chars.by_ref().take(PART_LIMIT - 1).collect();
+        if let Some(last) = chars.next() {
+            prefix.push(if chars.next().is_some() { '…' } else { last });
+        }
+        prefix
+    };
+    format!("{}{SEPARATOR}{}", clip(settlement), clip(prior))
+}
+
 /// Emit one line naming the session, step, failure class and detail.
 pub(crate) fn step_failed(
     session: &grapt_types::SessionId,

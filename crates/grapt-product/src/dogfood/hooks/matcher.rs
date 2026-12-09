@@ -6,15 +6,19 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Matcher(String);
 
+#[derive(Debug, thiserror::Error)]
+#[error("hook matcher must be at most 1024 bytes of tool-name globs")]
+pub(in crate::dogfood) struct InvalidMatcher;
+
 impl Matcher {
-    pub(super) fn new(pattern: &str) -> Result<Self, String> {
+    pub(super) fn new(pattern: &str) -> Result<Self, InvalidMatcher> {
         if pattern.len() > 1024
             || pattern.split('|').count() > 32
             || !pattern
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.*?|-/".contains(&b))
         {
-            return Err("hook matcher must be at most 1024 bytes of tool-name globs".into());
+            return Err(InvalidMatcher);
         }
         Ok(Self(pattern.into()))
     }

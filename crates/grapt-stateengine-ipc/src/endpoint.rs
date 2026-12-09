@@ -6,7 +6,7 @@ use crate::peer::Principal;
 use crate::proof::OwnerCredential;
 use crate::state_dir::StateDir;
 use crate::wire::{Address, EndpointFile, NativePath};
-use crate::{IpcError, MAX_ENDPOINT_BYTES};
+use crate::{EndpointError, IpcError, MAX_ENDPOINT_BYTES};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -76,10 +76,11 @@ impl Endpoint {
 /// directory and files must be the current user's under a protected access
 /// list that grants no one else but the local system account.
 pub fn discover(state_home: &Path, principal: &Principal) -> Result<Endpoint, IpcError> {
-    let directory = StateDir::open(state_home, principal).map_err(IpcError::Endpoint)?;
+    let directory =
+        StateDir::open(state_home, principal).map_err(|error| IpcError::Endpoint(error.into()))?;
     let bytes = directory
         .read("endpoint.json", u64::from(MAX_ENDPOINT_BYTES))
-        .map_err(IpcError::Endpoint)?;
+        .map_err(|error| IpcError::Endpoint(error.into()))?;
     let file: EndpointFile = crate::frame::decode(&bytes)?;
     validate(&file).map_err(IpcError::Endpoint)?;
     match &file.address {
@@ -91,52 +92,52 @@ pub fn discover(state_home: &Path, principal: &Principal) -> Result<Endpoint, Ip
     Ok(Endpoint(Arc::new(Discovered { file, credential })))
 }
 
-fn validate(file: &EndpointFile) -> Result<(), String> {
+fn validate(file: &EndpointFile) -> Result<(), EndpointError> {
     if file.schema != 1 {
-        return Err(format!("schema {} is not 1", file.schema));
+        return Err(EndpointError::Schema(file.schema));
     }
     if file.api.major != crate::API_VERSION.major {
-        return Err(format!(
-            "API {}.{} is not version 1",
-            file.api.major, file.api.minor
-        ));
+        return Err(EndpointError::Api(file.api));
     }
     if file.package_version.is_empty() || file.package_version.len() > MAX_VERSION_BYTES {
-        return Err("package_version is empty or too long".into());
+        return Err(EndpointError::PackageVersionLength);
     }
-    file.epoch.owner.check().map_err(String::from)
+    file.epoch
+        .owner
+        .check()
+        .map_err(EndpointError::ProcessIdentity)
 }
 
 #[cfg(unix)]
-fn unix_socket(path: &NativePath, principal: &Principal) -> Result<(), String> {
+fn unix_socket(path: &NativePath, principal: &Principal) -> Result<(), EndpointError> {
     use std::os::unix::ffi::OsStrExt;
     let NativePath::UnixBytes(units) = path else {
-        return Err("a Unix socket path is not in unix_bytes".into());
+        return Err(EndpointError::NonUnixSocketPath);
     };
-    path.check()?;
+    path.check().map_err(EndpointError::SocketPath)?;
     let socket = Path::new(std::ffi::OsStr::from_bytes(units));
     let (Some(parent), Some(name)) = (socket.parent(), socket.file_name()) else {
-        return Err("the socket path names no file in a directory".into());
+        return Err(EndpointError::SocketPathWithoutLeaf);
     };
     // The connected server is still verified by user, process and image.
-    StateDir::open(parent, principal)?.socket(name)
+    Ok(StateDir::open(parent, principal)?.socket(name)?)
 }
 
 #[cfg(not(unix))]
-fn unix_socket(_path: &NativePath, _principal: &Principal) -> Result<(), String> {
-    Err("a Unix socket endpoint cannot be reached from this platform".into())
+fn unix_socket(_path: &NativePath, _principal: &Principal) -> Result<(), EndpointError> {
+    Err(EndpointError::UnixSocketUnsupported)
 }
 
-pub(crate) fn validate_pipe_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_pipe_name(name: &str) -> Result<(), EndpointError> {
     let segment = name
         .strip_prefix(PIPE_PREFIX)
-        .ok_or_else(|| format!("the local pipe name does not start with {PIPE_PREFIX}"))?;
+        .ok_or(EndpointError::LocalPipePrefix(PIPE_PREFIX))?;
     if segment.is_empty()
         || segment.ends_with(['.', ' '])
         || segment.contains(['\0', '/', '\\'])
         || name.encode_utf16().count() > MAX_PIPE_UNITS
     {
-        return Err("the local pipe name is not one valid segment within 1024 UTF-16 units".into());
+        return Err(EndpointError::InvalidLocalPipeSegment);
     }
     Ok(())
 }

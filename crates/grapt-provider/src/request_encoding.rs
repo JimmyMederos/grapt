@@ -17,6 +17,14 @@ pub enum RequestEncodingError {
     #[error("{0}")]
     Refused(String),
     #[error("{0}")]
+    Body(&'static str),
+    #[error("Cloudflare scope does not match the request protocol")]
+    CloudflareScopeMismatch,
+    #[error("Cloudflare does not support this protocol")]
+    CloudflareUnsupportedProtocol,
+    #[error("the model does not belong to the selected Cloudflare provider")]
+    CloudflareModel(#[source] grapt_types::cloudflare::CloudflareModelError),
+    #[error("{0}")]
     Io(#[source] serde_json::Error),
 }
 
@@ -57,9 +65,7 @@ impl RequestEncoding {
     pub fn estimate(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
         let mut request = request.clone();
         crate::replay_filter::drop_foreign_replays(&mut request);
-        let body = self
-            .body(&request)
-            .map_err(|reason| RequestEncodingError::Refused(reason.to_owned()))?;
+        let body = self.body(&request)?;
         let mut count = Counter(0);
         serde_json::to_writer(&mut count, &body).map_err(RequestEncodingError::Io)?;
         let items = match &request {
@@ -89,13 +95,15 @@ impl RequestEncoding {
     pub(crate) fn body(
         &self,
         request: &ProviderRequest,
-    ) -> Result<serde_json::Value, &'static str> {
+    ) -> Result<serde_json::Value, RequestEncodingError> {
         let mut body = self.project(request)?;
         if let Some(tier) = self.service_tier {
             match request {
                 ProviderRequest::OpenAiResponses(_) | ProviderRequest::OpenAiCompatible(_) => {
                     body.as_object_mut()
-                        .ok_or("OpenAI request body must be an object")?
+                        .ok_or(RequestEncodingError::Body(
+                            "OpenAI request body must be an object",
+                        ))?
                         .insert("service_tier".to_owned(), tier.as_str().into());
                 }
                 ProviderRequest::ChatGptCodex(_)
@@ -111,7 +119,10 @@ impl RequestEncoding {
         Ok(body)
     }
 
-    fn project(&self, request: &ProviderRequest) -> Result<serde_json::Value, &'static str> {
+    fn project(
+        &self,
+        request: &ProviderRequest,
+    ) -> Result<serde_json::Value, RequestEncodingError> {
         if let Some(scope) = self.cloudflare.as_ref() {
             return crate::transport::cloudflare::body(request, scope);
         }
@@ -130,9 +141,12 @@ impl RequestEncoding {
                 request,
                 self.watsonx_project
                     .as_ref()
-                    .ok_or("Connect watsonx with an IBM project before starting a request")?,
+                    .ok_or(RequestEncodingError::Body(
+                        "Connect watsonx with an IBM project before starting a request",
+                    ))?,
             ),
         }
+        .map_err(RequestEncodingError::Body)
     }
 }
 struct Counter(u64);

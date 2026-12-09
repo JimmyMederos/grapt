@@ -74,6 +74,8 @@ pub enum AttemptAdmissionRefusal {
         /// A closed diagnosis from context refresh, never arbitrary remote text.
         continuity: Option<grapt_session::execution::ContinuityFailure>,
     },
+    #[error("required context preparation failed: CompactionFailed")]
+    ConfirmedUsageUnavailable(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
     /// Context preparation exhausted its inactivity budget before a provider opened.
     #[error("context preparation timed out at {stage:?}; send a follow-up prompt to retry")]
     ContextPreparationTimedOut { stage: ContextPreparationStage },
@@ -86,6 +88,8 @@ pub enum AttemptAdmissionRefusal {
     /// disagreement, configuration or staging fault — with zero provider bytes.
     #[error("the provider opener refused: {detail}")]
     OpenRefused { detail: String },
+    #[error("the provider opener refused: {0}")]
+    OpenFailure(#[source] crate::SharedError<grapt_provider::AttemptOpenRefusal>),
     /// The adapter's active-attempt capacity stayed full for the bounded wait:
     /// saturation, which passes, and not a fault in the binding (SC-REL-13).
     #[error("the provider adapter has no free attempt slot: {detail}; temporary contention is retryable: resume this session, or use followup_task for a child")]
@@ -107,11 +111,12 @@ impl AttemptAdmissionRefusal {
             Self::NoIssuer => AdmissionRefusalWord::NoIssuer,
             Self::MissingStepTerminal { .. } => AdmissionRefusalWord::MissingStepTerminal,
             Self::PlanRefused { .. } | Self::ContextCleanup(_) => AdmissionRefusalWord::PlanRefused,
-            Self::OpenRefused { .. } => AdmissionRefusalWord::OpenRefused,
+            Self::OpenRefused { .. } | Self::OpenFailure(_) => AdmissionRefusalWord::OpenRefused,
             Self::Saturated { .. } => AdmissionRefusalWord::Saturated,
             Self::StoreRefused { .. } | Self::StoreFailure(_) => AdmissionRefusalWord::StoreRefused,
             Self::CapacityBusy
             | Self::ContextUnavailable { .. }
+            | Self::ConfirmedUsageUnavailable(_)
             | Self::ContextPreparationTimedOut { .. }
             | Self::CompactionRequired { .. } => return None,
         };

@@ -29,7 +29,7 @@ pub(in crate::dogfood) enum AutoResumeAdmissionError {
     #[error("session agent identity is invalid")]
     AgentIdentity,
     #[error("{0}")]
-    ChildClaim(String),
+    ChildClaim(#[source] subagent::ChildControlError),
     #[error("{0}")]
     Reservation(#[from] prompt_driver::PromptAdmissionError),
     #[error("{0}")]

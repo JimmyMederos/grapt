@@ -274,7 +274,8 @@ fn contained_request(
     Ok(grapt_sandbox::ShellRequest {
         command_line: format!(
             "{} /D /S /C \"{}\"",
-            sandbox::windows::quote(terminal::launch_path(&spec.program)?.as_os_str())?,
+            sandbox::windows::quote(terminal::launch_path(&spec.program)?.as_os_str())
+                .map_err(|error| error.to_string())?,
             spec.command
         ),
         working_directory: terminal::shell_cwd(&spec.cwd, spec.cmd_shell)?,
@@ -320,7 +321,8 @@ fn shell_denials() -> Result<(), String> {
         std::fs::write(target, b"{}").map_err(|e| e.to_string())?;
     }
     let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&fixture.0))?;
-    let plan = sandbox::Plan::read(&project, &sources)?
+    let plan = sandbox::Plan::read(&project, &sources)
+        .map_err(|error| error.to_string())?
         .ok_or("synthetic sandbox policy was not prepared")?;
     let allowed = project.join("Allowed.txt");
     for target in targets {

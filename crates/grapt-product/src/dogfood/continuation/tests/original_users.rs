@@ -22,6 +22,7 @@ fn retained(first: &str, later: &[&str]) -> Result<Vec<CodexInputItem>, String> 
             grapt_types::EventSeq::new(1_000_000),
             true,
         )
+        .map_err(String::from)
     })?
 }
 

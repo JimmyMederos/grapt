@@ -26,7 +26,7 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), IpcError> {
         (Ok(()), _) => Ok(()),
         (Err(_), Some(Violation::TooDeep)) => Err(IpcError::TooDeep),
         (Err(_), Some(Violation::DuplicateKey(key))) => Err(IpcError::DuplicateKey(key)),
-        (Err(error), None) => Err(IpcError::Malformed(error.to_string())),
+        (Err(error), None) => Err(IpcError::Malformed(error.into())),
     }
 }
 

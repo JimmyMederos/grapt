@@ -61,6 +61,12 @@ pub(crate) const MAX_OPEN_TOOL_INPUTS: usize = 16;
 /// Tool argument admission stays within the executor's input budget.
 pub(crate) const MAX_TOOL_INPUT_BYTES: usize = 256 * 1024;
 
+// Provider-reported output becomes an event payload, including failed output.
+pub(crate) enum HostedToolOutcome {
+    Completed(String),
+    Failed(String),
+}
+
 /// One tool input being reassembled.
 #[derive(Debug)]
 pub(crate) struct ToolAccumulation {
@@ -404,20 +410,20 @@ impl<'a> DecodeSink<'a> {
         &mut self,
         call: ToolCallId,
         tool: &str,
-        result: Result<String, String>,
+        outcome: HostedToolOutcome,
         state: AdapterState,
     ) {
         if *self.terminated {
             return;
         }
-        self.pending.push_back(match result {
-            Ok(result) => AttemptFragment::HostedToolResult {
+        self.pending.push_back(match outcome {
+            HostedToolOutcome::Completed(result) => AttemptFragment::HostedToolResult {
                 call,
                 tool: tool.to_owned(),
                 result,
                 state,
             },
-            Err(error) => AttemptFragment::HostedToolFailed {
+            HostedToolOutcome::Failed(error) => AttemptFragment::HostedToolFailed {
                 call,
                 tool: tool.to_owned(),
                 error,

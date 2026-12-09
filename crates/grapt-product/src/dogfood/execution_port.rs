@@ -18,6 +18,7 @@ use super::{
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
     provider_limits::ProductionProviderLimits,
+    session_status::ActiveExecutionError,
     wake_custody::WakeCustody,
 };
 
@@ -73,7 +74,7 @@ pub(super) trait ExecutionPort: Send + Sync {
         &self,
         session: &SessionId,
         execution: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, String>;
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError>;
     fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>>;
     fn shutdown(
         &self,

@@ -52,8 +52,8 @@ pub(super) fn searched<C: grapt_client::Connection>(
                 })
                 .collect())
         }
-        Ok(_) => Err("Session search answered without rows".into()),
-        Err(error) => Err(error.to_string()),
+        Ok(_) => Err(crate::sessions::SearchError::NoRows),
+        Err(error) => Err(error.into()),
     };
     Message::Search(Search {
         query,
@@ -107,13 +107,13 @@ impl Manage {
             }
             (false, Err(error)) => Turn::Settle(Message::Managed {
                 request,
-                result: Err(error.to_string()),
+                result: Err(error.into()),
                 refresh_error: None,
             }),
             (true, refreshed) => Turn::Settle(Message::Managed {
                 request,
                 result: Ok(()),
-                refresh_error: refreshed.err().map(|error| error.to_string()),
+                refresh_error: refreshed.err(),
             }),
         }
     }

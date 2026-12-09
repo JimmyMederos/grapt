@@ -57,7 +57,7 @@ pub(crate) fn observe(directory: &Path) -> Result<Instance, IpcError> {
         uid: effective_uid(&status).ok_or_else(|| unreadable(directory, "uid"))?,
         start_ticks: start_ticks(directory)?,
         executable: std::fs::read_link(directory.join("exe"))
-            .map_err(|_| unreadable(directory, "exe"))?,
+            .map_err(|source| process_read(directory, "exe", source))?,
     })
 }
 
@@ -101,7 +101,9 @@ pub(crate) fn hashed_image(
     max_bytes: u64,
 ) -> Result<(Sha256Hex, FileId, std::fs::File), IpcError> {
     let (digest, file) = crate::binary::sha256_opened(&directory.join("exe"), max_bytes)?;
-    let metadata = file.metadata().map_err(|_| unreadable(directory, "exe"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|source| process_read(directory, "exe", source))?;
     Ok((digest, FileId::of(&metadata), file))
 }
 
@@ -109,11 +111,20 @@ pub(crate) fn hashed_image(
 pub(crate) fn executable_id(directory: &Path) -> Result<FileId, IpcError> {
     std::fs::metadata(directory.join("exe"))
         .map(|metadata| FileId::of(&metadata))
-        .map_err(|_| unreadable(directory, "exe"))
+        .map_err(|source| process_read(directory, "exe", source))
 }
 
-fn read(directory: &Path, name: &str) -> Result<String, IpcError> {
-    std::fs::read_to_string(directory.join(name)).map_err(|_| unreadable(directory, name))
+fn read(directory: &Path, name: &'static str) -> Result<String, IpcError> {
+    std::fs::read_to_string(directory.join(name))
+        .map_err(|source| process_read(directory, name, source))
+}
+
+fn process_read(directory: &Path, entry: &'static str, source: std::io::Error) -> IpcError {
+    IpcError::ProcessRead {
+        directory: directory.to_owned(),
+        entry,
+        source,
+    }
 }
 
 fn unreadable(directory: &Path, what: &str) -> IpcError {

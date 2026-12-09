@@ -1,5 +1,6 @@
 //! Read-only receipt corroboration. Never settle, reclaim or repair receipts;
 //! permanent provider accounting is history, not a live settlement marker.
+use crate::session_cleanup::EvidenceError;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -13,8 +14,10 @@ pub(super) fn protect(
     source: &Source<'_>,
     sessions: &mut BTreeMap<SessionId, SessionEvidence>,
     cutoff: i64,
-) -> Result<(), String> {
-    let ceiling = AttemptRecordCeiling::new(NonZeroU32::new(65536).ok_or("invalid receipt bound")?);
+) -> Result<(), EvidenceError> {
+    let ceiling = AttemptRecordCeiling::new(
+        NonZeroU32::new(65536).ok_or(EvidenceError::InvalidReceiptBound)?,
+    );
     // Every indexed coordinate and its canonical binary counterpart come from
     // the same row visit, under the same cumulative scan/byte budgets.
     source.records("SELECT
@@ -31,7 +34,7 @@ pub(super) fn protect(
           AND e.aggregate_family='session' AND e.aggregate_id=r.session_id
           AND e.created=r.terminal_created_ms LIMIT 100001",
         |[session, attempt, step, ordinal, epoch, terminal, terminal_ms, reserved, sent, settled, kind, data], bytes| {
-            let record = decode_record(&bytes.ok_or("missing or oversized receipt bytes")?, ceiling).map_err(|error| error.to_string())?;
+            let record = decode_record(&bytes.ok_or(EvidenceError::MissingOrOversizedReceipt)?, ceiling).map_err(EvidenceError::decoded)?;
             let receipt = record.receipt();
             if required(session)? != receipt.session().as_str()
                 || required(attempt)? != receipt.attempt().as_str()
@@ -43,7 +46,7 @@ pub(super) fn protect(
                 || required(reserved)? != receipt.reserved_at().as_millis().to_string()
                 || sent != receipt.request_sent_at().map(|at| at.as_millis().to_string())
                 || settled != receipt.settled_at().map(|at| at.as_millis().to_string()) {
-                return Err("receipt columns disagree with their canonical owner record".into());
+                return Err(EvidenceError::ReceiptOwnerMismatch);
             }
             let reserved = receipt.reserved_at().as_millis();
             let sent = receipt.request_sent_at().map(Timestamp::as_millis);
@@ -51,7 +54,7 @@ pub(super) fn protect(
             if reserved < 0 || record.terminal().created_ms() < 0
                 || sent.is_some_and(|sent| sent < reserved)
                 || settled.is_some_and(|settled| settled < reserved || sent.is_some_and(|sent| sent > settled)) {
-                return Err("receipt marker ordering is malformed".into());
+                return Err(EvidenceError::MalformedReceiptMarkerOrder);
             }
             let proven = match kind {
                 Some(kind) => terminal_step(&kind, &required(data)?, receipt.session())? == Some(receipt.step()),
@@ -64,8 +67,12 @@ pub(super) fn protect(
         })
 }
 
-fn terminal_step(kind: &str, raw: &str, session: &SessionId) -> Result<Option<StepNumber>, String> {
-    let data: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+fn terminal_step(
+    kind: &str,
+    raw: &str,
+    session: &SessionId,
+) -> Result<Option<StepNumber>, EvidenceError> {
+    let data: Value = serde_json::from_str(raw).map_err(EvidenceError::decoded)?;
     // Native Step terminals own no payload SessionId: the aggregate is their
     // identity. Success codecs reject additions; tolerant failure codecs must
     // not let an added session coordinate contradict the corroborated envelope.
@@ -73,21 +80,21 @@ fn terminal_step(kind: &str, raw: &str, session: &SessionId) -> Result<Option<St
         .get("sessionID")
         .is_some_and(|value| value.as_str() != Some(session.as_str()))
     {
-        return Err("receipt terminal payload identity differs from its aggregate".into());
+        return Err(EvidenceError::ReceiptTerminalIdentityMismatch);
     }
     let step = match kind {
         "session.step.ended.2" => grapt_store::event::session_step_ended::decode(&data)
             .map(|fact| fact.step())
-            .map_err(|error| error.to_string())?,
+            .map_err(EvidenceError::decoded)?,
         "session.step.failed.2" => grapt_store::event::session_step_failed::decode(&data)
             .map(|fact| fact.step())
-            .map_err(|error| error.to_string())?,
+            .map_err(EvidenceError::decoded)?,
         "session.step.ended.3" => grapt_store::event::session_step_observed::decode_ended(&data)
             .map(|fact| fact.fact().step())
-            .map_err(|error| error.to_string())?,
+            .map_err(EvidenceError::decoded)?,
         "session.step.failed.3" => grapt_store::event::session_step_observed::decode_failed(&data)
             .map(|fact| fact.fact().step())
-            .map_err(|error| error.to_string())?,
+            .map_err(EvidenceError::decoded)?,
         _ => return Ok(None),
     };
     Ok(Some(step))

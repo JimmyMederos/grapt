@@ -12,7 +12,9 @@ fn file01_a_live_stage_is_not_reclaimed_by_another_writer() -> Result<(), String
         .err()
         .ok_or("live stage was reclaimed")?;
     assert!(
-        refusal.contains("another writer owns this stage"),
+        refusal
+            .to_string()
+            .contains("another writer owns this stage"),
         "{refusal}"
     );
     assert_eq!(
@@ -23,7 +25,7 @@ fn file01_a_live_stage_is_not_reclaimed_by_another_writer() -> Result<(), String
         std::fs::read(first.temp()).map_err(|error| error.to_string())?,
         b"first"
     );
-    first.commit(&|| Ok(()))?;
+    first.commit_checked(|| Ok::<_, patch::PatchError>(()))?;
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"first"
@@ -58,10 +60,13 @@ fn file01_a_rebound_stage_is_neither_published_nor_deleted() -> Result<(), Strin
     std::fs::rename(&temp, &displaced).map_err(|error| error.to_string())?;
     std::fs::write(&temp, b"foreign replacement").map_err(|error| error.to_string())?;
     let refusal = staged
-        .commit(&|| Ok(()))
+        .commit_checked(|| Ok::<_, patch::PatchError>(()))
         .err()
         .ok_or("foreign stage was published")?;
-    assert!(refusal.contains("stage identity changed"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("stage identity changed"),
+        "{refusal}"
+    );
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"old"
@@ -93,7 +98,10 @@ fn file01_staging_links_and_nonregular_entries_are_refused_without_following_the
         let refusal = atomic_replace(&scratch.0, &target, b"new", "write", "write", &|| Ok(()))
             .err()
             .ok_or("stage link was followed")?;
-        assert!(refusal.contains("stage is not a regular file"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("stage is not a regular file"),
+            "{refusal}"
+        );
         assert!(std::fs::symlink_metadata(&temp)
             .map_err(|error| error.to_string())?
             .file_type()
