@@ -304,3 +304,30 @@ fn usage() -> &'static str {
      restore --source <db> --backup <db> --restored <dest> | \
      disposition --run-root <dir> --served <db>"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_status_keeps_its_journal_error() -> Result<(), Box<dyn std::error::Error>> {
+        let executable = std::env::current_exe()?;
+        let error = run(&[
+            "status".into(),
+            "--run-root".into(),
+            executable
+                .to_str()
+                .ok_or("executable path is not UTF-8")?
+                .into(),
+        ])
+        .err()
+        .ok_or("a program file cannot contain a journal")?;
+        let source = std::error::Error::source(&error).ok_or("missing journal source")?;
+        assert!(matches!(
+            source.downcast_ref::<JournalError>(),
+            Some(JournalError::MissingRunIdentity)
+        ));
+        assert_eq!(error.to_string(), source.to_string());
+        Ok(())
+    }
+}

@@ -211,7 +211,7 @@ impl CommandFailure {
         }
     }
 
-    pub(crate) fn caused_by(
+    pub fn caused_by(
         class: ExitClass,
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
