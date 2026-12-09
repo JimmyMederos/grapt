@@ -32,6 +32,46 @@ fn retire(root: &std::path::Path, credential: &[u8]) -> Result<Output, Box<dyn s
     Ok(child.wait_with_output()?)
 }
 
+fn assert_registration_fences(
+    root: &std::path::Path,
+    record: &RegistrationRecord,
+    legacy_bytes: &[u8],
+    ready: &[u8],
+) -> TestResult {
+    // The same decoded owner under the other header still differs byte for byte.
+    std::fs::write(root.join("registration"), legacy_bytes)?;
+    let refused = retire(root, b"operator:synthetic-secret\n")?;
+    assert!(!refused.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout)?;
+    assert!(report["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("registration changed")));
+    assert_eq!(std::fs::read(root.join("registration"))?, legacy_bytes);
+    assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
+
+    let owner = record.owner();
+    let successor = RegistrationRecord::new(
+        OwnerReceipt::new(
+            owner.slot().clone(),
+            ServiceInstanceId::new("successor").ok_or("successor")?,
+            owner.environment().clone(),
+            ServiceGeneration::new(8),
+            owner.pid(),
+            owner.endpoint().clone(),
+        ),
+        record.version().clone(),
+        Timestamp::from_millis(1),
+    )?
+    .encode();
+    std::fs::write(root.join("registration"), &successor)?;
+    assert!(!retire(root, b"operator:synthetic-secret\n")?
+        .status
+        .success());
+    assert_eq!(std::fs::read(root.join("registration"))?, successor);
+    assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
+    Ok(())
+}
+
 #[test]
 fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> TestResult {
     let root = super::root("service-retirement");
@@ -93,36 +133,7 @@ fn retirement_authenticates_fences_ownership_and_observes_a_lost_response() -> T
     assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
     drop(election);
 
-    // The same decoded owner under the other header still differs byte for byte.
-    std::fs::write(root.join("registration"), &legacy_bytes)?;
-    let refused = retire(&root, b"operator:synthetic-secret\n")?;
-    assert!(!refused.status.success());
-    let report: serde_json::Value = serde_json::from_slice(&refused.stdout)?;
-    assert!(report["reason"]
-        .as_str()
-        .is_some_and(|reason| reason.contains("registration changed")));
-    assert_eq!(std::fs::read(root.join("registration"))?, legacy_bytes);
-    assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
-
-    let successor = RegistrationRecord::new(
-        OwnerReceipt::new(
-            owner.slot().clone(),
-            ServiceInstanceId::new("successor").ok_or("successor")?,
-            owner.environment().clone(),
-            ServiceGeneration::new(8),
-            owner.pid(),
-            owner.endpoint().clone(),
-        ),
-        record.version().clone(),
-        Timestamp::from_millis(1),
-    )?
-    .encode();
-    std::fs::write(root.join("registration"), &successor)?;
-    assert!(!retire(&root, b"operator:synthetic-secret\n")?
-        .status
-        .success());
-    assert_eq!(std::fs::read(root.join("registration"))?, successor);
-    assert_eq!(std::fs::read(root.join("serve-ready.json"))?, ready);
+    assert_registration_fences(&root, &record, &legacy_bytes, &ready)?;
     std::fs::write(root.join("registration"), &bytes)?;
     let mut foreign: serde_json::Value = serde_json::from_slice(&ready)?;
     foreign["service_instance"] = "foreign".into();
