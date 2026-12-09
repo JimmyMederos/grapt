@@ -22,6 +22,10 @@ use super::{background_child, input_events, subagent, wake_custody, ServerApplic
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum FollowupError {
+    #[error("the agent execution seam was never bound")]
+    SeamUnbound,
+    #[error("the application is gone; agent followup is unavailable")]
+    ApplicationGone,
     #[error("{0}")]
     Gateway(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
@@ -131,17 +135,6 @@ fn on_writer<R: Send + 'static>(
 
 /// Why a followup was not delivered: refused with nothing queued, or queued
 /// perhaps, with no wake this process can confirm it owns.
-pub(super) enum SubmitFailure {
-    Refused(String),
-    Unconfirmed(String),
-}
-
-impl From<&str> for SubmitFailure {
-    fn from(detail: &str) -> Self {
-        Self::Refused(detail.to_owned())
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SubmissionError {
     #[error("{0}")]
@@ -297,20 +290,6 @@ fn admit(
 }
 
 pub(super) fn submit(
-    app: &Arc<ServerApplication>,
-    sender: &SessionId,
-    child: &SessionId,
-    principal: &SealedPrincipal,
-    call: &ToolCallId,
-    text: &str,
-) -> Result<Vec<u8>, SubmitFailure> {
-    submit_checked(app, sender, child, principal, call, text).map_err(|error| match error {
-        SubmissionError::Refused(cause) => SubmitFailure::Refused(cause.to_string()),
-        SubmissionError::Unconfirmed(cause) => SubmitFailure::Unconfirmed(cause.to_string()),
-    })
-}
-
-fn submit_checked(
     app: &Arc<ServerApplication>,
     sender: &SessionId,
     child: &SessionId,
@@ -527,7 +506,7 @@ fn abandon(
                 }
             }
         };
-        subagent::settle_checked(app, &run.operation, &terminal)?;
+        subagent::settle(app, &run.operation, &terminal)?;
         if reason == FollowupCancelReason::Unavailable {
             app.executor.observe_abandoned(child, execution);
         }

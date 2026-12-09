@@ -50,6 +50,8 @@ pub(super) enum WatchError {
     RegistrationBudget,
     #[error("skill watch ancestry exceeds 128 directories")]
     AncestryBudget,
+    #[error("skill watch ancestry exceeds 128 directories")]
+    MissingAncestor,
     #[error("skill watch ancestor is not a directory")]
     AncestorNotDirectory,
     #[error("skill refresh identity was refused")]
@@ -59,6 +61,7 @@ pub(super) enum WatchError {
 const MAX_LOCATIONS: usize = 32;
 const MAX_SOURCES: usize = 512;
 const MAX_WATCHES: usize = 4096;
+const MAX_ANCESTORS: usize = 128;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
 type Sources = BTreeMap<LocationId, (LocationRef, BTreeSet<PathBuf>)>;
@@ -199,8 +202,11 @@ impl Watch {
                     let parent = existing_directory(root.parent().unwrap_or(root))?;
                     let parent =
                         std::fs::canonicalize(parent).map_err(WatchError::UnreadableParent)?;
-                    let ancestors = parent.ancestors().take(129).collect::<Vec<_>>();
-                    if ancestors.len() > 128 {
+                    let ancestors = parent
+                        .ancestors()
+                        .take(MAX_ANCESTORS + 1)
+                        .collect::<Vec<_>>();
+                    if ancestors.len() > MAX_ANCESTORS {
                         return Err(WatchError::AncestryBudget);
                     }
                     // Keep ancestor coverage for incremental backends and observe
@@ -373,7 +379,8 @@ fn unwatch(backend: &mut RecommendedWatcher, path: &Path) -> Result<(), WatchErr
 }
 
 fn existing_directory(path: &Path) -> Result<PathBuf, WatchError> {
-    for ancestor in path.ancestors().take(128) {
+    let mut ancestors = path.ancestors();
+    for ancestor in ancestors.by_ref().take(MAX_ANCESTORS) {
         match std::fs::metadata(ancestor) {
             Ok(metadata) if metadata.is_dir() => return Ok(ancestor.to_path_buf()),
             Ok(_) => return Err(WatchError::AncestorNotDirectory),
@@ -381,7 +388,11 @@ fn existing_directory(path: &Path) -> Result<PathBuf, WatchError> {
             Err(error) => return Err(WatchError::UnreadableAncestor(error)),
         }
     }
-    Err(WatchError::AncestryBudget)
+    if ancestors.next().is_some() {
+        Err(WatchError::AncestryBudget)
+    } else {
+        Err(WatchError::MissingAncestor)
+    }
 }
 
 pub(super) struct Drive {

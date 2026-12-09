@@ -120,10 +120,14 @@ fn a_delayed_status_offer_cannot_regress_same_owner_committed_revision() -> Resu
                 |_| {},
                 |snapshot| {
                     if first.swap(false, Ordering::SeqCst) {
-                        committed.send(()).map_err(|error| error.to_string())?;
-                        release_rx
-                            .recv_timeout(Duration::from_secs(5))
-                            .map_err(|error| error.to_string())?;
+                        assert!(
+                            committed.send(()).is_ok(),
+                            "observer did not receive the commit"
+                        );
+                        assert!(
+                            release_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                            "observer did not release the delayed publisher"
+                        );
                     }
                     active
                         .status_presentation(&session, snapshot)
@@ -246,5 +250,48 @@ fn no_newer_revision_commits_between_the_final_check_and_its_offer() -> Result {
         !stale.load(Ordering::SeqCst),
         "a newer status committed between the final check and the offer"
     );
+    Ok(())
+}
+
+#[test]
+fn publishing_current_status_retains_a_missing_owner_cause() -> Result {
+    use crate::dogfood::session_status::ConfirmationError;
+    use std::error::Error;
+
+    let Fixture {
+        session,
+        emitter,
+        active,
+        gateway,
+        authorities: (clock, ids),
+        ..
+    } = fixture()?;
+    let execution = ExecutionId::new("exe_missing_owner").ok_or("execution")?;
+    let owned = session.clone();
+    gateway.on_writer(move |inbox| {
+        let authorities = DeterministicAuthorities::new(&*clock, &*ids);
+        service_state::record(
+            inbox.store_mut(),
+            &authorities,
+            &owned,
+            &execution,
+            wait_state(Reason::Permission),
+            Change::Start,
+        )
+    })??;
+
+    let error = emitter
+        .publish_current(&session, |snapshot| {
+            active.status_presentation(&session, snapshot)
+        })
+        .err()
+        .ok_or("published active status without a live owner")?;
+    assert_eq!(error.to_string(), "session status owner is unconfirmed");
+    assert!(matches!(
+        error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<ConfirmationError>()),
+        Some(ConfirmationError::OwnerGone)
+    ));
     Ok(())
 }

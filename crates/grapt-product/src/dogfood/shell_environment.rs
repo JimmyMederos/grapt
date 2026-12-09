@@ -19,6 +19,9 @@ mod tests;
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum EnvironmentError {
+    #[cfg(windows)]
+    #[error("SystemRoot is unavailable for the shell adapter")]
+    MissingSystemRoot,
     #[error("{0}")]
     CatalogDiscovery(String),
     #[error("{0}")]
@@ -371,9 +374,8 @@ fn core_name(name: &str, windows: bool) -> bool {
 #[cfg(windows)]
 pub(in crate::dogfood) fn allow_shell_environment(
     command: &mut tokio::process::Command,
-) -> Result<(), String> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "SystemRoot is unavailable for the shell adapter".to_owned())?;
+) -> Result<(), EnvironmentError> {
+    let root = std::env::var_os("SystemRoot").ok_or(EnvironmentError::MissingSystemRoot)?;
     command.env("SystemRoot", root);
     Ok(())
 }
@@ -381,6 +383,6 @@ pub(in crate::dogfood) fn allow_shell_environment(
 #[cfg(not(windows))]
 pub(in crate::dogfood) fn allow_shell_environment(
     _command: &mut tokio::process::Command,
-) -> Result<(), String> {
+) -> Result<(), EnvironmentError> {
     Ok(())
 }

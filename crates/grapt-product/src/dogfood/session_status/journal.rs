@@ -17,8 +17,6 @@ pub(crate) enum StatusError {
     Publication(#[from] grapt_api::SseError),
     #[error("session status owner is unconfirmed")]
     Confirmation(#[from] ConfirmationError),
-    #[error("{0}")]
-    PresentationRefused(String),
     #[error("the status writer job did not run")]
     WriterDidNotRun(#[source] std::sync::mpsc::RecvError),
     #[error("the status writer thread panicked")]
@@ -31,13 +29,6 @@ pub(crate) enum StatusError {
     EventId,
     #[error("{0}")]
     Timestamp(&'static str),
-}
-
-// An older presentation callback still reports an already formatted refusal.
-impl From<String> for StatusError {
-    fn from(detail: String) -> Self {
-        Self::PresentationRefused(detail)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,10 +181,10 @@ impl SessionStatusEmitter {
         self.publish_snapshot(session, snapshot, present)
     }
 
-    pub(crate) fn publish_current<E: Into<StatusError>>(
+    pub(crate) fn publish_current(
         &self,
         session: &SessionId,
-        present: impl Fn(&Snapshot) -> Result<Presentation, E>,
+        present: impl Fn(&Snapshot) -> Result<Presentation, ConfirmationError>,
     ) -> Result<(), StatusError> {
         let Some(journal) = &self.journal else {
             return Ok(());
@@ -204,11 +195,11 @@ impl SessionStatusEmitter {
             let snapshot = journal.on_writer(move |inbox| {
                 service_state::read(inbox.store().connection(), &owner).map_err(StatusError::from)
             })?;
-            present(&snapshot).map_err(Into::into)?;
+            present(&snapshot)?;
             snapshot
         };
         self.publish_snapshot(session, snapshot, |snapshot| {
-            present(snapshot).map_err(Into::into)
+            present(snapshot).map_err(StatusError::from)
         })
     }
 }

@@ -129,14 +129,17 @@ pub(super) async fn run_subagent(
     use crate::dogfood::subagent::ChildOutcome;
     let terminal = match &outcome {
         ChildOutcome::Answered(answer) => crate::dogfood::subagent::completed(&application, answer)
-            .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed { error }),
+            .unwrap_or_else(|error| grapt_session::subagent::SubagentTerminal::Failed {
+                error: error.to_string(),
+            }),
         unfinished => unfinished_terminal(unfinished),
     };
     let completed = matches!(
         terminal,
         grapt_session::subagent::SubagentTerminal::Completed { .. }
     );
-    crate::dogfood::subagent::settle(&application, &admitted.operation, &terminal)?;
+    crate::dogfood::subagent::settle(&application, &admitted.operation, &terminal)
+        .map_err(|error| error.to_string())?;
     settlement.disarm();
 
     // A child whose answer could not be captured is NOT a successful tool call,

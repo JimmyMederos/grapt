@@ -263,3 +263,26 @@ fn assert_non_unicode_paths_refused(
     assert!(!lock(&watch.state).registered.contains(&unsupported));
     Ok(())
 }
+
+#[test]
+fn ancestry_refusals_distinguish_a_missing_chain_from_a_depth_limit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let missing = existing_directory(Path::new(""))
+        .err()
+        .ok_or("an empty ancestor path was accepted")?;
+    assert!(matches!(missing, WatchError::MissingAncestor));
+
+    let root = tempfile::tempdir()?;
+    let at_limit = (1..MAX_ANCESTORS).fold(root.path().to_owned(), |path, _| path.join("a"));
+    assert_eq!(existing_directory(&at_limit)?, root.path());
+    let over_limit = existing_directory(&at_limit.join("a"))
+        .err()
+        .ok_or("the watch searched beyond its ancestry limit")?;
+    assert!(matches!(over_limit, WatchError::AncestryBudget));
+    assert_eq!(
+        missing.to_string(),
+        "skill watch ancestry exceeds 128 directories"
+    );
+    assert_eq!(over_limit.to_string(), missing.to_string());
+    Ok(())
+}

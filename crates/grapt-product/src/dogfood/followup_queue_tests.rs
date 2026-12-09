@@ -249,3 +249,38 @@ async fn a_caller_that_did_not_admit_a_stranded_followup_still_wakes_it() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn followup_submission_keeps_the_store_authorization_cause() -> TestResult {
+    use std::error::Error;
+
+    let fixture = Fixture::new(SubagentMode::Background)?;
+    let principal = crate::dogfood::undo_route::route_capacity_tests::host_principal(
+        &fixture._root.0,
+        &fixture.app,
+    )?;
+    let foreign = "ses_foreign".parse()?;
+    let call = ToolCallId::new("call_foreign_followup").ok_or("call")?;
+    let error = crate::dogfood::followup::submit(
+        &fixture.app,
+        &fixture.parent,
+        &foreign,
+        &principal,
+        &call,
+        "work",
+    )
+    .err()
+    .ok_or("the other family accepted the followup")?;
+    assert_eq!(
+        error.to_string(),
+        "agent message: the target is outside this agent family"
+    );
+    assert!(matches!(
+        error
+            .source()
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref::<subagent_service::SubagentError>()),
+        Some(subagent_service::SubagentError::AgentMessage { .. })
+    ));
+    Ok(())
+}

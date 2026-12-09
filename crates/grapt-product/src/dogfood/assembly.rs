@@ -239,7 +239,7 @@ fn claim_store(
     ServerRefusal,
 > {
     let generation = subagent::adopt_runtime(gateway, clock.now().as_millis())
-        .map_err(ServerRefusal::Compose)?;
+        .map_err(|error| ServerRefusal::Compose(error.to_string()))?;
     let view = permission_view::PermissionView::attach(gateway).map_err(ServerRefusal::Compose)?;
     Ok((generation, view))
 }

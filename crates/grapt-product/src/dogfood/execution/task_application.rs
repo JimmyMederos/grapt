@@ -1,6 +1,7 @@
 //! A subagent operation owns one task, including its Steers. Queued human
 //! followups keep their own serialized wake and execution identity.
 use super::*;
+use crate::dogfood::session_status::ActiveExecutionError;
 use grapt_runtime::supervisor::BoxFuture;
 use grapt_runtime::{
     Boundary, Cancellation, CoordinatorError, RunOutcome, RuntimeDrain, SessionApplication,
@@ -252,10 +253,6 @@ impl LiveExecutor {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(in crate::dogfood) struct InterruptTargetError(String);
-
 impl LiveExecutor {
     pub(in crate::dogfood) fn shutdown(
         &self,
@@ -271,10 +268,8 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         expected: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, InterruptTargetError> {
-        self.active
-            .cancel_target(session, expected)
-            .map_err(InterruptTargetError)
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
+        self.active.cancel_target(session, expected)
     }
 
     pub async fn interrupt(

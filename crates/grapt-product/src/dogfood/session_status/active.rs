@@ -275,15 +275,15 @@ impl LiveActiveExecutions {
     }
 
     /// Capture exactly the execution signalled while its registry lock is held.
-    pub(in crate::dogfood) fn cancel_target<E: From<ActiveExecutionError>>(
+    pub(in crate::dogfood) fn cancel_target(
         &self,
         session: &SessionId,
         expected: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, E> {
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
         let active = self.lock();
         let entry = active.get(session);
         if expected.is_some_and(|expected| entry.map(|entry| &entry.execution) != Some(expected)) {
-            return Err(ActiveExecutionError::OwnerMissingOrChanged.into());
+            return Err(ActiveExecutionError::OwnerMissingOrChanged);
         }
         Ok(entry.map(|entry| {
             entry.cancel.send_replace(true);

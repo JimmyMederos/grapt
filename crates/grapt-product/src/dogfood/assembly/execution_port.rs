@@ -16,6 +16,7 @@ use crate::dogfood::{
     provider_endpoint::LiveEndpoint,
     provider_generation::Generation,
     provider_limits::ProductionProviderLimits,
+    session_status::ActiveExecutionError,
 };
 
 impl ExecutionPort for LiveExecutor {
@@ -113,9 +114,8 @@ impl ExecutionPort for LiveExecutor {
         &self,
         session: &SessionId,
         execution: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, String> {
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
         self.interrupt_target(session, execution)
-            .map_err(|error| error.to_string())
     }
 
     fn close<'a>(&'a self, session: &'a SessionId) -> BoxFuture<'a, Result<(), String>> {
