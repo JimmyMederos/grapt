@@ -31,7 +31,9 @@ fn build_replacement(
         commands: rpc,
         events: mut next,
         ..
-    } = config.attach(bounds).map_err(unavailable)?;
+    } = config
+        .attach(bounds)
+        .map_err(|error| unavailable(error.to_string()))?;
     // Every replacement adopts the Sessions this window watches, so a
     // reconnect inside the grace keeps every claim instead of starting fresh.
     next.adopt_watched(current_watched(session));

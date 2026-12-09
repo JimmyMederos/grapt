@@ -23,8 +23,19 @@ use std::sync::{
 };
 use tokio::time::Instant;
 
+/// Why the protocol loop ended after its bridge opened.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DriverError {
+    #[error("{0}")]
+    Handoff(#[from] super::publish::OccupiedHandoff),
+    #[error("{0}")]
+    Wake(#[from] idle::WakeError),
+    #[error("{0}")]
+    ReadWorker(#[source] std::io::Error),
+}
+
 impl Backend {
-    pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn start(config: Config, ui_wake: SyncSender<()>) -> Result<Self, std::io::Error> {
         let (commands, rx) = mpsc::channel();
         let updates = Handoff::default();
         let (wake, ready) = mpsc::sync_channel(1);
@@ -37,8 +48,7 @@ impl Backend {
                     handoff.fail(error);
                     let _ = ui_wake.try_send(());
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            })?;
         Ok(Self {
             commands,
             updates,
@@ -65,8 +75,8 @@ fn run(
     ui_wake: &SyncSender<()>,
 ) -> Result<(), Failure> {
     let bounds = BOUNDS;
-    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(|message| Failure {
-        message,
+    let peer = Bridge::open(config.clone(), bounds, wake.clone()).map_err(|error| Failure {
+        message: error.to_string(),
         unattached: true,
     })?;
     serve(
@@ -78,8 +88,8 @@ fn run(
         ui_wake,
         Client::new(peer, bounds),
     )
-    .map_err(|message| Failure {
-        message,
+    .map_err(|error| Failure {
+        message: error.to_string(),
         unattached: false,
     })
 }
@@ -92,7 +102,7 @@ pub(super) fn serve(
     wake: SyncSender<()>,
     ui_wake: &SyncSender<()>,
     mut client: Client<Bridge>,
-) -> Result<(), String> {
+) -> Result<(), DriverError> {
     client.enable_paged_history();
     client.set_catalog_profile(&config.root);
     client.set_launch_preset(config.preset);
@@ -130,7 +140,7 @@ pub(super) fn serve(
     };
     let roster = setup::roster(&client);
     let form_poll = forms::Poll::new(Instant::now());
-    let reads = reads::Reads::start(wake.clone())?;
+    let reads = reads::Reads::start(wake.clone()).map_err(DriverError::ReadWorker)?;
     let published = Instant::now() - crate::FRAME_INTERVAL;
     let _ = wake.try_send(());
     Driver {
@@ -243,7 +253,7 @@ struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    fn run(mut self) -> Result<(), String> {
+    fn run(mut self) -> Result<(), DriverError> {
         loop {
             self.publish |= self.followups.reconcile(&self.client);
             self.collect_results();
@@ -279,7 +289,7 @@ impl Driver<'_> {
         );
     }
 
-    fn publish_update(&mut self) -> Result<(), String> {
+    fn publish_update(&mut self) -> Result<(), DriverError> {
         // Token/child events still pass the common validator. A protocol wake
         // alone does not request a UI frame when its projection did not change.
         // A view is built only into a vacant slot, so none is ever dropped;
@@ -346,7 +356,7 @@ impl Driver<'_> {
         }
     }
 
-    fn pause(&self) -> Result<(), String> {
+    fn pause(&self) -> Result<(), idle::WakeError> {
         let paint = (self.publish && self.updates.vacant())
             .then(|| crate::FRAME_INTERVAL.saturating_sub(self.published.elapsed()));
         // Refreshes held behind a pending resume keep their due times but must

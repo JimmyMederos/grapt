@@ -29,8 +29,15 @@ pub struct Listener {
     waker: Waker,
 }
 
+/// Why the console control handlers were not registered.
+#[derive(Debug, thiserror::Error)]
+pub enum ListenerError {
+    #[error("Cannot register console control handler: {0}")]
+    Register(#[source] std::io::Error),
+}
+
 impl Listener {
-    pub fn new(wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn new(wake: SyncSender<()>) -> Result<Self, ListenerError> {
         (|| -> std::io::Result<Self> {
             Ok(Self {
                 control_c: windows::ctrl_c()?,
@@ -41,7 +48,7 @@ impl Listener {
                 waker: Waker::from(Arc::new(Notify(wake))),
             })
         })()
-        .map_err(|error| format!("Cannot register console control handler: {error}"))
+        .map_err(ListenerError::Register)
     }
 
     pub fn poll(&mut self) -> Option<Event> {

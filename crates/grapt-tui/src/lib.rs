@@ -43,6 +43,7 @@ mod present;
 mod quit;
 mod read_health;
 mod recall;
+mod record;
 #[cfg(any(windows, test))]
 mod record_input;
 mod recovery;
@@ -168,7 +169,9 @@ where
         }
     }
     let console = crate::console::Access::default();
-    let parsed = Config::parse_args(arguments).map(|config| Config { service, ..config });
+    let parsed = Config::parse_args(arguments)
+        .map(|config| Config { service, ..config })
+        .map_err(RunError::from);
     match parsed.and_then(|config| run(config, &console)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(reason) => {
@@ -180,7 +183,7 @@ where
             } else {
                 std::time::Duration::from_secs(1)
             };
-            console.report_within(&reason, wait);
+            console.report_within(&reason.to_string(), wait);
             std::process::ExitCode::FAILURE
         }
     }
@@ -211,7 +214,7 @@ pub(crate) fn command_channel() -> (mpsc::Sender<(backend::CommandId, Command)>,
 
 /// A burst of commands larger than any queue the UI ever had.
 #[cfg(test)]
-fn burst(backend: &Backend) -> Result<(), String> {
+fn burst(backend: &Backend) -> Result<(), backend::SendError> {
     (0..1_000).try_for_each(|_| send(backend, Command::Models))
 }
 
@@ -226,17 +229,48 @@ fn after_burst(received: &Commands) -> Result<Vec<Command>, String> {
         .ok_or_else(|| "the burst did not arrive whole".into())
 }
 
-fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
+/// Why the interface did not start, or ended without a confirmed quit.
+#[derive(Debug, thiserror::Error)]
+enum RunError {
+    #[error("{0}")]
+    Launch(#[from] config::LaunchError),
+    #[error("{0}")]
+    Bindings(#[from] keybindings::BindingsLoadError),
+    #[error("{0}")]
+    Preferences(#[from] settings::PreferencesError),
+    #[error("{0}")]
+    Pins(#[from] sessions::PinsLoadError),
+    #[error("{0}")]
+    Profile(#[source] io::Error),
+    #[error("{0}")]
+    Console(#[from] console::ListenerError),
+    #[error("{0}")]
+    Backend(#[source] io::Error),
+    #[error("{0}")]
+    Terminal(#[source] io::Error),
+    #[error("{0}")]
+    Input(#[from] startup_input::InputError),
+    #[error("{0}")]
+    Connect(#[from] connect::ConnectError),
+    #[error("{0}")]
+    Mentions(#[source] io::Error),
+    #[error("{0}")]
+    Clipboard(#[from] clipboard::ClipboardError),
+    #[error("{0}")]
+    Loop(#[from] terminal_loop::LoopError),
+}
+
+fn run(config: Config, access: &crate::console::Access) -> Result<(), RunError> {
     let bindings = keybindings::Bindings::load(&config.root)?;
     let preferences = settings::Preferences::load(&config.root)?;
     let pins = sessions::Pins::load(&config.root)?;
-    let capture = crate::transcript::profile::Capture::from_env().map_err(|e| e.to_string())?;
+    let capture = crate::transcript::profile::Capture::from_env().map_err(RunError::Profile)?;
     let (wake, notification) = mpsc::sync_channel(1);
     let console = crate::console::Listener::new(wake.clone())?;
-    let backend = Backend::start(config.clone(), wake.clone())?;
+    let backend = Backend::start(config.clone(), wake.clone()).map_err(RunError::Backend)?;
     #[cfg(windows)]
-    let _console_mode = windows_input::Mode::enter(access)?;
-    terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+    let _console_mode = windows_input::Mode::enter(access).map_err(RunError::Terminal)?;
+    terminal::enable_raw_mode().map_err(RunError::Terminal)?;
     let _restore = crate::console::Restore::new(access, io::stdout());
     execute!(
         io::stdout(),
@@ -248,11 +282,11 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
         crossterm::style::Print(crate::console::DISABLE_ALTERNATE_SCROLL),
         EndSynchronizedUpdate
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(RunError::Terminal)?;
     // The Windows guard owns native mouse and VT input together. Crossterm's
     // mouse command replaces that mode and discards bracketed-paste boundaries.
     #[cfg(not(windows))]
-    execute!(io::stdout(), EnableMouseCapture).map_err(|e| e.to_string())?;
+    execute!(io::stdout(), EnableMouseCapture).map_err(RunError::Terminal)?;
     let input = startup_input::start(wake.clone(), config.prompt.is_some())?;
     let input_started = tokio::time::Instant::now();
     let mut notifier = notify::Notifier::new(config.notifications);
@@ -264,13 +298,15 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
         &bytes,
         &batch,
     )))
-    .map_err(|e| e.to_string())?;
+    .map_err(RunError::Terminal)?;
     let mut ui = Ui::new(config.light);
     ui.bindings = bindings;
     ui.preferences = preferences;
     ui.session_pins = pins;
     ui.connect.start(config.clone(), wake.clone())?;
-    ui.mentions.start(wake.clone())?;
+    ui.mentions
+        .start(wake.clone())
+        .map_err(RunError::Mentions)?;
     ui.launch.start(config.prompt);
     ui.transcript.set_wake(wake.clone());
     let clipboard = clipboard::Worker::start(wake.clone())?;
@@ -298,6 +334,7 @@ fn run(config: Config, access: &crate::console::Access) -> Result<(), String> {
         ),
     }
     .run()
+    .map_err(RunError::from)
 }
 
 #[cfg(test)]

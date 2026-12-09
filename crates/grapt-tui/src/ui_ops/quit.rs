@@ -1,10 +1,10 @@
-use crate::backend::{request_quit, send, Backend, Command};
+use crate::backend::{request_quit, send, Backend, Command, QuitError, SendError};
 use crate::quit::Quit;
 use crate::ui::{self, Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Duration;
 
-pub fn request(quit: &mut Quit, backend: &Backend, now: Duration) -> Result<(), String> {
+pub fn request(quit: &mut Quit, backend: &Backend, now: Duration) -> Result<(), SendError> {
     quit.request_with(now, |reply| request_quit(backend, reply))
 }
 
@@ -12,7 +12,7 @@ pub fn close_console(quit: &mut Quit, backend: &Backend, now: Duration) {
     quit.close_console_with(now, |reply| request_quit(backend, reply));
 }
 
-pub fn poll(quit: &mut Quit, backend: &Backend, now: Duration) -> Option<Result<(), String>> {
+pub fn poll(quit: &mut Quit, backend: &Backend, now: Duration) -> Option<Result<(), QuitError>> {
     quit.poll_with(now, |reply| request_quit(backend, reply))
 }
 
@@ -70,7 +70,7 @@ pub fn key(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> Opti
     if ui.running() || ui.pending.is_some() {
         ui.followups.pause();
         if let Err(error) = send(backend, Command::Interrupt(ui.live_execution.clone())) {
-            ui.status = error;
+            ui.status = error.to_string();
         }
     } else {
         ui.recall.cancel(&mut ui.composer);

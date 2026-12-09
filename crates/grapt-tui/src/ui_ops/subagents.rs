@@ -10,7 +10,7 @@ pub fn perform(ui: &mut Ui, backend: &Backend, action: Action) {
         Action::Interrupt(id) => send(backend, Command::InterruptSession(id)),
     };
     if let Err(error) = result {
-        ui.status = error;
+        ui.status = error.to_string();
     }
 }
 

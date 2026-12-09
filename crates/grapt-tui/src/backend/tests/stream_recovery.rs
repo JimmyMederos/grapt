@@ -226,9 +226,9 @@ impl Wire {
                 &ui_wake,
                 client,
             );
-            if let Err(message) = result {
+            if let Err(error) = result {
                 worker_updates.fail(crate::backend::Failure {
-                    message,
+                    message: error.to_string(),
                     unattached: false,
                 });
             }

@@ -15,7 +15,7 @@ pub fn poll_search(ui: &mut Ui, backend: &Backend, now: Duration) -> bool {
     }) {
         Ok(()) => false,
         Err(error) => {
-            ui.status = error;
+            ui.status = error.to_string();
             true
         }
     }
@@ -30,7 +30,7 @@ fn handle_edit(key: KeyEvent, picker: &mut Picker, ui: &mut Ui, backend: &Backen
         if let Some(request) = picker.confirm_edit() {
             match crate::backend::send(backend, Command::ManageSession(request.clone())) {
                 Ok(()) => picker.begin_pending(request),
-                Err(error) => ui.status = error,
+                Err(error) => ui.status = error.to_string(),
             }
         } else {
             ui.status = "Enter a session title".into();
@@ -40,31 +40,26 @@ fn handle_edit(key: KeyEvent, picker: &mut Picker, ui: &mut Ui, backend: &Backen
     }
 }
 
-pub fn handle(
-    key: KeyEvent,
-    ui: &mut Ui,
-    backend: &Backend,
-    now: Duration,
-) -> Result<bool, String> {
+pub fn handle(key: KeyEvent, ui: &mut Ui, backend: &Backend, now: Duration) -> bool {
     let Some(ActiveModal::Sessions(mut picker)) = ui.modal.take() else {
-        return Ok(false);
+        return false;
     };
     if picker.is_pending() {
         if key.code != KeyCode::Esc {
             ui.modal = Some(ActiveModal::Sessions(picker));
         }
-        return Ok(false);
+        return false;
     }
     if key.code == KeyCode::Esc {
         if picker.cancel_edit() {
             ui.modal = Some(ActiveModal::Sessions(picker));
         }
-        return Ok(false);
+        return false;
     }
     if picker.has_edit() {
         handle_edit(key, &mut picker, ui, backend);
         ui.modal = Some(ActiveModal::Sessions(picker));
-        return Ok(false);
+        return false;
     }
     let selected = picker.selected(&ui.agents, &ui.session_pins).cloned();
     let previous_query = picker.query().to_owned();
@@ -72,7 +67,7 @@ pub fn handle(
         KeyCode::Char('b') if key.modifiers == KeyModifiers::CONTROL => {
             if let Some(id) = selected {
                 if let Err(error) = ui.session_pins.toggle(id) {
-                    ui.status = error;
+                    ui.status = error.to_string();
                 }
             }
         }
@@ -96,9 +91,9 @@ pub fn handle(
                 match crate::ui_ops::views::select_view(ui, backend, id) {
                     Ok(()) => {
                         ui.navigation.reset();
-                        return Ok(false);
+                        return false;
                     }
-                    Err(error) => ui.status = error,
+                    Err(error) => ui.status = error.to_string(),
                 }
             } else {
                 ui.status = "Selected session is no longer available".into();
@@ -116,7 +111,7 @@ pub fn handle(
         picker.schedule(now);
     }
     ui.modal = Some(ActiveModal::Sessions(picker));
-    Ok(false)
+    false
 }
 
 pub fn session_message(ui: &mut Ui, message: Message) {
@@ -161,13 +156,13 @@ pub fn session_message(ui: &mut Ui, message: Message) {
                 },
                 Err(error) => format!(
                     "Session unchanged or unconfirmed: {}",
-                    crate::transcript::markdown::literal(&error)
+                    crate::transcript::markdown::literal(&error.to_string())
                 ),
             };
             if let Some(error) = refresh_error {
                 ui.status.push_str(&format!(
                     "; list refresh failed: {}",
-                    crate::transcript::markdown::literal(&error)
+                    crate::transcript::markdown::literal(&error.to_string())
                 ));
             }
         }

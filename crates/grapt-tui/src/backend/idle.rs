@@ -3,6 +3,15 @@ use super::Handoff;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 
+/// The loop's wake channel closed: nothing can wake the protocol loop again.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WakeError {
+    #[error("{0}")]
+    Closed(#[source] mpsc::RecvError),
+    #[error("{0}")]
+    ClosedWhileTimed(#[source] mpsc::RecvTimeoutError),
+}
+
 /// One wait between passes. The loop's liveness reads as waiting for exactly
 /// its length; a command backlog does not sleep at all; and every start of a
 /// pass wakes the UI once, so a UI that saw the loop waiting arms its lag
@@ -11,7 +20,7 @@ pub(super) fn pause<const N: usize>(
     (updates, ui_wake, ready): (&Handoff, &SyncSender<()>, &Receiver<()>),
     backlog: bool,
     deadlines: [Option<Duration>; N],
-) -> Result<(), String> {
+) -> Result<(), WakeError> {
     updates.waiting();
     let waited = if backlog {
         Ok(())
@@ -35,14 +44,14 @@ pub(super) fn wake_delay<const N: usize>(
 pub(super) fn wait<const N: usize>(
     ready: &Receiver<()>,
     deadlines: [Option<std::time::Duration>; N],
-) -> Result<(), String> {
+) -> Result<(), WakeError> {
     // An outstanding snapshot has one frame deadline. Socket/command wakes can
     // advance the model meanwhile; idle sessions retain an untimed receive.
     match wake_delay(deadlines) {
-        None => ready.recv().map_err(|e| e.to_string()),
+        None => ready.recv().map_err(WakeError::Closed),
         Some(delay) => match ready.recv_timeout(delay) {
             Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(WakeError::ClosedWhileTimed(error)),
         },
     }
 }

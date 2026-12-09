@@ -7,6 +7,33 @@ use std::sync::{
     Arc,
 };
 
+/// Why terminal input produced no event, or stopped producing them.
+#[derive(Debug, thiserror::Error)]
+pub enum InputError {
+    #[error("{0}")]
+    Decode(#[from] crate::input_bytes::DecodeError),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[cfg(unix)]
+    #[error("Terminal input closed")]
+    Closed,
+    #[cfg(unix)]
+    #[error("Terminal resize source closed")]
+    ResizeClosed,
+    #[cfg(unix)]
+    #[error("Startup input control closed")]
+    ControlClosed,
+    #[cfg(unix)]
+    #[error("Startup input owner stopped")]
+    OwnerStopped,
+    #[cfg(windows)]
+    #[error("{0}")]
+    ReaderStopped(#[from] crate::record_input::ReaderStopped),
+    #[cfg(windows)]
+    #[error("Invalid UTF-16 console input; draft kept")]
+    InvalidUtf16,
+}
+
 #[derive(Default)]
 pub struct State {
     quiet: AtomicBool,
@@ -46,7 +73,7 @@ impl State {
 
 pub struct Input {
     events: batch::Events,
-    held: Option<Result<Event, String>>,
+    held: Option<Result<Event, InputError>>,
     wake: SyncSender<()>,
     state: Arc<State>,
     #[cfg(unix)]
@@ -54,7 +81,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn try_recv(&mut self) -> Result<Result<Event, String>, std::sync::mpsc::TryRecvError> {
+    pub fn try_recv(&mut self) -> Result<Result<Event, InputError>, std::sync::mpsc::TryRecvError> {
         self.held.take().map_or_else(|| self.events.try_recv(), Ok)
     }
 
@@ -82,7 +109,7 @@ impl Input {
         self.state.quiet.load(Ordering::Acquire)
     }
 
-    pub fn probe(&mut self) -> Result<(), String> {
+    pub fn probe(&mut self) -> Result<(), InputError> {
         if self.quiet() || self.state.requested() {
             return Ok(());
         }
@@ -90,7 +117,7 @@ impl Input {
         #[cfg(unix)]
         self.commands
             .try_send(())
-            .map_err(|_| "Startup input owner stopped".to_owned())?;
+            .map_err(|_| InputError::OwnerStopped)?;
         Ok(())
     }
 
@@ -103,7 +130,7 @@ impl Input {
 }
 
 #[cfg(unix)]
-pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, String> {
+pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     let (tx, events) = std::sync::mpsc::sync_channel(1);
     let (commands, requests) = tokio::sync::mpsc::channel(1);
     let state = Arc::new(State::default());
@@ -113,12 +140,11 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, String> {
     std::thread::Builder::new()
         .name("tui-r-input".into())
         .spawn(move || {
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<(), InputError> {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_io()
                     .enable_time()
-                    .build()
-                    .map_err(|e| e.to_string())?;
+                    .build()?;
                 runtime.block_on(read(&owner, requests, &wake, &tx))
             })();
             if let Err(error) = result {
@@ -128,8 +154,7 @@ pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, String> {
             // closed rather than only empty and waiting forever.
             drop(tx);
             let _ = wake.try_send(());
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
     Ok(Input {
         events: batch::Events::new(events),
         held: None,
@@ -153,7 +178,7 @@ async fn read(
     mut requests: tokio::sync::mpsc::Receiver<()>,
     wake: &SyncSender<()>,
     output: &SyncSender<batch::Packet>,
-) -> Result<(), String> {
+) -> Result<(), InputError> {
     use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, time::Duration};
     // Native O_NONBLOCK on the supported Linux/Android and BSD/macOS adapters.
     // A separate open leaves the launcher's stdin flags unchanged.
@@ -164,8 +189,7 @@ async fn read(
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(NONBLOCK)
-        .open("/dev/tty")
-        .map_err(|e| e.to_string())?;
+        .open("/dev/tty")?;
     // Tokio's replacement registration API is unsafe. This safe constructor
     // owns a private File: its descriptor stays open and unchanged, is never
     // duplicated, and is only borrowed below for read, satisfying registration's
@@ -174,9 +198,8 @@ async fn read(
         deprecated,
         reason = "private owned File satisfies AsyncFd registration's I/O-safety requirements"
     )]
-    let source = tokio::io::unix::AsyncFd::new(file).map_err(|e| e.to_string())?;
-    let mut resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
-        .map_err(|e| e.to_string())?;
+    let source = tokio::io::unix::AsyncFd::new(file)?;
+    let mut resize = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
     let mut parser = crate::input_bytes::Parser::new();
     let started = tokio::time::Instant::now();
     let mut bytes = [0; 4096];
@@ -190,25 +213,25 @@ async fn read(
         let events = tokio::select! {
             biased;
             ready = source.readable() => {
-                let mut ready = ready.map_err(|e| e.to_string())?;
+                let mut ready = ready?;
                 let count = match ready.try_io(|inner| {
                     let mut file = inner.get_ref();
                     file.read(&mut bytes)
                 }) {
-                    Ok(result) => result.map_err(|e| e.to_string())?,
+                    Ok(result) => result?,
                     Err(_) => continue,
                 };
-                if count == 0 { return Err("Terminal input closed".into()); }
+                if count == 0 { return Err(InputError::Closed); }
                 state.activity(wake);
                 parser.feed(&bytes[..count], started.elapsed())
             }
             resized = resize.recv() => {
-                if resized.is_none() { return Err("Terminal resize source closed".into()); }
-                let (width, height) = crossterm::terminal::size().map_err(|e| e.to_string())?;
+                if resized.is_none() { return Err(InputError::ResizeClosed); }
+                let (width, height) = crossterm::terminal::size()?;
                 vec![Ok(Event::Resize(width, height))]
             }
             request = requests.recv(), if state.observing() => {
-                if request.is_none() { return Err("Startup input control closed".into()); }
+                if request.is_none() { return Err(InputError::ControlClosed); }
                 continue;
             }
             _ = timer(wait) => {
@@ -219,7 +242,7 @@ async fn read(
         };
         let mut batch = batch::Batch::new(output, wake);
         for event in events {
-            if !batch.push(event) {
+            if !batch.push(event.map_err(InputError::from)) {
                 return Ok(());
             }
         }
@@ -230,7 +253,7 @@ async fn read(
 }
 
 #[cfg(windows)]
-pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, String> {
+pub fn start(wake: SyncSender<()>, armed: bool) -> Result<Input, InputError> {
     let state = Arc::new(State::default());
     state.armed.store(armed, Ordering::Release);
     let events = crate::windows_input::start(wake.clone(), state.clone())?;

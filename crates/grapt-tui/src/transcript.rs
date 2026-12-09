@@ -3,6 +3,7 @@
 //! turn footer, the prompt rule and the render profiler.
 
 mod highlight;
+pub(crate) use highlight::HighlightError;
 pub(crate) mod markdown;
 pub(crate) mod palette;
 pub(crate) mod profile;

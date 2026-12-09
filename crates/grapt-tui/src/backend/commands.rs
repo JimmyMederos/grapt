@@ -610,7 +610,7 @@ fn custom<C: Connection>(
                 done.replacement = Some(editable);
             }
         }
-        Err(error) => done.notice = error,
+        Err(error) => done.notice = error.to_string(),
     }
     Some(done)
 }

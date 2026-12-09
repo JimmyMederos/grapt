@@ -20,6 +20,7 @@ mod cloudflare;
 mod draw;
 mod input;
 mod worker;
+pub use worker::ConnectError;
 use worker::{Reply, Request, Worker};
 
 #[derive(Default)]
@@ -250,7 +251,7 @@ impl Pane {
     }
 }
 impl Connect {
-    pub fn start(&mut self, config: Config, wake: SyncSender<()>) -> Result<(), String> {
+    pub fn start(&mut self, config: Config, wake: SyncSender<()>) -> Result<(), ConnectError> {
         self.first = true;
         self.config = Some(config.clone());
         self.wake = Some(wake.clone());
@@ -295,7 +296,7 @@ impl Connect {
                         return;
                     }
                     Err(error) => {
-                        self.error(error);
+                        self.error(error.to_string());
                         return;
                     }
                 }
@@ -409,7 +410,7 @@ impl Connect {
                         p.notice = notice;
                     }
                 }
-                Reply::Failed(error) => self.error(error),
+                Reply::Failed(error) => self.error(error.to_string()),
             }
         }
         (changed, refresh)

@@ -37,7 +37,7 @@ use crate::test_support::backend;
 
 #[test]
 fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_the_draft(
-) -> Result<(), String> {
+) -> crate::test_support::Result {
     let root = Root::new()?;
     fs::write(root.0.join("tui.json"), r#"{"keybindings":{"leader":"ctrl-b","bindings":{"palette":"ctrl-y","models":"leader m","help":false}}}"#).map_err(|e| e.to_string())?;
     let mut ui = Ui::new(false);
@@ -87,7 +87,7 @@ fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_t
 
 #[test]
 fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_following_text(
-) -> Result<(), String> {
+) -> crate::test_support::Result {
     let mut ui = Ui::new(false);
     let (backend, commands, _) = backend();
     ui.composer.insert_str("draft");
@@ -189,7 +189,8 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
 }
 
 #[test]
-fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back() -> Result<(), String> {
+fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back(
+) -> crate::test_support::Result {
     let root = Root::new()?;
     assert_eq!(Bindings::load(&root.0)?.label(Action::Palette), "Ctrl+P");
     for text in [
@@ -207,7 +208,7 @@ fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back() -> R
             .err()
             .ok_or("accepted invalid settings")?;
         assert!(
-            !error.contains('\u{001b}'),
+            !error.to_string().contains('\u{001b}'),
             "configuration errors must be literal terminal text"
         );
     }
@@ -221,8 +222,8 @@ fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back() -> R
 }
 
 #[test]
-fn terminal_function_keys_reach_configured_actions_without_touching_the_draft() -> Result<(), String>
-{
+fn terminal_function_keys_reach_configured_actions_without_touching_the_draft(
+) -> crate::test_support::Result {
     let root = Root::new()?;
     fs::write(
         root.0.join("tui.json"),
@@ -257,7 +258,8 @@ fn terminal_function_keys_reach_configured_actions_without_touching_the_draft() 
 }
 
 #[test]
-fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> Result<(), String> {
+fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions(
+) -> crate::test_support::Result {
     let (backend, commands, _) = backend();
     for modifiers in [
         KeyModifiers::CONTROL,
@@ -316,7 +318,7 @@ fn fixed_interrupt_and_escape_cancellation_cannot_be_configured_as_actions() -> 
 }
 
 #[test]
-fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> Result<(), String> {
+fn question_mark_opens_help_only_for_an_empty_ordinary_draft() -> crate::test_support::Result {
     let (backend, _, _) = backend();
     let mut ui = Ui::new(false);
     crate::keys::handle_at(event(KeyCode::Char('?')), &mut ui, &backend, Duration::ZERO)?;

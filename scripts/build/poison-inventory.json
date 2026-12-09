@@ -4685,7 +4685,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 79,
+   "line": 101,
    "function": "slot",
    "guard": "self.slot",
    "kind": "std-lock",
@@ -4702,7 +4702,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 180,
+   "line": 202,
    "function": "request_quit",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4719,7 +4719,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 194,
+   "line": 216,
    "function": "quit_waiting",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4736,7 +4736,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/publish.rs",
-   "line": 205,
+   "line": 227,
    "function": "take_quits",
    "guard": "self.liveness.quits",
    "kind": "std-lock",
@@ -4788,7 +4788,7 @@
   },
   {
    "file": "crates/grapt-tui/src/backend/reads.rs",
-   "line": 333,
+   "line": 332,
    "function": "work",
    "guard": null,
    "kind": "unresolved",
@@ -4822,7 +4822,7 @@
   },
   {
    "file": "crates/grapt-tui/src/bridge.rs",
-   "line": 469,
+   "line": 484,
    "function": "watch_session",
    "guard": "self.session",
    "kind": "std-lock",

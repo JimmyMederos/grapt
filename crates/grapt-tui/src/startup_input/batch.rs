@@ -3,11 +3,11 @@ use crossterm::event::Event;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 
 pub const LIMIT: usize = 128;
-pub type Packet = Vec<Result<Event, String>>;
+pub type Packet = Vec<Result<Event, super::InputError>>;
 
 pub struct Events {
     receiver: Receiver<Packet>,
-    remaining: std::vec::IntoIter<Result<Event, String>>,
+    remaining: std::vec::IntoIter<Result<Event, super::InputError>>,
 }
 
 impl Events {
@@ -18,7 +18,7 @@ impl Events {
         }
     }
 
-    pub fn try_recv(&mut self) -> Result<Result<Event, String>, TryRecvError> {
+    pub fn try_recv(&mut self) -> Result<Result<Event, super::InputError>, TryRecvError> {
         if let Some(event) = self.remaining.next() {
             return Ok(event);
         }
@@ -43,7 +43,7 @@ impl<'a> Batch<'a> {
         }
     }
 
-    pub fn push(&mut self, event: Result<Event, String>) -> bool {
+    pub fn push(&mut self, event: Result<Event, super::InputError>) -> bool {
         self.events.push(event);
         self.events.len() < LIMIT || self.flush()
     }
@@ -67,7 +67,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::sync::mpsc;
 
-    fn key(ch: char) -> Result<Event, String> {
+    fn key(ch: char) -> Result<Event, crate::startup_input::InputError> {
         Ok(Event::Key(KeyEvent::new(
             KeyCode::Char(ch),
             KeyModifiers::NONE,
@@ -87,7 +87,10 @@ mod tests {
         assert!(batch.flush());
         notification.try_recv().map_err(|e| e.to_string())?;
         for ch in ['q', 'k', '0'] {
-            assert_eq!(events.try_recv().map_err(|e| e.to_string())?, key(ch));
+            assert_eq!(
+                events.try_recv().map_err(|e| e.to_string())?.ok(),
+                key(ch).ok()
+            );
         }
         assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
         Ok(())
@@ -107,7 +110,10 @@ mod tests {
         drop(batch);
         drop(tx);
         let mut events = Events::new(rx);
-        assert_eq!(events.try_recv().map_err(|e| e.to_string())?, key('x'));
+        assert_eq!(
+            events.try_recv().map_err(|e| e.to_string())?.ok(),
+            key('x').ok()
+        );
         assert!(matches!(events.try_recv(), Err(TryRecvError::Disconnected)));
         Ok(())
     }

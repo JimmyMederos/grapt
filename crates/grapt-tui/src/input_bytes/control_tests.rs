@@ -1,6 +1,6 @@
 use super::*;
 
-fn text(events: Vec<Result<Event, String>>) -> String {
+fn text(events: Vec<Result<Event, DecodeError>>) -> String {
     events
         .into_iter()
         .filter_map(|event| match event {

@@ -274,17 +274,16 @@ impl Draft {
     /// waited, it is kept unsent.
     pub(super) fn begin<C: Connection>(self, client: &mut Client<C>) -> Turn<Self, Drafted> {
         if client.selected() != self.session.as_ref() || client.selection_stamp() != self.stamp {
-            let notice = session_changed().to_string();
             return Turn::Settle(Drafted {
                 draft: self,
-                result: Err(notice),
+                result: Err(DraftError::SessionChanged(session_changed())),
             });
         }
         match client.prepare_draft_session() {
             Ok(next) => Turn::Step(self, Ok(next)),
             Err(notice) => Turn::Settle(Drafted {
                 draft: self,
-                result: Err(notice.to_string()),
+                result: Err(notice.into()),
             }),
         }
     }
@@ -292,12 +291,9 @@ impl Draft {
     pub(super) fn settle(self, done: Result<Done, ClientError>) -> Drafted {
         let result = match done {
             // The Session exists but was not entered: the prompt is kept.
-            Ok(Done::Made(session, why)) => Err(format!(
-                "Draft kept; Session {} was created but not entered ({why}). Open it from Sessions.",
-                grapt_client::wire::Spelled::spelled(&session)
-            )),
+            Ok(Done::Made(session, why)) => Err(DraftError::NotEntered { session, why }),
             Ok(_) => Ok(()),
-            Err(error) => Err(grapt_client::client::draft_unfinished(error)),
+            Err(error) => Err(grapt_client::client::DraftCreationError::Creation(error).into()),
         };
         Drafted {
             draft: self,
@@ -328,11 +324,22 @@ impl Draft {
     }
 }
 
+/// Why a draft's Session creation left its prompt unsent.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DraftError {
+    #[error("{0}")]
+    SessionChanged(#[source] ClientError),
+    #[error("{0}")]
+    Creation(#[from] grapt_client::client::DraftCreationError),
+    #[error("Draft kept; Session {} was created but not entered ({why}). Open it from Sessions.", grapt_client::wire::Spelled::spelled(.session))]
+    NotEntered { session: SessionWireId, why: String },
+}
+
 /// What the draft's Session creation settled: the notice of a refusal.
 #[derive(Debug)]
 pub(super) struct Drafted {
     pub(super) draft: Draft,
-    pub(super) result: Result<(), String>,
+    pub(super) result: Result<(), DraftError>,
 }
 
 /// A queued follow-up sent on the lane, and what it settled.
