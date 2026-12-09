@@ -1,6 +1,7 @@
 use super::catalog::*;
 use super::prelude::*;
 use super::session::*;
+use grapt_schema::{tri_state_ledger, Optional, OptionalNullable, Required};
 
 closed_object! { pub struct CommandListResponseDto => "inline:command-list-response" {
     required data: BoundedVec<CommandInfoDto, MAX_CATALOG_ROWS> => "data",
@@ -195,7 +196,7 @@ closed_object! { pub struct SessionCreateRequestDto => "inline:session-create-re
     optional_nullable(grapt_schema::tri_state_ledger::U3aSessionCreateModel) model: ModelRefDto => "model",
     optional_nullable(grapt_schema::tri_state_ledger::U3aSessionCreateLocation) location: LocationRefDto => "location",
 } }
-closed_object! { pub struct PromptRequestDto => "inline:prompt-request" {
+closed_object! { named pub struct PromptRequestDto => "inline:prompt-request" {
     optional_nullable(grapt_schema::tri_state_ledger::U3aPromptId) id: WireId<grapt_types::MessageId> => "id",
     required text: PromptText => "text",
     optional files: BoundedVec<PromptInputFileAttachmentDto, MAX_PROMPT_FILES> => "files",
@@ -205,6 +206,32 @@ closed_object! { pub struct PromptRequestDto => "inline:prompt-request" {
     optional_nullable(grapt_schema::tri_state_ledger::U3aPromptDelivery) delivery: SessionPendingUserDtoDelivery => "delivery",
     optional_nullable(grapt_schema::tri_state_ledger::U3aPromptResume) resume: bool => "resume",
 } }
+
+impl PromptRequestDto {
+    pub fn new(
+        id: OptionalNullable<WireId<grapt_types::MessageId>, tri_state_ledger::U3aPromptId>,
+        text: Required<PromptText>,
+        files: Optional<BoundedVec<PromptInputFileAttachmentDto, MAX_PROMPT_FILES>>,
+        agents: Optional<BoundedVec<PromptAgentAttachmentDto, MAX_PROMPT_AGENTS>>,
+        metadata: Optional<OpenObject>,
+        delivery: OptionalNullable<
+            SessionPendingUserDtoDelivery,
+            tri_state_ledger::U3aPromptDelivery,
+        >,
+        resume: OptionalNullable<bool, tri_state_ledger::U3aPromptResume>,
+    ) -> Self {
+        Self {
+            id,
+            text,
+            files,
+            agents,
+            metadata,
+            max_budget_usd: Optional::absent(),
+            delivery,
+            resume,
+        }
+    }
+}
 closed_object! { pub struct InterruptRequestDto => "inline:interrupt-request" {
     optional_nullable(grapt_schema::tri_state_ledger::U3aInterruptExecutionId) execution_id: WireId<grapt_types::ExecutionId> => "executionID",
     optional resume_pending: bool => "resumePending",

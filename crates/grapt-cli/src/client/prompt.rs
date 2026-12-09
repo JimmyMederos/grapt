@@ -26,7 +26,6 @@ impl ApiClient {
             Optional::absent(),
             Optional::absent(),
             Optional::absent(),
-            Optional::absent(),
             OptionalNullable::absent(),
             OptionalNullable::absent(),
         );
