@@ -1,3 +1,4 @@
+use crate::dogfood::tools::coding::RelativePathError;
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
@@ -185,7 +186,7 @@ pub(in crate::dogfood::tools) enum PatchError {
     #[error("{0}")]
     CreateTarget(#[from] crate::dogfood::tools::coding::WriteError),
     #[error("{0}")]
-    RelativePath(String),
+    RelativePath(#[from] RelativePathError),
     #[error("{0}")]
     TextUpdate(String),
     #[error("{0}")]
@@ -275,6 +276,6 @@ impl From<PatchError> for String {
 
 impl From<PatchError> for crate::dogfood::tools::mcp_call::EffectFailure {
     fn from(error: PatchError) -> Self {
-        Self::from(String::from(error))
+        Self::from_source(grapt_types::ToolFailureReason::EffectFailed, error)
     }
 }

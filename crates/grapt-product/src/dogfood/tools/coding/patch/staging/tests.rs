@@ -59,7 +59,8 @@ fn file01_inspection_child() -> Result<(), String> {
     std::fs::write(&target, b"old").map_err(|error| error.to_string())?;
 
     // Regular control uses the same open and identity path as the race cases.
-    stage(&root, &target, b"control", "write", "control")?.commit(&|| Ok(()))?;
+    stage(&root, &target, b"control", "write", "control")?
+        .commit_checked(|| Ok::<_, PatchError>(()))?;
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"control"

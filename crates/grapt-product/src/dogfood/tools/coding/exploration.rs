@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, ReadLinesError> {
-    let relative = relative_path(root, requested).map_err(ReadLinesError::RelativePath)?;
+    let relative = relative_path(root, requested)?;
     crate::tools_local::filesystem::reject_links_typed(root, relative)?;
     let path = crate::dogfood::tools::paths::resolve_existing_typed(root, requested, false)?;
     let metadata =
@@ -63,7 +63,7 @@ pub(super) fn read_lines(
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ReadLinesError {
     #[error("{0}")]
-    RelativePath(String),
+    RelativePath(#[from] RelativePathError),
     #[error("{0}")]
     PathWalk(#[from] crate::tools_local::filesystem::PathWalkError),
     #[error("{0}")]

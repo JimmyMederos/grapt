@@ -62,7 +62,7 @@ fn call_bytes(root: &Path, tool: &str, value: serde_json::Value) -> Result<Vec<u
     let EffectTarget::Coding(target) = prepared.target else {
         return Err("wrong prepared effect".into());
     };
-    run(root, &target, &input)
+    run(root, &target, &input).map_err(|error| error.to_string())
 }
 
 #[test]

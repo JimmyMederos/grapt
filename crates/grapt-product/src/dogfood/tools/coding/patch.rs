@@ -363,7 +363,7 @@ fn source_content(root: &Path, requested: &str) -> Result<(PathBuf, Vec<u8>), Pa
     if requested.len() > 256 {
         return Err(PatchError::PathBound);
     }
-    let relative = relative_path(root, requested).map_err(PatchError::RelativePath)?;
+    let relative = relative_path(root, requested)?;
     crate::tools_local::filesystem::reject_links_typed(root, relative)?;
     let path = crate::dogfood::tools::paths::resolve_existing_typed(root, requested, true)?;
     let metadata = std::fs::symlink_metadata(&path).map_err(PatchError::SourceMetadata)?;

@@ -118,7 +118,7 @@ fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), PatchError> {
 }
 
 /// Replace `path` with `content` through a temporary file beside it, keeping
-/// the file's permission bits: [`stage`], then [`Staged::commit`]. The rename
+/// the file's permission bits: [`stage`], then [`Staged::commit_checked`]. The rename
 /// swaps the directory entry, so a hard link to the old file keeps the old
 /// content.
 pub(in crate::dogfood::tools) fn atomic_replace(
@@ -130,7 +130,7 @@ pub(in crate::dogfood::tools) fn atomic_replace(
     check: &dyn Fn() -> Result<(), PatchError>,
 ) -> Result<(), PatchError> {
     check_writable_target(path, owner)?;
-    stage(root, path, content, owner, tag)?.commit(&|| {
+    stage(root, path, content, owner, tag)?.commit_checked(|| {
         check()?;
         check_writable_target(path, owner)
     })
@@ -266,13 +266,6 @@ impl Staged {
     /// rename into place. A target changed while staging is refused; only the
     /// rename itself is not covered, as no portable filesystem
     /// compare-and-swap exists. Any failure removes the temporary file.
-    pub(in crate::dogfood::tools) fn commit(
-        self,
-        check: &dyn Fn() -> Result<(), PatchError>,
-    ) -> Result<(), PatchError> {
-        self.commit_checked(check)
-    }
-
     pub(in crate::dogfood::tools) fn commit_checked<E: From<PatchError>>(
         mut self,
         check: impl FnOnce() -> Result<(), E>,

@@ -84,7 +84,7 @@ impl<'a> Planner<'a> {
         if requested.len() > 256 {
             return Err(PatchError::PathBound);
         }
-        let relative = relative_path(self.root, requested).map_err(PatchError::RelativePath)?;
+        let relative = relative_path(self.root, requested)?;
         let relative: PathBuf = relative
             .components()
             .filter(|part| matches!(part, Component::Normal(_)))

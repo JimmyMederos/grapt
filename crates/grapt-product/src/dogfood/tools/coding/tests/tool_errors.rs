@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
+    use std::error::Error;
+
+    let scratch = Scratch::new("typed-regex")?;
+    let input = input(serde_json::json!({"pattern":"[","regex":true}))?;
+    let error = prepare_effect_inner(
+        &scratch.0,
+        GREP_TOOL,
+        &input,
+        &Default::default(),
+        None,
+        None,
+        &[],
+    )
+    .err()
+    .ok_or("invalid regex was prepared")?;
+    assert!(error
+        .detail
+        .starts_with("grep regex is invalid or exceeds its compile bound: "));
+    assert!(matches!(
+        error
+            .source()
+            .and_then(Error::source)
+            .and_then(|source| source.downcast_ref::<regex::Error>()),
+        Some(regex::Error::Syntax(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn tool01b_binary_and_oversized_files_do_not_erase_text_matches() -> Result<(), String> {
     let scratch = Scratch::new("tool-errors-binary")?;
     let root = &scratch.0;

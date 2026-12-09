@@ -2,7 +2,7 @@
 use super::*;
 
 fn parent(root: &Path, requested: &str) -> Result<Option<(String, PathBuf)>, MissingReadError> {
-    let relative = relative_path(root, requested).map_err(MissingReadError::RelativePath)?;
+    let relative = relative_path(root, requested)?;
     let requested = relative
         .to_str()
         .ok_or(MissingReadError::PathNotUtf8)?
@@ -106,7 +106,7 @@ pub(super) enum MissingReadError {
     #[error("parent listing has no entries")]
     EntriesAbsentOrInvalid,
     #[error("{0}")]
-    RelativePath(String),
+    RelativePath(#[from] RelativePathError),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
     #[error("{0} changed after preparation; retry the read")]

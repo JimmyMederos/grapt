@@ -79,7 +79,7 @@ pub(super) fn resolve_existing(
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ResolveError {
     #[error("{0}")]
-    InvalidSpelling(String),
+    InvalidSpelling(#[from] SpellingError),
     #[error("tool path escapes the project root")]
     Traversal,
     #[error("tool path '{}' could not be resolved: {source}", .path.display())]
@@ -88,8 +88,11 @@ pub(super) enum ResolveError {
         #[source]
         source: std::io::Error,
     },
+    #[error("tool path resolves outside the project root")]
+    OutsideWorkspace,
+    #[cfg(windows)]
     #[error("{0}")]
-    RootContainment(String),
+    RootIdentity(#[source] crate::dogfood::authority_path::RelativePathError),
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
 }
@@ -100,7 +103,7 @@ pub(super) fn resolve_existing_typed(
     writable: bool,
 ) -> Result<PathBuf, ResolveError> {
     let requested = Path::new(requested);
-    validate_spelling(requested).map_err(ResolveError::InvalidSpelling)?;
+    validate_spelling(requested)?;
     if requested
         .components()
         .any(|component| matches!(component, Component::ParentDir))
@@ -113,10 +116,14 @@ pub(super) fn resolve_existing_typed(
             source,
         }
     })?;
-    let relative = crate::dogfood::authority_path::relative(root, &target, || {
-        "tool path resolves outside the project root".into()
-    })
-    .map_err(ResolveError::RootContainment)?;
+    use crate::dogfood::authority_path::{relative_checked, RelativePathError};
+    let relative = relative_checked(root, &target).map_err(|error| match error {
+        RelativePathError::Outside => ResolveError::OutsideWorkspace,
+        #[cfg(windows)]
+        error @ (RelativePathError::WorkspaceIdentity(_)
+        | RelativePathError::TargetIdentity(_)
+        | RelativePathError::AliasWithoutSuffix(_)) => ResolveError::RootIdentity(error),
+    })?;
     // A profile contains credentials as well as executable configuration.
     // Unlike instruction files, it is not a model-readable surface. Check
     // every component so nested profiles and canonical aliases agree.
@@ -136,14 +143,24 @@ pub(super) fn resolve_existing_typed(
     Ok(root.join(relative))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum SpellingError {
+    #[cfg(windows)]
+    #[error("tool path is not UTF-8")]
+    NotUtf8,
+    #[cfg(windows)]
+    #[error("tool path contains an ambiguous Windows filename or namespace")]
+    AmbiguousWindowsName,
+}
+
 /// Keep file effects out of alternate streams and ambiguous Win32 namespaces.
-pub(super) fn validate_spelling(path: &Path) -> Result<(), String> {
+pub(super) fn validate_spelling(path: &Path) -> Result<(), SpellingError> {
     #[cfg(windows)]
     for component in path.components() {
         use std::path::Prefix;
         let invalid = match component {
             Component::Normal(name) => {
-                let name = name.to_str().ok_or("tool path is not UTF-8")?;
+                let name = name.to_str().ok_or(SpellingError::NotUtf8)?;
                 name.contains(':') || name.ends_with(['.', ' '])
             }
             Component::Prefix(prefix) => !matches!(
@@ -156,7 +173,7 @@ pub(super) fn validate_spelling(path: &Path) -> Result<(), String> {
             _ => false,
         };
         if invalid {
-            return Err("tool path contains an ambiguous Windows filename or namespace".into());
+            return Err(SpellingError::AmbiguousWindowsName);
         }
     }
     #[cfg(not(windows))]

@@ -527,12 +527,15 @@ impl PermissionToolRunner {
                 &self.session,
                 lock(&self.permissions).msys_session_granted(&self.session),
             )
+            .map_err(mcp_call::EffectFailure::from)
         } else if tool == terminal::WRITE_STDIN {
             self.terminals
                 .prepare_stdin(&self.root, &self.session, &input)
                 .await
+                .map_err(mcp_call::EffectFailure::from)
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, &input, nested)
+                .map_err(mcp_call::EffectFailure::from)
         } else if matches!(
             tool.as_str(),
             SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
@@ -546,6 +549,7 @@ impl PermissionToolRunner {
                 &self.session,
                 lock(&self.permissions).msys_session_granted(&self.session),
             )
+            .map_err(mcp_call::EffectFailure::from)
         } else {
             prepare_effect_with_plugins(
                 &self.root,
@@ -559,7 +563,8 @@ impl PermissionToolRunner {
         };
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
-            Err(error) => {
+            Err(failure) => {
+                let error = failure.detail;
                 if options.hook.input.is_some() {
                     return self.rejected_hook_input(&tool, &error).await;
                 }

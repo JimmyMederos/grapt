@@ -1,8 +1,8 @@
 //! Configured argv execution through the shared bounded command owner.
 use super::config::Entry;
 use super::Context;
-use crate::dogfood::shell_environment::Environment;
-use crate::dogfood::tools::configured_process;
+use crate::dogfood::process_control::ShellRunError;
+use crate::dogfood::shell_environment::{Environment, EnvironmentError};
 use crate::dogfood::tools::{coding, paths::resolve_existing_typed};
 use crate::tools_local::FILE_EFFECT_MAX_BYTES;
 use grapt_runtime::ToolCancellation;
@@ -29,13 +29,13 @@ pub(super) async fn format(
         deadline,
     };
     match context.process_owner {
-        Some((terminals, session)) => {
-            configured_process::run_owned(terminals, session.clone(), move |control| async move {
+        Some((terminals, session)) => terminals
+            .shell_owners()
+            .run_helper_owned(session.clone(), move |control| async move {
                 stage.run(Some(&control)).await
             })
             .await
-            .map_err(|error| ProcessError::ProcessOwner(Box::new(error)))
-        }
+            .map_err(|error| ProcessError::ProcessOwner(Box::new(error))),
         None => stage.run(None).await,
     }
 }
@@ -91,15 +91,13 @@ impl Stage {
             .and_then(|()| copy.flush())
             .map_err(ProcessError::StageWrite)?;
         let environment =
-            Environment::for_configured_command(service, root, credentials, &entry.environment)
-                .map_err(ProcessError::Environment)?;
+            Environment::for_configured_command(service, root, credentials, &entry.environment)?;
         let program = crate::dogfood::shell_environment::configured_program::resolve(
             &entry.command[0],
             root,
             &environment,
             "formatter",
-        )
-        .map_err(ProcessError::ProgramResolution)?;
+        )?;
         let file = copy.path().to_str().ok_or(ProcessError::StagePathNotUtf8)?;
         let mut argv = vec![program.to_str().ok_or(ProcessError::ProgramNotUtf8)?.into()];
         argv.extend(
@@ -188,11 +186,9 @@ pub(super) enum ProcessError {
     #[error("{0}")]
     PathResolution(#[source] crate::dogfood::tools::paths::ResolveError),
     #[error("{0}")]
-    Environment(String),
+    Environment(#[from] EnvironmentError),
     #[error("{0}")]
-    ProgramResolution(String),
-    #[error("{0}")]
-    ProcessOwner(#[source] Box<configured_process::OwnedError<ProcessError>>),
+    ProcessOwner(#[source] Box<ShellRunError<ProcessError>>),
     #[error("{0}")]
     Command(#[source] crate::dogfood::hooks::CommandError),
 }

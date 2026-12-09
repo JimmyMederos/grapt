@@ -694,6 +694,7 @@ fn prepare_effect(
         ..super::mcp::PublishedTools::default()
     };
     prepare_effect_inner(root, tool, input, &published, None, None, &[])
+        .map_err(|error| error.detail)
 }
 
 fn prepare_effect_with_plugins(
@@ -704,7 +705,7 @@ fn prepare_effect_with_plugins(
     plugins: &super::plugins::PluginRuntime,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, mcp_call::EffectFailure> {
     prepare_effect_inner(
         root,
         tool,
@@ -724,11 +725,11 @@ fn prepare_effect_inner(
     plugins: Option<&super::plugins::PluginRuntime>,
     plugin_generation: Option<&grapt_plugin::PluginGeneration>,
     credential_environment: &[String],
-) -> Result<PreparedEffect, String> {
+) -> Result<PreparedEffect, mcp_call::EffectFailure> {
     // The internal integration-command effect is resolved before any route so
     // no published plugin or MCP tool can answer for it.
     if tool == INTEGRATION_COMMAND_TOOL {
-        return prepare_integration_command(root, input);
+        return prepare_integration_command(root, input).map_err(Into::into);
     }
     // BUILT-INS FIRST. Publication already refuses a qualified name that
     // shadows a built-in, but that guard lives in a different module and a
@@ -744,27 +745,38 @@ fn prepare_effect_inner(
         // not publish, and it is refused rather than guessed at.
         if let (Some(plugins), Some(generation)) = (plugins, plugin_generation) {
             if let Some(route) = super::plugins::PluginRuntime::route(generation, published, tool) {
-                return prepare_plugin_effect(root, tool, route, input, plugins);
+                return prepare_plugin_effect(root, tool, route, input, plugins)
+                    .map_err(Into::into);
             }
         }
         if let Some(route) = published.routes.get(tool) {
-            return prepare_mcp_effect(root, tool, route, input);
+            return prepare_mcp_effect(root, tool, route, input).map_err(Into::into);
         }
     }
     let service = plugins.map_or(root, super::plugins::PluginRuntime::service_root);
-    match tool {
+    let preparation = match tool {
         web::FETCH_TOOL => web::prepare(root, input),
         agents::LIST_AGENTS_TOOL => agents::prepare_list(root, input),
         agent_wait::WAIT_AGENT_TOOL => agent_wait::prepare(root, input),
         agent_message::SEND_MESSAGE_TOOL => agent_message::prepare(root, input),
         agent_followup::FOLLOWUP_TASK_TOOL => agent_followup::prepare(root, input),
         WRITE_TOOL | GLOB_TOOL | GREP_TOOL | READ_LINES_TOOL | LIST_TOOL | PATCH_TOOL
-        | APPLY_PATCH_TOOL => coding::prepare(root, tool, input),
+        | APPLY_PATCH_TOOL => {
+            return coding::prepare(root, tool, input).map_err(|error| {
+                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+            });
+        }
         READ_TOOL => {
-            let args: ReadArguments = decode_input(input)?;
-            let target = match resolve_existing(root, &args.path, false) {
+            let args: ReadArguments = decode_input_typed(input).map_err(|error| {
+                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+            })?;
+            let target = match paths::resolve_existing_typed(root, &args.path, false) {
                 Ok(target) => target,
-                Err(error) => return coding::prepare_missing(root, &args.path, error),
+                Err(error) => {
+                    return coding::prepare_missing(root, &args.path, error).map_err(|error| {
+                        mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+                    });
+                }
             };
             let resource = path_text(&target);
             Ok(PreparedEffect {
@@ -811,7 +823,8 @@ fn prepare_effect_inner(
             shell_environment::prepare_shell(root, service, input, credential_environment)
         }
         _ => Err("provider requested an unknown tool".to_owned()),
-    }
+    };
+    preparation.map_err(Into::into)
 }
 
 fn prepare_plugin_effect(
@@ -930,8 +943,17 @@ fn prepare_mcp_effect(
 }
 
 fn decode_input<T: for<'de> Deserialize<'de>>(input: &BoundedToolInput) -> Result<T, String> {
-    serde_json::from_slice(input.as_bytes())
-        .map_err(|error| format!("tool input is invalid: {error}"))
+    decode_input_typed(input).map_err(|error| error.to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("tool input is invalid: {0}")]
+struct ToolInputError(#[from] serde_json::Error);
+
+fn decode_input_typed<T: for<'de> Deserialize<'de>>(
+    input: &BoundedToolInput,
+) -> Result<T, ToolInputError> {
+    Ok(serde_json::from_slice(input.as_bytes())?)
 }
 
 mod agent_followup;
@@ -954,5 +976,3 @@ mod tests;
 
 #[cfg(test)]
 mod sustained_tests;
-
-mod configured_process;

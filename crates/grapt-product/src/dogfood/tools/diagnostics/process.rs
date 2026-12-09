@@ -1,7 +1,7 @@
 //! One contained language-server exchange, retained by its session process owner.
 use super::{config, protocol, Context, Document};
-use crate::dogfood::shell_environment::Environment;
-use crate::dogfood::tools::configured_process;
+use crate::dogfood::process_control::ShellRunError;
+use crate::dogfood::shell_environment::{Environment, EnvironmentError};
 use grapt_runtime::ToolCancellation;
 use serde_json::Value;
 #[cfg(unix)]
@@ -26,13 +26,13 @@ pub(super) async fn collect(
         deadline,
     };
     match context.process_owner {
-        Some((terminals, session)) => {
-            configured_process::run_owned(terminals, session.clone(), move |control| async move {
+        Some((terminals, session)) => terminals
+            .shell_owners()
+            .run_helper_owned(session.clone(), move |control| async move {
                 stage.run(Some(&control)).await
             })
             .await
-            .map_err(|error| ProcessError::ProcessOwner(Box::new(error)))
-        }
+            .map_err(|error| ProcessError::ProcessOwner(Box::new(error))),
         None => stage.run(None).await,
     }
 }
@@ -62,8 +62,7 @@ impl Stage {
             deadline,
         } = self;
         let environment =
-            Environment::for_configured_command(service, root, credentials, &entry.environment)
-                .map_err(ProcessError::Environment)?;
+            Environment::for_configured_command(service, root, credentials, &entry.environment)?;
         let (program, arguments) = entry
             .command
             .split_first()
@@ -73,8 +72,7 @@ impl Stage {
             root,
             &environment,
             "LSP",
-        )
-        .map_err(ProcessError::ProgramResolution)?;
+        )?;
         let mut command = tokio::process::Command::new(image);
         #[cfg(unix)]
         if !Path::new(program).is_absolute() {
@@ -151,11 +149,9 @@ pub(super) enum ProcessError {
     #[error("LSP exited unsuccessfully after diagnostics (code {0:?}); edit retained")]
     UnsuccessfulExit(Option<i32>),
     #[error("{0}")]
-    Environment(String),
+    Environment(#[from] EnvironmentError),
     #[error("{0}")]
-    ProgramResolution(String),
-    #[error("{0}")]
-    ProcessOwner(#[source] Box<configured_process::OwnedError<ProcessError>>),
+    ProcessOwner(#[source] Box<ShellRunError<ProcessError>>),
     #[error("{0}")]
     Helper(#[from] crate::dogfood::hooks::helper::HelperError<ExchangeError>),
 }

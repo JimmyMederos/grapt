@@ -25,7 +25,7 @@ fn file01_a_live_stage_is_not_reclaimed_by_another_writer() -> Result<(), String
         std::fs::read(first.temp()).map_err(|error| error.to_string())?,
         b"first"
     );
-    first.commit(&|| Ok(()))?;
+    first.commit_checked(|| Ok::<_, patch::PatchError>(()))?;
     assert_eq!(
         std::fs::read(&target).map_err(|error| error.to_string())?,
         b"first"
@@ -60,7 +60,7 @@ fn file01_a_rebound_stage_is_neither_published_nor_deleted() -> Result<(), Strin
     std::fs::rename(&temp, &displaced).map_err(|error| error.to_string())?;
     std::fs::write(&temp, b"foreign replacement").map_err(|error| error.to_string())?;
     let refusal = staged
-        .commit(&|| Ok(()))
+        .commit_checked(|| Ok::<_, patch::PatchError>(()))
         .err()
         .ok_or("foreign stage was published")?;
     assert!(

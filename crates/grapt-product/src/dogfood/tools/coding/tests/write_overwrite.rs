@@ -71,7 +71,10 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
         return Err("wrong prepared effect".into());
     };
     std::fs::write(&target, "v2 by someone else\n").map_err(|error| error.to_string())?;
-    let refused = run(root, &approved, &value).err().unwrap_or_default();
+    let refused = run(root, &approved, &value)
+        .err()
+        .ok_or("overwrite unexpectedly ran")?
+        .to_string();
     assert!(
         refused.contains("changed after the overwrite was approved"),
         "{refused}"
@@ -136,7 +139,7 @@ fn a_failed_replacement_leaves_the_original_and_no_temporary_file() -> Result<()
         b"new"
     );
     let refused = staged
-        .commit(&|| Ok(()))
+        .commit_checked(|| Ok::<_, patch::PatchError>(()))
         .err()
         .ok_or("rename unexpectedly succeeded")?;
     assert!(std::error::Error::source(&refused).is_some_and(|source| source.is::<std::io::Error>()));
@@ -177,7 +180,10 @@ fn an_overwrite_of_a_file_held_open_is_refused_and_leaves_it_intact() -> Result<
         .share_mode(FILE_SHARE_READ)
         .open(&target)
         .map_err(|error| error.to_string())?;
-    let refused = run(root, &approved, &value).err().unwrap_or_default();
+    let refused = run(root, &approved, &value)
+        .err()
+        .ok_or("overwrite unexpectedly ran")?
+        .to_string();
     drop(held);
     assert!(refused.contains("original retained"), "{refused}");
     assert_eq!(
@@ -205,7 +211,8 @@ fn a_read_only_file_is_refused_rather_than_replaced() -> Result<(), String> {
     let value = serde_json::json!({"path":"locked.txt","content":"new\n"});
     let refused = prepare(root, WRITE_TOOL, &input(value)?)
         .err()
-        .unwrap_or_default();
+        .ok_or("read-only overwrite was prepared")?
+        .to_string();
     assert!(refused.contains("write refuses read-only"), "{refused}");
     assert_eq!(
         std::fs::read(&locked).map_err(|error| error.to_string())?,
