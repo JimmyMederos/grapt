@@ -38,6 +38,7 @@ impl Cause {
             Ok(())
             | Err(
                 CompactionFailure::Failed(_)
+                | CompactionFailure::SourceFailed(_)
                 | CompactionFailure::CommitFailed(_)
                 | CompactionFailure::SettlementFailed { .. },
             ) => transport.unwrap_or(Self::Other),

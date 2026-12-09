@@ -28,11 +28,7 @@ impl PreparationError {
             Self::NoProgress(reason) => grapt_runtime::CompactionFailure::NoProgress {
                 reason: reason.to_string(),
             },
-            Self::Failed(reason) => {
-                grapt_runtime::CompactionFailure::Failed(grapt_runtime::CompactionError {
-                    reason: reason.to_string(),
-                })
-            }
+            Self::Failed(reason) => grapt_runtime::CompactionFailure::failed_source(reason),
         }
     }
 }
@@ -74,7 +70,7 @@ mod tests {
         ));
         assert!(matches!(
             PreparationError::from(ContextError::from(detail)).into_failure(),
-            grapt_runtime::CompactionFailure::Failed(_)
+            grapt_runtime::CompactionFailure::SourceFailed(_)
         ));
     }
 }

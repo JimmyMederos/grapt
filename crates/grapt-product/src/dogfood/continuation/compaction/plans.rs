@@ -367,7 +367,9 @@ impl ProductCompactor {
                 self.admission_diagnosis
                     .summary_overflow(&planned.request, budget)
             };
-            overflow.map_err(|failure| failed(format!("summary accounting failed: {failure:?}")))
+            overflow.map_err(|failure| {
+                CompactionFailure::failed_source(AccountingError::Summary(failure))
+            })
         };
         // A refused warm request leaves the prepared quote available for a
         // cold request. The caller shrinks the quote after a context overflow.
@@ -387,20 +389,18 @@ impl ProductCompactor {
                 // quoted as data) does. Rejecting a provider response does not
                 // invalidate the coding prefix. The fallback still offers the
                 // same tools, with effects withheld.
-                let (warm, plan, why) = match self
-                    .warm_plan()
-                    .map_err(|error| failed(error.to_string()))?
-                {
-                    Ok(warm) => match overflow(&warm, true)? {
-                        None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
-                        Some(why) => (
-                            None,
-                            retained::SummaryPlan::ColdWarmOverBudget,
-                            format!(" (the warm request's {why})"),
-                        ),
-                    },
-                    Err(plan) => (None, plan, String::new()),
-                };
+                let (warm, plan, why) =
+                    match self.warm_plan().map_err(CompactionFailure::failed_source)? {
+                        Ok(warm) => match overflow(&warm, true)? {
+                            None => (Some(warm), retained::SummaryPlan::Warm, String::new()),
+                            Some(why) => (
+                                None,
+                                retained::SummaryPlan::ColdWarmOverBudget,
+                                format!(" (the warm request's {why})"),
+                            ),
+                        },
+                        Err(plan) => (None, plan, String::new()),
+                    };
                 crate::diagnostics::report(format!(
                     "session {}: compaction {id}: path: se-summary; summary plan: {}{why}",
                     self.continuation.session,
@@ -416,7 +416,7 @@ impl ProductCompactor {
         loop {
             let cold = self
                 .plan(&prepared.text)
-                .map_err(|error| failed(error.to_string()))?;
+                .map_err(CompactionFailure::failed_source)?;
             let Some(why) = overflow(&cold, false)? else {
                 return Ok((prepared, cold, plan));
             };
@@ -424,7 +424,7 @@ impl ProductCompactor {
             let quoted = shrinks < MAX_OVERFLOW_TRIES
                 && prepared
                     .requote(usize::try_from(*history).unwrap_or(usize::MAX))
-                    .map_err(|error| failed(error.to_string()))?;
+                    .map_err(CompactionFailure::failed_source)?;
             if !quoted {
                 self.failure_cause = Some(Cause::Context);
                 return Err(CompactionFailure::NoProgress {

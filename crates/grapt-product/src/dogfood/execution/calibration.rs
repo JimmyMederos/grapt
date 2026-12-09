@@ -14,14 +14,12 @@ impl LiveLocation {
     ) {
         self.calibrations.restore(session, target, || {
             let session = session.clone();
-            self.access
-                .read_blocking(move |inbox| {
-                    grapt_session::notice::latest_token_calibration(
-                        inbox.store().connection(),
-                        &session,
-                    )
-                })
-                .map_err(|error| error.to_string())
+            self.access.read_blocking(move |inbox| {
+                grapt_session::notice::latest_token_calibration(
+                    inbox.store().connection(),
+                    &session,
+                )
+            })
         });
         diagnosis.record_calibration(self.calibrations.calibration_for(session, target));
     }
@@ -49,17 +47,15 @@ impl LiveLocation {
         });
         let written = self.calibrations.persist(session, |calibration| {
             let (session, calibration) = (session.clone(), calibration.clone());
-            self.access
-                .write_blocking(move |store, authorities| {
-                    grapt_session::notice::record_token_calibration(
-                        store,
-                        authorities,
-                        &session,
-                        &calibration,
-                    )
-                    .map(drop)
-                })
-                .map_err(|error| error.to_string())
+            self.access.write_blocking(move |store, authorities| {
+                grapt_session::notice::record_token_calibration(
+                    store,
+                    authorities,
+                    &session,
+                    &calibration,
+                )
+                .map(drop)
+            })
         });
         if let Err(reason) = written {
             crate::diagnostics::report(format!(

@@ -28,8 +28,7 @@ pub(super) fn input(
             CaptureDisposition::Complete,
             "user image",
         )?;
-        let (_, one) =
-            tools::image::replay(receipt.as_str()).map_err(UserInputError::InvalidImageReceipt)?;
+        let (_, one) = tools::image::replay(receipt.as_str())?;
         images.extend_from_slice(one.items());
     }
     Ok(CodexInputItem::ImageUser {
@@ -47,7 +46,7 @@ pub(in crate::dogfood) enum UserInputError {
     #[error("{0}")]
     UnreadableReceipt(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
     #[error("{0}")]
-    InvalidImageReceipt(String),
+    InvalidImageReceipt(#[from] tools::image::ImageReplayError),
     #[error("{0}")]
     InvalidImageBatch(&'static str),
 }

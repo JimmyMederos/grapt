@@ -245,21 +245,10 @@ impl ProductCompactor {
             Ok(Err(error)) => Ok(error),
             Err(by) => Err(by),
         };
-        let reason = match &failed_compaction {
-            Ok(CompactionFailure::Failed(error)) => error.reason.clone(),
-            Ok(
-                CompactionFailure::CommitFailed(error)
-                | CompactionFailure::SettlementFailed {
-                    settlement: error, ..
-                },
-            ) => error.to_string(),
-            Ok(
-                CompactionFailure::NoProgress { reason }
-                | CompactionFailure::Repeated { reason }
-                | CompactionFailure::DidNotFit { reason },
-            ) => reason.clone(),
-            Err(_) => String::new(),
-        };
+        let reason = failed_compaction
+            .as_ref()
+            .map(|failure| failure.detail().into_owned())
+            .unwrap_or_default();
         let session = self.continuation.session.clone();
         let clock = self.clock.clone();
         let aborted = failed_compaction.is_err();
@@ -298,8 +287,8 @@ impl ProductCompactor {
                 .gateway
                 .exclusive(move |inbox| inbox.pending_compaction(&session))
                 .await
-                .map_err(|error| failed(error.to_string()))?
-                .map_err(|error| failed(error.to_string()))?
+                .map_err(CompactionFailure::failed_source)?
+                .map_err(CompactionFailure::failed_source)?
                 .and_then(|pending| pending.instructions)
         } else {
             None
@@ -317,7 +306,7 @@ impl ProductCompactor {
             if let Some(reason) = self
                 .continuation
                 .repeated_since_compaction()
-                .map_err(|error| failed(error.to_string()))?
+                .map_err(CompactionFailure::failed_source)?
             {
                 return Err(CompactionFailure::Repeated { reason });
             }
@@ -339,7 +328,7 @@ impl ProductCompactor {
         let floor = self
             .continuation
             .summary_window_floor()
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(CompactionFailure::failed_source)?;
         self.continuation.set_summary_floor(floor);
         if let Some(floor) = floor {
             crate::diagnostics::report(format!(
@@ -439,12 +428,15 @@ impl ProductCompactor {
                 Err(rejected)
                     if can_retry
                         && self.failure_cause == Some(Cause::Context)
-                        && matches!(rejected.failure, CompactionFailure::Failed(_)) =>
+                        && matches!(
+                            rejected.failure,
+                            CompactionFailure::Failed(_) | CompactionFailure::SourceFailed(_)
+                        ) =>
                 {
                     history -= history / 8;
                     let quoted = prepared
                         .requote(usize::try_from(history).unwrap_or(usize::MAX))
-                        .map_err(|error| failed(error.to_string()))?;
+                        .map_err(CompactionFailure::failed_source)?;
                     if !quoted {
                         return Err(failed(
                             "the provider refused the summary as a context overflow and it cannot be made smaller",
@@ -493,9 +485,7 @@ impl ProductCompactor {
             .admission_diagnosis
             .rebuilt_estimate(&rebuilt, budget)
             .map_err(|failure| {
-                failed(format!(
-                    "rebuilt coding request accounting failed: {failure:?}"
-                ))
+                CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
             })?;
         match estimate {
             Some(estimate) => Ok(Some(estimate)),
@@ -718,6 +708,14 @@ fn failed(reason: impl Into<String>) -> CompactionFailure {
     CompactionFailure::Failed(CompactionError {
         reason: reason.into(),
     })
+}
+
+#[derive(Debug, thiserror::Error)]
+enum AccountingError {
+    #[error("summary accounting failed: {0:?}")]
+    Summary(grapt_types::ContextFailure),
+    #[error("rebuilt coding request accounting failed: {0:?}")]
+    Rebuilt(grapt_types::ContextFailure),
 }
 
 fn finish_requested(

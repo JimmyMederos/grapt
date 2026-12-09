@@ -107,9 +107,7 @@ fn notice_on(
             }
             projection.output
         };
-        let Some(record) = Record::decode(&call, &output)
-            .map_err(BackgroundRecoveryError::MalformedRecoveryRecord)?
-        else {
+        let Some(record) = Record::decode(&call, &output)? else {
             continue;
         };
         // Newest observation of a command wins, even if it is final. An old
@@ -257,9 +255,7 @@ pub(in crate::dogfood::continuation) fn nested_output(
     )?
     .as_str()
     .to_owned();
-    Ok(Record::decode(call, &text)
-        .map_err(BackgroundRecoveryError::MalformedRecoveryRecord)?
-        .map(|_| text))
+    Ok(Record::decode(call, &text)?.map(|_| text))
 }
 
 fn render(
@@ -319,7 +315,7 @@ pub(in crate::dogfood) enum BackgroundRecoveryError {
     #[error("{0}")]
     UnreadableToolHistory(#[from] super::history_tool::ToolHistoryError),
     #[error("{0}")]
-    MalformedRecoveryRecord(String),
+    MalformedRecoveryRecord(#[from] crate::dogfood::tools::terminal_recovery::DecodeError),
 }
 
 #[cfg(test)]
@@ -345,7 +341,11 @@ mod tests {
                 "recovery":{"started_ms":index, "host":"local/linux/fixture"},
             })
             .to_string();
-            records.push(Record::decode(&call, &output)?.ok_or("record")?);
+            records.push(
+                Record::decode(&call, &output)
+                    .map_err(BackgroundRecoveryError::from)?
+                    .ok_or("record")?,
+            );
         }
         let text = render(records, true)?.ok_or("notice")?;
         assert!(text.len() <= NOTICE_BYTES);

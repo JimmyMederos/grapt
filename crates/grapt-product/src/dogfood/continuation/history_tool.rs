@@ -168,7 +168,10 @@ fn finish_projection(
 }
 
 /// Why a settled local image read's receipt does not parse, when it does not.
-fn corrupt_image_receipt(call: &StoredCall, output: &RawStoredOutput) -> Option<String> {
+fn corrupt_image_receipt(
+    call: &StoredCall,
+    output: &RawStoredOutput,
+) -> Option<crate::dogfood::tools::image::ImageReplayError> {
     use crate::dogfood::tools::image;
     let receipt = output.output.as_str();
     let image_read = call.execution == grapt_types::ToolExecution::Local

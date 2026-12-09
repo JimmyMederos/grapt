@@ -305,6 +305,8 @@ pub enum CompactionFailure {
     #[error("{0}")]
     Failed(#[source] CompactionError),
     #[error("history compaction failed: {0}")]
+    SourceFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
+    #[error("history compaction failed: {0}")]
     CommitFailed(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
     /// The failure of the write that would have settled an earlier failure.
     #[error("history compaction failed: {settlement}")]
@@ -325,6 +327,10 @@ pub enum CompactionFailure {
 }
 
 impl CompactionFailure {
+    pub fn failed_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::SourceFailed(crate::SharedError::erased(error))
+    }
+
     pub fn commit_failed(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::CommitFailed(crate::SharedError::erased(error))
     }
@@ -339,16 +345,50 @@ impl CompactionFailure {
         }
     }
 
-    fn into_terminal(self) -> (ContextFailure, String) {
+    /// Detail without the outer compaction label, for a manual settlement.
+    pub fn detail(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::Failed(error) => (ContextFailure::CompactionFailed, error.reason),
-            Self::CommitFailed(error)
+            Self::Failed(error) => std::borrow::Cow::Borrowed(&error.reason),
+            Self::SourceFailed(error)
+            | Self::CommitFailed(error)
             | Self::SettlementFailed {
                 settlement: error, ..
-            } => (ContextFailure::CompactionFailed, error.to_string()),
-            Self::NoProgress { reason } => (ContextFailure::CompactionNoProgress, reason),
-            Self::Repeated { reason } => (ContextFailure::CompactionRepeated, reason),
-            Self::DidNotFit { reason } => (ContextFailure::CompactionDidNotFit, reason),
+            } => error.to_string().into(),
+            Self::NoProgress { reason }
+            | Self::Repeated { reason }
+            | Self::DidNotFit { reason } => std::borrow::Cow::Borrowed(reason),
+        }
+    }
+
+    fn into_terminal(self) -> StepFailure {
+        let (failure, retain_source) = match &self {
+            Self::Failed(_) => (ContextFailure::CompactionFailed, false),
+            Self::SourceFailed(_) | Self::CommitFailed(_) | Self::SettlementFailed { .. } => {
+                (ContextFailure::CompactionFailed, true)
+            }
+            Self::NoProgress { .. } => (ContextFailure::CompactionNoProgress, false),
+            Self::Repeated { .. } => (ContextFailure::CompactionRepeated, false),
+            Self::DidNotFit { .. } => (ContextFailure::CompactionDidNotFit, false),
+        };
+        let detail = match &self {
+            Self::SettlementFailed { prior, settlement } => {
+                crate::failure_diagnostic::compaction_settlement_detail(
+                    &settlement.to_string(),
+                    &prior.detail(),
+                )
+            }
+            Self::Failed(_)
+            | Self::SourceFailed(_)
+            | Self::CommitFailed(_)
+            | Self::NoProgress { .. }
+            | Self::Repeated { .. }
+            | Self::DidNotFit { .. } => self.detail().into_owned(),
+        };
+        let terminal = StepFailure::new(StepTerminalReason::ContextFailure { failure }, detail);
+        if retain_source {
+            terminal.with_compaction_source(self)
+        } else {
+            terminal
         }
     }
 }

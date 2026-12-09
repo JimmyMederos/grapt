@@ -12,13 +12,7 @@ pub(super) async fn compact_and_reload<H: HistorySource>(
                 "interrupted during compaction",
             ))
         }
-        Ok(Err(error)) => {
-            let (failure, reason) = error.into_terminal();
-            return Err(StepFailure::new(
-                StepTerminalReason::ContextFailure { failure },
-                reason,
-            ));
-        }
+        Ok(Err(error)) => return Err(error.into_terminal()),
         Ok(Ok(())) => {}
     }
     let next = history.reload().map_err(|error| {

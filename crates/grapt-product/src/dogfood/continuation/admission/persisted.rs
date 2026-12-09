@@ -132,10 +132,7 @@ impl SessionCalibrations {
         &self,
         session: &SessionId,
         write: impl FnOnce(&TokenCalibration) -> Result<(), E>,
-    ) -> Result<(), CalibrationPersistenceError>
-    where
-        E: Into<CalibrationPersistenceError>,
-    {
+    ) -> Result<(), E> {
         let next = {
             let sessions = crate::dogfood::continuation::lock(&self.0);
             let Some(held) = sessions.get(session) else {
@@ -153,30 +150,9 @@ impl SessionCalibrations {
             }
             next
         };
-        write(&next).map_err(Into::into)?;
+        write(&next)?;
         self.update(session, |held| held.written = Some(next));
         Ok(())
-    }
-}
-
-/// The storage callback owns its writer boundary. Commit the in-memory
-/// calibration only when that callback succeeds.
-#[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum CalibrationPersistenceError {
-    #[error("{0}")]
-    WriteRefused(String),
-}
-
-impl From<String> for CalibrationPersistenceError {
-    fn from(detail: String) -> Self {
-        Self::WriteRefused(detail)
-    }
-}
-
-#[cfg(test)]
-impl From<CalibrationPersistenceError> for String {
-    fn from(error: CalibrationPersistenceError) -> Self {
-        error.to_string()
     }
 }
 
