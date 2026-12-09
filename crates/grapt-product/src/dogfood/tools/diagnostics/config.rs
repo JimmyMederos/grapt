@@ -173,6 +173,17 @@ impl Settings {
         Self::from_sources(&sources.documents)
     }
 
+    pub(in crate::dogfood::tools) async fn load_async(
+        root: &Path,
+        service: &Path,
+    ) -> Result<Self, SettingsError> {
+        let root = root.to_path_buf();
+        let service = service.to_path_buf();
+        tokio::task::spawn_blocking(move || Self::load(&root, &service))
+            .await
+            .map_err(SettingsError::ReadTask)?
+    }
+
     pub(super) fn from_sources(documents: &[CatalogDocument]) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
         for document in documents.iter().filter(|d| user_owned(d.origin)) {
@@ -368,6 +379,8 @@ pub(in crate::dogfood::tools) enum ValidationError {
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood::tools) enum SettingsError {
+    #[error("LSP configuration reader stopped")]
+    ReadTask(#[source] tokio::task::JoinError),
     #[error("{0}")]
     Catalog(String),
     #[error("{message}")]

@@ -48,6 +48,8 @@ pub(crate) enum PromptDriverError {
     #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
     McpClose(#[source] tokio::time::error::Elapsed),
     #[error("{0}")]
+    LanguageServers(#[source] super::tools::LanguageServerShutdownError),
+    #[error("{0}")]
     SessionEnd(#[source] super::hooks::session_end::SessionEndError),
 }
 
@@ -87,6 +89,7 @@ pub(crate) struct PromptDriver {
     skills: Option<Arc<super::skills_watch::Drive>>,
     session_ends: Option<Arc<super::hooks::session_end::SessionEnds>>,
     mcp: Option<Arc<super::mcp::McpRegistry>>,
+    terminals: Option<Arc<super::tools::TerminalRegistry>>,
     /// The writer that builds the mailbox scan indexes once, after readiness.
     scan_indexes: Option<Box<grapt_session::inbox::InboxGateway>>,
     /// Post-readiness automatic resume for crash-interrupted turns.
@@ -143,6 +146,7 @@ impl PromptMailbox {
                 skills: None,
                 session_ends: None,
                 mcp: None,
+                terminals: None,
                 scan_indexes: None,
                 auto_resume_app: None,
                 auto_resume_principal: None,
@@ -257,6 +261,10 @@ impl Reservation {
 }
 
 impl PromptDriver {
+    pub(super) fn attach_terminals(&mut self, terminals: Arc<super::tools::TerminalRegistry>) {
+        self.terminals = Some(terminals);
+    }
+
     pub(super) fn attach_mcp(&mut self, mcp: Arc<super::mcp::McpRegistry>) {
         self.mcp = Some(mcp);
     }
@@ -486,6 +494,11 @@ impl PromptDriver {
         &self,
         mut result: Result<(), PromptDriverError>,
     ) -> Result<(), PromptDriverError> {
+        if let Some(terminals) = &self.terminals {
+            if let Err(reason) = terminals.shutdown_language_servers().await {
+                result = Err(PromptDriverError::LanguageServers(reason));
+            }
+        }
         if let Some(mcp) = &self.mcp {
             if let Err(reason) = mcp.close_resource_subscriptions().await {
                 result = Err(PromptDriverError::McpClose(reason));

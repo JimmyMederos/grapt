@@ -3,65 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const SERVER: &str = r#"
-import json, os, sys, time
-if len(sys.argv) == 3 and sys.argv[1] == '--format':
-    with open(sys.argv[2], 'w', newline='') as output:
-        output.write('formatted\n')
-    sys.exit(0)
-def send(message):
-    body = json.dumps(dict(jsonrpc='2.0', **message)).encode('utf-8')
-    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode('ascii') + body)
-    sys.stdout.buffer.flush()
-def publish(document, items, version):
-    params = dict(uri=document['uri'], diagnostics=items)
-    if version is not None:
-        params['version'] = version
-    send(dict(method='textDocument/publishDiagnostics', params=params))
-document = None
-while True:
-    headers = {}
-    while True:
-        line = sys.stdin.buffer.readline()
-        if not line:
-            sys.exit(1)
-        if line == b'\r\n':
-            break
-        key, value = line.decode('ascii').split(':', 1)
-        headers[key.lower()] = value.strip()
-    message = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
-    method = message.get('method')
-    if method == 'initialize':
-        assert message['id'] == 1
-        send(dict(id=1, result=dict(capabilities=dict(textDocumentSync=1))))
-    elif method == 'textDocument/didOpen':
-        document = message['params']['textDocument']
-        text, version = document['text'], document['version']
-        if text.startswith('silent'):
-            continue
-        if text.startswith('burst'):
-            for _ in range(32):
-                send(dict(method='window/logMessage', params=dict(type=3, message='x' * 4096)))
-        summary = text.split('\n', 1)[0] if text.startswith(('burst', 'large')) else text
-        item = dict(severity=1, message=summary, range=dict(
-            start=dict(line=0, character=0), end=dict(line=0, character=1)))
-        if text.startswith('invalid'):
-            item['range']['start']['character'] = 2
-        if text.startswith('stale'):
-            publish(document, [dict(item, message='must-not-surface')], version - 1)
-        publish(document, [] if text.startswith('clean') else [item],
-                None if text.startswith('unversioned') else version)
-    elif method == 'shutdown':
-        assert message['id'] == 2
-        send(dict(id=2, result=None))
-    elif method == 'exit':
-        if document['text'].startswith('graceful'):
-            os.close(sys.stderr.fileno())
-            time.sleep(0.2)
-        with open(os.environ['LSP_EXIT_MARKER'], 'a', encoding='utf-8') as marker:
-            marker.write(json.dumps(document) + '\n')
-        sys.exit(0)
-"#;
+const SERVER: &str = include_str!("../fixtures/lsp_daemon.py");
 
 fn fixture(label: &str, formatted: bool) -> TestResult<(PathBuf, PathBuf)> {
     let service = root(&format!("diagnostics-{label}-service"));
@@ -77,7 +19,9 @@ fn fixture(label: &str, formatted: bool) -> TestResult<(PathBuf, PathBuf)> {
     let python = if cfg!(windows) { "python" } else { "python3" };
     config["lsp"] = json!({"fixture":{
         "command":[python,script],"extensions":[".lsp"],
-        "env":{"LSP_EXIT_MARKER":service.join("exits.jsonl")}
+        "env":{"LSP_EXIT_MARKER":service.join("exits.jsonl"),
+            "LSP_STARTS":service.join("starts.jsonl"),"LSP_OPENS":service.join("opens.jsonl"),
+            "LSP_EVENTS":service.join("events.jsonl")}
     }});
     if formatted {
         let command = if cfg!(windows) {
@@ -135,7 +79,7 @@ fn input(call: &'static str, tool: &'static str, arguments: Value) -> Script {
 fn run(service: &Path, workspace: &Path, mut scripts: Vec<Script>) -> TestResult<ProviderFixture> {
     scripts.push(Script::Success);
     let provider = ProviderFixture::start(scripts);
-    let mut child = spawn(service, provider.address);
+    let mut child = process_fixture::spawn_controlled(service, provider.address);
     let address = await_ready(service, &mut child);
     let session = json(
         address,
@@ -153,7 +97,7 @@ fn run(service: &Path, workspace: &Path, mut scripts: Vec<Script>) -> TestResult
         r#"{"text":"change the source files"}"#,
     );
     permission_residuals::wait_session_idle(address, &session);
-    child.stop_after_witness(service);
+    child.stop_cleanly(service)?;
     Ok(provider)
 }
 
@@ -165,8 +109,8 @@ fn feedback(provider: &ProviderFixture, call: &str) -> TestResult<Value> {
     Ok(result["diagnostics"].take())
 }
 
-fn exits(service: &Path) -> TestResult<Vec<Value>> {
-    fs::read_to_string(service.join("exits.jsonl"))?
+fn trace(service: &Path, event: &str) -> TestResult<Vec<Value>> {
+    fs::read_to_string(service.join(format!("{event}.jsonl")))?
         .lines()
         .map(|line| Ok(serde_json::from_str(line)?))
         .collect()
@@ -198,8 +142,10 @@ fn diagnostics_observe_formatted_write_edit_and_apply_patch_bytes() -> TestResul
         ],
     )?;
     assert!(!service.join("interpreter-launched").try_exists()?);
-    let observed_exits = exits(&service)?;
-    assert_eq!(observed_exits.len(), 3);
+    let opened = trace(&service, "opens")?;
+    assert_eq!(opened.len(), 3);
+    assert_eq!(trace(&service, "starts")?.len(), 1);
+    assert_eq!(trace(&service, "exits")?.len(), 1);
     let mut previous = 0;
     for ((call, path), observed) in [
         ("write", "notes.lsp"),
@@ -207,7 +153,7 @@ fn diagnostics_observe_formatted_write_edit_and_apply_patch_bytes() -> TestResul
         ("patch", "patch.lsp"),
     ]
     .into_iter()
-    .zip(observed_exits)
+    .zip(opened)
     {
         let output = feedback(&provider, call)?;
         let observation = &output[0];
@@ -275,7 +221,7 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
     let patch = "*** Begin Patch\n*** Update File: burst.lsp\n@@\n-before\n+burst\n*** Update File: large.lsp\n@@\n-before\n+large\n*** End Patch\n";
     scripts.push(input("burst", "apply_patch", json!({"input":patch})));
     let provider = run(&service, &workspace, scripts)?;
-    let observed_exits = exits(&service)?;
+    let opened = trace(&service, "opens")?;
     for mode in modes.chain(["burst", "large"]) {
         let large = matches!(mode, "burst" | "large");
         let call = if large { "burst" } else { mode };
@@ -314,10 +260,46 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
         } else {
             text
         };
-        assert!(observed_exits.iter().any(|e| e["text"] == witness));
+        assert!(opened.iter().any(|e| e["text"] == witness));
         assert_observed(mode, observation, &output)?;
     }
-    assert_eq!(observed_exits.len(), 5);
+    assert_eq!(trace(&service, "starts")?.len(), 2);
+    assert_eq!(trace(&service, "exits")?.len(), 1);
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[test]
+fn diagnostics_keep_the_latest_unversioned_error_after_close() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("close-clear", false)?;
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            input(
+                "first",
+                "write",
+                json!({"path":"notes.lsp","content":"unversioned-close first"}),
+            ),
+            input(
+                "next",
+                "edit",
+                json!({
+                    "path":"notes.lsp","old_text":"first","new_text":"error"
+                }),
+            ),
+        ],
+    )?;
+    let feedback = feedback(&provider, "next")?;
+    assert_eq!(feedback[0]["status"], "reported", "{feedback}");
+    assert_eq!(feedback[0]["versioned"], false, "{feedback}");
+    assert_eq!(
+        feedback[0]["items"][0]["message"], "unversioned-close error",
+        "{feedback}"
+    );
+    assert_eq!(trace(&service, "starts")?.len(), 1);
     process_fixture::cleanup(&service);
     process_fixture::cleanup(&workspace);
     Ok(())
@@ -360,7 +342,9 @@ fn installed_servers_require_user_authority_before_edit_diagnostics() -> TestRes
     config["shell_environment_policy"] = json!({"set":{
         "PATH":search.to_str().ok_or("PATH encoding")?,
         "LSP_START_MARKER":marker,
-        "LSP_EXIT_MARKER":service.join("exits.jsonl")
+        "LSP_EXIT_MARKER":service.join("exits.jsonl"),
+        "LSP_STARTS":service.join("starts.jsonl"),
+        "LSP_OPENS":service.join("opens.jsonl")
     }});
     for index in 0..3 {
         let enabled = index != 0;
@@ -385,7 +369,7 @@ fn installed_servers_require_user_authority_before_edit_diagnostics() -> TestRes
                 feedback(&provider, "authority")?[0]["server"],
                 "rust-analyzer"
             );
-            let observed = exits(&service)?;
+            let observed = trace(&service, "exits")?;
             assert_eq!(observed.len(), index);
             assert_eq!(observed[index - 1]["text"], format!("source-{index}"));
         } else {
@@ -440,6 +424,142 @@ fn repository_lsp_command_is_refused_without_losing_the_edit() -> TestResult {
     assert_eq!(output[0]["status"], "unavailable", "{output}");
     let reason = output[0]["reason"].as_str().ok_or("reason absent")?;
     assert!(reason.contains("project lsp configuration"), "{output}");
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[test]
+fn navigation_shares_the_edit_server_restarts_after_crash_and_reaps_at_shutdown() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("navigation", false)?;
+    let query = |call, operation| {
+        let mut args = json!({"path":"source.lsp","operation":operation});
+        if operation != "symbols" {
+            args["line"] = 0.into();
+            args["character"] = 0.into();
+        }
+        input(call, "lsp", args)
+    };
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            input(
+                "write",
+                "write",
+                json!({"path":"source.lsp","content":"original"}),
+            ),
+            query("definition", "definition"),
+            query("references", "references"),
+            query("hover", "hover"),
+            query("symbols", "symbols"),
+            input(
+                "crash",
+                "write",
+                json!({"path":"crash.lsp","content":"crash"}),
+            ),
+            query("again", "hover"),
+        ],
+    )?;
+    assert_eq!(feedback(&provider, "write")?[0]["status"], "reported");
+    assert_eq!(feedback(&provider, "crash")?[0]["status"], "unavailable");
+    let output = |call| -> TestResult<Value> {
+        Ok(serde_json::from_str(&permission_boundaries::output(
+            &provider, call,
+        ))?)
+    };
+    let definition = output("definition")?;
+    assert!(
+        definition["result"]["uri"]
+            .as_str()
+            .is_some_and(|uri| uri.ends_with("/source.lsp")),
+        "{definition}"
+    );
+    let refs = output("references")?;
+    assert_eq!(refs["omittedLocations"], 1, "{refs}");
+    assert_eq!(refs["result"][0], definition["result"]);
+    assert_eq!(output("hover")?["result"]["contents"]["value"], "original");
+    assert_eq!(output("symbols")?["result"][0]["name"], "probe");
+    assert_eq!(output("again")?["result"]["contents"]["value"], "original");
+    let starts = trace(&service, "starts")?;
+    let opens = trace(&service, "opens")?;
+    let exits = trace(&service, "exits")?;
+    assert_eq!(starts.len(), 2);
+    assert_eq!(opens.len(), 7);
+    assert_eq!(exits.len(), 1);
+    for open in &opens[..6] {
+        assert_eq!(open["pid"], starts[0]["pid"]);
+    }
+    assert_ne!(starts[0]["pid"], starts[1]["pid"]);
+    assert_eq!(opens[6]["pid"], starts[1]["pid"]);
+    assert_eq!(exits[0]["pid"], starts[1]["pid"]);
+    #[cfg(target_os = "linux")]
+    for start in starts {
+        let pid = start["pid"].as_u64().ok_or("server PID absent")?;
+        assert!(
+            !Path::new("/proc").join(pid.to_string()).exists(),
+            "daemon {pid} survived service shutdown"
+        );
+    }
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[test]
+fn navigation_reuses_the_daemon_after_progress_timeout_and_rpc_error() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("recoverable", false)?;
+    let files = ["idle-flood", "wait-for-cancel", "rpc-error", "ready"];
+    for name in files {
+        fs::write(workspace.join(format!("{name}.lsp")), name)?;
+    }
+    let query = |call, file| {
+        input(
+            call,
+            "lsp",
+            json!({
+                "path":format!("{file}.lsp"), "operation":"hover", "line":0, "character":0
+            }),
+        )
+    };
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            query("flood", "idle-flood"),
+            query("after-flood", "ready"),
+            query("timeout", "wait-for-cancel"),
+            query("after-timeout", "ready"),
+            query("rpc-error", "rpc-error"),
+            query("after-error", "ready"),
+        ],
+    )?;
+    let output = |call| permission_boundaries::output(&provider, call);
+    for (call, expected) in [
+        ("flood", "idle-flood"),
+        ("after-flood", "ready"),
+        ("after-timeout", "ready"),
+        ("after-error", "ready"),
+    ] {
+        let result: Value = serde_json::from_str(&output(call))?;
+        assert_eq!(result["result"]["contents"]["value"], expected, "{result}");
+    }
+    assert!(output("timeout").contains("timed out"));
+    assert!(output("rpc-error").contains("-32601"));
+    let starts = trace(&service, "starts")?;
+    let opens = trace(&service, "opens")?;
+    let events = trace(&service, "events")?;
+    assert_eq!(starts.len(), 1);
+    assert_eq!(opens.len(), 6);
+    assert!(opens.iter().all(|open| open["pid"] == starts[0]["pid"]));
+    assert_eq!(events[0]["event"], "flood");
+    assert_eq!(events[0]["frames"], 1024);
+    assert_eq!(events[1]["event"], "waiting");
+    assert_eq!(events[2]["event"], "cancel");
+    assert_eq!(events[1]["id"], events[2]["id"]);
+    assert_eq!(trace(&service, "exits")?.len(), 1);
     process_fixture::cleanup(&service);
     process_fixture::cleanup(&workspace);
     Ok(())

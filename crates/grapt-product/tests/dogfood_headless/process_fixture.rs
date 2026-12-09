@@ -391,6 +391,24 @@ impl ManagedChild {
         self.diagnosing = true;
     }
 
+    pub(super) fn stop_cleanly(mut self, root: &Path) -> std::io::Result<()> {
+        drop(self.stdin.take());
+        let wait = PollDeadline::within(Duration::from_secs(10));
+        let status = loop {
+            if let Some(status) = self.try_wait()? {
+                break status;
+            }
+            assert!(wait.pending(), "service did not stop after control EOF");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "service stop was not graceful: {status}");
+        assert!(
+            !root.join("registration").exists(),
+            "graceful stop retained service registration"
+        );
+        Ok(())
+    }
+
     pub(super) fn stop_after_witness(&mut self, root: &Path) {
         assert!(
             self.try_wait().is_ok_and(|status| status.is_none()),

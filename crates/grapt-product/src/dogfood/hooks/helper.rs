@@ -44,6 +44,8 @@ pub(in crate::dogfood) enum HelperError<E: std::error::Error + 'static> {
     TerminateDescendants(#[source] processkit::Error),
     #[error("configured helper timed out at its deadline")]
     TimedOut(#[source] tokio::time::error::Elapsed),
+    #[error("configured helper did not exit after the exchange")]
+    ExitTimeout(#[source] tokio::time::error::Elapsed),
     #[error("configured helper cancelled")]
     Cancelled,
     #[error("{0}")]
@@ -76,6 +78,21 @@ pub(in crate::dogfood) enum ExitObservationError {
 pub(in crate::dogfood) async fn run<T, E, F, Fut>(
     command: Command,
     control: Control<'_>,
+    exchange: F,
+) -> Result<(ExitStatus, T), HelperError<E>>
+where
+    F: FnOnce(ChildStdin, ChildStdout, ChildStderr) -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    E: std::error::Error + 'static,
+{
+    run_with_exit_bound(command, control, None, exchange).await
+}
+
+/// Limit the leader's exit separately from a long-running exchange.
+pub(in crate::dogfood) async fn run_with_exit_bound<T, E, F, Fut>(
+    command: Command,
+    control: Control<'_>,
+    exit_bound: Option<Duration>,
     exchange: F,
 ) -> Result<(ExitStatus, T), HelperError<E>>
 where
@@ -123,8 +140,22 @@ where
                     .await
                     .map_err(HelperError::Exchange)
             };
-            let (output, ()) = tokio::try_join!(exchange, wait)?;
-            Ok(output)
+            tokio::pin!(exchange, wait);
+            tokio::select! {
+                completed = &mut wait => {
+                    completed?;
+                    exchange.await
+                }
+                output = &mut exchange => {
+                    let output = output?;
+                    if let Some(bound) = exit_bound {
+                        tokio::time::timeout(bound, wait).await.map_err(HelperError::ExitTimeout)??;
+                    } else {
+                        wait.await?;
+                    }
+                    Ok(output)
+                }
+            }
         };
         tokio::select! {
             result = tokio::time::timeout_at(control.deadline, operation) => result

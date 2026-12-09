@@ -1,12 +1,15 @@
 //! Bounded diagnostic observations of published bytes, after edit receipts commit.
 mod config;
+pub(super) mod navigation;
 mod process;
 mod protocol;
 use super::*;
+use crate::tools_local::filesystem::WorkspaceRead;
 pub(super) use config::Settings;
+pub(super) use process::Pool;
+pub(crate) use process::ShutdownError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 // Versions are process-local observations, not durable edit or checkpoint identities.
@@ -28,7 +31,7 @@ pub(super) struct Context<'a> {
     pub credentials: &'a [String],
     pub settings: Result<Settings, config::SettingsError>,
     pub cancellation: &'a ToolCancellation,
-    pub process_owner: Option<(&'a Arc<TerminalRegistry>, &'a SessionId)>,
+    pub pool: &'a Pool,
 }
 
 pub(super) struct Images(Vec<(PathBuf, Vec<u8>)>, usize);
@@ -64,6 +67,58 @@ impl Images {
         }
         Self(images, omitted)
     }
+}
+
+type PreparedDocument = Result<Document, (PathBuf, ObservationError)>;
+
+struct VerifiedObservation {
+    path: PathBuf,
+    output: Value,
+    checked: Result<(), ObservationError>,
+}
+
+/// Build and verify observations on blocking threads, outside the server exchange.
+async fn collect_documents(
+    root: &Path,
+    candidates: Vec<(PathBuf, Vec<u8>)>,
+    entry: &config::Entry,
+) -> Result<Vec<PreparedDocument>, ObservationError> {
+    let root = root.to_path_buf();
+    let configuration = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .map(|(path, bytes)| {
+                document(&root, &path, &bytes, &configuration).map_err(|error| (path, error))
+            })
+            .collect()
+    })
+    .await
+    .map_err(ObservationError::ReadTask)
+}
+
+async fn verify_observations(
+    root: &Path,
+    documents: Vec<Document>,
+    results: Vec<Value>,
+) -> Result<Vec<VerifiedObservation>, ObservationError> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        documents
+            .into_iter()
+            .zip(results)
+            .map(|(document, result)| {
+                let checked = verify(&root, &document.path, document.text.as_bytes());
+                VerifiedObservation {
+                    path: document.path,
+                    output: result,
+                    checked,
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(ObservationError::ReadTask)
 }
 
 impl Context<'_> {
@@ -111,15 +166,25 @@ impl Context<'_> {
             if entry.disabled {
                 continue;
             }
+            let candidates: Vec<_> = images
+                .0
+                .iter()
+                .filter(|(path, _)| matches(path, entry))
+                .cloned()
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let prepared = collect_documents(self.root, candidates, entry).await;
             let mut documents = Vec::new();
-            for (path, bytes) in &images.0 {
-                if !matches(path, entry) {
-                    continue;
-                }
-                match document(self.root, path, bytes, entry) {
-                    Ok(document) => documents.push(document),
-                    Err(reason) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
-                }
+            match prepared {
+                Ok(prepared) => for document in prepared {
+                    match document {
+                        Ok(document) => documents.push(document),
+                        Err((path, reason)) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
+                    }
+                },
+                Err(reason) => feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
             }
             if documents.is_empty() {
                 continue;
@@ -134,16 +199,27 @@ impl Context<'_> {
             };
             match results {
                 Ok(results) => {
-                    for (document, mut result) in documents.iter().zip(results) {
+                    let verified = verify_observations(self.root, documents, results).await;
+                    let verified = match verified {
+                        Ok(verified) => verified,
+                        Err(reason) => {
+                            feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":reason.to_string()}));
+                            continue;
+                        }
+                    };
+                    for VerifiedObservation {
+                        path,
+                        output: mut result,
+                        checked,
+                    } in verified
+                    {
                         result["server"] = name.as_str().into();
-                        if let Err(reason) =
-                            verify(self.root, &document.path, document.text.as_bytes())
-                        {
-                            result = json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
+                        if let Err(reason) = checked {
+                            result = json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
                         }
                         let size = result.to_string().len();
                         if size > budget {
-                            feedback.push(json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":"diagnostic feedback exceeds the 64-KiB call bound"}));
+                            feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":"diagnostic feedback exceeds the 64-KiB call bound"}));
                         } else {
                             budget -= size;
                             feedback.push(result);
@@ -184,6 +260,15 @@ fn document(
     entry: &config::Entry,
 ) -> Result<Document, ObservationError> {
     verify(root, path, bytes)?;
+    document_from_bytes(root, path, bytes, entry)
+}
+
+fn document_from_bytes(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    entry: &config::Entry,
+) -> Result<Document, ObservationError> {
     let text = std::str::from_utf8(bytes)
         .map_err(ObservationError::DocumentUtf8)?
         .to_owned();
@@ -203,13 +288,11 @@ fn document(
 
 fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), ObservationError> {
     let requested = path.to_str().ok_or(ObservationError::PathNotUtf8)?;
-    let resolved = paths::resolve_existing_typed(root, requested, true)
+    paths::resolve_existing_typed(root, requested, true)
         .map_err(ObservationError::PathResolution)?;
-    let mut bytes = Vec::new();
-    coding::patch::open_stage(&resolved)
-        .map_err(ObservationError::DocumentOpen)?
-        .take(FILE_EFFECT_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let workspace = WorkspaceRead::open(root).map_err(ObservationError::DocumentOpen)?;
+    let bytes = workspace
+        .read(path, FILE_EFFECT_MAX_BYTES)
         .map_err(ObservationError::DocumentRead)?;
     if bytes != expected {
         return Err(ObservationError::PublishedBytesChanged);
@@ -218,7 +301,7 @@ fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), ObservationEr
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ObservationError {
+pub(in crate::dogfood::tools) enum ObservationError {
     #[error("edit result is not an object")]
     ResultNotObject,
     #[error("LSP document version exhausted; restart the service")]
@@ -235,8 +318,10 @@ enum ObservationError {
     DocumentUtf8(#[source] std::str::Utf8Error),
     #[error("LSP document is not a readable regular file")]
     DocumentOpen(#[source] std::io::Error),
+    #[error("LSP document reader stopped")]
+    ReadTask(#[source] tokio::task::JoinError),
     #[error("LSP document read failed")]
-    DocumentRead(#[source] std::io::Error),
+    DocumentRead(#[source] crate::tools_local::filesystem::BoundedReadError),
     #[error("{0}")]
     PathResolution(#[source] paths::ResolveError),
 }

@@ -186,6 +186,7 @@ pub(crate) fn open(
     let (prompt_mailbox, mut driver) = prompt_driver::PromptMailbox::new();
     let (runtime_generation, permission_view) = claim_store(&gateway, &clock)?;
     let session_ends = executor.session_ends();
+    driver.attach_terminals(executor.terminals());
     let application = Arc::new(ServerApplication {
         readers,
         #[cfg(test)]
