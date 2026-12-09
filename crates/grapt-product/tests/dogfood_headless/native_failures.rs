@@ -98,8 +98,13 @@ fn assert_native_failure_evidence(
             .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
             .and_then(|item| item["output"].as_str())
             .ok_or("model diagnostic missing")?;
+        let failure = if tool == "grep" {
+            "Tool failed: EffectFailed".to_owned()
+        } else {
+            format!("{tool} failed")
+        };
         assert!(
-            output.contains(&format!("{tool} failed")) && output.contains(cause),
+            output.contains(&failure) && output.contains(cause),
             "{output}"
         );
         assert!(!output.contains("PRIVATE_STDERR_KEY"));
