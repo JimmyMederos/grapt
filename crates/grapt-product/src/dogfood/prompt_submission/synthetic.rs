@@ -62,7 +62,8 @@ impl ServerApplication {
                 true => unavailable(refusal.to_string()),
                 false => SyntheticRefusal::Session(refusal.to_string()),
             })?;
-        subagent::claim_single_prompt(self, session).map_err(unavailable)?;
+        subagent::claim_single_prompt(self, session)
+            .map_err(|error| unavailable(error.to_string()))?;
         if synthetic.admission == SyntheticAdmission::SeatMail {
             self.refuse_held(session).await?;
         }

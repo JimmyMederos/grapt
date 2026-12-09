@@ -9,6 +9,7 @@
 //! Copyright 2023-2026 SpaceXAI; licensed under Apache-2.0.
 //! Upstream revision and modification details: notices/10-adoptions/cleanup-stale-sessions.md.
 
+mod error;
 mod evidence;
 mod receipts;
 mod tables;
@@ -17,7 +18,10 @@ mod tests;
 #[cfg(test)]
 mod worked_tests;
 
+use std::error::Error;
 use std::path::{Path, PathBuf};
+
+pub use error::EvidenceError;
 
 use grapt_service::{ElectedControllerAuthority, LockAttemptPolicy};
 use grapt_store::commit_projection::ProjectionConnection;
@@ -76,8 +80,10 @@ pub enum CleanupError {
     Arguments(String),
     #[error("cleanup refused: {0}")]
     Refused(String),
+    #[error("cleanup refused: {0}")]
+    RefusedSource(#[source] Box<dyn Error + Send + Sync>),
     #[error("cleanup evidence is unavailable or incomplete: {0}")]
-    Evidence(String),
+    Evidence(#[source] EvidenceError),
     #[error("cleanup evidence is unavailable or incomplete: {0}")]
     Snapshot(#[from] ReadSnapshotError),
     /// Each tombstone is its own durable commit; a later error cannot undo it.
@@ -85,7 +91,8 @@ pub enum CleanupError {
     Apply {
         session: SessionId,
         tombstoned: Vec<SessionId>,
-        reason: String,
+        #[source]
+        reason: Box<dyn Error + Send + Sync>,
     },
 }
 
@@ -268,7 +275,7 @@ impl CleanupCommand {
             if row.disposition == CleanupDisposition::Eligible {
                 grapt_session::SessionStore::over(owned.store())
                     .record(&row.session)
-                    .map_err(|error| CleanupError::Evidence(error.to_string()))?;
+                    .map_err(|error| CleanupError::Evidence(error.into()))?;
             }
         }
         let authorities = DeterministicAuthorities::new(clock, ids);
@@ -283,7 +290,7 @@ impl CleanupCommand {
                 return Err(CleanupError::Apply {
                     session: row.session.clone(),
                     tombstoned,
-                    reason: error.to_string(),
+                    reason: Box::new(error),
                 });
             }
             tombstoned.push(row.session.clone());
@@ -294,6 +301,6 @@ impl CleanupCommand {
     }
 }
 
-fn refused(error: impl std::fmt::Display) -> CleanupError {
-    CleanupError::Refused(error.to_string())
+fn refused(error: impl Error + Send + Sync + 'static) -> CleanupError {
+    CleanupError::RefusedSource(Box::new(error))
 }

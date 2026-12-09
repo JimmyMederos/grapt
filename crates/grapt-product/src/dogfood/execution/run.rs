@@ -44,7 +44,7 @@ impl LiveExecutor {
             let active = self
                 .active
                 .register(session.clone(), execution.clone(), max)
-                .map_err(ExecutionRefusal::Run)?;
+                .map_err(ExecutionRefusal::run_source)?;
             let location = self
                 .location
                 .resolved(&session)

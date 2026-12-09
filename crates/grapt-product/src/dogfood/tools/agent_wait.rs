@@ -59,7 +59,8 @@ pub(in crate::dogfood) async fn run(
             .observe(&gateway, &limit, move |inbox, cancelled| {
                 observe(inbox, &target, cancelled)
             })
-            .await?
+            .await
+            .map_err(|error| error.to_string())?
         {
             Observation::Ready(Some(message)) => break (message, false),
             Observation::Ready(None) => tokio::select! {

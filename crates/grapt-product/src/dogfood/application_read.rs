@@ -80,9 +80,15 @@ impl<'a, 's> ApplicationRead<'a, 's> {
         &self,
         session: &grapt_types::SessionId,
     ) -> Result<grapt_session::SessionRecord, String> {
-        let record = grapt_session::SessionStore::over(self.inbox().store())
-            .record(session)
-            .map_err(|error| error.to_string())?;
+        self.get_record_checked(session)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn get_record_checked(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_session::SessionRecord, grapt_session::SessionStoreError> {
+        let record = grapt_session::SessionStore::over(self.inbox().store()).record(session)?;
         if let Some(launch) = record.launch {
             self.application.launches.remember(session, launch);
         }

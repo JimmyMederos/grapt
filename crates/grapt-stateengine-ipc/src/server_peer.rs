@@ -69,7 +69,7 @@ pub async fn connect(
     };
     let socket = endpoint
         .unix_socket()
-        .ok_or_else(|| IpcError::Endpoint("the host does not listen on a Unix socket".into()))?;
+        .ok_or(IpcError::Endpoint(crate::EndpointError::NoUnixSocket))?;
     let stream = tokio::net::UnixStream::connect(socket).await?;
     let credentials = stream.peer_cred()?;
     if credentials.uid() != *uid {
@@ -89,7 +89,10 @@ pub async fn connect(
         crate::linux_proc::hashed_image(&hashed, max_image_bytes)
     })
     .await
-    .map_err(|_| IpcError::Binary("the server image could not be hashed".into()))??;
+    .map_err(|source| IpcError::BinaryTask {
+        operation: "the server image could not be hashed",
+        source,
+    })??;
     // The same process instance, user and executable throughout, and the
     // file it runs is the very file that was hashed.
     crate::linux_proc::observe(&directory)?.matches(&expected)?;
@@ -141,7 +144,7 @@ pub async fn connect(
     };
     let pipe = endpoint
         .windows_pipe()
-        .ok_or_else(|| IpcError::Endpoint("the host does not listen on a named pipe".into()))?;
+        .ok_or(IpcError::Endpoint(crate::EndpointError::NoNamedPipe))?;
     let stream = crate::windows_proc::open(pipe).await?;
     let expected = crate::windows_proc::Instance {
         sid: sid.clone(),

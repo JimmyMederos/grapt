@@ -193,7 +193,7 @@ fn missing_or_non_regular_service_config_refuses_before_child_creation() -> Test
         let error = admit(&app, &parent, &agent, "summarise the diff", None)
             .err()
             .ok_or("missing owner configuration admitted a child")?;
-        assert!(error.contains("service.conf"), "{error}");
+        assert!(error.to_string().contains("service.conf"), "{error}");
         assert_eq!(count_events()?, before, "refusal wrote child events");
     }
     Ok(())

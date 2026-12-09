@@ -114,26 +114,30 @@ impl BackgroundChild {
                 SubagentMode::Background,
             ),
         };
-        let terminal = match (execution, outcome) {
-            (Ok(()), Ok(answer)) => subagent::completed(&self.application, &answer)
-                .unwrap_or_else(|error| SubagentTerminal::Failed { error }),
-            (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
-                SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
-            }
-            (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
-                error: error.to_string(),
-            },
-            _ if self.was_cancelled() => {
-                SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
-            }
-            (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
-                error: error.to_string(),
-            },
-            (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
-                error: outcome.reason().to_owned(),
-            },
-        };
-        subagent::settle(&self.application, &self.operation, &terminal)?;
+        let terminal =
+            match (execution, outcome) {
+                (Ok(()), Ok(answer)) => subagent::completed(&self.application, &answer)
+                    .unwrap_or_else(|error| SubagentTerminal::Failed {
+                        error: error.to_string(),
+                    }),
+                (_, Err(ChildOutcome::Cancelled(_) | ChildOutcome::Budget(_))) => {
+                    SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+                }
+                (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
+                    error: error.to_string(),
+                },
+                _ if self.was_cancelled() => {
+                    SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
+                }
+                (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
+                    error: error.to_string(),
+                },
+                (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
+                    error: outcome.reason().to_owned(),
+                },
+            };
+        subagent::settle(&self.application, &self.operation, &terminal)
+            .map_err(|error| error.to_string())?;
         self.application.agent_activity.send_replace(());
         self.armed = false;
         Ok(())

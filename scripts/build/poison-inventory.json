@@ -2211,7 +2211,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 32,
+   "line": 71,
    "function": "drop",
    "guard": "self.state",
    "kind": "std-lock",
@@ -2228,7 +2228,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 48,
+   "line": 87,
    "function": "drop",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2245,7 +2245,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 191,
+   "line": 232,
    "function": "read_blocking",
    "guard": null,
    "kind": "unresolved",
@@ -2263,7 +2263,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/read_projection.rs",
-   "line": 261,
+   "line": 303,
    "function": "read_projection",
    "guard": null,
    "kind": "unresolved",
@@ -2369,7 +2369,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/session_status/active.rs",
-   "line": 321,
+   "line": 335,
    "function": "lock_preparing",
    "guard": "self.preparing",
    "kind": "std-lock",
@@ -2386,7 +2386,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/session_status/active.rs",
-   "line": 328,
+   "line": 342,
    "function": "lock",
    "guard": "self.sessions",
    "kind": "std-lock",
@@ -2403,7 +2403,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/session_status/journal.rs",
-   "line": 27,
+   "line": 55,
    "function": "ordered",
    "guard": "self.order",
    "kind": "std-lock",
@@ -2420,7 +2420,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/skills_watch.rs",
-   "line": 46,
+   "line": 95,
    "function": "lock",
    "guard": "value",
    "kind": "std-lock",

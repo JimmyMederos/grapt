@@ -1,5 +1,6 @@
 //! Hook commands are user authority: project environment changes may remove
 //! values but must never inject loader/interpreter settings or restore names.
+use super::EnvironmentError;
 use super::{
     config, configured_program, insert, Environment, Policy, MAX_BYTES, MAX_ENTRIES,
     MAX_VALUE_BYTES,
@@ -14,7 +15,7 @@ impl Environment {
         service: &Path,
         workspace: &Path,
         credentials: &[String],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         Self::for_configured_command(service, workspace, credentials, &BTreeMap::new())
     }
     #[cfg(test)]
@@ -23,7 +24,7 @@ impl Environment {
         documents: &[CatalogDocument],
         credentials: &[String],
         windows: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         Self::configured_from_sources(parent, documents, credentials, windows, &BTreeMap::new())
     }
 
@@ -32,8 +33,11 @@ impl Environment {
         workspace: &Path,
         credentials: &[String],
         overrides: &BTreeMap<String, String>,
-    ) -> Result<Self, String> {
-        let sources = CatalogSources::read(workspace, CatalogEnvironment::read(service)?)?;
+    ) -> Result<Self, EnvironmentError> {
+        let origin =
+            CatalogEnvironment::read(service).map_err(EnvironmentError::CatalogDiscovery)?;
+        let sources =
+            CatalogSources::read(workspace, origin).map_err(EnvironmentError::CatalogDiscovery)?;
         let mut environment = Self::configured_from_sources(
             std::env::vars_os(),
             &sources.documents,
@@ -68,7 +72,7 @@ impl Environment {
                 .sum::<usize>()
                 > MAX_BYTES
         {
-            return Err("configured command environment exceeds its entry or byte bounds after PATH resolution".into());
+            return Err(EnvironmentError::ConfiguredEnvironmentBudget);
         }
         Ok(environment)
     }
@@ -79,7 +83,7 @@ impl Environment {
         credentials: &[String],
         windows: bool,
         overrides: &BTreeMap<String, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, EnvironmentError> {
         let (user_config, repo_config) = config::split(documents);
         let mut user = Policy::from_user(&user_config)?;
         for (name, value) in overrides {
@@ -127,7 +131,8 @@ mod tests {
         .collect()
     }
     #[test]
-    fn project_hook_environment_cannot_inject_even_an_absolute_hook_loader() -> Result<(), String> {
+    fn project_hook_environment_cannot_inject_even_an_absolute_hook_loader(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for name in ["BASH_ENV", "LD_PRELOAD", "PYTHONPATH", "PATH", "COMSPEC"] {
             let project = source(
                 grapt_plugin::PluginOrigin::Project,
@@ -136,14 +141,14 @@ mod tests {
             let reason = Environment::hooks_from_sources(parent(), &[project], &[], false)
                 .err()
                 .ok_or("project hook environment was accepted")?;
-            assert!(reason.contains("cannot set values"));
-            assert!(!reason.contains("project-code-sentinel"));
+            assert!(reason.to_string().contains("cannot set values"));
+            assert!(!reason.to_string().contains("project-code-sentinel"));
         }
         Ok(())
     }
     #[test]
     fn project_hook_filters_intersect_and_cannot_restore_user_or_project_removals(
-    ) -> Result<(), String> {
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let documents = [
             source(
                 grapt_plugin::PluginOrigin::UserGlobal,

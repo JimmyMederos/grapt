@@ -64,6 +64,23 @@ impl Drop for LiveActiveGuard<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ActiveExecutionError {
+    #[error("session {0} already has a projected execution")]
+    AlreadyProjected(SessionId),
+    #[error("the active execution bound is exhausted")]
+    Capacity,
+    #[error("the active execution identity changed")]
+    OwnerMissingOrChanged,
+}
+
+// The execution port still exposes cancellation and preflight refusals as text.
+impl From<ActiveExecutionError> for String {
+    fn from(error: ActiveExecutionError) -> Self {
+        error.to_string()
+    }
+}
+
 impl LiveActiveExecutions {
     pub(in crate::dogfood) fn with_status(emitter: Arc<SessionStatusEmitter>) -> Self {
         Self {
@@ -78,16 +95,13 @@ impl LiveActiveExecutions {
         session: SessionId,
         execution: ExecutionId,
         limit: usize,
-    ) -> Result<LiveActiveGuard<'_>, String> {
+    ) -> Result<LiveActiveGuard<'_>, ActiveExecutionError> {
         let mut active = self.lock();
         if active.contains_key(&session) {
-            return Err(format!(
-                "session {} already has a projected execution",
-                session.as_str()
-            ));
+            return Err(ActiveExecutionError::AlreadyProjected(session));
         }
         if active.len() >= limit {
-            return Err("the active execution bound is exhausted".to_owned());
+            return Err(ActiveExecutionError::Capacity);
         }
         active.insert(
             session.clone(),
@@ -241,11 +255,11 @@ impl LiveActiveExecutions {
         &self,
         session: &SessionId,
         expected: Option<&ExecutionId>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ActiveExecutionError> {
         if expected.is_some_and(|execution| {
             self.lock().get(session).map(|entry| &entry.execution) != Some(execution)
         }) {
-            return Err("the active execution identity changed".into());
+            return Err(ActiveExecutionError::OwnerMissingOrChanged);
         }
         Ok(())
     }
@@ -256,7 +270,7 @@ impl LiveActiveExecutions {
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-    ) -> Result<(), String> {
+    ) -> Result<(), ActiveExecutionError> {
         self.cancel_target(session, Some(execution)).map(|_| ())
     }
 
@@ -265,11 +279,11 @@ impl LiveActiveExecutions {
         &self,
         session: &SessionId,
         expected: Option<&ExecutionId>,
-    ) -> Result<Option<ExecutionId>, String> {
+    ) -> Result<Option<ExecutionId>, ActiveExecutionError> {
         let active = self.lock();
         let entry = active.get(session);
         if expected.is_some_and(|expected| entry.map(|entry| &entry.execution) != Some(expected)) {
-            return Err("the active execution identity changed".into());
+            return Err(ActiveExecutionError::OwnerMissingOrChanged);
         }
         Ok(entry.map(|entry| {
             entry.cancel.send_replace(true);

@@ -1,3 +1,4 @@
+use crate::session_cleanup::EvidenceError;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,10 +49,10 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn charge_statement(&self) -> Result<(), String> {
+    fn charge_statement(&self) -> Result<(), EvidenceError> {
         self.statements.set(self.statements.get() + 1);
         if self.statements.get() > 128 {
-            return Err("cleanup statement budget exceeded; nothing may be removed".into());
+            return Err(EvidenceError::StatementBudget);
         }
         Ok(())
     }
@@ -60,8 +61,8 @@ impl<'a> Source<'a> {
     pub(super) fn select<const N: usize>(
         &self,
         sql: &str,
-        mut visit: impl FnMut([Option<String>; N]) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut visit: impl FnMut([Option<String>; N]) -> Result<(), EvidenceError>,
+    ) -> Result<(), EvidenceError> {
         self.select_rows(sql, false, |cells, _| visit(cells))
     }
 
@@ -69,8 +70,8 @@ impl<'a> Source<'a> {
     pub(super) fn records<const N: usize>(
         &self,
         sql: &str,
-        visit: impl FnMut([Option<String>; N], Option<Vec<u8>>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        visit: impl FnMut([Option<String>; N], Option<Vec<u8>>) -> Result<(), EvidenceError>,
+    ) -> Result<(), EvidenceError> {
         self.select_rows(sql, true, visit)
     }
 
@@ -78,45 +79,41 @@ impl<'a> Source<'a> {
         &self,
         sql: &str,
         has_record: bool,
-        mut visit: impl FnMut([Option<String>; N], Option<Vec<u8>>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut visit: impl FnMut([Option<String>; N], Option<Vec<u8>>) -> Result<(), EvidenceError>,
+    ) -> Result<(), EvidenceError> {
         self.charge_statement()?;
         let mut statement = match self.reader {
             Reader::Connection(connection) => connection.prepare(sql),
             Reader::Snapshot(snapshot) => snapshot.prepare(sql),
-        }
-        .map_err(|error| error.to_string())?;
-        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
-        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+        }?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
             self.rows.set(self.rows.get() + 1);
             if self.rows.get() > MAX_ROWS {
-                return Err("cleanup row budget exceeded; nothing may be removed".into());
+                return Err(EvidenceError::RowBudget);
             }
             let mut cells = std::array::from_fn(|_| None);
             for (index, cell) in cells.iter_mut().enumerate() {
-                *cell = row
-                    .get::<_, Option<String>>(index)
-                    .map_err(|error| error.to_string())?;
+                *cell = row.get::<_, Option<String>>(index)?;
                 self.bytes
                     .set(self.bytes.get() + cell.as_ref().map_or(0, String::len));
             }
             let record = if has_record {
-                row.get::<_, Option<Vec<u8>>>(N)
-                    .map_err(|error| error.to_string())?
+                row.get::<_, Option<Vec<u8>>>(N)?
             } else {
                 None
             };
             self.bytes
                 .set(self.bytes.get() + record.as_ref().map_or(0, Vec::len));
             if self.bytes.get() > MAX_BYTES {
-                return Err("cleanup byte budget exceeded; nothing may be removed".into());
+                return Err(EvidenceError::ByteBudget);
             }
             visit(cells, record)?;
         }
         Ok(())
     }
 
-    pub(super) fn columns(&self, table: &str) -> Result<Vec<String>, String> {
+    pub(super) fn columns(&self, table: &str) -> Result<Vec<String>, EvidenceError> {
         self.charge_statement()?;
         // Names were bounded/validated during schema discovery. This inspects
         // metadata only, including views; no PRAGMA or owner initialization.
@@ -124,20 +121,22 @@ impl<'a> Source<'a> {
         let statement = match self.reader {
             Reader::Connection(connection) => connection.prepare(&sql),
             Reader::Snapshot(snapshot) => snapshot.prepare(&sql),
-        }
-        .map_err(|error| error.to_string())?;
+        }?;
         if statement.column_count() > 128 || statement.column_names().any(|name| name.len() > 128) {
-            return Err("cleanup column metadata budget exceeded".into());
+            return Err(EvidenceError::ColumnMetadataBudget);
         }
         Ok(statement.column_names().map(str::to_owned).collect())
     }
 }
 
-pub(super) fn required(value: Option<String>) -> Result<String, String> {
-    value.ok_or_else(|| "cleanup encountered missing or oversized evidence".into())
+pub(super) fn required(value: Option<String>) -> Result<String, EvidenceError> {
+    value.ok_or(EvidenceError::MissingOrOversizedCell)
 }
 
-pub(super) fn scan(source: &Source<'_>, command: &CleanupCommand) -> Result<CleanupReport, String> {
+pub(super) fn scan(
+    source: &Source<'_>,
+    command: &CleanupCommand,
+) -> Result<CleanupReport, EvidenceError> {
     let mut sessions: BTreeMap<SessionId, SessionEvidence> = BTreeMap::new();
     source.select(
         "SELECT CASE WHEN length(CAST(aggregate_id AS BLOB))<=512 THEN aggregate_id END,
@@ -149,16 +148,15 @@ pub(super) fn scan(source: &Source<'_>, command: &CleanupCommand) -> Result<Clea
         |[session, seq, created, kind, data, event]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(|error| format!("invalid session: {error}"))?;
+                .map_err(EvidenceError::SessionId)?;
             let seq: u64 = required(seq)?
                 .parse()
-                .map_err(|_| "invalid event sequence")?;
+                .map_err(EvidenceError::EventSequence)?;
             let created: i64 = required(created)?
                 .parse()
-                .map_err(|_| "invalid event timestamp")?;
-            let _: grapt_types::EventId = required(event)?
-                .parse()
-                .map_err(|error| format!("invalid event id: {error}"))?;
+                .map_err(EvidenceError::EventTimestamp)?;
+            let _: grapt_types::EventId =
+                required(event)?.parse().map_err(EvidenceError::EventId)?;
             sessions.entry(session.clone()).or_default().observe(
                 &session,
                 (seq, created),
@@ -167,7 +165,7 @@ pub(super) fn scan(source: &Source<'_>, command: &CleanupCommand) -> Result<Clea
                 command.cutoff.as_millis(),
             )?;
             if sessions.len() > MAX_SESSIONS {
-                return Err("cleanup session budget exceeded".into());
+                return Err(EvidenceError::SessionBudget);
             }
             Ok(())
         },
@@ -179,19 +177,19 @@ pub(super) fn scan(source: &Source<'_>, command: &CleanupCommand) -> Result<Clea
         |[session, seq]| {
             let session: SessionId = required(session)?
                 .parse()
-                .map_err(|error| format!("invalid cursor session: {error}"))?;
+                .map_err(EvidenceError::CursorSessionId)?;
             let seq: u64 = required(seq)?
                 .parse()
-                .map_err(|_| "invalid cursor sequence")?;
+                .map_err(EvidenceError::CursorSequence)?;
             if sessions.get(&session).and_then(|state| state.seq) != Some(seq) {
-                return Err("session cursor and durable event tail disagree".into());
+                return Err(EvidenceError::CursorTailMismatch);
             }
             cursors.insert(session);
             Ok(())
         },
     )?;
     if cursors.len() != sessions.len() {
-        return Err("session event history has no matching cursor".into());
+        return Err(EvidenceError::MissingCursor);
     }
     for state in sessions.values_mut() {
         state.finish()?;
@@ -239,13 +237,11 @@ pub(super) fn scan(source: &Source<'_>, command: &CleanupCommand) -> Result<Clea
 pub(super) fn protect_session(
     sessions: &mut BTreeMap<SessionId, SessionEvidence>,
     raw: String,
-) -> Result<(), String> {
-    let session: SessionId = raw
-        .parse()
-        .map_err(|error| format!("invalid operational session: {error}"))?;
+) -> Result<(), EvidenceError> {
+    let session: SessionId = raw.parse().map_err(EvidenceError::OperationalSessionId)?;
     let state = sessions
         .get_mut(&session)
-        .ok_or("operational evidence names a session without inspectable history")?;
+        .ok_or(EvidenceError::OperationalSessionWithoutHistory)?;
     state.retain(RetentionReason::OperationalEvidence);
     Ok(())
 }
