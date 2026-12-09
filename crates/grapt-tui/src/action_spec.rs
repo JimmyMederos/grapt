@@ -15,6 +15,7 @@ pub enum Action {
     Theme,
     Questions,
     Help,
+    Editor,
     Quit,
 }
 
@@ -46,6 +47,7 @@ impl Action {
             Self::Theme => "theme",
             Self::Questions => "questions",
             Self::Help => "help",
+            Self::Editor => "editor",
             Self::Quit => "quit",
         }
     }
@@ -135,6 +137,13 @@ pub const SPECS: &[Spec] = &[
         Some("help"),
         Some(KeyCode::F(1)),
         NONE
+    ),
+    spec!(
+        Editor,
+        "Edit draft in $VISUAL or $EDITOR",
+        None,
+        Some(KeyCode::Char('g')),
+        CONTROL
     ),
     spec!(Quit, "Quit Grapt", Some("quit"), None, NONE),
     Spec {

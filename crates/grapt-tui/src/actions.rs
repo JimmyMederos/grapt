@@ -104,6 +104,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
                 mcp: None,
             })
         }
+        Action::Editor => ui.editor_requested = true,
         Action::Quit => return Ok(true),
     }
     Ok(false)
