@@ -253,6 +253,51 @@ class RatchetMonotonicTests(unittest.TestCase):
             write(owner, '#![allow(dead_code)]\r\nfn kept() {}\r\n')
             self.assertEqual(new_owners([owner]), [owner])
 
+    def test_moved_owner_pairs_one_source_with_one_owner_across_ledgers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = lambda *args: subprocess.run(['git', *args], cwd=root, check=True)
+            git('init', '-q')
+            git('config', 'user.name', 'Test')
+            git('config', 'user.email', 'test@example.invalid')
+            item = '#[allow(dead_code)]\nfn kept() {}\n'
+            source, dest_a, dest_b = 'crates/a/src/lib.rs', 'crates/b/src/lib.rs', 'crates/c/src/lib.rs'
+            reachability = f'{mono.STRUCTURAL_DIR}/reachability-ratchet.json'
+            test_double = f'{mono.STRUCTURAL_DIR}/test-double-ratchet.json'
+
+            def write(rel, text):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(text.encode('utf-8'))
+
+            def ledgers(owners_by_ledger):
+                for rel, doc in (
+                    (mono.INCLUDE_RATCHET, {'carriers': {}}),
+                    (mono.LEGACY_RATCHET, {'files': {}}),
+                    (mono.CYCLES_RATCHET, {'cycles': {}, 'edges': {}}),
+                    *((path, {'entries': {o: {'debt': 1} for o in owners_by_ledger.get(path, [])}})
+                      for path in mono.STRUCTURAL_RATCHETS),
+                ):
+                    write(rel, json.dumps(doc) + '\n')
+
+            def new_owners(owners_by_ledger):
+                ledgers(owners_by_ledger)
+                return sorted(p for p in mono.check(root, base, live_configs=set()) if 'new owner' in p)
+
+            write(source, item)
+            ledgers({reachability: [source], test_double: [source]})
+            git('add', '.')
+            git('commit', '-q', '-m', 'base')
+            base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            (root / source).unlink()
+            write(dest_a, item)
+            write(dest_b, item)
+            # One source split across two destinations in different ledgers is refused.
+            self.assertEqual(new_owners({reachability: [dest_a], test_double: [dest_b]}),
+                             [f'{test_double}: new owner {dest_b} added vs base'])
+            # One source moved to a single destination listed in both ledgers passes.
+            (root / dest_b).unlink()
+            self.assertEqual(new_owners({reachability: [dest_a], test_double: [dest_a]}), [])
+
     def test_cycles_ratchet_locks_deep_prefixes_and_live_workspace_configs(self):
         base = {
             'deep': ['grapt_product::dogfood'],

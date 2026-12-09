@@ -163,9 +163,12 @@ def byte_identical_move(root, base):
     A source qualifies only when it is gone from head and its committed blob
     on base is the exact blob Git would store for the head owner (checkout
     filters such as `core.autocrlf` applied), so the moved file cannot carry
-    wider or different debt. A git error matches nothing.
+    wider or different debt. A git error matches nothing. Pairings are shared
+    by every ledger checked with this `moved`: a source moves to one owner and
+    an owner comes from one source, so one file cannot split its debt.
     """
     committed = {}
+    paired = {}
 
     def git_oid(*args):
         out = subprocess.run(['git', *args], cwd=root, capture_output=True, timeout=60)
@@ -186,9 +189,15 @@ def byte_identical_move(root, base):
         head = git_oid('hash-object', '--', owner)
         if head is None:
             return None
-        return next((source for source in sources
-                     if not os.path.lexists(workspace / source) and base_oid(source) == head),
-                    None)
+        taken = {source: dest for dest, source in paired.items()}
+        source = next((source for source in sources
+                       if paired.get(owner, source) == source
+                       and taken.get(source, owner) == owner
+                       and not os.path.lexists(workspace / source) and base_oid(source) == head),
+                      None)
+        if source is not None:
+            paired[owner] = source
+        return source
 
     return moved
 
