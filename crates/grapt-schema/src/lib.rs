@@ -19,7 +19,7 @@ mod decode;
 mod json_schema;
 mod presence;
 
-pub use json_schema::{JsonSchema, SchemaError};
+pub use json_schema::{compile_offline, JsonSchema, SchemaError};
 
 pub use decode::{
     decode_json, DecodeError, DecodeErrorKind, DecodeLimits, LimitError, NamedSegmentPolicy,

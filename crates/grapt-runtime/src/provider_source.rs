@@ -736,7 +736,7 @@ pub struct ProviderStreamReader {
     activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
-    spend: Option<crate::spend_budget::AttemptSpend>,
+    spend: Option<crate::spend_budget::ProviderCallSpend>,
 }
 
 impl ProviderStreamReader {

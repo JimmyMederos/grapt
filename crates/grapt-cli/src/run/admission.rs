@@ -42,18 +42,30 @@ impl Runner {
             self.client.rename_session(session, title).await?;
         }
         // Non-idempotent admission is never hidden behind transport retry.
-        Ok(self
-            .client
-            .prompt_with_options(
-                session,
-                prompt,
-                &self.images,
-                crate::client::prompt::PromptOptions {
-                    max_steps: self.max_steps,
-                    max_budget_usd: self.max_budget_usd,
-                    input_id: self.input_id.as_ref(),
-                },
-            )
-            .await?)
+        let accepted = if let Some(limit) = self.max_budget_usd {
+            self.client
+                .prompt_with_options(
+                    session,
+                    prompt,
+                    &self.images,
+                    crate::client::prompt::PromptOptions {
+                        max_steps: self.max_steps,
+                        max_budget_usd: Some(limit),
+                        input_id: self.input_id.as_ref(),
+                    },
+                )
+                .await?
+        } else {
+            self.client
+                .prompt_with_input_id(
+                    session,
+                    prompt,
+                    &self.images,
+                    self.max_steps,
+                    self.input_id.as_ref(),
+                )
+                .await?
+        };
+        Ok(accepted)
     }
 }

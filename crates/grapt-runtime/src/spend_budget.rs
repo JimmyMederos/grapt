@@ -64,7 +64,7 @@ impl SpendBudget {
         &self,
         target: &ResolvedModelTarget,
         family: ProtocolFamily,
-    ) -> Result<AttemptSpend, UsdBudgetError> {
+    ) -> Result<ProviderCallSpend, UsdBudgetError> {
         self.check()?;
         let price = match family {
             ProtocolFamily::ChatGptCodex => Err(UsdBudgetError::PricingUnavailable),
@@ -82,7 +82,7 @@ impl SpendBudget {
             }
         };
         let price = price.inspect_err(|error| self.charge(Err(*error)))?;
-        Ok(AttemptSpend {
+        Ok(ProviderCallSpend {
             budget: self.clone(),
             price,
             started: false,
@@ -118,13 +118,13 @@ impl BudgetState {
 /// A reader owns one charge. Once polled, dropping it without terminal usage
 /// cannot authorize a retry whose spend would be unknown.
 #[derive(Debug)]
-pub(crate) struct AttemptSpend {
+pub(crate) struct ProviderCallSpend {
     budget: SpendBudget,
     price: CatalogPrice,
     started: bool,
 }
 
-impl AttemptSpend {
+impl ProviderCallSpend {
     pub(crate) fn started(&mut self) {
         self.started = true;
     }
@@ -143,7 +143,7 @@ impl AttemptSpend {
     }
 }
 
-impl Drop for AttemptSpend {
+impl Drop for ProviderCallSpend {
     fn drop(&mut self) {
         if self.started {
             self.budget.charge(Err(UsdBudgetError::UsageUnavailable));

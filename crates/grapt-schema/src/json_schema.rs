@@ -21,12 +21,6 @@ pub struct JsonSchema {
 #[derive(Debug)]
 pub struct SchemaError(&'static str);
 
-impl SchemaError {
-    pub const fn reason(&self) -> &'static str {
-        self.0
-    }
-}
-
 impl std::fmt::Display for SchemaError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.0)
@@ -46,14 +40,7 @@ impl JsonSchema {
         };
         expansion.schema(&schema, 0).map_err(SchemaError)?;
         let expanded_nodes = expansion.nodes;
-        let validator = jsonschema::options()
-            .offline()
-            .with_pattern_options(
-                jsonschema::PatternOptions::regex()
-                    .size_limit(REGEX_BYTES)
-                    .dfa_size_limit(REGEX_BYTES),
-            )
-            .build(&schema)
+        let validator = compile_offline(&schema)
             .map_err(|_| SchemaError("schema is unsupported or invalid"))?;
         Ok(Self {
             schema,
@@ -88,6 +75,21 @@ impl JsonSchema {
             Err(SchemaError("JSON does not match the schema"))
         }
     }
+}
+
+/// Compile a schema whose caller already enforces its own structure and work
+/// limits. Reference retrieval is offline and regex compilation is bounded.
+pub fn compile_offline(
+    schema: &Value,
+) -> Result<jsonschema::Validator, jsonschema::ValidationError<'static>> {
+    jsonschema::options()
+        .offline()
+        .with_pattern_options(
+            jsonschema::PatternOptions::regex()
+                .size_limit(REGEX_BYTES)
+                .dfa_size_limit(REGEX_BYTES),
+        )
+        .build(schema)
 }
 
 fn decode(bytes: &[u8], maximum_bytes: usize) -> Result<Value, &'static str> {
