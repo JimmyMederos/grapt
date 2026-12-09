@@ -456,7 +456,7 @@ pub(super) const REFUSAL_BYTES: usize =
 /// it (so always well above 40 bytes); the directories are elided from the
 /// middle, kept nearest-first, and give way first. No character is ever
 /// split.
-fn refusal_text(reason: &str, path: &Path) -> String {
+pub(super) fn refusal_text(reason: &str, path: &Path) -> String {
     let file = file_name_shown(
         &path
             .file_name()

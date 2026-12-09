@@ -1,6 +1,18 @@
 //! Build a replacement before the sole provider publication changes.
 use super::*;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ProviderGenerationError {
+    #[error("{0}")]
+    Components(#[from] grapt_platform::ConfigPublicationError),
+    #[error("{0}")]
+    Catalog(String),
+    #[error("{0}")]
+    Context(#[from] crate::dogfood::production::TargetError),
+    #[error("{0}")]
+    Open(#[from] ExecutionRefusal),
+}
+
 impl LiveExecutor {
     pub(in crate::dogfood) fn provider_publication(
         &self,
@@ -13,15 +25,14 @@ impl LiveExecutor {
         inputs: grapt_platform::PreparedProviderInputs,
         endpoint: &LiveEndpoint,
         limits: ProductionProviderLimits,
-    ) -> Result<super::provider_generation::Generation, String> {
-        let parts = inputs
-            .into_components()
-            .map_err(|error| error.to_string())?;
+    ) -> Result<super::provider_generation::Generation, ProviderGenerationError> {
+        let parts = inputs.into_components()?;
         let catalog = super::super::CatalogProjection::production(
             &self.location.service_root,
             &parts.targets,
             &parts.credential,
-        )?;
+        )
+        .map_err(ProviderGenerationError::Catalog)?;
         let targets = Arc::new(PlatformTargets(parts.targets));
         targets.require_context()?;
         let (first, openers) = providers::open(
@@ -33,8 +44,7 @@ impl LiveExecutor {
             self.dispatch.clone(),
             self.error_text.clone(),
             Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(super::provider_generation::Generation {
             catalog,
             live: Some(Arc::new(LiveProviders {

@@ -40,7 +40,7 @@ use history::Page;
 use thiserror::Error;
 
 /// The connection the client drives; defined with the transport layer.
-pub use grapt_client_transport::connection::{Connection, ResumeToken, StreamBinding};
+pub use crate::connection::{Connection, ResumeToken, StreamBinding};
 
 #[cfg(any(test, feature = "test-double"))]
 impl Connection for crate::double::ContractDouble {

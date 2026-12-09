@@ -37,21 +37,23 @@ pub(super) trait Source {
         &mut self,
         agent: &AgentId,
         after: Option<EventCursor>,
-    ) -> Result<Self::Feed, String>;
+    ) -> Result<Self::Feed, <Self::Feed as Feed>::Error>;
 }
 
 /// One open subscription.
 pub(super) trait Feed {
-    async fn next(&mut self) -> Result<StreamFrame, String>;
+    type Error: std::error::Error;
+    async fn next(&mut self) -> Result<StreamFrame, Self::Error>;
 }
 
 /// What a notice does: wake the Sessions bound to the seat.
 pub(super) trait Wake {
+    type Error: std::error::Error;
     /// Wake for `notice`; the same notice keys the same wake.
-    async fn wake(&self, agent: &AgentId, notice: &Notice) -> Result<(), String>;
+    async fn wake(&self, agent: &AgentId, notice: &Notice) -> Result<(), Self::Error>;
     /// The next wake owed after an earlier one was refused, or settled with
     /// a later notice still owed to it.
-    async fn redrive(&self) -> Redrive;
+    async fn redrive(&self) -> Redrive<Self::Error>;
 }
 
 /// One notice, numbered in the order the stream delivered it. A retry or a
@@ -82,20 +84,30 @@ pub(super) fn owe(owed: &mut Option<Notice>, notice: Notice) {
 }
 
 /// A wake the loop owes again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Redrive {
+pub(super) struct Redrive<E> {
     /// The notice to wake for.
     pub(super) notice: Notice,
     /// Why the earlier wake did not happen; `None` when it did, but a later
     /// notice is still owed.
-    pub(super) refused: Option<String>,
+    pub(super) refused: Option<E>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum MailError<S: std::error::Error, W: std::error::Error> {
+    #[error("{0}")]
+    Stream(#[source] S),
+    #[error("{0}")]
+    Wake(#[source] W),
 }
 
 /// How one subscription ended.
-enum Ended {
+enum Ended<S: std::error::Error, W: std::error::Error> {
     /// It failed, or a wake did: subscribe again after a wait. `delivered`
     /// when it gave a frame and no wake failed, so it was healthy.
-    Failed { reason: String, delivered: bool },
+    Failed {
+        reason: MailError<S, W>,
+        delivered: bool,
+    },
     /// Events were lost. Subscribe from the head, then wake for them.
     Lagged { delivered: bool },
 }
@@ -123,7 +135,7 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
                 follow(&mut feed, wake, agent, &mut after, &mut debt).await
             }
             Err(reason) => Ended::Failed {
-                reason,
+                reason: MailError::Stream(reason),
                 delivered: false,
             },
         };
@@ -136,7 +148,7 @@ pub(super) async fn run<S: Source, W: Wake>(source: &mut S, wake: &W, agent: &Ag
             Ended::Failed { reason, delivered } => {
                 let waited = if delivered { None } else { retry };
                 if waited.is_none() {
-                    super::warn("mail-unavailable", &reason);
+                    super::warn("mail-unavailable", &reason.to_string());
                 }
                 Some(waited.map_or(FIRST_RETRY, |wait| (wait * 2).min(LAST_RETRY)))
             }
@@ -186,7 +198,7 @@ async fn follow<F: Feed, W: Wake>(
     agent: &AgentId,
     after: &mut Option<EventCursor>,
     debt: &mut Debt<'_>,
-) -> Ended {
+) -> Ended<F::Error, W::Error> {
     let mut opened = false;
     loop {
         let frame = tokio::select! {
@@ -194,14 +206,14 @@ async fn follow<F: Feed, W: Wake>(
             redrive = wake.redrive() => {
                 owe(debt.owed, redrive.notice);
                 if let Some(reason) = redrive.refused {
-                    return Ended::Failed { reason, delivered: false };
+                    return Ended::Failed { reason: MailError::Wake(reason), delivered: false };
                 }
                 if !opened {
                     continue;
                 }
                 match pay(wake, agent, debt.owed).await {
                     Ok(()) => continue,
-                    Err(reason) => return Ended::Failed { reason, delivered: false },
+                    Err(reason) => return Ended::Failed { reason: MailError::Wake(reason), delivered: false },
                 }
             }
             frame = feed.next() => frame,
@@ -210,9 +222,9 @@ async fn follow<F: Feed, W: Wake>(
             Ok(frame) => frame,
             Err(reason) => {
                 return Ended::Failed {
-                    reason,
+                    reason: MailError::Stream(reason),
                     delivered: opened,
-                }
+                };
             }
         };
         let delivered = opened;
@@ -239,7 +251,7 @@ async fn follow<F: Feed, W: Wake>(
         opened = true;
         if let Err(reason) = pay(wake, agent, debt.owed).await {
             return Ended::Failed {
-                reason,
+                reason: MailError::Wake(reason),
                 delivered: false,
             };
         }
@@ -288,7 +300,11 @@ fn other_sender(from: &Value, agent: &AgentId) -> Option<bool> {
 }
 
 /// Wake for what is owed, if anything; it stays owed if the wake fails.
-async fn pay<W: Wake>(wake: &W, agent: &AgentId, owed: &mut Option<Notice>) -> Result<(), String> {
+async fn pay<W: Wake>(
+    wake: &W,
+    agent: &AgentId,
+    owed: &mut Option<Notice>,
+) -> Result<(), W::Error> {
     if let Some(notice) = owed.as_ref() {
         wake.wake(agent, notice).await?;
         *owed = None;

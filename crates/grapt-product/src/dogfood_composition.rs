@@ -86,7 +86,7 @@ pub(crate) fn open_production_application(
         Arc::clone(&plugins),
         crate::dogfood::assembly::Mode::Persistent { external_host },
     )
-    .map_err(|error| ProductRefusal::Compose(error.to_string()))?;
+    .map_err(ProductRefusal::dogfood_composition)?;
     plugins.bind(&application)?;
     Ok((application, driver, plugins))
 }

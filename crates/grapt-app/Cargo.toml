@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 grapt-api = { path = "../grapt-api" }
 grapt-cli = { path = "../grapt-cli" }
-grapt-client-transport = { path = "../grapt-client-transport" }
+grapt-client = { path = "../grapt-client" }
 grapt-product = { path = "../grapt-product" }
 grapt-service = { path = "../grapt-service" }
 grapt-tui = { path = "../grapt-tui" }

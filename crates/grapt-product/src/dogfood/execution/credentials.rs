@@ -9,6 +9,14 @@ use grapt_provider::{
 };
 use grapt_types::ClockAuthority;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CredentialOpenError {
+    #[error("{0}")]
+    Source(#[from] CredentialRefusal),
+    #[error("{0}")]
+    SignIn(#[from] chatgpt::SignInError),
+}
+
 fn source_error(error: CredentialRefusal) -> CredentialRenewalRefusal {
     match error {
         CredentialRefusal::Absent | CredentialRefusal::EnvironmentAbsent { .. } => {
@@ -25,7 +33,28 @@ fn source_error(error: CredentialRefusal) -> CredentialRenewalRefusal {
         CredentialRefusal::StaleCapability { .. } | CredentialRefusal::ForeignIssuance => {
             CredentialRenewalRefusal::CoordinatesChanged
         }
-        _ => CredentialRenewalRefusal::SourceInvalid,
+        CredentialRefusal::RootNotAbsolute
+        | CredentialRefusal::RootNotDirectory
+        | CredentialRefusal::RootLinked
+        | CredentialRefusal::GoogleAdc(_)
+        | CredentialRefusal::NotAFile
+        | CredentialRefusal::SourceLinked
+        | CredentialRefusal::SourceEscaped
+        | CredentialRefusal::TooLarge { .. }
+        | CredentialRefusal::Encoding
+        | CredentialRefusal::Empty
+        | CredentialRefusal::GrantPlacementMismatch
+        | CredentialRefusal::GrantStorageMismatch
+        | CredentialRefusal::RecordMismatch
+        | CredentialRefusal::ProviderMismatch
+        | CredentialRefusal::ProtocolMismatch
+        | CredentialRefusal::RouteMismatch
+        | CredentialRefusal::AccountMismatch
+        | CredentialRefusal::VersionMismatch
+        | CredentialRefusal::PlacementMismatch
+        | CredentialRefusal::RenewalDisabled
+        | CredentialRefusal::Vault(_)
+        | CredentialRefusal::Capability(_) => CredentialRenewalRefusal::SourceInvalid,
     }
 }
 
@@ -169,12 +198,10 @@ impl LiveCredentials {
         mut source: ReloadableCredentialAuthority,
         family: ProtocolFamily,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
-    ) -> Result<Arc<dyn CredentialOwner>, String> {
-        source
-            .validate_source()
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Arc<dyn CredentialOwner>, CredentialOpenError> {
+        source.validate_source()?;
         // Establish the revision and the configured account before opening sign-in.
-        let initial = source.current().map_err(|error| error.to_string())?;
+        let initial = source.current()?;
         let sign_in = if family == ProtocolFamily::ChatGptCodex {
             match source.chatgpt_sign_in() {
                 Some((profile, files)) => {
@@ -182,16 +209,15 @@ impl LiveCredentials {
                         profile,
                         initial.credential.account().as_str(),
                         files.clone(),
-                    )
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| chatgpt::SignInError::Unfinished.to_string())?;
+                    )?
+                    .ok_or(chatgpt::SignInError::Unfinished)?;
                     let session = match source.sign_in_lock_authority() {
                         Some(authority) => session.with_lock_authority(authority),
                         None => session,
                     };
                     Some(SignIn {
                         session,
-                        client: chatgpt::production_client().map_err(|error| error.to_string())?,
+                        client: chatgpt::production_client()?,
                         issuer: chatgpt::ISSUER.to_owned(),
                     })
                 }
@@ -204,14 +230,18 @@ impl LiveCredentials {
             ProtocolFamily::VertexGemini | ProtocolFamily::VertexAnthropic
                 if !source.is_vertex_adc() =>
             {
-                Some(CloudSession::Vertex(
-                    source.vertex_session().map_err(|e| e.to_string())?,
-                ))
+                Some(CloudSession::Vertex(source.vertex_session()?))
             }
-            ProtocolFamily::WatsonxChat => Some(CloudSession::Watsonx(
-                source.watsonx_session().map_err(|e| e.to_string())?,
-            )),
-            _ => None,
+            ProtocolFamily::WatsonxChat => Some(CloudSession::Watsonx(source.watsonx_session()?)),
+            ProtocolFamily::VertexGemini
+            | ProtocolFamily::VertexAnthropic
+            | ProtocolFamily::GoogleGemini
+            | ProtocolFamily::CohereChat
+            | ProtocolFamily::OpenAiResponses
+            | ProtocolFamily::ChatGptCodex
+            | ProtocolFamily::AnthropicMessages
+            | ProtocolFamily::OpenAiCompatible
+            | ProtocolFamily::BedrockConverse => None,
         };
         Ok(Arc::new(Self {
             state: Arc::new(Mutex::new(Some(State {

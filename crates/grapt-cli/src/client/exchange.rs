@@ -4,8 +4,8 @@
 //! read under the same bounds.
 use std::time::Duration;
 
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::transport::WireRequest;
+use grapt_client::contract::Operation;
+use grapt_client::transport::WireRequest;
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 

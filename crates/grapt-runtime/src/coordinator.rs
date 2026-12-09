@@ -150,6 +150,12 @@ pub enum CoordinatorError {
         #[source]
         source: SharedError<SessionStoreError>,
     },
+    #[error("inbox read failed for {session}: {source}")]
+    InboxFailure {
+        session: SessionId,
+        #[source]
+        source: SharedError<dyn std::error::Error + Send + Sync>,
+    },
     /// Running a promotion failed. Never collapsed into a successful outcome.
     #[error("run failed for {session}: {reason}")]
     Run { session: String, reason: String },
@@ -219,6 +225,30 @@ pub enum CoordinatorError {
     /// a panic.
     #[error("the bounded local-drain capacity authority was closed")]
     CapacityClosed,
+}
+
+impl CoordinatorError {
+    /// Keep a read failure from the inbox owner available as a source.
+    pub fn inbox_failure(
+        session: &SessionId,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::InboxFailure {
+            session: session.clone(),
+            source: SharedError::erased(error),
+        }
+    }
+
+    /// Keep an owner's run failure available as a source.
+    pub fn run_failure(
+        session: &SessionId,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::RunFailure {
+            session: session.as_str().into(),
+            source: SharedError::erased(error),
+        }
+    }
 }
 
 /// The application seam. Real implementations reach the store and the Location

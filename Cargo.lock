@@ -1575,7 +1575,7 @@ version = "0.1.0"
 dependencies = [
  "grapt-api",
  "grapt-cli",
- "grapt-client-transport",
+ "grapt-client",
  "grapt-product",
  "grapt-service",
  "grapt-tui",
@@ -1590,7 +1590,7 @@ dependencies = [
  "crossterm",
  "globset",
  "grapt-api",
- "grapt-client-transport",
+ "grapt-client",
  "grapt-connections",
  "grapt-image",
  "grapt-login",
@@ -1622,11 +1622,13 @@ version = "0.1.0"
 dependencies = [
  "grapt-api",
  "grapt-client",
- "grapt-client-transport",
  "grapt-schema",
  "grapt-types",
  "ignore",
  "nucleo",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1636,22 +1638,6 @@ dependencies = [
  "trybuild",
  "unicode-segmentation",
  "unicode-width",
-]
-
-[[package]]
-name = "grapt-client-transport"
-version = "0.1.0"
-dependencies = [
- "grapt-api",
- "grapt-schema",
- "grapt-types",
- "reqwest",
- "rustls",
- "rustls-platform-verifier",
- "serde_json",
- "thiserror 2.0.20",
- "tokio",
- "toml",
 ]
 
 [[package]]

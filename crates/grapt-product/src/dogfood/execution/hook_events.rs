@@ -1,4 +1,5 @@
 //! Child lifecycle callbacks follow the existing owned execution, including failures.
+use super::plugin::HookError;
 use super::*;
 
 impl LiveExecutor {
@@ -6,13 +7,13 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         execution: &ExecutionId,
-    ) -> Result<Option<Arc<super::super::hooks::HookRuntime>>, String> {
+    ) -> Result<Option<Arc<crate::dogfood::hooks::HookRuntime>>, HookError> {
         if !self.location.access.is_child_blocking(session)? {
             return Ok(None);
         }
         let record = self.location.access.record_blocking(session)?;
-        let root = std::fs::canonicalize(record.placement.directory())
-            .map_err(|error| format!("Session hook directory is unreadable: {error}"))?;
+        let root =
+            std::fs::canonicalize(record.placement.directory()).map_err(HookError::Directory)?;
         Ok(Some(Arc::new(
             self.location
                 .load_hooks(&root)?

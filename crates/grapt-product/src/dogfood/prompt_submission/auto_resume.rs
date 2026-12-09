@@ -3,11 +3,11 @@
 use super::*;
 use crate::dogfood::read_projection;
 use grapt_api::SealedPrincipal;
-use grapt_store::EventStore;
+use grapt_store::{gateway::GatewayError, EventStore};
 
 use crate::dogfood::startup_recovery::auto_resume::{
-    self as recovery, PendingRow, ResumeState, StoredRow, SyntheticProgress, AUTO_RESUME_PAGE_SIZE,
-    MAX_AUTO_RESUME_ATTEMPTS,
+    self as recovery, PendingRow, ResumeError, ResumeState, StoredRow, SyntheticProgress,
+    AUTO_RESUME_PAGE_SIZE, MAX_AUTO_RESUME_ATTEMPTS,
 };
 
 #[cfg(test)]
@@ -19,7 +19,35 @@ pub(in crate::dogfood) enum AutoResumeAdmission {
     Submitted,
     Superseded(&'static str),
     /// The admission may have committed; the next claim reads it back.
-    Unconfirmed(String),
+    Unconfirmed(GatewayError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum AutoResumeAdmissionError {
+    #[error("{0}")]
+    Writer(#[from] crate::dogfood::writer_refusal::WriterRefusal),
+    #[error("session agent identity is invalid")]
+    AgentIdentity,
+    #[error("{0}")]
+    ChildClaim(String),
+    #[error("{0}")]
+    Reservation(#[from] prompt_driver::PromptAdmissionError),
+    #[error("{0}")]
+    Wake(#[from] crate::dogfood::wake_custody::WakeError),
+    #[error("{0}")]
+    EventId(String),
+    #[error("{0}")]
+    Recovery(#[from] ResumeError),
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Gateway(#[from] GatewayError),
+    #[error("{0}")]
+    Schedule(String),
+    #[error("execution owner closed before accepting custody")]
+    CustodyClosed(#[source] tokio::sync::oneshot::error::RecvError),
+    #[error("{0}")]
+    Rejected(String),
 }
 
 impl ServerApplication {
@@ -36,17 +64,20 @@ impl ServerApplication {
         text: String,
         description: Option<String>,
         metadata: Option<Value>,
-    ) -> Result<AutoResumeAdmission, String> {
+    ) -> Result<AutoResumeAdmission, AutoResumeAdmissionError> {
         let record = self.get_record(&session)?;
         let agent = grapt_types::AgentId::new(record.agent.unwrap_or_else(|| "default".to_owned()))
-            .ok_or_else(|| "session agent identity is invalid".to_owned())?;
+            .ok_or(AutoResumeAdmissionError::AgentIdentity)?;
         self.ensure_session_writer(&session)?;
-        subagent::claim_single_prompt(self, &session)?;
+        subagent::claim_single_prompt(self, &session)
+            .map_err(AutoResumeAdmissionError::ChildClaim)?;
         let reservation = self.prompt_mailbox.reserve()?;
         let wake = self
             .wake_slots
             .reserve_for_workspace(&session, Path::new(record.placement.directory()))?;
-        let event = self.mint_event()?;
+        let event = self
+            .mint_event()
+            .map_err(AutoResumeAdmissionError::EventId)?;
         let created_ms = self.clock.now().as_millis();
         let (owner, admitted_input, hub) = (session.clone(), input.clone(), Arc::clone(&self.hub));
         // The supersession check and the admission share one writer job, so
@@ -62,8 +93,8 @@ impl ServerApplication {
                 )? {
                     return Ok(Err(reason));
                 }
-                let admission = inbox
-                    .admit_synthetic(grapt_session::inbox::SyntheticAdmitRequest {
+                let admission =
+                    inbox.admit_synthetic(grapt_session::inbox::SyntheticAdmitRequest {
                         event_id: &event,
                         session: &owner,
                         input: &admitted_input,
@@ -73,27 +104,23 @@ impl ServerApplication {
                         delivery: DeliveryMode::Queue,
                         resume: true,
                         created_ms,
-                    })
-                    .map_err(|error| error.to_string())?;
+                    })?;
                 let seq = match &admission {
                     AdmitOutcome::Admitted { seq, .. } => {
                         input_events::publish(inbox, &hub, &owner, *seq);
                         *seq
                     }
                     AdmitOutcome::Reconciled { .. } => {
-                        inbox
-                            .admission_coordinates_in(&owner, &admitted_input)
-                            .map_err(|error| error.to_string())?
-                            .seq
+                        inbox.admission_coordinates_in(&owner, &admitted_input)?.seq
                     }
                 };
-                Ok::<_, String>(Ok((admission, seq)))
+                Ok::<_, AutoResumeAdmissionError>(Ok((admission, seq)))
             })
         });
         let admitted = match admitted {
             Ok(admitted) => admitted?,
-            Err(error) if error.nothing_committed() => return Err(error.to_string()),
-            Err(error) => return Ok(AutoResumeAdmission::Unconfirmed(error.to_string())),
+            Err(error) if error.nothing_committed() => return Err(error.into()),
+            Err(error) => return Ok(AutoResumeAdmission::Unconfirmed(error)),
         };
         let (admission, seq) = match admitted {
             Ok(admitted) => admitted,
@@ -113,20 +140,23 @@ impl ServerApplication {
         if !should_execute(&admission) {
             return Ok(AutoResumeAdmission::Submitted);
         }
-        let accepted = self.schedule_admitted(
-            principal,
-            session,
-            input,
-            seq,
-            agent,
-            reservation,
-            Some(wake),
-            None,
-            None,
-        )?;
+        let accepted = self
+            .schedule_admitted(
+                principal,
+                session,
+                input,
+                seq,
+                agent,
+                reservation,
+                Some(wake),
+                None,
+                None,
+            )
+            .map_err(AutoResumeAdmissionError::Schedule)?;
         accepted
             .await
-            .map_err(|_| "execution owner closed before accepting custody".to_owned())??;
+            .map_err(AutoResumeAdmissionError::CustodyClosed)?
+            .map_err(AutoResumeAdmissionError::Rejected)?;
         Ok(AutoResumeAdmission::Submitted)
     }
 }
@@ -175,37 +205,33 @@ fn settle_drive_outcome(
 ) {
     let now_ms = application.clock.now().as_millis();
     let (settled, reason_text) = (row.clone(), reason.to_owned());
-    let retired = read_projection::blocking(|| {
-        application
-            .inbox_gateway()
-            .exclusive_blocking(move |inbox| {
-                recovery::upsert_row(
-                    inbox.store_mut(),
-                    &settled.session,
-                    settled.turn_origin_seq,
-                    &settled.interrupted_execution_id,
-                    attempt,
-                    state,
-                    Some(&reason_text),
-                    now_ms,
-                )
-            })
+    let retired = on_writer(application, move |inbox| {
+        recovery::upsert_row(
+            inbox.store_mut(),
+            &settled.session,
+            settled.turn_origin_seq,
+            &settled.interrupted_execution_id,
+            attempt,
+            state,
+            Some(&reason_text),
+            now_ms,
+        )
     });
     let retired = match retired {
-        Ok(Ok(retired)) => retired,
-        Ok(Err(error)) => {
+        Ok(retired) => retired,
+        Err(ResumeWriterError::Recovery(error)) => {
             crate::server_log::warn(format_args!(
                 "session {}: automatic resume outcome was not recorded: {error}",
                 row.session
             ));
-            0
+            return;
         }
-        Err(error) => {
+        Err(ResumeWriterError::Gateway(error)) => {
             crate::server_log::warn(format_args!(
                 "session {}: automatic resume outcome is unconfirmed: {error}",
                 row.session
             ));
-            0
+            return;
         }
     };
     if retired > 0 {
@@ -310,15 +336,23 @@ async fn drive_one(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ResumeWriterError<E: std::error::Error> {
+    #[error("{0}")]
+    Gateway(#[from] GatewayError),
+    #[error("{0}")]
+    Recovery(#[source] E),
+}
+
 /// A recovery writer job run on the driver's own task: aborting and joining
 /// the driver cannot leave it running.
-fn on_writer<T: Send + 'static>(
+fn on_writer<T: Send + 'static, E: std::error::Error + Send + 'static>(
     application: &ServerApplication,
-    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    work: impl FnOnce(&mut grapt_session::inbox::LentInbox<'_>) -> Result<T, E> + Send + 'static,
+) -> Result<T, ResumeWriterError<E>> {
     let gateway = application.inbox_gateway();
-    read_projection::blocking(|| gateway.exclusive_blocking(work))
-        .map_err(|error| error.to_string())?
+    read_projection::blocking(|| gateway.exclusive_blocking(work))?
+        .map_err(ResumeWriterError::Recovery)
 }
 
 enum ClaimOutcome {
@@ -332,7 +366,7 @@ fn claim_next_attempt(
     session: &SessionId,
     current: &StoredRow,
     now_ms: i64,
-) -> Result<ClaimOutcome, String> {
+) -> Result<ClaimOutcome, ResumeError> {
     if current.attempts >= MAX_AUTO_RESUME_ATTEMPTS {
         recovery::upsert_row(
             store,
@@ -369,7 +403,7 @@ fn claim_row(
     application: &ServerApplication,
     store: &mut EventStore,
     row: &PendingRow,
-) -> Result<ClaimOutcome, String> {
+) -> Result<ClaimOutcome, ResumeError> {
     let now_ms = application.clock.now().as_millis();
     let Some(current) = recovery::load_row(store.connection(), &row.session)? else {
         return Ok(ClaimOutcome::Skip);

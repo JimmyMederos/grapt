@@ -51,9 +51,9 @@ impl mail::Source for IpcMailSource {
         &mut self,
         _agent: &AgentId,
         _after: Option<grapt_stateengine_ipc::EventCursor>,
-    ) -> Result<Unsupported, String> {
+    ) -> Result<Unsupported, IpcSeatError> {
         let _ = &self.config;
-        Err(UNSUPPORTED.to_owned())
+        Err(IpcSeatError::UnsupportedPlatform)
     }
 }
 
@@ -63,26 +63,63 @@ pub(super) enum Unsupported {}
 
 #[cfg(not(any(target_os = "linux", windows)))]
 impl mail::Feed for Unsupported {
-    async fn next(&mut self) -> Result<grapt_stateengine_ipc::StreamFrame, String> {
+    type Error = IpcSeatError;
+
+    async fn next(&mut self) -> Result<grapt_stateengine_ipc::StreamFrame, IpcSeatError> {
         match *self {}
     }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
 impl SeatHost for IpcSeatHost {
-    async fn activity(&mut self, _state: Activity) -> Result<SeatSession, String> {
-        Err(UNSUPPORTED.to_owned())
+    type Error = IpcSeatError;
+
+    async fn activity(&mut self, _state: Activity) -> Result<SeatSession, IpcSeatError> {
+        Err(IpcSeatError::UnsupportedPlatform)
     }
 
-    async fn turn(&mut self, _seat: &SeatSession, _turn: &SeatTurn) -> Result<(), String> {
+    async fn turn(&mut self, _seat: &SeatSession, _turn: &SeatTurn) -> Result<(), IpcSeatError> {
         let _ = (&self.config, &self.agent);
-        Err(UNSUPPORTED.to_owned())
+        Err(IpcSeatError::UnsupportedPlatform)
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-const UNSUPPORTED: &str =
-    "StateEngine seats need a verified host connection, which this platform cannot check yet";
+#[derive(Debug, thiserror::Error)]
+pub(super) enum IpcSeatError {
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[error(
+        "StateEngine seats need a verified host connection, which this platform cannot check yet"
+    )]
+    UnsupportedPlatform,
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("{0}")]
+    Ipc(#[from] grapt_stateengine_ipc::IpcError),
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("the StateEngine endpoint check is still held by an earlier attempt")]
+    CheckHeld,
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("the StateEngine endpoint check could not start: {0}")]
+    StartCheck(#[source] std::io::Error),
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("the StateEngine endpoint check ended without a result")]
+    CheckLost(#[source] tokio::sync::oneshot::error::RecvError),
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("{0}")]
+    Nonce(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("StateEngine did not answer within {budget:?}")]
+    Timeout {
+        budget: std::time::Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
+    #[cfg(any(target_os = "linux", windows))]
+    #[error("StateEngine reported {reported:?} for activity {expected:?}")]
+    ActivityMismatch {
+        reported: Activity,
+        expected: Activity,
+    },
+}
 
 #[cfg(any(target_os = "linux", windows))]
 mod native {
@@ -132,11 +169,9 @@ mod native {
     /// Only one check runs at a time: a timed-out attempt leaves its thread
     /// held until the host answers, and a retry fails at once while it is,
     /// rather than stacking another thread on the same stall.
-    async fn endpoint_check(config: &SeatConfig) -> Result<(PeerBinding, Endpoint), String> {
+    async fn endpoint_check(config: &SeatConfig) -> Result<(PeerBinding, Endpoint), IpcSeatError> {
         if ENDPOINT_CHECK_HELD.swap(true, Ordering::AcqRel) {
-            return Err(
-                "the StateEngine endpoint check is still held by an earlier attempt".to_owned(),
-            );
+            return Err(IpcSeatError::CheckHeld);
         }
         let held = HeldEndpointCheck;
         let (home, binary) = (config.home.clone(), config.binary.clone());
@@ -165,24 +200,23 @@ mod native {
                 })();
                 let _ = checked.send(result);
             })
-            .map_err(|error| format!("the StateEngine endpoint check could not start: {error}"))?;
+            .map_err(IpcSeatError::StartCheck)?;
         received
             .await
-            .map_err(|_| "the StateEngine endpoint check ended without a result".to_owned())?
-            .map_err(|error| error.to_string())
+            .map_err(IpcSeatError::CheckLost)?
+            .map_err(IpcSeatError::from)
     }
 
     /// A verified, negotiated connection offering `offered`.
     async fn open(
         config: &SeatConfig,
         offered: &[&str],
-    ) -> Result<Connection<NativeStream>, String> {
+    ) -> Result<Connection<NativeStream>, IpcSeatError> {
         let (observed, endpoint) = endpoint_check(config).await?;
         let pin = endpoint.file().image_sha256;
-        let peer = connect(&endpoint, &observed.principal, &pin, MAX_IMAGE_BYTES)
-            .await
-            .map_err(|error| error.to_string())?;
-        let nonce = grapt_store::OsEntropy::draw_256().map_err(|error| error.to_string())?;
+        let peer = connect(&endpoint, &observed.principal, &pin, MAX_IMAGE_BYTES).await?;
+        let nonce = grapt_store::OsEntropy::draw_256()
+            .map_err(|error| IpcSeatError::Nonce(Box::new(error)))?;
         let options = HandshakeOptions {
             expected_generation: None,
             maximum_reply_bytes: DEFAULT_REPLY_BYTES,
@@ -192,7 +226,7 @@ mod native {
         };
         Connection::open(peer, &observed, *nonce.expose(), &options)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(IpcSeatError::from)
     }
 
     impl mail::Source for IpcMailSource {
@@ -204,7 +238,7 @@ mod native {
             &mut self,
             agent: &AgentId,
             after: Option<EventCursor>,
-        ) -> Result<EventStream<NativeStream>, String> {
+        ) -> Result<EventStream<NativeStream>, IpcSeatError> {
             let attempt = async {
                 let connection = open(&self.config, &MAIL_OFFERED).await?;
                 connection
@@ -216,21 +250,22 @@ mod native {
                         max_batch_bytes: MAIL_BATCH_BYTES,
                     })
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(IpcSeatError::from)
             };
             tokio::time::timeout(CALL_BUDGET, attempt)
                 .await
-                .unwrap_or_else(|_| {
-                    Err(format!("StateEngine did not answer within {CALL_BUDGET:?}"))
-                })
+                .map_err(|source| IpcSeatError::Timeout {
+                    budget: CALL_BUDGET,
+                    source,
+                })?
         }
     }
 
     impl mail::Feed for EventStream<NativeStream> {
-        async fn next(&mut self) -> Result<StreamFrame, String> {
-            EventStream::next(self)
-                .await
-                .map_err(|error| error.to_string())
+        type Error = IpcSeatError;
+
+        async fn next(&mut self) -> Result<StreamFrame, IpcSeatError> {
+            EventStream::next(self).await.map_err(IpcSeatError::from)
         }
     }
 
@@ -239,8 +274,8 @@ mod native {
         /// leave a partial request or an unread receipt, so the future owns it.
         async fn with<T>(
             &mut self,
-            call: impl AsyncFnOnce(&mut Connection<NativeStream>) -> Result<T, String>,
-        ) -> Result<T, String> {
+            call: impl AsyncFnOnce(&mut Connection<NativeStream>) -> Result<T, IpcSeatError>,
+        ) -> Result<T, IpcSeatError> {
             let current = self.connection.take();
             let attempt = async {
                 let mut connection = match current {
@@ -253,26 +288,26 @@ mod native {
             };
             tokio::time::timeout(CALL_BUDGET, attempt)
                 .await
-                .unwrap_or_else(|_| {
-                    Err(format!("StateEngine did not answer within {CALL_BUDGET:?}"))
-                })
+                .map_err(|source| IpcSeatError::Timeout {
+                    budget: CALL_BUDGET,
+                    source,
+                })?
         }
     }
 
     impl SeatHost for IpcSeatHost {
-        async fn activity(&mut self, state: Activity) -> Result<SeatSession, String> {
+        type Error = IpcSeatError;
+
+        async fn activity(&mut self, state: Activity) -> Result<SeatSession, IpcSeatError> {
             let (agent, project) = (self.config.agent.clone(), self.config.project.clone());
             let seat = self
                 .with(async move |connection| {
-                    let receipt = connection
-                        .report_activity(&agent, &project, state)
-                        .await
-                        .map_err(|error| error.to_string())?;
+                    let receipt = connection.report_activity(&agent, &project, state).await?;
                     if receipt.state != state {
-                        return Err(format!(
-                            "StateEngine reported {:?} for activity {state:?}",
-                            receipt.state
-                        ));
+                        return Err(IpcSeatError::ActivityMismatch {
+                            reported: receipt.state,
+                            expected: state,
+                        });
                     }
                     Ok(SeatSession {
                         agent: receipt.agent_id,
@@ -285,7 +320,7 @@ mod native {
             Ok(seat)
         }
 
-        async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), String> {
+        async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), IpcSeatError> {
             let mut published = PublishTurn {
                 idempotency_key: IdempotencyKey(format!("grapt-turn-{}", turn.vendor_turn)),
                 target_agent_id: Some(seat.agent.clone()),
@@ -324,7 +359,7 @@ mod native {
                 {
                     outcome = connection.publish_turn(&project, &published).await;
                 }
-                outcome.map(drop).map_err(|error| error.to_string())
+                outcome.map(drop).map_err(IpcSeatError::from)
             })
             .await
         }

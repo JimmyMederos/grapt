@@ -30,12 +30,12 @@ fn settle(
     session: &SessionId,
     execution: &ExecutionId,
     outcome: grapt_session::execution::Outcome,
-) -> Result<grapt_session::execution::Observation, String> {
-    let ids = OsRandomIds::seed().map_err(|error| error.to_string())?;
+) -> Result<grapt_session::execution::Observation, ExecutionRefusal> {
+    let ids = OsRandomIds::seed().map_err(ExecutionRefusal::run_source)?;
     let clock = SystemClock;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     grapt_session::execution::settle(store, &authorities, session, execution, outcome)
-        .map_err(|error| error.to_string())
+        .map_err(ExecutionRefusal::run_source)
 }
 
 #[test]
@@ -89,7 +89,8 @@ fn a_terminal_that_failed_to_append_leaves_the_execution_active() -> Result<(), 
         &session,
         &execution,
         grapt_session::execution::Outcome::Succeeded,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     // A different terminal for the settled execution: the store refuses to
     // resurrect its lifecycle, so this terminal's append fails.
     let refused = settle(

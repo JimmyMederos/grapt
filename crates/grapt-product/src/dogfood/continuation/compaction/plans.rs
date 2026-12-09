@@ -448,14 +448,14 @@ pub(super) enum SummaryPlanError {
     InvalidOutputBound,
     #[error("{0}")]
     InvalidAuthority(#[source] grapt_config::policy::PolicyError),
-    #[error("{0:?}")]
-    InvalidToolVisibility(String),
+    #[error("{:?}", .0.to_string())]
+    InvalidToolVisibility(#[source] crate::dogfood::production::ToolVisibilityError),
     #[error("{0}")]
-    TargetUnavailable(String),
+    TargetUnavailable(#[source] crate::dogfood::production::TargetError),
     #[error("{0}")]
-    OutputBudgetUnavailable(String),
+    OutputBudgetUnavailable(#[source] crate::dogfood::production::OutputLimitError),
     #[error("{0}")]
-    AnthropicBudgetUnavailable(String),
+    AnthropicBudgetUnavailable(#[source] crate::dogfood::production::OutputLimitError),
 }
 
 #[cfg(test)]

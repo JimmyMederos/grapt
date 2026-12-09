@@ -46,14 +46,15 @@ impl LiveLocation {
         gateway: InboxGateway,
     ) -> Result<StepChain<Self>, LocationError> {
         let refusal = |reason: String| self.refused(session, reason);
+        let refuse_input = |error: helpers::InputReadError| refusal(error.to_string());
         let (admitted, first_target) = self.admit(session)?;
         let hooks = self.chain_hooks(session, &gateway, &admitted).await?;
         let prompt = promoted_text(&gateway, session, promotion)
             .await
-            .map_err(refusal)?;
+            .map_err(refuse_input)?;
         self.record_promotion(session, promotion, &admitted);
         let artifacts = self.chain_artifacts(session)?;
-        let step = next_step(&gateway, session).await.map_err(refusal)?;
+        let step = next_step(&gateway, session).await.map_err(refuse_input)?;
         let opening = Opening {
             session,
             promotion,
@@ -110,7 +111,7 @@ impl LiveLocation {
                 retry_feedback.clone(),
                 &principal.execution,
             )
-            .map_err(refusal)?;
+            .map_err(|error| refusal(error.to_string()))?;
         let compactor = self.compactor(
             &opening,
             continuation,
@@ -142,7 +143,6 @@ impl LiveLocation {
             owner,
             writer: fenced,
         };
-        let principal = &opening.admitted.principal;
         observations::announce_start(self, session, principal, started);
         principal.started.settle(Ok(()));
         Ok(chain)
@@ -160,7 +160,9 @@ impl LiveLocation {
             issued,
             tool_root,
             policy,
-        } = self.preflight(session).map_err(refusal)?;
+        } = self
+            .preflight(session)
+            .map_err(|error| refusal(error.to_string()))?;
         let bootstrap = match providers.first_target.lock() {
             Ok(mut target) => target.take(),
             Err(poisoned) => poisoned.into_inner().take(),
@@ -204,7 +206,7 @@ impl LiveLocation {
         let refusal = |reason: String| self.refused(session, reason);
         let hooks = Arc::new(
             self.load_hooks(&admitted.tool_root)
-                .map_err(refusal)?
+                .map_err(|error| refusal(error.to_string()))?
                 .with_notices(crate::dogfood::hooks::NoticeContext {
                     gateway: gateway.clone(),
                     ids: Arc::clone(&self.ids),
@@ -214,7 +216,11 @@ impl LiveLocation {
                     ),
                 }),
         );
-        let child = self.access.is_child(session).await.map_err(refusal)?;
+        let child = self
+            .access
+            .is_child(session)
+            .await
+            .map_err(|error| refusal(error.to_string()))?;
         if !child {
             self.session_ends
                 .remember(session, &hooks)
@@ -241,7 +247,7 @@ impl LiveLocation {
         );
         let promoted = self.access.read_blocking(move |inbox| {
             crate::dogfood::input_events::publish_promoted(inbox, &hub, &owner, &message);
-            Ok(())
+            Ok::<(), std::convert::Infallible>(())
         });
         if let Err(error) = promoted {
             self.hub.invalidate_session_because(
@@ -384,7 +390,7 @@ impl LiveLocation {
         .with_policy(admitted.policy.clone())
         .with_shell_description(
             self.shell_description(&admitted.tool_root)
-                .map_err(refusal)?,
+                .map_err(|error| refusal(error.to_string()))?,
         )
         .with_web_search(
             crate::dogfood::web_search::read(

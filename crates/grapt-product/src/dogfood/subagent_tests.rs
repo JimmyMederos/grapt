@@ -248,7 +248,8 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
     let grandchild = admit(&app, &child.session, &worker, "nested task", None)?;
     let record = app.get_record(&grandchild.session)?;
     let policy = crate::dogfood::permission_preset::effective(&root.0, &record, |id| {
-        app.get_record(id).map_err(String::from)
+        app.get_record(id)
+            .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
     })?;
     assert!(policy.permits_agent_tool("read"));
     assert!(!policy.permits_agent_tool("exec_command"));
@@ -266,6 +267,29 @@ fn project_child_inherits_the_model_and_cannot_widen_ancestor_tools() -> TestRes
             .effect,
         grapt_permission::preset::Effect::Ask
     );
+    // Keep a real missing ancestor's session-store refusal through the resolver.
+    let mut read = record;
+    read.parent = Some("ses_missing_ancestor".parse()?);
+    let directory = root.0.clone();
+    let error = app
+        .inbox_gateway()
+        .exclusive_blocking(move |inbox| {
+            use crate::dogfood::permission_preset::{effective, EffectivePolicyError};
+            effective(&directory, &read, |id| {
+                grapt_session::SessionStore::over(inbox.store())
+                    .record(id)
+                    .map_err(EffectivePolicyError::ancestor)
+            })
+        })?
+        .err()
+        .ok_or("a missing ancestor resolved")?;
+    let source = std::error::Error::source(&error)
+        .and_then(|cause| cause.downcast_ref::<grapt_session::SessionStoreError>());
+    assert!(matches!(
+        source,
+        Some(grapt_session::SessionStoreError::Unknown { .. })
+    ));
+    assert_eq!(error.to_string(), "unknown session ses_missing_ancestor");
     let unknown = AgentId::new("missing").ok_or("missing")?;
     assert!(admit(&app, &parent, &unknown, "must refuse", None).is_err());
     Ok(())

@@ -1,5 +1,33 @@
 //! Read a settled conversation through its ordinary context reconstruction owner.
+use super::inbox_access::InboxAccessError;
 use super::*;
+use grapt_store::session_event_queries::SessionQueryError;
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SideContextError {
+    #[error("Wait for this response before asking a side question.")]
+    Active,
+    #[error("The Session changed while preparing the side question; try again.")]
+    Changed,
+    #[error("{0}")]
+    Read(#[from] InboxAccessError<SideContextReadError>),
+    #[error("{0}")]
+    Head(#[from] InboxAccessError<SessionQueryError>),
+    #[error("{0}")]
+    Context(#[from] crate::dogfood::continuation::context_error::ContextError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SideContextReadError {
+    #[error("Complete a response in this Session before using /side.")]
+    Empty,
+    #[error("{0}")]
+    Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    Head(#[from] SessionQueryError),
+    #[error("{0}")]
+    Instructions(String),
+}
 
 impl LiveExecutor {
     pub(super) fn side_context(
@@ -7,9 +35,9 @@ impl LiveExecutor {
         session: &SessionId,
         target: &ResolvedModelTarget,
         targets: &Arc<dyn super::super::production::ProductTargetAuthority>,
-    ) -> Result<Vec<grapt_provider::CodexInputItem>, String> {
+    ) -> Result<Vec<grapt_provider::CodexInputItem>, SideContextError> {
         if self.active_executions().iter().any(|(id, _)| id == session) {
-            return Err("Wait for this response before asking a side question.".into());
+            return Err(SideContextError::Active);
         }
         let include_session =
             targets.protocol_family() != grapt_provider::ProtocolFamily::AnthropicMessages;
@@ -17,15 +45,15 @@ impl LiveExecutor {
         let (head, input, mut instructions) = self.location.access.read_blocking(move |inbox| {
             let session = &owner;
             let input = inbox
-                .promoted_messages(session, grapt_session::MAX_TOOL_CALL_PAGE_ROWS)
-                .map_err(|error| error.to_string())?
+                .promoted_messages(session, grapt_session::MAX_TOOL_CALL_PAGE_ROWS)?
                 .into_iter()
                 .last()
-                .ok_or("Complete a response in this Session before using /side.")?;
+                .ok_or(SideContextReadError::Empty)?;
             let instructions =
-                super::super::instructions::snapshot(inbox, session, include_session)?;
+                crate::dogfood::instructions::snapshot(inbox, session, include_session)
+                    .map_err(SideContextReadError::Instructions)?;
             if instructions.is_empty() {
-                return Err("Complete a response in this Session before using /side.".into());
+                return Err(SideContextReadError::Empty);
             }
             Ok((head(inbox, session)?, input, instructions))
         })?;
@@ -40,9 +68,7 @@ impl LiveExecutor {
             targets.protocol_family(),
             targets.effort_policy(),
         );
-        let (history, _, _) = continuation
-            .request_with_instructions(&input.text, false, &[])
-            .map_err(|error| error.to_string())?;
+        let (history, _, _) = continuation.request_with_instructions(&input.text, false, &[])?;
         let owner = session.clone();
         if head
             != self
@@ -50,7 +76,7 @@ impl LiveExecutor {
                 .access
                 .read_blocking(move |inbox| self::head(inbox, &owner))?
         {
-            return Err("The Session changed while preparing the side question; try again.".into());
+            return Err(SideContextError::Changed);
         }
         instructions.push(grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
             role: grapt_provider::MessageRole::System,
@@ -64,8 +90,7 @@ impl LiveExecutor {
 fn head<S: grapt_session::inbox::ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, SessionQueryError> {
     grapt_store::session_event_queries::bounds::head(inbox.store(), session)
         .map(|head| head.map(grapt_types::EventSeq::value))
-        .map_err(String::from)
 }

@@ -14,13 +14,14 @@ impl LiveLocation {
     ) {
         self.calibrations.restore(session, target, || {
             let session = session.clone();
-            self.access.read_blocking(move |inbox| {
-                grapt_session::notice::latest_token_calibration(
-                    inbox.store().connection(),
-                    &session,
-                )
+            self.access
+                .read_blocking(move |inbox| {
+                    grapt_session::notice::latest_token_calibration(
+                        inbox.store().connection(),
+                        &session,
+                    )
+                })
                 .map_err(|error| error.to_string())
-            })
         });
         diagnosis.record_calibration(self.calibrations.calibration_for(session, target));
     }
@@ -32,11 +33,10 @@ impl LiveLocation {
         self.calibrations.fold_last(session, |attempt| {
             let (owner, attempt) = (session.clone(), attempt.clone());
             let usage = self.access.read_blocking(move |inbox| {
-                Ok(crate::dogfood::continuation::admission::confirmed_usage_in(
+                crate::dogfood::continuation::admission::confirmed_usage_in(
                     inbox, &owner, &attempt,
-                ))
+                )
             });
-            let usage = usage.and_then(|read| read.map_err(|error| error.to_string()));
             match usage {
                 Ok(usage) => usage.input,
                 Err(reason) => {
@@ -49,16 +49,17 @@ impl LiveLocation {
         });
         let written = self.calibrations.persist(session, |calibration| {
             let (session, calibration) = (session.clone(), calibration.clone());
-            self.access.write_blocking(move |store, authorities| {
-                grapt_session::notice::record_token_calibration(
-                    store,
-                    authorities,
-                    &session,
-                    &calibration,
-                )
-                .map(drop)
+            self.access
+                .write_blocking(move |store, authorities| {
+                    grapt_session::notice::record_token_calibration(
+                        store,
+                        authorities,
+                        &session,
+                        &calibration,
+                    )
+                    .map(drop)
+                })
                 .map_err(|error| error.to_string())
-            })
         });
         if let Err(reason) = written {
             crate::diagnostics::report(format!(

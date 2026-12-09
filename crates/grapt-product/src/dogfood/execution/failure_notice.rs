@@ -21,7 +21,6 @@ pub(super) fn record(sink: &LiveSink, failure: &grapt_runtime::owner::StepFailur
             diagnostic,
         )
         .map(drop)
-        .map_err(|error| error.to_string())
     });
     if let Err(error) = result {
         crate::diagnostics::report(format!(

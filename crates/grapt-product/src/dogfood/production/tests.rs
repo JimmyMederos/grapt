@@ -10,7 +10,9 @@ use grapt_types::{
 use super::*;
 
 pub(in crate::dogfood) fn projection_target() -> Result<ResolvedModelTarget, String> {
-    targets(ProtocolFamily::AnthropicMessages)?.issue()
+    targets(ProtocolFamily::AnthropicMessages)?
+        .issue()
+        .map_err(|error| error.to_string())
 }
 
 pub(in crate::dogfood) fn projection_targets(
@@ -39,8 +41,8 @@ struct CountingTargets {
 }
 
 impl ProductTargetAuthority for CountingTargets {
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, String> {
-        grapt_provider::MaxOutputTokens::new(32000).ok_or_else(|| "fixture output limit".into())
+    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
+        grapt_provider::MaxOutputTokens::new(32000).ok_or(OutputLimitError::ZeroLimit)
     }
     fn context_tokens(&self) -> Option<u64> {
         Some(self.context_tokens.load(Ordering::SeqCst))
@@ -53,18 +55,18 @@ impl ProductTargetAuthority for CountingTargets {
         self.family
     }
 
-    fn issue(&self) -> Result<ResolvedModelTarget, String> {
+    fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
         self.issued.fetch_add(1, Ordering::SeqCst);
-        let provider =
-            ProviderId::new("openai").ok_or_else(|| "provider identity was refused".to_owned())?;
-        let model =
-            ModelId::new("gpt-5-codex").ok_or_else(|| "model identity was refused".to_owned())?;
+        let provider = ProviderId::new("openai")
+            .ok_or_else(|| TargetError::Fixture("provider identity was refused".to_owned()))?;
+        let model = ModelId::new("gpt-5-codex")
+            .ok_or_else(|| TargetError::Fixture("model identity was refused".to_owned()))?;
         let account = AccountId::new("acct_product")
-            .ok_or_else(|| "account identity was refused".to_owned())?;
+            .ok_or_else(|| TargetError::Fixture("account identity was refused".to_owned()))?;
         let credential_version = CredentialVersion::new("v1")
-            .ok_or_else(|| "credential version was refused".to_owned())?;
+            .ok_or_else(|| TargetError::Fixture("credential version was refused".to_owned()))?;
         let policy = PolicyVersion::new("policy_product")
-            .ok_or_else(|| "policy identity was refused".to_owned())?;
+            .ok_or_else(|| TargetError::Fixture("policy identity was refused".to_owned()))?;
         self.registry
             .issue(
                 &provider,
@@ -77,7 +79,7 @@ impl ProductTargetAuthority for CountingTargets {
                     policy,
                 },
             )
-            .map_err(|error| format!("target issuance refused: {error:?}"))
+            .map_err(|error| TargetError::Fixture(format!("target issuance refused: {error:?}")))
     }
 }
 
@@ -126,7 +128,7 @@ fn cache_key(label: &str) -> Result<PromptCacheKey, String> {
 /// compact when its automatic limit sits at its own raw estimate.
 fn compacts_at_raw_ceiling(label: &str, earlier: &[&str]) -> Result<bool, String> {
     let concrete = targets(ProtocolFamily::ChatGptCodex)?;
-    let first = concrete.issue()?;
+    let first = concrete.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("step")?;
     let (continuation, _scratch) =
         DurableContinuation::with_prompts_for_test(label, earlier, "hello")?;
@@ -170,7 +172,7 @@ fn a_bare_first_turn_meets_the_ceiling_at_its_densest_size() -> Result<(), Strin
 #[test]
 fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Result<(), String> {
     let concrete = targets(ProtocolFamily::ChatGptCodex)?;
-    let first = concrete.issue()?;
+    let first = concrete.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("step")?;
     let (continuation, _scratch) = DurableContinuation::empty_for_test("swr-diagnosis")?;
     let diagnosis = super::super::continuation::admission::DiagnosisSlot::default();
@@ -264,7 +266,7 @@ fn assert_requests_for_family(
     previous_tools: &mut Option<Vec<grapt_provider::ToolDefinition>>,
 ) -> Result<(), String> {
     let concrete = targets(family)?;
-    let first = concrete.issue()?;
+    let first = concrete.issue().map_err(|error| error.to_string())?;
     let step = StepNumber::new(1).ok_or("Step")?;
     let (continuation, _scratch) =
         DurableContinuation::with_prompt_for_test("pc-families", prompt)?;
@@ -320,7 +322,10 @@ fn assert_requests_for_family(
             ProviderRequest::AnthropicMessages(request) => {
                 assert_eq!(
                     request.max_tokens.value(),
-                    concrete.anthropic_max_tokens()?.value()
+                    concrete
+                        .anthropic_max_tokens()
+                        .map_err(|error| error.to_string())?
+                        .value()
                 );
                 assert_eq!(
                     request.prompt_cache,
@@ -487,7 +492,7 @@ fn calibrated_threshold_plan(
 > {
     use super::super::compaction_config::CompactionSettings;
     use super::super::continuation::admission::{estimate, Accounting, SessionCalibrations};
-    let target = concrete.issue()?;
+    let target = concrete.issue().map_err(|error| error.to_string())?;
     let owner: grapt_types::SessionId = format!("ses_{}", label.replace('-', "_"))
         .parse()
         .map_err(|_| "session")?;
@@ -506,7 +511,9 @@ fn calibrated_threshold_plan(
     let calibration = primer.calibration_for(&target).ok_or("no calibration")?;
     // Issuances of one registry are one target; another registry's is not.
     let planned = if switched {
-        targets(ProtocolFamily::ChatGptCodex)?.issue()?
+        targets(ProtocolFamily::ChatGptCodex)?
+            .issue()
+            .map_err(|error| error.to_string())?
     } else {
         target
     };
@@ -591,7 +598,7 @@ fn estimate_request(
         ProtocolFamily::ChatGptCodex,
         "hello".into(),
         cache_key("cq_threshold")?,
-        Some(concrete.issue()?),
+        Some(concrete.issue().map_err(|error| error.to_string())?),
         concrete,
         published.clone(),
         continuation,
@@ -683,5 +690,51 @@ fn recovery_trim_sizes_a_switched_target_without_foreign_thinking() -> Result<()
             assert_eq!(format!("{request:?}"), before);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn an_unavailable_selected_target_stays_typed_in_coding_plan_refusal(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::error::Error;
+
+    let family = ProtocolFamily::ChatGptCodex;
+    let mut concrete = targets(family)?;
+    Arc::get_mut(&mut concrete)
+        .ok_or("target fixture has multiple owners")?
+        .registry
+        .supersede(
+            ModelCatalogVersion::new("replacement-catalog").ok_or("replacement version")?,
+            vec![ModelCatalogRecord::new(
+                ProviderId::new("openai").ok_or("provider")?,
+                ModelId::new("replacement").ok_or("replacement model")?,
+                BaseModelId::new("replacement").ok_or("replacement base")?,
+                ModelFamilyId::new("openai").ok_or("family")?,
+                None,
+            )],
+        )
+        .ok_or("replacement catalog was refused")?;
+    let step = StepNumber::new(1).ok_or("Step number")?;
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("target-source")?;
+    let mut plan = ProductPlan::new(
+        family,
+        "hello".into(),
+        cache_key("target_source")?,
+        None,
+        concrete,
+        Arc::new(crate::dogfood::mcp::PublishedTools::default()),
+        continuation,
+        step,
+    );
+    let refusal = plan
+        .coding_request(step)
+        .err()
+        .ok_or("coding plan issued a target absent from the registry")?;
+    let source = refusal
+        .source()
+        .and_then(|cause| cause.downcast_ref::<TargetError>())
+        .ok_or("target cause was lost")?;
+    assert!(matches!(source, TargetError::Fixture(_)));
+    assert_eq!(refusal.to_string(), source.to_string());
     Ok(())
 }

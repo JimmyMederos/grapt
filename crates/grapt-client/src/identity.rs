@@ -52,56 +52,12 @@ pub type MessageWireId = WireId<grapt_types::MessageId>;
 /// is for. It appears in `view.rs` — which paints characters on a terminal and
 /// legitimately needs text — in the double's JSON encoding, and nowhere that
 /// makes a decision. `tests/typed_identity.rs` gates that.
+///
+/// The implementations live in the `wire` module, the one place allowed to
+/// reach the raw identity.
 pub trait Spelled {
     /// The identity's exact wire spelling.
     fn spelled(&self) -> &str;
-}
-
-/// Pass a Session identity from the wire to a domain-facing subscription.
-pub fn session_identity(session: &SessionWireId) -> grapt_types::SessionId {
-    session.as_inner().clone()
-}
-
-impl Spelled for SessionWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for EventWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for ExecutionWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for ToolCallWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for PermissionWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for MessageWireId {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
-}
-
-impl Spelled for WireId<grapt_types::OperationId> {
-    fn spelled(&self) -> &str {
-        self.as_inner().as_str()
-    }
 }
 
 /// Why a wire value could not be produced or read.

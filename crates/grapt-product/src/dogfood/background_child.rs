@@ -121,13 +121,13 @@ impl BackgroundChild {
                 SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
             }
             (Err(ExecutionFailure::Published(error)), _) => SubagentTerminal::Failed {
-                error: error.clone(),
+                error: error.to_string(),
             },
             _ if self.was_cancelled() => {
                 SubagentTerminal::Cancelled(SubagentCancelReason::Interrupted)
             }
             (Err(ExecutionFailure::Unpublished(error)), _) => SubagentTerminal::Failed {
-                error: error.clone(),
+                error: error.to_string(),
             },
             (Ok(()), Err(outcome)) => SubagentTerminal::Failed {
                 error: outcome.reason().to_owned(),

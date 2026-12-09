@@ -1,4 +1,5 @@
 //! Publish committed stream content through the bounded live hub.
+use super::tool_events::{ToolPublicationError, ToolReadError};
 use super::*;
 
 /// What a refusal for size alone says: the public content, or the frame
@@ -12,18 +13,32 @@ pub(super) const BOUND_REFUSAL: &str = "public content bound exceeded";
 /// bounds their bytes; this bounds their count, refusing past it.
 const MAX_PENDING_BLOCKS: usize = 16;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct StepOpeningError(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{BOUND_REFUSAL}: {0}")]
+struct OversizeFrame(#[source] grapt_api::SseError);
+
 /// Publish `event`, naming a refusal for size alone as [`BOUND_REFUSAL`].
 fn bounded<T>(published: Result<T, grapt_api::SseError>) -> Result<(), ExecutionRefusal> {
     published.map(|_| ()).map_err(|error| match error {
         grapt_api::SseError::EventBytes | grapt_api::SseError::FrameBytes => {
-            ExecutionRefusal::Run(format!("{BOUND_REFUSAL}: {error}"))
+            ExecutionRefusal::run_source(OversizeFrame(error))
         }
-        other => ExecutionRefusal::Run(other.to_string()),
+        grapt_api::SseError::ZeroBound { .. }
+        | grapt_api::SseError::BoundTooLarge { .. }
+        | grapt_api::SseError::SubscriberBound
+        | grapt_api::SseError::ApprovalWatchBound
+        | grapt_api::SseError::RegistryUnavailable
+        | grapt_api::SseError::SubscriberOverflow
+        | grapt_api::SseError::Encode => ExecutionRefusal::run_source(error),
     })
 }
 
 impl LiveSink {
-    fn publish_tool_progress(&mut self, fact: &DurableFact) -> Result<(), String> {
+    fn publish_tool_progress(&mut self, fact: &DurableFact) -> Result<(), ToolPublicationError> {
         use grapt_api::u3a::ToolProgressData;
         let Some(message) = self.message.clone() else {
             return Ok(());
@@ -35,43 +50,49 @@ impl LiveSink {
             _ => return Ok(()),
         };
         let session = self.session.clone();
-        let progress = self.access.read_blocking(move |inbox| {
-            let parent = match named {
-                Ok(parent) => Some(parent),
-                Err(call) => {
-                    super::super::continuation::progress::parent(inbox.store(), &session, &call)?
-                }
-            };
-            let Some(parent) = parent else {
-                return Ok(None);
-            };
-            Ok(super::super::continuation::progress::snapshot(
-                inbox.store(),
-                &session,
-                &parent,
-                true,
-            )?
-            .map(|metadata| (parent, metadata)))
-        })?;
+        let progress = self
+            .access
+            .read_blocking::<_, ToolReadError>(move |inbox| {
+                let parent = match named {
+                    Ok(parent) => Some(parent),
+                    Err(call) => crate::dogfood::continuation::progress::parent(
+                        inbox.store(),
+                        &session,
+                        &call,
+                    )
+                    .map_err(ToolReadError)?,
+                };
+                let Some(parent) = parent else {
+                    return Ok(None);
+                };
+                Ok(crate::dogfood::continuation::progress::snapshot(
+                    inbox.store(),
+                    &session,
+                    &parent,
+                    true,
+                )
+                .map_err(ToolReadError)?
+                .map(|metadata| (parent, metadata)))
+            })?;
         let Some((parent, metadata)) = progress else {
             return Ok(());
         };
         let data = ToolProgressData::new(
-            wire_session(&self.session).map_err(|error| error.to_string())?,
-            wire_message(&message).map_err(|error| error.to_string())?,
-            WireId::parse(parent.as_str().to_owned()).ok_or("progress parent id invalid")?,
+            wire_session(&self.session)?,
+            wire_message(&message)?,
+            WireId::parse(parent.as_str().to_owned())
+                .ok_or(ToolPublicationError::ProgressParent)?,
             metadata,
         );
         let event = DogfoodEvent::ToolProgress(LiveEvent::new(
-            wire_event(&self.event_id().map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?,
-            finite(self.clock.now().as_millis()).map_err(|error| error.to_string())?,
+            wire_event(&self.event_id()?)?,
+            finite(self.clock.now().as_millis())?,
             data,
         ));
         self.hub
             .publish(&event)
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(ToolPublicationError::from)
     }
     pub(super) fn offer_fragment(
         &mut self,
@@ -382,7 +403,8 @@ impl LiveSink {
         } else {
             self.hub.invalidate_session_because(&self.session, &why);
         }
-        self.publication.refuse(self.session.clone(), reason);
+        self.publication
+            .refuse(self.session.clone(), reason.to_string());
     }
 
     pub(super) fn publish_usage(&self, usage: TokenUsage) -> Result<(), ExecutionRefusal> {
@@ -540,6 +562,7 @@ impl CommittedFactSink for LiveSink {
             );
             let result = self.access.read_blocking(move |inbox| {
                 super::super::step_events::opening(inbox, &session, step, agent, model)
+                    .map_err(StepOpeningError)
             });
             match result {
                 Ok((message, event)) => {
@@ -559,7 +582,8 @@ impl CommittedFactSink for LiveSink {
                         &self.session,
                         &format!("session {}: step opening refused: {reason}", self.session),
                     );
-                    self.publication.refuse(self.session.clone(), reason);
+                    self.publication
+                        .refuse(self.session.clone(), reason.to_string());
                 }
             }
         }

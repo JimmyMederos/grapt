@@ -238,8 +238,8 @@ WINDOWS_PATH_EXAMPLES = {
     "crates/grapt-cli/tests/public_seams/acp.rs": {
         'c:/acp-fork', 'c:/catalog-retry', 'c:/workspace',
     },
-    "crates/grapt-client-transport/src/http.rs": {'c:\\work\\project a&b'},
-    "crates/grapt-client-transport/src/wire/tests.rs": {'c:/git/usr/bin/ssh.exe'},
+    "crates/grapt-client/src/http.rs": {'c:\\work\\project a&b'},
+    "crates/grapt-client/src/wire/tests.rs": {'c:/git/usr/bin/ssh.exe'},
     "crates/grapt-config/src/reload.rs": {'c:\\'},
     "crates/grapt-config/tests/support/mod.rs": {'c:\\'},
     "crates/grapt-session/src/instruction/instruction_service_tests.rs": {'c:/workspace'},

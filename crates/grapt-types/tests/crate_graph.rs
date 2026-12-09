@@ -217,12 +217,7 @@ fn workspace_dependencies_match_the_reviewed_graph() -> Result<(), Box<dyn Error
 
 /// Thin client and UI crates: they observe and drive the product only
 /// through the versioned wire surface, embedded or remote.
-const THIN_CLIENTS: &[&str] = &[
-    "grapt-client-transport",
-    "grapt-client",
-    "grapt-tui",
-    "grapt-cli",
-];
+const THIN_CLIENTS: &[&str] = &["grapt-client", "grapt-tui", "grapt-cli"];
 
 /// Engine and product crates no thin client may build against.
 const ENGINE: &[&str] = &[

@@ -73,7 +73,7 @@ pub(crate) fn install(
         Ok(Some(config)) => config,
         Ok(None) => return None,
         Err(reason) => {
-            warn("config-unusable", &reason);
+            warn("config-unusable", &reason.to_string());
             return None;
         }
     };
@@ -239,7 +239,15 @@ impl Stop {
                     self.pause(wait);
                     wait = (wait * 2).min(LAST_RESUBSCRIBE);
                 }
-                Err(error) => {
+                Err(
+                    error @ (SseError::ZeroBound { .. }
+                    | SseError::BoundTooLarge { .. }
+                    | SseError::ApprovalWatchBound
+                    | SseError::RegistryUnavailable
+                    | SseError::Encode
+                    | SseError::EventBytes
+                    | SseError::FrameBytes),
+                ) => {
                     warn("subscription-unavailable", &error.to_string());
                     return None;
                 }
@@ -313,7 +321,7 @@ fn spawn_publisher(
                 }
                 match tokio::time::timeout(FINAL_IDLE_BUDGET, publisher.finish()).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(reason)) => warn("final-idle-unconfirmed", &reason),
+                    Ok(Err(reason)) => warn("final-idle-unconfirmed", &reason.to_string()),
                     Err(_) => warn("final-idle-unconfirmed", "the final Idle reply timed out"),
                 }
             });

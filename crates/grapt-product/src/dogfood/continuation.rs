@@ -50,8 +50,8 @@ mod summary_owner;
 mod test_support;
 mod unknown_effects;
 mod user_input;
-pub(in crate::dogfood) use artifact_reads::read_text as read_artifact_text;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};
+pub(in crate::dogfood) use artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};
 #[cfg(test)]
 use history_tool::history;
@@ -59,7 +59,7 @@ use history_tool::history;
 use history_tool::stored_outputs;
 #[cfg(test)]
 use history_tool::tool_projection;
-pub(super) use history_tool::{history_snapshot, project_tool};
+pub(super) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
 use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;

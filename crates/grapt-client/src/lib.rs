@@ -45,28 +45,40 @@
 //! reconciliation, and there is no timer/idle race because idleness is a
 //! contract member rather than an inferred timeout.
 
+mod allowance;
+pub mod bounds;
+pub mod cache;
 pub mod cells;
-// The transport, contract and wire layer lives below this crate; its public
-// paths stay here unchanged.
-pub use grapt_client_transport::{
-    bounds, cache, contract, format, http, local, preset, transport, wire,
-};
 pub mod client;
 pub mod composer_commands;
 pub mod composer_history;
+pub mod connection;
+pub mod contract;
 pub mod cursor;
 /// A scripted contract double, for tests only: never in a product build.
 #[cfg(any(test, feature = "test-double"))]
 pub mod double;
 pub mod file_finder;
+pub mod format;
+pub mod http;
+mod identity;
 pub mod input_ids;
 pub mod keymap;
+pub mod local;
+mod outgoing;
+mod percent;
 pub mod permission_input;
+pub mod preset;
+mod product;
 pub mod projection;
 pub mod style;
+mod subscription;
 pub mod supervise;
+pub mod transport;
 pub mod view;
 pub mod vt;
+mod watched;
+pub mod wire;
 
 pub use bounds::{Bounds, BoundsError};
 pub use client::{

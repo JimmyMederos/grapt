@@ -15,12 +15,12 @@ use grapt_api::{
     register_dogfood_event_route, AuthenticatedApiService, DogfoodEvent, DogfoodEventHub,
     LocalHost, MaxRequestBodyBytes, SeatTrustBoundary, SseLimitValues, SseLimits, WireId,
 };
-use grapt_client_transport::bounds::Bounds;
-use grapt_client_transport::connection::{Connection, ResumeToken};
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::http::BasicCredential;
-use grapt_client_transport::local::LocalConnection;
-use grapt_client_transport::transport::{FramePoll, Transport, TransportError, WireRequest};
+use grapt_client::bounds::Bounds;
+use grapt_client::connection::{Connection, ResumeToken};
+use grapt_client::contract::Operation;
+use grapt_client::http::BasicCredential;
+use grapt_client::local::LocalConnection;
+use grapt_client::transport::{FramePoll, Transport, TransportError, WireRequest};
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 
 type TestResult = Result<(), Box<dyn Error>>;

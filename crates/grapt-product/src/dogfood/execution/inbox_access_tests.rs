@@ -71,16 +71,17 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
     access.record(&session).await?;
     let owner = session.clone();
     // The publication refresh's config revision and settlement's usage read.
-    access.read_blocking(move |inbox| crate::dogfood::session_config::revision(inbox, &owner))?;
+    access.read_blocking(move |inbox| {
+        crate::dogfood::session_config::revision(inbox, &owner).map_err(std::io::Error::other)
+    })?;
     let (owner, attempt) = (
         session.clone(),
         PhysicalAttemptId::new("pat_saturated").ok_or("attempt")?,
     );
     access.read_blocking(move |inbox| {
-        Ok(crate::dogfood::continuation::admission::confirmed_usage_in(
-            inbox, &owner, &attempt,
-        ))
-    })??;
+        crate::dogfood::continuation::admission::confirmed_usage_in(inbox, &owner, &attempt)
+            .map(drop)
+    })?;
     let elapsed = timer.await?;
     assert!(
         elapsed < Duration::from_secs(1),

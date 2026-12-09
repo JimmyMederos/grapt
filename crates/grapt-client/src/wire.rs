@@ -52,7 +52,9 @@ pub use mcp_inspect::*;
 // Typed identities sit below every module here, so they live in a leaf
 // module of their own; this module re-exports them under their wire paths.
 pub use crate::identity::*;
+mod spelling;
 pub use crate::preset::PresetSnapshot;
+pub use spelling::session_identity;
 
 /// The production limit set, constructed once per call site.
 pub fn limits() -> Result<U3aLimits, WireError> {

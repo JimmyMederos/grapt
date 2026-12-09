@@ -19,13 +19,7 @@
       "total": 118.07100000000001
     },
     "grapt-client": {
-      "total": 4.745999999999962
-    },
-    "grapt-client-transport": {
-      "total": 19.550999999999984
-    },
-    "grapt-client-transport::integration": {
-      "total": 0.013
+      "total": 24.297
     },
     "grapt-client::compile_fail": {
       "total": 94.044
@@ -34,7 +28,7 @@
       "total": 27.904999999999994
     },
     "grapt-client::integration": {
-      "total": 1.742
+      "total": 1.755
     },
     "grapt-config": {
       "total": 0.433
