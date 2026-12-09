@@ -587,9 +587,13 @@ fn command_completion_stays_with_its_session_across_queued_selections() -> TestR
     client.create_session()?;
     for done in [&mut status, &mut model, &mut init] {
         assert!(!done.keep_for(client.selected()));
-        assert!(!done.consume && done.view.is_none() && done.replacement.is_none());
+        assert!(!done.consume && done.replacement.is_none());
         assert!(done.notice.contains("Session changed"));
     }
+    // Views of the Session that ran them are dropped; the refused prompt's
+    // status-only notice is about the command and survives the switch.
+    assert!(status.view.is_none() && model.view.is_none());
+    assert!(matches!(init.view, Some(View::Notice(_))));
     let mut new = run(&mut client, "/new")?;
     assert!(
         new.keep_for(client.selected()),

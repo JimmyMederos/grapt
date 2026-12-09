@@ -140,11 +140,11 @@ impl Presenter {
         bytes: &Cell<u64>,
         batch: &output::Batch,
         input: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), PaintError<B::Error>> {
         let started = capture.begin();
         bytes.set(0);
         let frame = batch.begin();
-        execute!(terminal.backend_mut(), BeginSynchronizedUpdate).map_err(|e| e.to_string())?;
+        execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
         let drawn = terminal
             .draw(|frame| {
                 self.render(ui, frame, input);
@@ -155,13 +155,24 @@ impl Presenter {
         let ended = execute!(terminal.backend_mut(), EndSynchronizedUpdate);
         drop(frame);
         let flushed = Write::flush(terminal.backend_mut());
-        drawn.map_err(|e| e.to_string())?;
-        ended.map_err(|e| e.to_string())?;
-        flushed.map_err(|e| e.to_string())?;
+        drawn.map_err(PaintError::Draw)?;
+        ended?;
+        flushed?;
         capture
             .record(started, bytes.get())
-            .map_err(|e| e.to_string())
+            .map_err(PaintError::Profile)
     }
+}
+
+/// Why a frame did not reach the terminal.
+#[derive(Debug, thiserror::Error)]
+pub enum PaintError<E> {
+    #[error("{0}")]
+    Write(#[from] std::io::Error),
+    #[error("{0}")]
+    Draw(#[source] E),
+    #[error("{0}")]
+    Profile(#[source] std::io::Error),
 }
 
 // Only presentation metadata is retained; protocol state keeps its existing owner.

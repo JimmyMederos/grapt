@@ -22,4 +22,4 @@ mod listener;
 
 pub use access::{Access, Restore, DISABLE_ALTERNATE_SCROLL};
 pub use event::Intent;
-pub use listener::Listener;
+pub use listener::{Listener, ListenerError};

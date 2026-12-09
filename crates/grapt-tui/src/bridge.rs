@@ -40,10 +40,27 @@ enum Delivery {
     Frame(FramePoll),
     // An ordered barrier in the event handoff, carrying the verified RPC peer
     // and the selection generation it was built for.
-    Replacement(Result<Box<Attachment>, TransportError>, u64),
+    Replacement(Result<Box<Attachment>, ReplacementError>, u64),
     /// A replacement abandoned because the selection moved during its
     /// handshake. It carries no attachment, so the backend only re-arms.
     Stale,
+}
+
+/// Why the reader built no replacement attachment. The backend renders it
+/// at the transport boundary; a service too old for this client keeps its
+/// own typed refusal.
+#[derive(Debug, thiserror::Error)]
+enum ReplacementError {
+    #[error("transport temporarily unavailable: {0}")]
+    Attach(#[source] crate::service::AttachError),
+    #[error("{0}")]
+    TooOld(#[source] TransportError),
+    #[error("transport temporarily unavailable: {0}")]
+    Subscribe(#[source] TransportError),
+    #[error("transport temporarily unavailable: service event subscription unavailable")]
+    NoSubscription,
+    #[error("transport temporarily unavailable: {0}")]
+    Cancellation(#[source] TransportError),
 }
 
 #[derive(Debug)]
@@ -207,8 +224,23 @@ fn first_subscribe(
     (!stream.subscribed()).then(|| stream.refusal()).flatten()
 }
 
+/// Why the first attachment's bridge did not open.
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("{0}")]
+    Attach(#[from] crate::service::AttachError),
+    #[error("{0}")]
+    Cancellation(#[source] TransportError),
+    #[error("{0}")]
+    Reader(#[source] std::io::Error),
+}
+
 impl Bridge {
-    pub fn open(mut config: Config, bounds: Bounds, wake: SyncSender<()>) -> Result<Self, String> {
+    pub fn open(
+        mut config: Config,
+        bounds: Bounds,
+        wake: SyncSender<()>,
+    ) -> Result<Self, OpenError> {
         let crate::service::Attached {
             commands: rpc,
             events: mut stream,
@@ -225,7 +257,7 @@ impl Bridge {
         let reader_session = Arc::clone(&session);
         let selection = Arc::new(AtomicU64::new(0));
         let reader_generation = Arc::clone(&selection);
-        let stream_cancel = stream.cancellation().map_err(|e| e.to_string())?;
+        let stream_cancel = stream.cancellation().map_err(OpenError::Cancellation)?;
         let (tx, frames) = mpsc::sync_channel(HANDOFF_FRAMES);
         let lost = Arc::new(AtomicBool::new(false));
         let (reconnect, retry) = mpsc::sync_channel(1);
@@ -258,7 +290,7 @@ impl Bridge {
         let _reader = std::thread::Builder::new()
             .name("tui-r-events".into())
             .spawn(move || read_events(reader))
-            .map_err(|e| e.to_string())?;
+            .map_err(OpenError::Reader)?;
         let mut bridge = Self::assembled(rpc, frames, reconnect);
         bridge.lost = lost;
         bridge.stream_cancel = stream_cancel;
@@ -564,9 +596,13 @@ impl Connection for Bridge {
                 // A service older than this client refuses every retry the
                 // same way, so it is refused like another product, never
                 // retried as an outage, and keeps its typed refusal.
-                let too_old = matches!(refusal, TransportError::ServerTooOld { .. });
-                if let TransportError::ServerTooOld { missing } = refusal {
-                    self.too_old = Some(missing);
+                let too_old = matches!(
+                    refusal,
+                    ReplacementError::TooOld(TransportError::ServerTooOld { .. })
+                );
+                if let ReplacementError::TooOld(TransportError::ServerTooOld { missing }) = &refusal
+                {
+                    self.too_old = Some(*missing);
                 }
                 self.observe(if too_old || unverified(&reason) {
                     Event::Unverified {
@@ -577,10 +613,9 @@ impl Connection for Bridge {
                         reason: reason.clone(),
                     }
                 });
-                return Err(if too_old {
-                    refusal
-                } else {
-                    TransportError::Unavailable { reason }
+                return Err(match refusal {
+                    ReplacementError::TooOld(refusal) if too_old => refusal,
+                    _ => TransportError::Unavailable { reason },
                 });
             }
         };

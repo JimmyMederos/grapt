@@ -5,7 +5,7 @@ pub fn request_catalog(
     completion: &mut crate::slash::Completion,
     text: &str,
     backend: &crate::backend::Backend,
-) -> Result<(), String> {
+) -> Result<(), crate::backend::SendError> {
     let text = text.trim_start();
     let opening = text.starts_with('/')
         && !text.starts_with("//")

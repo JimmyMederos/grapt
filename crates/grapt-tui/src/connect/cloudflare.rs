@@ -1,4 +1,5 @@
 //! Gateway input is separate from the masked token and is never a header map.
+use super::input::InputError;
 use super::*;
 use grapt_api::u3a::{DtoString, IntegrationCloudflareGatewayConnectDto};
 use grapt_schema::Optional;
@@ -31,7 +32,7 @@ impl Draft {
             Field::Provider => &mut self.provider,
         }
     }
-    pub(super) fn key(&mut self, key: KeyEvent) -> Result<(), String> {
+    pub(super) fn key(&mut self, key: KeyEvent) -> Result<(), InputError> {
         match key.code {
             KeyCode::Tab => {
                 self.field = match self.field {
@@ -65,7 +66,7 @@ impl Draft {
         }
         Ok(())
     }
-    pub(super) fn paste(&mut self, text: &str) -> Result<(), String> {
+    pub(super) fn paste(&mut self, text: &str) -> Result<(), InputError> {
         let cap = if self.field == Field::Token {
             16_384
         } else {
@@ -73,20 +74,19 @@ impl Draft {
         };
         let active = self.active();
         if active.len().saturating_add(text.len()) > cap {
-            return Err("Input is too long.".into());
+            return Err(InputError::TooLong);
         }
         active.extend(text.chars().filter(|ch| !ch.is_control()));
         Ok(())
     }
-    pub(super) fn submit(&mut self) -> Result<IntegrationKeyConnectRequestDto, String> {
-        let text = |value: &str| {
-            DtoString::try_new(value.trim()).map_err(|_| "Invalid connection input".to_owned())
-        };
+    pub(super) fn submit(&mut self) -> Result<IntegrationKeyConnectRequestDto, InputError> {
+        let text =
+            |value: &str| DtoString::try_new(value.trim()).map_err(InputError::InvalidGatewayInput);
         if [&self.token, &self.account, &self.gateway, &self.provider]
             .iter()
             .any(|s| s.trim().is_empty())
         {
-            return Err("Enter a token, account ID, gateway ID and model provider.".into());
+            return Err(InputError::GatewayFields);
         }
         let request = IntegrationKeyConnectRequestDto {
             key: text(&self.token)?,

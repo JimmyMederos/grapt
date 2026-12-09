@@ -2,39 +2,45 @@
 //! Copyright 2025 OpenAI.
 //! Apache-2.0; Modified by Grapt: retain lossless Unicode pagination,
 //! one file identity header, scoped instructions, and structured opt-in.
+use super::SourcePageError;
 use crate::tools_local::search::OUTPUT_BYTES;
 
 /// Encode a bounded compact or structured source page, including attached scoped metadata.
-pub fn encode_page(
+pub(crate) fn encode_page(
     page: &serde_json::Value,
     structured: bool,
     start_line: u64,
     start_column: u64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, SourcePageError> {
     if structured {
-        let bytes = serde_json::to_vec(page).map_err(|error| error.to_string())?;
+        let bytes = serde_json::to_vec(page)?;
         if bytes.len() > OUTPUT_BYTES {
-            return Err("coding output byte bound exceeded".into());
+            return Err(SourcePageError::OutputBound);
         }
         return Ok(bytes);
     }
     let mut text = format!(
         "File: {} | sha256: {} | total_lines: {} | start_line: {start_line} start_column: {start_column}\n",
         page["path"],
-        page["sha256"].as_str().ok_or("read_lines hash absent")?,
+        page["sha256"].as_str().ok_or(SourcePageError::HashAbsentOrInvalid)?,
         page["totalLines"],
     );
-    for row in page["lines"].as_array().ok_or("read_lines rows absent")? {
+    for row in page["lines"]
+        .as_array()
+        .ok_or(SourcePageError::RowsAbsentOrInvalid)?
+    {
         text.push_str(&format!(
             "{}→{}\n",
             row["line"],
-            row["text"].as_str().ok_or("read_lines text absent")?,
+            row["text"]
+                .as_str()
+                .ok_or(SourcePageError::TextAbsentOrInvalid)?,
         ));
     }
     if let Some(line) = page["nextLine"].as_u64() {
         let column = page["nextColumn"]
             .as_u64()
-            .ok_or("read_lines column absent")?;
+            .ok_or(SourcePageError::ColumnAbsentOrInvalid)?;
         text.push_str(&format!(
             "[continue: start_line={line} start_column={column}]\n"
         ));
@@ -55,7 +61,7 @@ pub fn encode_page(
         text.push('\n');
     }
     if text.len() > OUTPUT_BYTES {
-        return Err("read_lines compact output bound exceeded".into());
+        return Err(SourcePageError::CompactOutputBound);
     }
     Ok(text.into_bytes())
 }

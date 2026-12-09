@@ -144,7 +144,7 @@ fn torn_terminal_undo_journal_keeps_the_admitted_operation_quarantined() -> Test
             .err()
             .ok_or("admitted undo became a fresh preview")?;
         assert!(
-            error.contains("uncertain partial effects"),
+            error.to_string().contains("uncertain partial effects"),
             "valid Applying prefix did not reconcile to quarantine: {error}"
         );
     }
@@ -171,7 +171,7 @@ fn complete_invalid_undo_records_and_operation_mismatches_remain_corruption() ->
             .err()
             .ok_or("complete corrupt journal became a fresh preview")?;
         assert!(
-            error.contains("corrupt"),
+            error.to_string().contains("corrupt"),
             "complete invalid journal lost its explicit refusal: {error}"
         );
         assert_eq!(std::fs::read(&fixture.journal)?, damaged);

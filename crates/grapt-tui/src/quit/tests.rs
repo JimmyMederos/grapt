@@ -6,6 +6,14 @@ use crate::ui_ops::quit::{close_console, console_interrupt, key, poll, request};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// A stop the service refused, as the backend answers a quit with it.
+fn refused(reason: &'static str) -> crate::backend::QuitError {
+    let refusal = grapt_client::ClientError::InvalidInput(reason);
+    crate::backend::QuitError::Stop(crate::backend::StopError::Refused(std::sync::Arc::new(
+        refusal,
+    )))
+}
+
 /// The UI, its backend handle, the command intake, and the loop's wake: a
 /// live worker holds both receivers.
 fn fixture() -> (Ui, Backend, crate::Commands, mpsc::Receiver<()>) {
@@ -125,7 +133,7 @@ fn quit_and_close_wait_for_the_interrupt_acknowledgement_and_block_new_input() -
             request(&mut ui.quit, &backend, Duration::ZERO)?;
         }
         let reply = backend.updates.take_quits().pop().ok_or("missing quit")?;
-        assert_eq!(poll(&mut ui.quit, &backend, Duration::from_millis(1)), None);
+        assert!(poll(&mut ui.quit, &backend, Duration::from_millis(1)).is_none());
         let typed = [KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctrl_c()];
         let typed = typed[usize::from(closing)];
         assert_eq!(
@@ -136,7 +144,7 @@ fn quit_and_close_wait_for_the_interrupt_acknowledgement_and_block_new_input() -
         assert!(received.try_recv().is_err());
         reply.try_send(Ok(()))?;
         let done = poll(&mut ui.quit, &backend, Duration::from_millis(3));
-        assert_eq!(done, Some(Ok(())));
+        assert!(matches!(done, Some(Ok(()))));
         assert_eq!(ui.quit.waiting(), closing);
     }
     Ok(())
@@ -149,11 +157,13 @@ fn failed_lost_and_timed_out_stop_acknowledgements_keep_the_terminal_open() -> T
     let Some(reply) = backend.updates.take_quits().pop() else {
         return Err("missing quit".into());
     };
-    reply.try_send(Err("service unavailable".into()))?;
-    assert_eq!(
-        poll(&mut ui.quit, &backend, Duration::ZERO),
-        Some(Err("service unavailable".into()))
-    );
+    reply.try_send(Err(refused("service unavailable")))?;
+    let shown = poll(&mut ui.quit, &backend, Duration::ZERO);
+    assert!(matches!(
+        shown,
+        Some(Err(crate::backend::QuitError::Stop(crate::backend::StopError::Refused(cause))))
+            if *cause == grapt_client::ClientError::InvalidInput("service unavailable")
+    ));
     request(&mut ui.quit, &backend, Duration::ZERO)?;
     let Some(reply) = backend.updates.take_quits().pop() else {
         return Err("missing quit".into());
@@ -226,17 +236,17 @@ fn a_console_close_ends_in_an_error_within_its_grace() -> TestResult {
             crate::backend::send(&backend, Command::Models)?;
         }
         close_console(&mut ui.quit, &backend, Duration::ZERO);
-        assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
+        assert!(poll(&mut ui.quit, &backend, Duration::ZERO).is_none());
         let reply = backend.updates.take_quits().pop().ok_or("missing quit")?;
         let mut unanswered = None;
         match case {
-            0 => reply.try_send(Err("unavailable".into()))?,
+            0 => reply.try_send(Err(refused("unavailable")))?,
             1 => drop(reply),
             _ => unanswered = Some(reply),
         }
         if case == 2 {
             close_console(&mut ui.quit, &backend, late);
-            assert_eq!(poll(&mut ui.quit, &backend, late), None);
+            assert!(poll(&mut ui.quit, &backend, late).is_none());
             assert!(received.try_recv().is_err());
         }
         let end = [Duration::ZERO, CONSOLE_GRACE][usize::from(unanswered.is_some())];
@@ -252,22 +262,22 @@ fn console_close_retries_queue_pressure_without_resending_an_accepted_request() 
         crate::backend::send(&backend, Command::Models)?;
     }
     close_console(&mut ui.quit, &backend, Duration::ZERO);
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::ZERO), None);
+    assert!(poll(&mut ui.quit, &backend, Duration::ZERO).is_none());
     assert!(ui.quit.waiting());
     for _ in 0..16 {
         assert!(matches!(received.try_recv()?, Command::Models));
     }
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_millis(1)), None);
+    assert!(poll(&mut ui.quit, &backend, Duration::from_millis(1)).is_none());
     let Some(reply) = backend.updates.take_quits().pop() else {
         return Err("queue relief did not admit console interrupt".into());
     };
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_millis(2)), None);
+    assert!(poll(&mut ui.quit, &backend, Duration::from_millis(2)).is_none());
     assert!(received.try_recv().is_err());
     reply.try_send(Ok(()))?;
-    assert_eq!(
+    assert!(matches!(
         poll(&mut ui.quit, &backend, Duration::from_millis(3)),
         Some(Ok(()))
-    );
+    ));
     Ok(())
 }
 
@@ -279,7 +289,7 @@ fn console_close_bounds_an_already_pending_manual_quit_without_resending() -> Te
         return Err("missing manual quit".into());
     };
     close_console(&mut ui.quit, &backend, Duration::from_secs(1));
-    assert_eq!(poll(&mut ui.quit, &backend, Duration::from_secs(1)), None);
+    assert!(poll(&mut ui.quit, &backend, Duration::from_secs(1)).is_none());
     assert!(received.try_recv().is_err());
     assert!(matches!(
         poll(
@@ -300,8 +310,8 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
     let error = send(&backend, Command::Models)
         .err()
         .ok_or("dead worker accepted command")?;
-    assert!(error.contains("stopped"));
-    assert!(!error.contains("busy"));
+    assert!(matches!(error, crate::backend::SendError::WorkerStopped));
+    assert!(!error.to_string().contains("busy"));
     // A dead worker alone cannot establish that an active Session was stopped.
     ui.quit.backend_failed(false);
     assert!(request(&mut ui.quit, &backend, Duration::ZERO).is_err());
@@ -321,16 +331,16 @@ fn disconnected_worker_allows_local_exit_only_after_unattached_startup_failure()
         Some(true)
     );
     request(&mut ui.quit, &backend, Duration::from_millis(1))?;
-    assert_eq!(
+    assert!(matches!(
         poll(&mut ui.quit, &backend, Duration::from_millis(1)),
         Some(Ok(()))
-    );
+    ));
     // The command path uses the same local request without a double-press.
     request(&mut ui.quit, &backend, Duration::from_millis(2))?;
-    assert_eq!(
+    assert!(matches!(
         poll(&mut ui.quit, &backend, Duration::from_millis(2)),
         Some(Ok(()))
-    );
+    ));
     Ok(())
 }
 
@@ -349,7 +359,7 @@ fn a_queued_draft_waits_while_quit_does_and_resumes_when_it_is_refused() -> Test
         received.try_recv().is_err(),
         "a queued draft was sent while quitting"
     );
-    reply.try_send(Err("stop refused".into()))?;
+    reply.try_send(Err(refused("stop refused")))?;
     assert!(matches!(
         poll(&mut ui.quit, &backend, Duration::from_millis(1)),
         Some(Err(_))

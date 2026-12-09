@@ -34,8 +34,9 @@ pub fn key(key: KeyEvent, ui: &mut Ui) {
                         picker.notice = Some(Notice::Saved(setting.title()));
                     }
                     Err(error) => {
-                        picker.notice =
-                            Some(Notice::Failed(crate::transcript::markdown::literal(&error)))
+                        picker.notice = Some(Notice::Failed(crate::transcript::markdown::literal(
+                            &error.to_string(),
+                        )))
                     }
                 }
             }

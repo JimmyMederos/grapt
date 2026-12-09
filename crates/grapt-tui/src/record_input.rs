@@ -1,12 +1,17 @@
 //! Bridge bounded console records to the shared parser's input-wait policy.
-use crate::input_bytes::Parser;
+use crate::input_bytes::{DecodeError, Parser};
 use crossterm::event::Event;
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     time::Duration,
 };
 
-type PollResult<T> = Result<(Option<T>, Vec<Result<Event, String>>), String>;
+type PollResult<T> = Result<(Option<T>, Vec<Result<Event, DecodeError>>), ReaderStopped>;
+
+/// The console record reader ended; no more input will arrive.
+#[derive(Debug, thiserror::Error)]
+#[error("Console input reader stopped")]
+pub struct ReaderStopped;
 
 // Adapted from crossterm-rs/crossterm, src/event/source/windows.rs,
 // commit 36d95b26a26e64b0f8c12edfe11f410a6d56a812.
@@ -55,24 +60,21 @@ pub fn poll_for<T>(
     Ok((record, events))
 }
 
-fn receive<T>(input: &Receiver<T>, wait: Duration) -> Result<Option<T>, String> {
+fn receive<T>(input: &Receiver<T>, wait: Duration) -> Result<Option<T>, ReaderStopped> {
     if wait == Duration::MAX {
-        return input
-            .recv()
-            .map(Some)
-            .map_err(|_| "Console input reader stopped".to_owned());
+        return input.recv().map(Some).map_err(|_| ReaderStopped);
     }
     if wait.is_zero() {
         return match input.try_recv() {
             Ok(value) => Ok(Some(value)),
             Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err("Console input reader stopped".into()),
+            Err(TryRecvError::Disconnected) => Err(ReaderStopped),
         };
     }
     match input.recv_timeout(wait) {
         Ok(value) => Ok(Some(value)),
         Err(RecvTimeoutError::Timeout) => Ok(None),
-        Err(RecvTimeoutError::Disconnected) => Err("Console input reader stopped".into()),
+        Err(RecvTimeoutError::Disconnected) => Err(ReaderStopped),
     }
 }
 
@@ -82,7 +84,7 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
-    fn a_queued_late_paste_record_wins_before_expired_escape() -> Result<(), String> {
+    fn a_queued_late_paste_record_wins_before_expired_escape() -> crate::test_support::Result {
         let mut parser = Parser::new();
         assert!(parser.feed(b"\x1b", Duration::ZERO).is_empty());
         let (tx, rx) = mpsc::sync_channel(1);
@@ -99,8 +101,8 @@ mod tests {
     }
 
     #[test]
-    fn native_records_do_not_renew_escape_and_a_real_escape_dispatches_once() -> Result<(), String>
-    {
+    fn native_records_do_not_renew_escape_and_a_real_escape_dispatches_once(
+    ) -> crate::test_support::Result {
         let mut parser = Parser::new();
         assert!(parser.feed(b"\x1b", Duration::ZERO).is_empty());
         let (tx, rx) = mpsc::sync_channel(1);

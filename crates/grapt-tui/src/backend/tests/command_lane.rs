@@ -738,6 +738,72 @@ fn a_held_session_open_keeps_the_old_session_live_until_it_installs() -> Result 
     Ok(())
 }
 
+#[test]
+fn a_refused_command_keeps_its_503_when_the_selection_moves_before_delivery() -> Result {
+    use grapt_client::Operation;
+    // A view waits in the hand-off for the whole sequence, so nothing is
+    // published until the UI takes it below.
+    let fixture = Fixture::ready()?;
+    let other = located_session(&fixture)?;
+    fixture.gate.refuse_next(Operation::SideQuestion)?;
+    let side = fixture.command(Command::Submit("/side why".into()))?;
+    // The client reads the refusal in the pass that settles the command, so
+    // its result waits in the ledger before the selection is even queued.
+    until(|| fixture.gate.refusals_read().is_ok_and(|read| read == 1))?;
+    let select = fixture.command(Command::Select(Selection { id: other.clone() }))?;
+    // A read of the new Session beyond its open steps comes only after the
+    // backend switched to it.
+    let spelled = grapt_client::wire::session_identity(&other)
+        .as_str()
+        .to_owned();
+    until(|| {
+        fixture
+            .gate
+            .requested(|operation, path| {
+                path.contains(&spelled)
+                    && !matches!(
+                        operation,
+                        Operation::SessionGet
+                            | Operation::ProjectCurrent
+                            | Operation::SessionSubagentModelGet
+                    )
+            })
+            .is_ok_and(|seen| seen)
+    })?;
+    assert!(
+        !fixture.backend.updates.vacant(),
+        "the held view left early"
+    );
+    let mut ui = crate::ui::Ui::new(false);
+    ui.views.pending = Some(select);
+    let began = Instant::now();
+    loop {
+        let update = fixture.take()?;
+        let shipped = update.outcomes.iter().any(|settled| settled.id == side);
+        if shipped {
+            assert_eq!(update.selected.as_ref(), Some(&other));
+        }
+        let current = ui.accept_selection_update(update.selection, &mut []);
+        crate::deliver(&mut ui, update.outcomes, current);
+        if shipped {
+            break;
+        }
+        if began.elapsed() > Duration::from_secs(10) {
+            return Err("the refusal never shipped".into());
+        }
+    }
+    assert!(ui
+        .command_notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("503")));
+    ui.session_update(Some(other), false);
+    assert!(ui
+        .command_notice
+        .as_deref()
+        .is_some_and(|notice| notice.contains("503")));
+    Ok(())
+}
+
 fn settles(frame: &FramePoll) -> bool {
     let (FramePoll::Frame(text) | FramePoll::Positioned { data: text, .. }) = frame else {
         return false;

@@ -8,7 +8,11 @@ use crate::{
 };
 use grapt_client::wire::{SessionWireId, Spelled};
 
-pub fn select_view(ui: &mut Ui, backend: &Backend, id: SessionWireId) -> Result<(), String> {
+pub fn select_view(
+    ui: &mut Ui,
+    backend: &Backend,
+    id: SessionWireId,
+) -> Result<(), crate::backend::SendError> {
     let current = ui
         .agents
         .iter()

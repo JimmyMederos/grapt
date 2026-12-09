@@ -14,14 +14,32 @@ pub struct Attachment {
     pub file: PromptInputFileAttachmentDto,
     label: String,
 }
-pub fn prepared(name: String, image: grapt_image::PreparedImage) -> Result<Attachment, String> {
+/// Why an image did not become a draft attachment.
+#[derive(Debug, thiserror::Error)]
+pub enum AttachmentError {
+    #[error("Image attachment: {0}")]
+    Encode(#[source] serde_json::Error),
+    #[error("{}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: grapt_image::ImageError,
+    },
+}
+pub fn prepared(
+    name: String,
+    image: grapt_image::PreparedImage,
+) -> Result<Attachment, AttachmentError> {
     let label = format!("{} · {}×{}", name, image.width, image.height);
     let file = serde_json::from_value(serde_json::json!({"uri":image.data_url(),"name":name}))
-        .map_err(|error| format!("Image attachment: {error}"))?;
+        .map_err(AttachmentError::Encode)?;
     Ok(Attachment { file, label })
 }
-pub fn from_path(path: &Path) -> Result<Attachment, String> {
-    let image = grapt_image::read_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn from_path(path: &Path) -> Result<Attachment, AttachmentError> {
+    let image = grapt_image::read_path(path).map_err(|source| AttachmentError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

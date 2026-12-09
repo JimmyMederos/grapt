@@ -9,7 +9,24 @@ use ratatui::layout::{Position, Rect};
 mod scrollbar;
 pub(crate) use scrollbar::{tick, ticking, Grab};
 
-pub fn decode(bytes: &[u8]) -> Result<Option<Event>, String> {
+/// Why a terminal mouse report was dropped.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReportError {
+    #[error("Mouse report is not UTF-8")]
+    NotUtf8,
+    #[error("Invalid mouse report")]
+    Shape,
+    #[error("Mouse report has extra fields")]
+    ExtraFields,
+    #[error("Invalid mouse report coordinates")]
+    Coordinates,
+    #[error("Mouse column is zero")]
+    ZeroColumn,
+    #[error("Mouse row is zero")]
+    ZeroRow,
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Option<Event>, ReportError> {
     let values = if bytes.starts_with(b"\x1b[M") && bytes.len() == 6 {
         [
             bytes[3].checked_sub(32).map(u16::from),
@@ -17,11 +34,11 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Event>, String> {
             bytes[5].checked_sub(32).map(u16::from),
         ]
     } else {
-        let text = std::str::from_utf8(bytes).map_err(|_| "Mouse report is not UTF-8")?;
+        let text = std::str::from_utf8(bytes).map_err(|_| ReportError::NotUtf8)?;
         let body = text
             .strip_prefix("\x1b[<")
             .and_then(|s| s.strip_suffix(['M', 'm']))
-            .ok_or("Invalid mouse report")?;
+            .ok_or(ReportError::Shape)?;
         let mut fields = body.split(';');
         let values = [
             fields.next().and_then(|s| s.parse().ok()),
@@ -29,15 +46,15 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Event>, String> {
             fields.next().and_then(|s| s.parse().ok()),
         ];
         if fields.next().is_some() {
-            return Err("Mouse report has extra fields".into());
+            return Err(ReportError::ExtraFields);
         }
         values
     };
     let [Some(button), Some(column), Some(row)] = values else {
-        return Err("Invalid mouse report coordinates".into());
+        return Err(ReportError::Coordinates);
     };
-    let column = column.checked_sub(1).ok_or("Mouse column is zero")?;
-    let row = row.checked_sub(1).ok_or("Mouse row is zero")?;
+    let column = column.checked_sub(1).ok_or(ReportError::ZeroColumn)?;
+    let row = row.checked_sub(1).ok_or(ReportError::ZeroRow)?;
     let release = bytes.starts_with(b"\x1b[<") && bytes.ends_with(b"m");
     let kind = match (release, button & 0xe3) {
         (true, 0) | (false, 3) => MouseEventKind::Up(MouseButton::Left),

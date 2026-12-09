@@ -1,11 +1,11 @@
 //! Missing reads may suggest directory entries only through an authorized list.
 use super::*;
 
-fn parent(root: &Path, requested: &str) -> Result<Option<(String, PathBuf)>, String> {
+fn parent(root: &Path, requested: &str) -> Result<Option<(String, PathBuf)>, MissingReadError> {
     let relative = relative_path(root, requested)?;
     let requested = relative
         .to_str()
-        .ok_or("read path is not UTF-8")?
+        .ok_or(MissingReadError::PathNotUtf8)?
         .replace('\\', "/");
     let mut current = root.to_path_buf();
     for (depth, part) in relative.components().enumerate() {
@@ -31,7 +31,10 @@ fn parent(root: &Path, requested: &str) -> Result<Option<(String, PathBuf)>, Str
     Ok(None)
 }
 
-pub(super) fn prepare(root: &Path, requested: &str) -> Result<Option<PreparedEffect>, String> {
+pub(super) fn prepare(
+    root: &Path,
+    requested: &str,
+) -> Result<Option<PreparedEffect>, MissingReadError> {
     let Some((requested, parent)) = parent(root, requested)? else {
         return Ok(None);
     };
@@ -44,46 +47,86 @@ pub(super) fn prepare(root: &Path, requested: &str) -> Result<Option<PreparedEff
     }))
 }
 
-pub(super) fn run(root: &Path, requested: &str, expected: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn run(
+    root: &Path,
+    requested: &str,
+    expected: &Path,
+) -> Result<Vec<u8>, MissingReadError> {
     let Some((_, parent)) = parent(root, requested)? else {
-        return Err(format!(
-            "{requested} changed after preparation; retry the read"
-        ));
+        return Err(MissingReadError::ReadChanged(requested.into()));
     };
     if parent != expected {
-        return Err(format!(
-            "{requested} parent changed after preparation; retry the read"
-        ));
+        return Err(MissingReadError::ParentChanged(requested.into()));
     }
     let relative = parent
         .strip_prefix(root)
-        .map_err(|_| "read parent escaped workspace")?;
+        .map_err(|_| MissingReadError::ParentEscapes)?;
     let label = if relative.as_os_str().is_empty() {
         ".".to_owned()
     } else {
         path_text(relative)
     };
     let listing = discovery::list(root, &parent, 16, false).map_err(|error| {
-        format!(
-            "{requested} not found; nearest existing parent: {label}; entries unavailable: {error}"
-        )
+        MissingReadError::ListingUnavailable {
+            requested: requested.into(),
+            label: label.clone(),
+            reason: error,
+        }
     })?;
-    let mut listing: serde_json::Value =
-        serde_json::from_slice(&listing).map_err(|error| error.to_string())?;
+    let mut listing: serde_json::Value = serde_json::from_slice(&listing)?;
     loop {
-        let text = serde_json::to_string(&listing).map_err(|error| error.to_string())?;
+        let text = serde_json::to_string(&listing)?;
         if text.len() <= 8192 {
-            return Err(format!(
-                "{requested} not found; nearest existing parent: {label}; entries: {text}"
-            ));
+            return Err(MissingReadError::Listing {
+                requested: requested.into(),
+                label,
+                text,
+            });
         }
         let entries = listing["entries"]
             .as_array_mut()
-            .ok_or("parent listing has no entries")?;
+            .ok_or(MissingReadError::EntriesAbsentOrInvalid)?;
         if entries.pop().is_none() {
-            return Err(format!("{requested} not found; nearest existing parent: {label}; entries unavailable: diagnostic byte bound"));
+            return Err(MissingReadError::ListingBound {
+                requested: requested.into(),
+                label,
+            });
         }
         listing["truncated"] = true.into();
         listing["complete"] = false.into();
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum MissingReadError {
+    #[error("read path is not UTF-8")]
+    PathNotUtf8,
+    #[error("read parent escaped workspace")]
+    ParentEscapes,
+    #[error("parent listing has no entries")]
+    EntriesAbsentOrInvalid,
+    #[error("{0}")]
+    RelativePath(#[from] RelativePathError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0} changed after preparation; retry the read")]
+    ReadChanged(String),
+    #[error("{0} parent changed after preparation; retry the read")]
+    ParentChanged(String),
+    #[error(
+        "{requested} not found; nearest existing parent: {label}; entries unavailable: {reason}"
+    )]
+    ListingUnavailable {
+        requested: String,
+        label: String,
+        reason: String,
+    },
+    #[error("{requested} not found; nearest existing parent: {label}; entries: {text}")]
+    Listing {
+        requested: String,
+        label: String,
+        text: String,
+    },
+    #[error("{requested} not found; nearest existing parent: {label}; entries unavailable: diagnostic byte bound")]
+    ListingBound { requested: String, label: String },
 }

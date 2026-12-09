@@ -1,5 +1,5 @@
 //! Bounded presentation capabilities; canonical Product validation remains authoritative.
-use crate::forms::{MAX_ANSWER, MAX_FIELD, MAX_FIELDS};
+use crate::forms::{FormError, MAX_ANSWER, MAX_FIELD, MAX_FIELDS};
 use grapt_client::wire::{FormField, FormValue};
 use serde_json::Value;
 
@@ -26,14 +26,14 @@ pub(super) fn options(field: &FormField) -> &[Value] {
         .unwrap_or_default()
 }
 
-pub(super) fn input(field: &FormField) -> Result<Input, String> {
+pub(super) fn input(field: &FormField) -> Result<Input, FormError> {
     let kind = match field.kind.as_str() {
         "string" if field.attributes.contains_key("options") => Input::Choice,
         "string" => Input::Text,
         "number" | "integer" => Input::Number,
         "boolean" => Input::Flag,
         "multiselect" => Input::Multi,
-        _ => return Err("Unsupported field type".into()),
+        _ => return Err(FormError::UnsupportedFieldType),
     };
     for (key, value) in &field.attributes {
         let valid = match key.as_str() {
@@ -58,11 +58,11 @@ pub(super) fn input(field: &FormField) -> Result<Input, String> {
             _ => false,
         };
         if !valid {
-            return Err(format!("Unsupported field semantics: {key}"));
+            return Err(FormError::UnsupportedSemantics(key.clone()));
         }
     }
     if matches!(kind, Input::Choice | Input::Multi) && options(field).is_empty() && !custom(field) {
-        return Err("Unsupported choice field: no bounded options".into());
+        return Err(FormError::NoBoundedOptions);
     }
     Ok(kind)
 }
@@ -86,7 +86,7 @@ fn valid_options(value: &Value) -> bool {
     })
 }
 
-pub(super) fn default_value(field: &FormField) -> Result<Option<FormValue>, String> {
+pub(super) fn default_value(field: &FormField) -> Result<Option<FormValue>, FormError> {
     let Some(value) = field.attributes.get("default") else {
         return Ok(None);
     };
@@ -116,38 +116,35 @@ pub(super) fn default_value(field: &FormField) -> Result<Option<FormValue>, Stri
             .map(FormValue::Texts),
         _ => None,
     };
-    value
-        .map(Some)
-        .ok_or_else(|| "Unsupported or oversized default".into())
+    value.map(Some).ok_or(FormError::UnsupportedDefault)
 }
 
-pub(super) fn parse_number(text: &str) -> Result<serde_json::Number, String> {
+pub(super) fn parse_number(text: &str) -> Result<serde_json::Number, FormError> {
     let text = text.trim();
     if text.len() > 128 {
-        return Err("Number exceeds 128 bytes".into());
+        return Err(FormError::NumberTooLong);
     }
-    let number = serde_json::from_str::<serde_json::Number>(text)
-        .map_err(|_| "Enter a finite JSON number".to_owned())?;
+    let number = serde_json::from_str::<serde_json::Number>(text).map_err(FormError::NotANumber)?;
     // serde_json otherwise falls back to f64 for overflowing integer tokens.
     // Refuse that lossy conversion instead of rounding the user's integer.
     if text != "-0" && !text.contains(['.', 'e', 'E']) && !number.is_i64() && !number.is_u64() {
-        return Err("Integer exceeds the supported exact range".into());
+        return Err(FormError::IntegerOutOfRange);
     }
     let coefficient = text.split(['e', 'E']).next().unwrap_or(text);
     if number.as_f64() == Some(0.0) && coefficient.chars().any(|ch| matches!(ch, '1'..='9')) {
-        return Err("Number underflows the supported range".into());
+        return Err(FormError::NumberUnderflow);
     }
     Ok(number)
 }
 
-pub(super) fn validate_value(field: &FormField, value: &FormValue) -> Result<(), String> {
+pub(super) fn validate_value(field: &FormField, value: &FormValue) -> Result<(), FormError> {
     let kind = input(field)?;
     let attributes = &field.attributes;
-    let error = |note: &str| {
-        Err(format!(
-            "{note}: {}",
-            crate::transcript::markdown::literal(&field.key)
-        ))
+    let error = |note: &'static str| {
+        Err(FormError::Field {
+            note,
+            key: field.key.clone(),
+        })
     };
     match (kind, value) {
         (Input::Text | Input::Choice, FormValue::Text(text)) => {
@@ -243,7 +240,7 @@ pub(super) fn validate_value(field: &FormField, value: &FormValue) -> Result<(),
 
 pub(super) fn hint(field: &FormField) -> String {
     if let Err(error) = input(field) {
-        return error;
+        return error.to_string();
     }
     let mut notes = vec![match input(field) {
         Ok(Input::Number) => "Type/paste a JSON number".to_owned(),

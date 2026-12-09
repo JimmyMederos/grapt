@@ -57,6 +57,9 @@ pub struct Ui {
     pub directory: Option<String>,
     pub repository_status: Option<String>,
     pub command_notice: Option<String>,
+    /// The notice describes a result in the Session it was shown for, so a
+    /// switch retires it; a service warning stays until the user reads it.
+    session_notice: bool,
     pub feedback: Option<grapt_client::projection::feedback::Feedback>,
     pub failed_execution: Option<grapt_client::wire::ExecutionWireId>,
     failed_draft: crate::failed_draft::FailedDraft,
@@ -201,6 +204,7 @@ impl Ui {
             directory: None,
             repository_status: None,
             command_notice: None,
+            session_notice: false,
             feedback: None,
             failed_execution: None,
             failed_draft: crate::recovery::FailedDraft::default(),
@@ -357,6 +361,7 @@ impl Ui {
 
     fn show_notice_text(&mut self, notice: String, rows: Vec<String>) {
         self.command_notice = Some(notice);
+        self.session_notice = true;
         self.modal = Some(ActiveModal::Command {
             pane: crate::command_pane::Pane::safety(rows),
             mcp: None,
@@ -400,14 +405,31 @@ impl Ui {
         true
     }
 
+    /// A status-only warning, such as a failed read or an integration
+    /// notice. It is not tied to the Session shown, so a switch keeps it
+    /// visible until the user's next key.
+    pub fn service_notice(&mut self, notice: String) {
+        self.command_notice = Some(notice);
+        self.session_notice = false;
+    }
+
     /// Whether the open modal is one the user is working in — the palette
-    /// search or the settings picker. A late backend result never displaces
-    /// it; the panes a result opens replace one another instead.
+    /// search, the settings picker, or a Sessions picker holding a typed
+    /// filter, rename, or pending change. A late backend result never
+    /// displaces it; the panes a result opens replace one another instead.
     fn user_working(&self) -> bool {
-        matches!(
-            self.modal,
-            Some(ActiveModal::Palette(_) | ActiveModal::Settings(_))
-        )
+        match &self.modal {
+            Some(ActiveModal::Palette(_) | ActiveModal::Settings(_)) => true,
+            Some(ActiveModal::Sessions(picker)) => picker.editing() || !picker.query().is_empty(),
+            Some(
+                ActiveModal::Grants(_)
+                | ActiveModal::Usage(_)
+                | ActiveModal::Command { .. }
+                | ActiveModal::Agents(_)
+                | ActiveModal::Models(_),
+            )
+            | None => false,
+        }
     }
 
     fn screen_owned(&self) -> bool {
@@ -442,7 +464,7 @@ impl Ui {
                 if !self.user_working() {
                     self.modal = None;
                 }
-                self.command_notice = Some(message);
+                self.service_notice(message);
             }
             // Safety details and confirmed effects wait for the screen to
             // free up. Other late views leave the user's overlay alone.
@@ -560,7 +582,9 @@ impl Ui {
                 self.modal = None;
             }
             self.navigation.reset();
-            self.command_notice = None;
+            if std::mem::take(&mut self.session_notice) {
+                self.command_notice = None;
+            }
             if initialized && matches!(self.modal, Some(ActiveModal::Models(_))) {
                 self.modal = None;
             }
@@ -918,8 +942,11 @@ impl Ui {
         }
         // At most one modal is open, so exactly this one paints; the keys
         // routed to it are the keys its variant handles below.
-        if matches!(self.modal, Some(ActiveModal::Palette(_))) {
-            crate::command_palette::draw(self, frame, center(area, 94, 85));
+        if let Some(ActiveModal::Palette(picker)) = &self.modal {
+            let rows = self.palette_entries(picker.query());
+            if let Some(ActiveModal::Palette(picker)) = &mut self.modal {
+                picker.draw(frame, center(area, 94, 85), &rows, &self.bindings, p);
+            }
         } else if let Some(ActiveModal::Settings(picker)) = &self.modal {
             let mut values = self.preferences.values;
             values.light = self.palette.light;
@@ -1021,6 +1048,37 @@ pub(crate) fn draft(ui: &Ui) -> String {
 }
 
 impl Ui {
+    /// Why a native action cannot run in the current session, if it cannot.
+    pub fn action_unavailable(&self, action: crate::action_spec::Action) -> Option<&'static str> {
+        use crate::action_spec::Action;
+        match action {
+            Action::SessionSlot(slot) if self.session_pins.slot(slot).is_none() => {
+                Some("Pin a session to fill this slot")
+            }
+            Action::Models | Action::Agents if self.pending.is_some() => {
+                Some("Wait for the submitted prompt")
+            }
+            Action::Models | Action::Agents if !self.launch.readiness.attached() => {
+                Some("Wait for session setup")
+            }
+            Action::Questions if self.forms.count() == 0 => Some("No outstanding questions"),
+            _ => None,
+        }
+    }
+
+    /// The command palette rows this session offers for `query`.
+    pub(crate) fn palette_entries(&self, query: &str) -> Vec<crate::command_palette::Entry> {
+        let unavailable = |action| self.action_unavailable(action);
+        let sources = crate::command_palette::Sources {
+            bindings: &self.bindings,
+            pins: &self.session_pins,
+            has_draft: !draft(self).is_empty() || self.images.len() > 0,
+            commands: self.slash.commands(),
+            unavailable: &unavailable,
+        };
+        crate::command_palette::entries(sources, query)
+    }
+
     /// Keep scroll intent until the authoritative history replaces the cached tail.
     pub fn advance_history(&mut self) -> Option<grapt_client::client::HistoryMove> {
         if self.views.loading() {
