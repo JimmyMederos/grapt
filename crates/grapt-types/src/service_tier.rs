@@ -1,5 +1,7 @@
 use std::str::FromStr;
 
+pub const SERVICE_TIER_ENV: &str = "GRAPT_SERVICE_TIER";
+
 /// The request's OpenAI processing tier. An absent option leaves the tier
 /// to the provider's defaults, independently of the explicit `auto` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

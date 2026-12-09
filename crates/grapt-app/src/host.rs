@@ -43,6 +43,20 @@ impl AppHost {
 }
 
 impl CliHost for AppHost {
+    fn doctor(
+        &self,
+        profile: Option<std::path::PathBuf>,
+    ) -> Option<HostFuture<'_, Result<grapt_cli::doctor::DoctorChecks, HostFailure>>> {
+        Some(Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::doctor::collect(profile))
+                .await
+                .map_err(|_| HostFailure {
+                    class: ExitClass::Child,
+                    message: "diagnostic worker failed".to_owned(),
+                })
+        }))
+    }
+
     /// This executable dispatches every server verb, so a declined start runs it.
     fn product_binary(&self) -> Option<std::path::PathBuf> {
         std::env::current_exe().ok()

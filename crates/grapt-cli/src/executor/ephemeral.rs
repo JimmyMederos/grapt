@@ -83,7 +83,7 @@ pub(super) async fn connect_ephemeral(
     let mut launch = tokio::process::Command::new(product_binary);
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
     if let Some(tier) = service_tier {
-        launch.env(grapt_platform::SERVICE_TIER_ENV, tier.as_str());
+        launch.env(grapt_types::service_tier::SERVICE_TIER_ENV, tier.as_str());
     }
     let mut child = launch
         .arg("serve-ephemeral")

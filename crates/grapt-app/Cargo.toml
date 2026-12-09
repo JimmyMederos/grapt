@@ -15,7 +15,9 @@ path = "src/main.rs"
 grapt-api = { path = "../grapt-api" }
 grapt-cli = { path = "../grapt-cli" }
 grapt-client = { path = "../grapt-client" }
+grapt-platform = { path = "../grapt-platform" }
 grapt-product = { path = "../grapt-product" }
+grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-service = { path = "../grapt-service" }
 grapt-tui = { path = "../grapt-tui" }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }

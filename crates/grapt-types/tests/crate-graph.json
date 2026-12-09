@@ -15,8 +15,6 @@
     "grapt-connections",
     "grapt-image",
     "grapt-login",
-    "grapt-platform",
-    "grapt-sandbox",
     "grapt-schema",
     "grapt-service",
     "grapt-types",
@@ -195,7 +193,9 @@
     "grapt-api",
     "grapt-cli",
     "grapt-client",
+    "grapt-platform",
     "grapt-product",
+    "grapt-sandbox",
     "grapt-service",
     "grapt-tui"
    ],

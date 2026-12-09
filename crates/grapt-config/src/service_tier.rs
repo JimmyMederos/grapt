@@ -1,10 +1,8 @@
 use std::ffi::OsStr;
 
-pub use grapt_types::service_tier::{InvalidServiceTier, ServiceTier};
+pub use grapt_types::service_tier::{InvalidServiceTier, ServiceTier, SERVICE_TIER_ENV};
 
 use crate::{ConfigValue, Resolution};
-
-pub const SERVICE_TIER_ENV: &str = "GRAPT_SERVICE_TIER";
 
 /// Resolve the tier from an already approved profile and a caller-owned
 /// environment value. Validate the profile even when the environment wins.
