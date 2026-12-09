@@ -1,5 +1,4 @@
-//! Cache cases that fold decoded pages through the projection; the decoders
-//! they exercise live in grapt-client-transport.
+//! Cache cases that fold decoded pages through the projection.
 use crate::cache::*;
 use crate::{wire, Bounds, SessionView};
 use serde_json::json;

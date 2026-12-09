@@ -4,9 +4,6 @@
     "(workspace)": {
       "test lines per 1000 production lines": 1144
     },
-    "grapt-client": {
-      "test lines per 1000 production lines": 1181
-    },
     "grapt-config": {
       "test lines per 1000 production lines": 1127
     },

@@ -56,6 +56,22 @@ class RatchetMonotonicTests(unittest.TestCase):
         self.assertTrue(any('new key unused' in p for p in mono.check_entries_ratchet(path, base, new_key)))
         new_owner = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2}, 'crates/b/src/lib.rs': {'x': 1}}}
         self.assertTrue(any('new owner' in p for p in mono.check_entries_ratchet(path, base, new_owner)))
+        # A renamed owner inherits its source's entries but never grows them,
+        # and a source still listed on head cannot be inherited twice.
+        renames = {'crates/b/src/lib.rs': 'crates/a/src/lib.rs'}
+        moved = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2}}}
+        self.assertEqual(mono.check_entries_ratchet(path, base, moved, renames), [])
+        moved_grew = {'entries': {'crates/b/src/lib.rs': {'dead_code': 3}}}
+        self.assertTrue(any('grew from 2 to 3' in p
+                            for p in mono.check_entries_ratchet(path, base, moved_grew, renames)))
+        moved_new_key = {'entries': {'crates/b/src/lib.rs': {'dead_code': 2, 'unused': 1}}}
+        self.assertTrue(any('new key unused' in p
+                            for p in mono.check_entries_ratchet(path, base, moved_new_key, renames)))
+        duplicated = {'entries': {'crates/a/src/lib.rs': {'dead_code': 2},
+                                  'crates/b/src/lib.rs': {'dead_code': 2}}}
+        self.assertTrue(any('new owner crates/b/src/lib.rs' in p
+                            for p in mono.check_entries_ratchet(path, base, duplicated, renames)))
+        self.assertTrue(any('new owner' in p for p in mono.check_entries_ratchet(path, base, moved)))
         self.assertEqual(len(mono.STRUCTURAL_RATCHETS), 5)
         for ledger in mono.STRUCTURAL_RATCHETS:
             self.assertTrue((mono.ROOT / ledger).is_file(), ledger)
@@ -119,6 +135,31 @@ class RatchetMonotonicTests(unittest.TestCase):
             )
             problems = mono.check(root, base, live_configs=set())
             self.assertTrue(any('dead_code grew from 1 to 2' in p for p in problems))
+            # A source file moved with its debt is not new debt; a copy is.
+            source = root / 'crates/a/src/lib.rs'
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text('fn kept() {}\n' * 20, encoding='utf-8')
+            for path in mono.STRUCTURAL_RATCHETS:
+                (root / path).write_text(
+                    json.dumps({'entries': {'crates/a/src/lib.rs': {'dead_code': 1}}}) + '\n',
+                    encoding='utf-8')
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+            subprocess.run(['git', 'commit', '-q', '-m', 'source'], cwd=root, check=True)
+            moved_base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            (root / 'crates/b/src').mkdir(parents=True)
+            subprocess.run(['git', 'mv', 'crates/a/src/lib.rs', 'crates/b/src/lib.rs'], cwd=root, check=True)
+            for path in mono.STRUCTURAL_RATCHETS:
+                (root / path).write_text(
+                    json.dumps({'entries': {'crates/b/src/lib.rs': {'dead_code': 1}}}) + '\n',
+                    encoding='utf-8')
+            self.assertEqual(mono.check(root, moved_base, live_configs=set()), [])
+            subprocess.run(['git', 'mv', 'crates/b/src/lib.rs', 'crates/a/src/lib.rs'], cwd=root, check=True)
+            (root / 'crates/b/src/lib.rs').write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
+            subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+            problems = mono.check(root, moved_base, live_configs=set())
+            self.assertTrue(any('new owner crates/b/src/lib.rs' in p for p in problems))
+            subprocess.run(['git', 'reset', '-q', '--hard', base], cwd=root, check=True)
+
             # A new ledger on head is checked, and an invalid one is refused.
             extra = root / mono.STRUCTURAL_DIR / 'extra-ratchet.json'
             extra.write_text('{not json', encoding='utf-8')

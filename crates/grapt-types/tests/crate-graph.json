@@ -1,14 +1,6 @@
 {
  "comment": "Exact workspace dependencies of every crate, as Cargo resolves them. deps covers normal and build dependencies; dev covers dev-only ones. Adding a crate or an edge is a reviewed edit here; drop an edge when the code stops using it.",
  "crates": {
-  "grapt-client-transport": {
-   "deps": [
-    "grapt-api",
-    "grapt-schema",
-    "grapt-types"
-   ],
-   "dev": []
-  },
   "grapt-api": {
    "deps": [
     "grapt-schema",
@@ -19,7 +11,7 @@
   "grapt-cli": {
    "deps": [
     "grapt-api",
-    "grapt-client-transport",
+    "grapt-client",
     "grapt-connections",
     "grapt-image",
     "grapt-login",
@@ -32,7 +24,6 @@
   },
   "grapt-client": {
    "deps": [
-    "grapt-client-transport",
     "grapt-api",
     "grapt-schema",
     "grapt-types"
@@ -201,7 +192,7 @@
    "deps": [
     "grapt-api",
     "grapt-cli",
-    "grapt-client-transport",
+    "grapt-client",
     "grapt-product",
     "grapt-service",
     "grapt-tui"

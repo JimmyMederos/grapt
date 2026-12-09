@@ -1,9 +1,9 @@
 //! Advisory subscription and explicit Session-scoped approval attachment.
 use super::exchange::Body;
 use super::{route, AdvisoryStream, ApiClient, ApiClientError, Backend};
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::local::LocalSubscription;
-use grapt_client_transport::transport::WireRequest;
+use grapt_client::contract::Operation;
+use grapt_client::local::LocalSubscription;
+use grapt_client::transport::WireRequest;
 use grapt_types::SessionId;
 use std::collections::VecDeque;
 

@@ -15,7 +15,7 @@ use grapt_cli::{
     ApiClient, CliHost, CliLimits, Finished, Host, HostFailure, HostFuture, HostedTerminal,
     ServiceStart, StartPurpose, TerminalStart,
 };
-use grapt_client_transport::http::BasicCredential;
+use grapt_client::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 use http::StatusCode;
 

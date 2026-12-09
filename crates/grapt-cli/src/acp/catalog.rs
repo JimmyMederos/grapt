@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use super::RpcFault;
 use crate::client::route;
 use crate::ApiClient;
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 
 const MAX_CATALOG_ATTEMPTS: usize = 4;
 /// The effort that leaves the level to the model's account default.

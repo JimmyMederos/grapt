@@ -10,7 +10,7 @@ use super::session_state::{AttachedSession, McpRegistration};
 use super::window::Lease;
 use super::{AcpService, RpcFault};
 use crate::client::route;
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 
 impl AcpService {
     pub(crate) async fn new_session(&self, params: Value) -> Result<Value, RpcFault> {
@@ -661,7 +661,7 @@ fn remote(error: crate::ApiClientError) -> RpcFault {
 mod tests {
     use super::mcp_servers;
     use crate::client::route;
-    use grapt_client_transport::contract::Operation;
+    use grapt_client::contract::Operation;
     use serde_json::json;
 
     #[test]

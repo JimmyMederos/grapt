@@ -2,7 +2,7 @@
 use super::route;
 use super::{bounded_body, json_response, ApiClient, ApiClientError};
 use grapt_api::u3a::{McpAuthRequestDto, McpAuthResponseDto, McpAuthState, McpListResponseDto};
-use grapt_client_transport::contract::Operation;
+use grapt_client::contract::Operation;
 use std::time::Duration;
 
 impl ApiClient {

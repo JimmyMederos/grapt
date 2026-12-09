@@ -15,7 +15,7 @@ use grapt_api::{
 };
 use grapt_cli::{ApiClient, ApiClientError, CliLimits, RunError, Runner, SessionSelector};
 use grapt_cli::{BoundedOutput, OutputMode};
-use grapt_client_transport::http::BasicCredential;
+use grapt_client::http::BasicCredential;
 use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
 use http::header::HeaderMap;
 use http::StatusCode;

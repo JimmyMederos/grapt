@@ -19,7 +19,7 @@ pub mod stall;
 pub mod terminal;
 
 use exchange::{bounded_body, json_response};
-use grapt_client_transport::local::{AsyncLocal, LocalEvents};
+use grapt_client::local::{AsyncLocal, LocalEvents};
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
@@ -32,13 +32,13 @@ use grapt_api::{
     InterruptRequestDto, SessionActiveResponseDto, SessionMessagesResponseDto, SessionResponseDto,
     SessionsResponseDto, WireId,
 };
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::http::{
+use grapt_client::contract::Operation;
+use grapt_client::http::{
     AsyncReply, BasicCredential, Endpoint, RemoteTls, ReplyAllowance, ReplyHead, RequestTarget,
     TlsBuildError, TlsReply,
 };
-use grapt_client_transport::transport::{SseFramer, WireRequest};
-use grapt_client_transport::wire::PermissionWireId;
+use grapt_client::transport::{SseFramer, WireRequest};
+use grapt_client::wire::PermissionWireId;
 use grapt_schema::{Optional, OptionalNullable};
 use grapt_types::SessionId;
 use http::StatusCode;
@@ -274,7 +274,7 @@ impl ApiClient {
     /// event stream reaches `host` with no socket, under `credential`.
     pub fn in_process(
         host: grapt_api::LocalHost,
-        credential: grapt_client_transport::http::BasicCredential,
+        credential: grapt_client::http::BasicCredential,
         limits: CliLimits,
     ) -> Result<Self, ApiClientError> {
         Self::in_process_within(
@@ -288,7 +288,7 @@ impl ApiClient {
 
     fn in_process_within(
         host: grapt_api::LocalHost,
-        credential: grapt_client_transport::http::BasicCredential,
+        credential: grapt_client::http::BasicCredential,
         limits: CliLimits,
         request: Duration,
         idle: Duration,
@@ -309,7 +309,7 @@ impl ApiClient {
     #[cfg(feature = "loopback-testkit")]
     pub fn in_process_allowance(
         host: grapt_api::LocalHost,
-        credential: grapt_client_transport::http::BasicCredential,
+        credential: grapt_client::http::BasicCredential,
         limits: CliLimits,
         request: Duration,
         idle: Duration,

@@ -156,16 +156,50 @@ def check_legacy_ratchet(base_doc, head_doc):
     return problems
 
 
-def check_entries_ratchet(relpath, base_doc, head_doc):
-    """No new owner or key, and no count above its base value."""
+def renamed_sources(root, base):
+    """Return ({head path: base path}, error) for files git sees as renamed.
+
+    A file moved with its debt carries no new debt, so its ledger owner is
+    compared against the base owner it was renamed from. Any git error fails
+    closed.
+    """
+    diff = subprocess.run(['git', 'diff', '-M', '--name-status', '-z', base, '--'],
+                          cwd=root, capture_output=True, text=True, timeout=120)
+    if diff.returncode != 0:
+        detail = diff.stderr.strip() or f'exit {diff.returncode}'
+        return None, f'failed to list renames against base commit {base!r}: {detail}'
+    fields = diff.stdout.split('\0')
+    renames, index = {}, 0
+    while index < len(fields) and fields[index]:
+        status = fields[index]
+        if status.startswith('R'):
+            renames[fields[index + 2]] = fields[index + 1]
+            index += 3
+        elif status.startswith('C'):
+            index += 3
+        else:
+            index += 2
+    return renames, None
+
+
+def check_entries_ratchet(relpath, base_doc, head_doc, renames=None):
+    """No new owner or key, and no count above its base value.
+
+    An owner renamed from a base owner inherits that owner's entries, unless
+    the base owner is still listed on head (which would duplicate its debt).
+    """
     if base_doc is None:
         return []
     base = base_doc.get('entries', {})
     head = head_doc.get('entries')
     if not isinstance(head, dict):
         return [f'{relpath}: entries must be an object']
+    renames = renames or {}
     problems = []
     for owner, keys in sorted(head.items()):
+        source = renames.get(owner)
+        if owner not in base and source in base and source not in head:
+            base = {**base, owner: base[source]}
         if owner not in base:
             problems.append(f'{relpath}: new owner {owner} added vs base')
             continue
@@ -245,12 +279,15 @@ def check(root, base, live_configs=None):
     structural, listing_error = structural_ratchets(root, base)
     if listing_error is not None:
         return [listing_error]
+    renames, rename_error = renamed_sources(root, base)
+    if rename_error is not None:
+        return [rename_error]
     problems = []
     for relpath, checker in (
         (INCLUDE_RATCHET, check_include_ratchet),
         (LEGACY_RATCHET, check_legacy_ratchet),
         (CYCLES_RATCHET, lambda b, h: check_cycles_ratchet(b, h, live_configs=live_configs)),
-        *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h))
+        *((path, lambda b, h, path=path: check_entries_ratchet(path, b, h, renames))
           for path in structural),
     ):
         head_path = Path(root) / relpath

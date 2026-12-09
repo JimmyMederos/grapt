@@ -19,7 +19,7 @@
     "crates/grapt-cli/src/installation/fixed_launcher.rs": {
       "super::super": 8
     },
-    "crates/grapt-client-transport/src/cache/observed_calls/cost.rs": {
+    "crates/grapt-client/src/cache/observed_calls/cost.rs": {
       "super::super": 1
     },
     "crates/grapt-client/src/projection/tool_summary/preview.rs": {

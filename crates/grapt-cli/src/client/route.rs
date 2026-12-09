@@ -5,11 +5,9 @@
 //! hand-typed string here. The request stays bytes, so whichever transport
 //! carries it, a socket or an in-process host, sends the same request.
 use grapt_api::u3a::{CredentialIdDto, IntegrationAttemptIdDto, IntegrationIdDto};
-use grapt_client_transport::contract::Operation;
-use grapt_client_transport::transport::WireRequest;
-use grapt_client_transport::wire::{
-    self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError,
-};
+use grapt_client::contract::Operation;
+use grapt_client::transport::WireRequest;
+use grapt_client::wire::{self, FormWireId, PermissionWireId, SessionWireId, Spelled, WireError};
 use grapt_types::SessionId;
 use serde::Serialize;
 
