@@ -26,7 +26,7 @@ pub(in crate::dogfood) mod auto_resume;
 mod owned;
 mod synthetic;
 
-pub(in crate::dogfood) struct ChildExecution {
+pub(in crate::dogfood) struct RequestedExecution {
     id: ExecutionId,
     inherited_spend: Option<grapt_runtime::SpendBudget>,
 }
@@ -54,7 +54,7 @@ impl ServerApplication {
         Box::pin(async move {
             let session = session_id.as_inner();
             let record = application.prompt_record(session)?;
-            let child = ChildExecution {
+            let child = RequestedExecution {
                 id: execution,
                 inherited_spend: record
                     .parent
@@ -321,7 +321,7 @@ impl ServerApplication {
         principal: SealedPrincipal,
         session_id: WireId<SessionId>,
         request: PromptRequestDto,
-        child_execution: Option<ChildExecution>,
+        child_execution: Option<RequestedExecution>,
     ) -> ApplicationFuture<PromptResponseDto, SessionPromptApplicationError> {
         let session = session_id.into_inner();
         let (request, directory, agent) = match self.prepare_prompt_session(&session, request) {
@@ -420,7 +420,7 @@ impl ServerApplication {
         agent: grapt_types::AgentId,
         reservation: prompt_driver::Reservation,
         wake: Option<super::wake_custody::WakeReservation>,
-        child_execution: Option<ChildExecution>,
+        child_execution: Option<RequestedExecution>,
         native_wake: Option<super::native_notice_fence::ExternalNoticeFence>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Option<String>, String>>, String> {
         let owned = (reservation, wake, child_execution, native_wake);
@@ -443,7 +443,7 @@ impl ServerApplication {
         (reservation, wake, child_execution, native_wake): (
             prompt_driver::Reservation,
             Option<super::wake_custody::WakeReservation>,
-            Option<ChildExecution>,
+            Option<RequestedExecution>,
             Option<super::native_notice_fence::ExternalNoticeFence>,
         ),
         ended: Option<tokio::sync::oneshot::Sender<()>>,

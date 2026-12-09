@@ -69,6 +69,7 @@ async fn reader_saturation_during_open_chain_does_not_skip_the_promoted_input(
                 wake_custody::workspace_key(root.path())?,
                 input.clone(),
                 None,
+                None,
             ),
         )
         .map_err(ExecutionRefusal::reason)?;
