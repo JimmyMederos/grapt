@@ -105,7 +105,11 @@ fn exercise(entry: EntryPoint) -> TestResult {
                     &mut observed,
                 )
             };
-            request(1, "initialize", json!({"protocolVersion":1}))?;
+            request(
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )?;
             let created = request(
                 2,
                 "session/new",
@@ -137,7 +141,11 @@ fn exercise(entry: EntryPoint) -> TestResult {
                     &mut observed,
                 )
             };
-            request(1, "initialize", json!({"protocolVersion":1}))?;
+            request(
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )?;
             let resumed = request(
                 2,
                 "session/resume",
