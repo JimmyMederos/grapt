@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use grapt_api::SealedPrincipal;
 use grapt_types::{AgentId, ExecutionId, MessageId, SessionId};
 
-use super::ExecutionRefusal;
+use super::{ExecutionRefusal, LiveExecutor};
 
 const MAX_LIVE_PROMPT_PRINCIPALS: usize = 64;
 
@@ -17,6 +17,7 @@ pub(super) struct PromptPrincipal {
     pub(super) execution: ExecutionId,
     pub(super) input: MessageId,
     pub(super) external_notice: Option<super::super::native_notice_fence::ExternalNoticeFence>,
+    pub(super) spend_scope: grapt_runtime::SpendBudgetScope,
     pub(super) observed: Arc<std::sync::atomic::AtomicBool>,
     pub(super) principal: SealedPrincipal,
     pub(super) agent: AgentId,
@@ -47,6 +48,7 @@ impl PromptPrincipals {
             std::path::PathBuf,
             MessageId,
             Option<super::super::native_notice_fence::ExternalNoticeFence>,
+            Option<grapt_runtime::SpendBudget>,
         ),
     ) -> Result<PromptPrincipalCustody, ExecutionRefusal> {
         let mut entries = match self.entries.lock() {
@@ -64,7 +66,8 @@ impl PromptPrincipals {
                 "authenticated prompt custody bound is exhausted".to_owned(),
             ));
         }
-        let (started, execution, observed, workspace, input, external_notice) = startup;
+        let (started, execution, observed, workspace, input, external_notice, inherited_spend) =
+            startup;
         entries.insert(
             session.clone(),
             PromptPrincipal {
@@ -72,6 +75,7 @@ impl PromptPrincipals {
                 execution,
                 input,
                 external_notice,
+                spend_scope: grapt_runtime::SpendBudgetScope::new(inherited_spend),
                 observed,
                 workspace,
                 principal,
@@ -129,6 +133,15 @@ impl PromptPrincipals {
                 poisoned.into_inner().remove(session);
             }
         }
+    }
+}
+
+impl LiveExecutor {
+    pub(in crate::dogfood) fn active_spend_budget(
+        &self,
+        session: &SessionId,
+    ) -> Option<grapt_runtime::SpendBudget> {
+        self.principals.get(session)?.spend_scope.active()
     }
 }
 

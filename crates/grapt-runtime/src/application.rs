@@ -376,6 +376,7 @@ pub struct RuntimeDrain<L: LocationRuntime> {
     ids: Arc<dyn EventIds>,
     clock: Arc<dyn Clock>,
     chain: Option<ActiveChain<L>>,
+    spend_scope: Option<crate::SpendBudgetScope>,
     /// Set while a Step or promotion awaits and cleared when it returns. Still
     /// set on entry means a caller dropped one mid-flight: see
     /// [`CoordinatorError::DrainAbandoned`].
@@ -396,6 +397,12 @@ impl<L: LocationRuntime> std::fmt::Debug for RuntimeDrain<L> {
 }
 
 impl<L: LocationRuntime> RuntimeDrain<L> {
+    /// Bind the scope held by this drain's authenticated execution owner.
+    pub fn with_spend_scope(mut self, scope: Option<crate::SpendBudgetScope>) -> Self {
+        self.spend_scope = scope;
+        self
+    }
+
     /// The placement this drain resolved. Read-only: there is no seam here for
     /// resolving a second one.
     pub fn placement(&self) -> &Placement {
@@ -971,6 +978,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             ids: Arc::clone(&self.ids),
             clock: Arc::clone(&self.clock),
             chain: None,
+            spend_scope: None,
             in_flight: false,
         })
     }
@@ -1008,10 +1016,10 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             (input, agent) => input.or(agent),
         };
         if let Some(chain) = drain.chain.as_mut() {
-            if let Some(limit) = max_budget_usd {
-                match &chain.spend_budget {
-                    Some(budget) => budget.constrain(limit),
-                    None => chain.spend_budget = Some(crate::spend_budget::SpendBudget::new(limit)),
+            if max_budget_usd.is_some() {
+                crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
+                if let Some(scope) = &drain.spend_scope {
+                    scope.publish(chain.spend_budget.clone());
                 }
             }
             if let Some(maximum) = maximum {
@@ -1053,7 +1061,14 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             .await
             .map_err(|error| drain.run_failure(error.to_string()))?;
         let mut chain = ActiveChain::open(opened, self.allowance.clone(), maximum);
-        chain.spend_budget = max_budget_usd.map(crate::spend_budget::SpendBudget::new);
+        chain.spend_budget = drain
+            .spend_scope
+            .as_ref()
+            .and_then(crate::SpendBudgetScope::inherited);
+        crate::SpendBudget::apply_limit(&mut chain.spend_budget, max_budget_usd);
+        if let Some(scope) = &drain.spend_scope {
+            scope.publish(chain.spend_budget.clone());
+        }
         drain.chain = Some(chain);
         Ok(())
     }

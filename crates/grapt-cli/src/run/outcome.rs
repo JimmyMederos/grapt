@@ -102,44 +102,29 @@ pub enum RunError {
 }
 
 impl RunError {
-    pub(super) fn from_execution(
-        failure: crate::render::ExecutionFailure<'_>,
-        budget: Option<grapt_types::UsdLimit>,
-    ) -> Self {
-        let message = match failure {
-            crate::render::ExecutionFailure::Assistant(message) => {
-                return Self::Execution(message.to_owned())
-            }
-            crate::render::ExecutionFailure::System(message) => message,
-        };
-        // The durable system notice displays the public name for a named
-        // refusal. Match that name, independently of the diagnostic prose.
-        if budget.is_some() {
-            match message
-                .strip_prefix("Execution failed (")
-                .and_then(|named| named.split_once("): "))
-            {
-                Some((grapt_types::USD_BUDGET_EXCEEDED, detail)) => {
-                    return Self::BudgetExceeded(detail.to_owned())
-                }
-                Some((grapt_types::USD_BUDGET_UNVERIFIABLE, detail)) => {
-                    return Self::BudgetUnverifiable(detail.to_owned())
-                }
-                _ => {}
-            }
+    pub(super) fn from_execution(failure: crate::render::ExecutionFailure<'_>) -> Self {
+        use crate::render::ExecutionFailure;
+        use grapt_types::money::UsdBudgetFailureKind;
+
+        match failure {
+            ExecutionFailure::Other(message) => Self::Execution(message.to_owned()),
+            ExecutionFailure::Budget(budget) => match budget.kind {
+                UsdBudgetFailureKind::Exceeded => Self::BudgetExceeded(budget.message),
+                UsdBudgetFailureKind::Unverifiable => Self::BudgetUnverifiable(budget.message),
+            },
         }
-        Self::Execution(message.to_owned())
     }
 
     pub(crate) fn budget_outcome(&self) -> Option<serde_json::Value> {
+        use grapt_types::money::UsdBudgetFailureKind;
         let (kind, message) = match self {
-            Self::BudgetExceeded(message) => ("budget_exceeded", message),
-            Self::BudgetUnverifiable(message) => ("budget_unverifiable", message),
+            Self::BudgetExceeded(message) => (UsdBudgetFailureKind::Exceeded, message),
+            Self::BudgetUnverifiable(message) => (UsdBudgetFailureKind::Unverifiable, message),
             _ => return None,
         };
         Some(serde_json::json!({
             "schema": "grapt.cli.budget-outcome.v1",
-            "type": kind,
+            "type": kind.wire_name(),
             "message": message,
         }))
     }

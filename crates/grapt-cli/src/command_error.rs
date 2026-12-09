@@ -42,6 +42,8 @@ pub enum CommandError {
     AttachmentCount,
     #[error("--output-schema requires a foreground run without --resident")]
     OutputSchemaTarget,
+    #[error("--output-schema prints the validated JSON alone and cannot be combined with --json or --jsonl")]
+    OutputSchemaFormat,
     #[error("title must be a nonempty printable line of at most 100 characters")]
     Title,
     #[error("usage: grapt session rename <id> <title> [--service <root> | --remote <https-url> --credential <file>]")]

@@ -339,6 +339,7 @@ pub(super) fn submit(
             execution: ids.execution.clone(),
             cancelled: cancelled.clone(),
             wake_cancelled: wake_cancelled.clone(),
+            inherited_spend: app.executor.active_spend_budget(sender),
             armed: true,
         };
         let owned = OwnedRun {
@@ -517,6 +518,7 @@ fn abandon(
 }
 
 struct PendingFollowup {
+    inherited_spend: Option<grapt_runtime::SpendBudget>,
     app: Arc<ServerApplication>,
     message: MessageId,
     child: SessionId,
@@ -710,6 +712,7 @@ async fn drive(
                         started,
                         wake: Some(wake_custody::WakeCustody::Acquired(guard)),
                         external_notice: None,
+                        inherited_spend: pending.inherited_spend.take(),
                         session: run.child,
                         admission_seq: run.admitted_seq,
                         input: run.input,

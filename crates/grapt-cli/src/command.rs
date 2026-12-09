@@ -595,6 +595,9 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         return Err(CommandError::BackgroundTarget);
     }
     let output = run_output_mode(&parsed)?;
+    if parsed.output_schema.is_some() && output != OutputMode::Text {
+        return Err(CommandError::OutputSchemaFormat);
+    }
     if parsed.has(Flag::Resident) && (output != OutputMode::Jsonl || parsed.has(Flag::Background)) {
         return Err(CommandError::ResidentOutput);
     }

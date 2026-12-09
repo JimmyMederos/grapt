@@ -234,12 +234,14 @@ impl PromptRun {
                     resident,
                 },
         } = self;
-        let output = if output_schema.is_some() {
-            OutputMode::Text
-        } else {
-            output
-        };
         let mut sink = output_sink(output, limits);
+        if output_schema.is_some() && output != OutputMode::Text {
+            return diagnostic_exit(
+                &mut sink,
+                ExitClass::Usage,
+                &crate::CommandError::OutputSchemaFormat,
+            );
+        }
         if ephemeral
             && (!matches!(&connection, ConnectionChoice::Embedded { .. })
                 || selector != SessionSelector::New

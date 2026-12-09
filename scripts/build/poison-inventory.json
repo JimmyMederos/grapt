@@ -1297,7 +1297,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 54,
+   "line": 56,
    "function": "register",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1314,7 +1314,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 92,
+   "line": 96,
    "function": "get",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1331,7 +1331,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 104,
+   "line": 108,
    "function": "hold_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1348,7 +1348,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 118,
+   "line": 122,
    "function": "take_mcp_notice",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -1365,7 +1365,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/execution/principals.rs",
-   "line": 129,
+   "line": 133,
    "function": "remove",
    "guard": "self.entries",
    "kind": "std-lock",
@@ -2159,7 +2159,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/prompt_submission.rs",
-   "line": 314,
+   "line": 326,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -4231,7 +4231,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/application.rs",
-   "line": 582,
+   "line": 589,
    "function": "run_step",
    "guard": null,
    "kind": "unresolved",

@@ -31,6 +31,7 @@ impl ExecutionPort for LiveExecutor {
                 started,
                 wake,
                 external_notice,
+                inherited_spend,
                 session,
                 admission_seq,
                 input,
@@ -54,12 +55,17 @@ impl ExecutionPort for LiveExecutor {
                     interrupted,
                     input,
                     external_notice,
+                    inherited_spend,
                 ),
             )
             .await
             .map(|_| ())
             .map_err(ExecutionFailure::from)
         })
+    }
+
+    fn active_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget> {
+        LiveExecutor::active_spend_budget(self, session)
     }
 
     fn waiting_for_input<'a>(

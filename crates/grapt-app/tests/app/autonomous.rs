@@ -5,6 +5,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 use tokio::sync::mpsc;
@@ -51,9 +52,13 @@ async fn file_attachments_and_schema_reach_the_provider() -> TestResult {
     for _ in 0..3 {
         requests.try_recv()?;
     }
+    let parent = requests.try_recv()?;
+    assert!(parent["messages"].to_string().contains("Budget parent"));
+    let child = requests.try_recv()?;
+    assert!(child["messages"].to_string().contains("Budget child"));
     assert!(
         requests.try_recv().is_err(),
-        "an invalid input reached the provider"
+        "a refusal or exhausted budget reached the provider"
     );
     Ok(())
 }
@@ -64,7 +69,7 @@ fn exercise(endpoint: String) -> TestResult {
     let path = profile.join("grapt.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
     config["provider"]["protocol_family"] = json!("openai-compatible");
-    config["provider"]["endpoint"] = json!(endpoint);
+    config["provider"]["endpoint"] = json!(&endpoint);
     fs::write(path, serde_json::to_vec(&config)?)?;
     fs::write(scratch.0.join("sample.txt"), "first attachment: café\n")?;
     fs::write(scratch.0.join("other.txt"), "second attachment\n")?;
@@ -77,7 +82,7 @@ fn exercise(endpoint: String) -> TestResult {
         args.extend_from_slice(flags);
         scratch.run(&args)
     };
-    let mut flags = vec!["--output-schema", SCHEMA, "--json"];
+    let mut flags = vec!["--output-schema", SCHEMA];
     flags.extend(["--file", "sample.txt", "-f", "other.txt"]);
     let (status, stdout, stderr) = run("Give the result.", &flags)?;
     assert!(status.success(), "{stderr}");
@@ -92,6 +97,13 @@ fn exercise(endpoint: String) -> TestResult {
             ["--output-schema", r#"{"type":"invalid"}"#],
             "invalid --output-schema",
         ),
+        (
+            [
+                "--output-schema",
+                r#"{"$schema":"http://json-schema.org/draft-07/schema#","prefixItems":[{"type":"integer"}]}"#,
+            ],
+            "incompatible with its dialect",
+        ),
         (["--file", "absent.txt"], "cannot read absent.txt"),
         (["--max-budget-usd", "NaN"], "finite positive USD amount"),
     ] {
@@ -100,13 +112,75 @@ fn exercise(endpoint: String) -> TestResult {
         assert!(stdout.is_empty(), "{stdout}");
         assert!(stderr.contains(diagnostic), "{stderr}");
     }
-    let flags = ["--max-budget-usd", "0.006", "--jsonl"];
-    let (status, stdout, stderr) = run("Budget probe", &flags)?;
+    for format in ["--json", "--jsonl"] {
+        let (status, stdout, stderr) =
+            run("Give the result.", &["--output-schema", SCHEMA, format])?;
+        assert!(!status.success() && stdout.is_empty());
+        assert!(
+            stderr.contains("cannot be combined with --json or --jsonl"),
+            "{stderr}"
+        );
+    }
+    let flags = ["--max-budget-usd", "0.006", "--jsonl", "--auto"];
+    assert_budget_stop(run("Budget probe", &flags)?)?;
+    exercise_child(&scratch, &endpoint, &flags)
+}
+
+fn exercise_child(scratch: &Scratch, endpoint: &str, flags: &[&str]) -> TestResult {
+    let profile = scratch.0.join("managed");
+    let keystore = scratch.0.join("keystore");
+    let key = scratch.0.join("fixture-key");
+    fs::write(&key, "fixture-key\n")?;
+    let mut login = scratch.command(std::path::Path::new(APP));
+    login
+        .env("GRAPT_TEST_KEYSTORE_DIR", &keystore)
+        .stdin(Stdio::from(fs::File::open(&key)?))
+        .args([
+            "login",
+            "custom",
+            "--key-stdin",
+            "--profile",
+            text(&profile)?,
+            "--base-url",
+            endpoint,
+            "--protocol",
+            "chat",
+            "--id",
+            "openai",
+            "--model",
+            "gpt-5.6",
+            "--context-window",
+            "128000",
+        ]);
+    let (status, stdout, stderr) = scratch.finish(login)?;
+    assert!(status.success(), "{stdout}{stderr}");
+
+    let mut run = scratch.command(std::path::Path::new(APP));
+    run.env("GRAPT_TEST_KEYSTORE_DIR", &keystore)
+        .args([
+            "run",
+            "--embedded",
+            "--service",
+            text(&profile)?,
+            "--product",
+            APP,
+            "Budget parent",
+        ])
+        .args(flags);
+    assert_budget_stop(scratch.finish(run)?)
+}
+
+fn assert_budget_stop(
+    (status, stdout, stderr): (std::process::ExitStatus, String, String),
+) -> TestResult {
     assert!(!status.success(), "{stderr}");
     let outcome: Value =
         serde_json::from_str(stdout.lines().next_back().ok_or("budget outcome missing")?)?;
     assert_eq!(outcome["type"], "budget_exceeded", "{stderr}");
-    assert!(stderr.contains("$0.0088"), "{stderr}");
+    assert!(
+        outcome["message"].to_string().contains("$0.0088"),
+        "{stderr}"
+    );
     Ok(())
 }
 
@@ -122,23 +196,60 @@ async fn respond(
         .to_bytes();
     let body: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(body["model"], "gpt-5.6");
-    let finish = if body["messages"].to_string().contains("Budget probe")
-        && budget_calls.fetch_add(1, Ordering::Relaxed) < 2
-    {
-        "length"
+    if body["stream"] != true {
+        let verified = json!({
+            "id": "chatcmpl-fixture",
+            "object": "chat.completion",
+            "model": "gpt-5.6",
+            "choices": [{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]
+        });
+        return wire_response("application/json", [Bytes::from(verified.to_string())]);
+    }
+    let messages = body["messages"].to_string();
+    let (delta, stop) = if messages.contains("Budget parent") && !messages.contains("call_budget") {
+        (
+            json!({"tool_calls":[{
+                "index":0,"id":"call_budget","type":"function","function":{
+                    "name":"subagent","arguments":r#"{"task":"Budget child"}"#
+                }
+            }]}),
+            "tool_calls",
+        )
     } else {
-        "stop"
+        let stop = if messages.contains("Budget probe")
+            && budget_calls.fetch_add(1, Ordering::Relaxed) < 2
+        {
+            "length"
+        } else {
+            "stop"
+        };
+        (json!({"content":r#"{"count":2}"#}), stop)
     };
     capture.try_send(body)?;
-    let finish =
-        format!(r#"data: {{"choices":[{{"index":0,"delta":{{}},"finish_reason":"{finish}"}}]}}"#);
+    let first = format!(
+        "data: {}",
+        json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]})
+    );
+    let finish = format!(
+        "data: {}",
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":stop}]})
+    );
     let frames = [
-        r#"data: {"choices":[{"index":0,"delta":{"content":"{\"count\":2}"},"finish_reason":null}]}"#,
+        &first,
         &finish,
         r#"data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}"#,
         "data: [DONE]",
     ];
-    let frames = frames.map(|frame| Bytes::from(format!("{frame}\n\n")));
+    wire_response(
+        "text/event-stream",
+        frames.map(|frame| Bytes::from(format!("{frame}\n\n"))),
+    )
+}
+
+fn wire_response<const N: usize>(
+    content_type: &'static str,
+    frames: [Bytes; N],
+) -> TestResult<Response<Channel<Bytes, io::Error>>> {
     let (mut sender, body) = Channel::new(1);
     tokio::spawn(async move {
         for frame in frames {
@@ -148,6 +259,6 @@ async fn respond(
         }
     });
     Ok(Response::builder()
-        .header("content-type", "text/event-stream")
+        .header("content-type", content_type)
         .body(body)?)
 }

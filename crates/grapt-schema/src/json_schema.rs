@@ -32,15 +32,19 @@ impl std::error::Error for SchemaError {}
 impl JsonSchema {
     pub fn compile(bytes: &[u8], maximum_bytes: usize) -> Result<Self, SchemaError> {
         let schema = decode(bytes, maximum_bytes).map_err(SchemaError)?;
+        let draft = Draft::of(&schema).map_err(SchemaError)?;
         let mut expansion = Expansion {
             root: &schema,
+            draft,
             nodes: 0,
             patterns: 0,
             refs: Vec::new(),
         };
         expansion.schema(&schema, 0).map_err(SchemaError)?;
         let expanded_nodes = expansion.nodes;
-        let validator = compile_offline(&schema)
+        let validator = offline_options()
+            .with_draft(draft.validator())
+            .build(&schema)
             .map_err(|_| SchemaError("schema is unsupported or invalid"))?;
         Ok(Self {
             schema,
@@ -82,14 +86,15 @@ impl JsonSchema {
 pub fn compile_offline(
     schema: &Value,
 ) -> Result<jsonschema::Validator, jsonschema::ValidationError<'static>> {
-    jsonschema::options()
-        .offline()
-        .with_pattern_options(
-            jsonschema::PatternOptions::regex()
-                .size_limit(REGEX_BYTES)
-                .dfa_size_limit(REGEX_BYTES),
-        )
-        .build(schema)
+    offline_options().build(schema)
+}
+
+fn offline_options() -> jsonschema::ValidationOptions<'static> {
+    jsonschema::options().offline().with_pattern_options(
+        jsonschema::PatternOptions::regex()
+            .size_limit(REGEX_BYTES)
+            .dfa_size_limit(REGEX_BYTES),
+    )
 }
 
 fn decode(bytes: &[u8], maximum_bytes: usize) -> Result<Value, &'static str> {
@@ -124,8 +129,63 @@ fn count(value: &Value, depth: usize, visited: &mut usize) -> Result<usize, &'st
     Ok(*visited)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Draft {
+    Four,
+    Six,
+    Seven,
+    Nineteen,
+    Twenty,
+}
+
+impl Draft {
+    fn of(schema: &Value) -> Result<Self, &'static str> {
+        match schema.get("$schema") {
+            None => Ok(Self::Twenty),
+            Some(uri) => match uri.as_str() {
+                Some("http://json-schema.org/draft-04/schema#") => Ok(Self::Four),
+                Some("http://json-schema.org/draft-06/schema#") => Ok(Self::Six),
+                Some("http://json-schema.org/draft-07/schema#") => Ok(Self::Seven),
+                Some("https://json-schema.org/draft/2019-09/schema") => Ok(Self::Nineteen),
+                Some("https://json-schema.org/draft/2020-12/schema") => Ok(Self::Twenty),
+                _ => Err("schema dialect unsupported"),
+            },
+        }
+    }
+
+    fn validator(self) -> jsonschema::Draft {
+        match self {
+            Self::Four => jsonschema::Draft::Draft4,
+            Self::Six => jsonschema::Draft::Draft6,
+            Self::Seven => jsonschema::Draft::Draft7,
+            Self::Nineteen => jsonschema::Draft::Draft201909,
+            Self::Twenty => jsonschema::Draft::Draft202012,
+        }
+    }
+
+    fn permits(self, key: &str, child: &Value) -> bool {
+        match key {
+            "const" | "contains" | "propertyNames" | "examples" => self >= Self::Six,
+            "if" | "then" | "else" | "$comment" | "readOnly" | "writeOnly" => self >= Self::Seven,
+            "$defs"
+            | "dependentSchemas"
+            | "dependentRequired"
+            | "unevaluatedProperties"
+            | "unevaluatedItems"
+            | "minContains"
+            | "maxContains"
+            | "deprecated" => self >= Self::Nineteen,
+            "prefixItems" => self == Self::Twenty,
+            "additionalItems" => self < Self::Twenty,
+            "items" if child.is_array() => self < Self::Twenty,
+            _ => true,
+        }
+    }
+}
+
 struct Expansion<'a> {
     root: &'a Value,
+    draft: Draft,
     nodes: usize,
     patterns: usize,
     refs: Vec<&'a str>,
@@ -144,21 +204,18 @@ impl<'a> Expansion<'a> {
             .as_object()
             .ok_or("schema must be object or boolean")?;
         for (key, child) in object {
+            if !self.draft.permits(key, child) {
+                return Err("schema keyword is incompatible with its dialect");
+            }
+            if self.draft < Draft::Nineteen
+                && object.contains_key("$ref")
+                && !matches!(key.as_str(), "$schema" | "$ref" | "definitions")
+            {
+                return Err("this schema dialect ignores assertion siblings of $ref");
+            }
             match key.as_str() {
-                "$schema" => {
-                    let dialect = child.as_str().ok_or("schema dialect invalid")?;
-                    if ![
-                        "https://json-schema.org/draft/2020-12/schema",
-                        "https://json-schema.org/draft/2019-09/schema",
-                        "http://json-schema.org/draft-07/schema#",
-                        "http://json-schema.org/draft-06/schema#",
-                        "http://json-schema.org/draft-04/schema#",
-                    ]
-                    .contains(&dialect)
-                    {
-                        return Err("schema dialect unsupported");
-                    }
-                }
+                "$schema" if depth == 0 => {}
+                "$schema" => return Err("schema dialect may be declared only at the root"),
                 "$ref" => {
                     let reference = child.as_str().ok_or("schema reference invalid")?;
                     let pointer = reference
@@ -230,6 +287,50 @@ impl<'a> Expansion<'a> {
             return Err("schema pattern count exceeded");
         }
         self.patterns += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BYTES: usize = 16 * 1024;
+
+    #[test]
+    fn rejects_keywords_ignored_by_the_declared_dialect() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let legacy = br#"{"$schema":"http://json-schema.org/draft-07/schema#","prefixItems":[{"type":"integer"}]}"#;
+        assert!(JsonSchema::compile(legacy, BYTES).is_err());
+        let modern = JsonSchema::compile(br#"{"prefixItems":[{"type":"integer"}]}"#, BYTES)?;
+        assert!(modern.validate(br#"[2]"#, BYTES).is_ok());
+        assert!(modern.validate(br#"["bad"]"#, BYTES).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_external_cycles_and_excessive_depth() {
+        let external = br#"{"$ref":"https://example.invalid/schema"}"#;
+        let cyclic = br##"{"$ref":"#/$defs/loop","$defs":{"loop":{"$ref":"#/$defs/loop"}}}"##;
+        assert!(JsonSchema::compile(external, BYTES).is_err());
+        assert!(JsonSchema::compile(cyclic, BYTES).is_err());
+        let deep = format!(
+            "{}true{}",
+            r#"{"not":"#.repeat(DEPTH + 1),
+            "}".repeat(DEPTH + 1)
+        );
+        assert!(JsonSchema::compile(deep.as_bytes(), BYTES).is_err());
+    }
+
+    #[test]
+    fn refuses_work_within_the_byte_and_node_limits() -> Result<(), Box<dyn std::error::Error>> {
+        let schema = JsonSchema::compile(br#"{"type":"array","uniqueItems":true}"#, BYTES)?;
+        let input = serde_json::to_vec(&vec![Value::Null; 1024])?;
+        let failure = schema
+            .validate(&input, BYTES)
+            .err()
+            .ok_or("work must be refused")?;
+        assert_eq!(failure.to_string(), "schema validation work bound exceeded");
         Ok(())
     }
 }

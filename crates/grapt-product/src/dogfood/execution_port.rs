@@ -30,6 +30,7 @@ pub(super) struct ExecutionRequest {
     pub(super) started: Started,
     pub(super) wake: Option<WakeCustody>,
     pub(super) external_notice: Option<ExternalNoticeFence>,
+    pub(super) inherited_spend: Option<grapt_runtime::SpendBudget>,
     pub(super) session: SessionId,
     pub(super) admission_seq: u64,
     pub(super) input: MessageId,
@@ -54,6 +55,7 @@ pub(super) trait ExecutionPort: Send + Sync {
     }
 
     fn run(&self, request: ExecutionRequest) -> BoxFuture<'_, Result<(), ExecutionFailure>>;
+    fn active_spend_budget(&self, session: &SessionId) -> Option<grapt_runtime::SpendBudget>;
     fn waiting_for_input<'a>(&'a self, session: &'a SessionId)
         -> BoxFuture<'a, Result<(), String>>;
     fn close_terminals(&self, session: &SessionId);

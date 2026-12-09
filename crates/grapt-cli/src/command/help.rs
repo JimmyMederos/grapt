@@ -216,10 +216,11 @@ Other run options:
   -f, --file <path>        Attach UTF-8 text (up to 16 KiB per file) or an image.
                            Repeat for up to four files and images combined.
       --output-schema <path-or-json>
-                           Validate the final JSON response and print it alone.
+                           Print the validated JSON alone. Omit --json and --jsonl.
       --max-budget-usd <USD>
-                           Stop at the estimated USD limit using provider usage
-                           and bundled model prices.
+                           Stop new provider calls once estimated cumulative spend
+                           reaches the limit. An in-flight call can cross it.
+                           Estimates use reported usage and bundled model prices.
   --ephemeral             Memory-only session/harness state; foreground headless only.
                           Requires --embedded --service <existing-provider-profile>
                           --product <binary> and a new session. No --project, fork,

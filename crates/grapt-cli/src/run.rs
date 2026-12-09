@@ -364,7 +364,7 @@ impl Runner {
             &run
         };
         if let Some(failure) = execution_failure(run) {
-            return Err(RunError::from_execution(failure, self.max_budget_usd));
+            return Err(RunError::from_execution(failure));
         }
         if let Some(schema) = &self.output_schema {
             let answer =

@@ -20,8 +20,38 @@ pub enum UsdBudgetError {
 // Monetary amounts admit only finite values and normalize signed zero.
 impl Eq for UsdBudgetError {}
 
+/// A shared allowance carried by an owned child execution.
 #[derive(Debug, Clone)]
-pub(crate) struct SpendBudget(watch::Sender<BudgetState>);
+pub struct SpendBudget(watch::Sender<BudgetState>);
+
+/// One execution's inherited allowance and the allowance its current chain
+/// publishes to children. The owner drops the scope with its prompt custody.
+#[derive(Debug, Clone)]
+pub struct SpendBudgetScope {
+    inherited: Option<SpendBudget>,
+    active: watch::Sender<Option<SpendBudget>>,
+}
+
+impl SpendBudgetScope {
+    pub fn new(inherited: Option<SpendBudget>) -> Self {
+        Self {
+            inherited,
+            active: watch::Sender::new(None),
+        }
+    }
+
+    pub fn active(&self) -> Option<SpendBudget> {
+        self.active.borrow().clone()
+    }
+
+    pub(crate) fn inherited(&self) -> Option<SpendBudget> {
+        self.inherited.clone()
+    }
+
+    pub(crate) fn publish(&self, budget: Option<SpendBudget>) {
+        self.active.send_replace(budget);
+    }
+}
 
 impl PartialEq for SpendBudget {
     fn eq(&self, other: &Self) -> bool {
@@ -45,7 +75,16 @@ impl SpendBudget {
         }))
     }
 
-    pub(crate) fn constrain(&self, maximum: UsdLimit) {
+    pub(crate) fn apply_limit(budget: &mut Option<Self>, limit: Option<UsdLimit>) {
+        if let Some(limit) = limit {
+            match budget {
+                Some(budget) => budget.constrain(limit),
+                None => *budget = Some(Self::new(limit)),
+            }
+        }
+    }
+
+    fn constrain(&self, maximum: UsdLimit) {
         self.0.send_modify(|state| {
             if let BudgetState::Open { limit, spent } = *state {
                 *state = BudgetState::update(if maximum < limit { maximum } else { limit }, spent);

@@ -15,9 +15,10 @@ impl LiveExecutor {
             tokio::sync::watch::Receiver<bool>,
             MessageId,
             Option<super::super::native_notice_fence::ExternalNoticeFence>,
+            Option<grapt_runtime::SpendBudget>,
         ),
     ) -> Result<Option<WakeOutcome>, ExecutionRefusal> {
-        let (execution, started, wake, shutdown, input, external_notice) = startup;
+        let (execution, started, wake, shutdown, input, external_notice, inherited_spend) = startup;
         // A block before the acknowledgement happens before the input is
         // promoted: the prompt stays admitted and queued for the Session's
         // next turn, and the block is a not-run-yet notice, not a refused
@@ -82,6 +83,7 @@ impl LiveExecutor {
                 workspace,
                 input.clone(),
                 external_notice,
+                inherited_spend,
             );
             let custody =
                 self.principals
