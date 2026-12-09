@@ -447,6 +447,6 @@ impl Dispatch {
             offset,
         )
         .await
-        .map_err(mcp_call::EffectFailure::from)
+        .map_err(|error| mcp_call::EffectFailure::from(error.to_string()))
     }
 }

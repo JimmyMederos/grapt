@@ -1124,7 +1124,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/continuation.rs",
-   "line": 606,
+   "line": 617,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",

@@ -54,11 +54,11 @@ impl SessionCalibrations {
     /// while it holds none. One measured on another target seeds it only
     /// provisionally. An unreadable notice starts conservative, as a Session
     /// without one does.
-    pub(in crate::dogfood) fn restore(
+    pub(in crate::dogfood) fn restore<E: std::fmt::Display>(
         &self,
         session: &SessionId,
         target: &ResolvedModelTarget,
-        read: impl FnOnce() -> Result<Option<TokenCalibration>, String>,
+        read: impl FnOnce() -> Result<Option<TokenCalibration>, E>,
     ) {
         let mut restored = false;
         self.update(session, |held| {
@@ -110,7 +110,7 @@ impl SessionCalibrations {
         session: &SessionId,
         confirmed: impl FnOnce(&grapt_types::PhysicalAttemptId) -> Option<u64>,
     ) {
-        let previous = super::super::lock(&self.0)
+        let previous = crate::dogfood::continuation::lock(&self.0)
             .get(session)
             .and_then(|held| held.previous.clone());
         let Some(prior) = previous else {
@@ -128,13 +128,13 @@ impl SessionCalibrations {
 
     /// Write `session`'s calibration through `write` when it is new, its target
     /// changed, or its ratio moved; nothing is written otherwise.
-    pub(in crate::dogfood) fn persist(
+    pub(in crate::dogfood) fn persist<E>(
         &self,
         session: &SessionId,
-        write: impl FnOnce(&TokenCalibration) -> Result<(), String>,
-    ) -> Result<(), String> {
+        write: impl FnOnce(&TokenCalibration) -> Result<(), E>,
+    ) -> Result<(), E> {
         let next = {
-            let sessions = super::super::lock(&self.0);
+            let sessions = crate::dogfood::continuation::lock(&self.0);
             let Some(held) = sessions.get(session) else {
                 return Ok(());
             };
@@ -198,18 +198,22 @@ mod tests {
         for _ in 0..2 {
             first.persist(&session, |durable| {
                 log.push(durable.clone());
-                Ok(())
+                Ok::<_, String>(())
             })?;
         }
         assert_eq!(log.len(), 1, "an unchanged calibration is written once");
         let next = SessionCalibrations::default();
-        next.restore(&session, &target, || Ok(log.first().cloned()));
+        next.restore(&session, &target, || {
+            Ok::<_, std::convert::Infallible>(log.first().cloned())
+        });
         let restored = next.get(&session).0.ok_or("not restored")?;
         assert_eq!((restored.confirmed, restored.estimated), (1_000, 4_000));
         let mut foreign = log.first().cloned().ok_or("written")?;
         foreign.target = CalibrationTarget::new("b".repeat(64)).ok_or("target")?;
         let other = SessionCalibrations::default();
-        other.restore(&session, &target, || Ok(Some(foreign)));
+        other.restore(&session, &target, || {
+            Ok::<_, std::convert::Infallible>(Some(foreign))
+        });
         let provisional = other.get(&session).0.ok_or("foreign seed dropped")?;
         assert!(
             provisional.provisional,
@@ -219,7 +223,9 @@ mod tests {
             (provisional.confirmed, provisional.estimated),
             (1_000, 4_000)
         );
-        other.persist(&session, |_| Err("a provisional ratio was written".into()))?;
+        other.persist(&session, |_| {
+            Err("a provisional ratio was written".to_owned())
+        })?;
         Ok(())
     }
 
@@ -247,17 +253,19 @@ mod tests {
         let mut log = Vec::new();
         first.persist(&session, |durable| {
             log.push(durable.clone());
-            Ok(())
+            Ok::<_, String>(())
         })?;
         assert!(log.is_empty());
         first.fold_last(&session, |measured| (*measured == attempt).then_some(1_000));
         first.persist(&session, |durable| {
             log.push(durable.clone());
-            Ok(())
+            Ok::<_, String>(())
         })?;
         assert_eq!(log.len(), 1, "the final call's sample was not written");
         let restarted = SessionCalibrations::default();
-        restarted.restore(&session, &target, || Ok(log.first().cloned()));
+        restarted.restore(&session, &target, || {
+            Ok::<_, std::convert::Infallible>(log.first().cloned())
+        });
         let restored = restarted.get(&session).0.ok_or("not restored")?;
         assert_eq!((restored.confirmed, restored.estimated), (1_000, 4_000));
         Ok(())

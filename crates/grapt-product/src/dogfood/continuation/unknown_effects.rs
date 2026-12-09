@@ -27,7 +27,7 @@ pub(super) fn notices(
     session: &SessionId,
     ceiling: u64,
     shown: &std::collections::BTreeSet<u64>,
-) -> Result<Vec<(u64, CodexInputItem)>, String> {
+) -> Result<Vec<(u64, CodexInputItem)>, UnknownEffectsError> {
     let ceiling = i64::try_from(ceiling).unwrap_or(i64::MAX);
     // Every terminal is classified by its decoder: an unreadable row gets an
     // unreadable notice, a readable one only when its effect is unknown.
@@ -40,7 +40,7 @@ pub(super) fn notices(
              AND type = 'session.tool.terminal.1' AND seq < ?2
              ORDER BY seq DESC"
         ))
-        .map_err(|error| error.to_string())?;
+        .map_err(UnknownEffectsError::Sqlite)?;
     let rows = statement
         .query_map((session.as_str(), ceiling), |row| {
             Ok((
@@ -48,7 +48,7 @@ pub(super) fn notices(
                 grapt_store::stored_terminal::classify(row, 1)?,
             ))
         })
-        .map_err(|error| format!("unknown effect query failed: {error}"))?;
+        .map_err(UnknownEffectsError::QueryFailed)?;
     // Streams newest first and stops at the first unshown effect past the
     // bound, so shown rows cannot crowd out an older, unshown one.
     let mut found = Vec::new();
@@ -56,8 +56,8 @@ pub(super) fn notices(
         if found.len() > MAX_NOTICES {
             break;
         }
-        let (seq, terminal) = row.map_err(|error| error.to_string())?;
-        let seq = u64::try_from(seq).map_err(|_| "unknown effect has negative sequence")?;
+        let (seq, terminal) = row.map_err(UnknownEffectsError::Sqlite)?;
+        let seq = u64::try_from(seq).map_err(UnknownEffectsError::NegativeSequence)?;
         let fact = match terminal {
             StoredTerminal::Readable(fact) => fact,
             StoredTerminal::Unreadable { call } => {
@@ -133,7 +133,10 @@ fn nested_start(
     store: &EventStore,
     session: &SessionId,
     fact: &grapt_store::event::session_tool_terminal::ToolTerminalFact,
-) -> Result<Option<grapt_store::event::session_tool_nested::NestedToolStartedFact>, String> {
+) -> Result<
+    Option<grapt_store::event::session_tool_nested::NestedToolStartedFact>,
+    UnknownEffectsError,
+> {
     let data: Option<String> = store
         .connection()
         .query_row(
@@ -150,11 +153,34 @@ fn nested_start(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|error| format!("unknown effect nested lookup failed: {error}"))?;
+        .map_err(UnknownEffectsError::NestedLookupFailed)?;
     data.map(|data| {
-        let value = serde_json::from_str(&data).map_err(|_| "nested start is not JSON")?;
+        let value = serde_json::from_str(&data).map_err(UnknownEffectsError::NestedStartJson)?;
         grapt_store::event::session_tool_nested::decode(&value)
-            .map_err(|_| "nested start is corrupt".to_owned())
+            .map_err(UnknownEffectsError::CorruptNestedStart)
     })
     .transpose()
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum UnknownEffectsError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("unknown effect query failed: {0}")]
+    QueryFailed(#[source] rusqlite::Error),
+    #[error("unknown effect nested lookup failed: {0}")]
+    NestedLookupFailed(#[source] rusqlite::Error),
+    #[error("unknown effect has negative sequence")]
+    NegativeSequence(#[source] std::num::TryFromIntError),
+    #[error("nested start is not JSON")]
+    NestedStartJson(#[source] serde_json::Error),
+    #[error("nested start is corrupt")]
+    CorruptNestedStart(#[source] grapt_store::event::session_tool_terminal::PayloadError),
+}
+
+#[cfg(test)]
+impl From<UnknownEffectsError> for String {
+    fn from(error: UnknownEffectsError) -> Self {
+        error.to_string()
+    }
 }

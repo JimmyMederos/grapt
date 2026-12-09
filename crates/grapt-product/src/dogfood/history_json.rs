@@ -149,14 +149,15 @@ impl ApplicationRead<'_, '_> {
             if let grapt_types::ContentKind::Tool { call } = held.item.kind() {
                 let individual;
                 let projection = match projections.and_then(|projections| projections.get(call)) {
-                    Some(projection) => projection.as_ref().map_err(Clone::clone)?,
+                    Some(projection) => projection.as_ref().map_err(ToString::to_string)?,
                     None => {
                         individual = continuation::project_tool(
                             self.inbox().store(),
                             self.app().executor.artifacts(),
                             session,
                             call,
-                        )?;
+                        )
+                        .map_err(|error| error.to_string())?;
                         &individual
                     }
                 };
@@ -254,7 +255,9 @@ pub(super) fn tool_state_json(
     .transpose()
     .map_err(|error| error.to_string())?;
     let public_output = if native_image_receipt(projection) {
-        image_description = tools::image::replay(&projection.output)?.0;
+        image_description = tools::image::replay(&projection.output)
+            .map_err(|error| error.to_string())?
+            .0;
         image_description.as_str()
     } else if projection.error.is_some() {
         failure_detail.unwrap_or("")
@@ -266,7 +269,9 @@ pub(super) fn tool_state_json(
     let attachments = projection
         .files
         .iter()
-        .map(|file| continuation::files::content(file, artifacts))
+        .map(|file| {
+            continuation::files::content(file, artifacts).map_err(|error| error.to_string())
+        })
         .collect::<Result<Vec<_>, _>>()?
         .join(",");
     let public_projection = if projection.error.is_some() && failure_detail.is_none() {

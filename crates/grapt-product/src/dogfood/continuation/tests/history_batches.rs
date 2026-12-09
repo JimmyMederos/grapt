@@ -63,7 +63,7 @@ fn compare(continuation: &DurableContinuation, targets: &[ToolCallId]) -> Result
                     );
                 }
             }
-            (Err(actual), Err(expected)) => assert_eq!(actual, expected),
+            (Err(actual), Err(expected)) => assert_eq!(actual.to_string(), expected),
             (actual, expected) => {
                 return Err(format!(
                     "batch differs from the individual projection: {actual:?} versus {expected:?}"
@@ -172,7 +172,7 @@ async fn br_h_batch_retains_nested_progress_files_order_and_restart() -> Result<
                 .get(target)
                 .ok_or("nested projection omitted")?
                 .as_ref()
-                .map_err(Clone::clone)?;
+                .map_err(ToString::to_string)?;
             assert_eq!(projection.files.len(), 1);
             assert_eq!(
                 projection
@@ -214,7 +214,7 @@ async fn br_h_batch_does_not_retry_a_failed_store_into_absence() -> Result<(), S
             .err()
             .ok_or("failed store became a successful projection")?;
         assert!(
-            error.contains("no such table"),
+            error.to_string().contains("no such table"),
             "the read failure lost its evidence: {error}"
         );
     }
@@ -255,7 +255,7 @@ async fn br_h_public_batch_preserves_eight_views_with_comparable_work_measuremen
                 )?;
                 assert_eq!(page.len(), targets.len());
                 for projection in page.values() {
-                    assert!(projection.as_ref().map_err(Clone::clone)?.settled);
+                    assert!(projection.as_ref().map_err(ToString::to_string)?.settled);
                 }
             }
             let elapsed = started.elapsed().as_nanos();

@@ -1,5 +1,4 @@
 //! Terminal provider usage for admission; estimated counts stay separate.
-use grapt_types::ContextFailure;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::dogfood) struct ConfirmedUsage {
@@ -37,26 +36,24 @@ pub(in crate::dogfood) fn ceiling_size(
 }
 
 #[cfg(test)]
-impl super::super::DurableContinuation {
+impl crate::dogfood::continuation::DurableContinuation {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ContextFailure> {
+    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
         let attempt = attempt.clone();
         self.read_projection(move |reader| {
             confirmed_usage_in(reader.inbox, &reader.continuation.session, &attempt)
         })
-        .map_err(|_: String| ContextFailure::CompactionFailed)
     }
 }
 
-impl super::super::ContinuationRead<'_, '_> {
+impl crate::dogfood::continuation::ContinuationRead<'_, '_> {
     pub(in crate::dogfood) fn confirmed_usage(
         &self,
         attempt: &grapt_types::PhysicalAttemptId,
-    ) -> Result<ConfirmedUsage, ContextFailure> {
+    ) -> Result<ConfirmedUsage, ConfirmedUsageError> {
         confirmed_usage_in(self.inbox, &self.continuation.session, attempt)
-            .map_err(|_| ContextFailure::CompactionFailed)
     }
 }
 
@@ -66,7 +63,7 @@ pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_session::inbox::ExposedSto
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &grapt_types::SessionId,
     attempt: &grapt_types::PhysicalAttemptId,
-) -> Result<ConfirmedUsage, String> {
+) -> Result<ConfirmedUsage, ConfirmedUsageError> {
     // The gaps are logged once at their own durable coordinates: one
     // unreadable usage row costs that observation, so the caller that
     // reports evidence says exactly which rows it could not read instead of
@@ -74,13 +71,13 @@ pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_session::inbox::ExposedSto
     // still answer.
     let observations = grapt_session::SessionHistoryStore::over(inbox.store())
         .usage_for_attempt(session, attempt)
-        .map_err(|error| error.to_string())
+        .map_err(ConfirmedUsageError::UnreadableHistory)
         .map(|(observations, omissions)| {
             crate::dogfood::history_notices::log_omissions(session, &omissions);
             observations
         })?;
     let usage = grapt_types::usage::reconcile_recorded_usage(&observations)
-        .map_err(|error| error.to_string())?;
+        .map_err(ConfirmedUsageError::ConflictingUsage)?;
     let observed = |field: Option<&grapt_types::usage::ReconciledUsageField>| {
         field
             .filter(|field| {
@@ -104,4 +101,22 @@ pub(in crate::dogfood) fn confirmed_usage_in<S: grapt_session::inbox::ExposedSto
         })
         .or(input);
     Ok(ConfirmedUsage { input, context })
+}
+
+#[cfg(test)]
+impl crate::dogfood::continuation::ReadFailure for ConfirmedUsageError {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::GatewayFailed(error)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ConfirmedUsageError {
+    #[error("{0}")]
+    UnreadableHistory(#[source] grapt_session::HistoryReadError),
+    #[error("{0}")]
+    ConflictingUsage(#[source] grapt_types::usage::UsageReconciliationError),
+    #[cfg(test)]
+    #[error("{0}")]
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
 }

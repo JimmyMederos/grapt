@@ -240,19 +240,18 @@ impl ProductCompactor {
         &self,
         settled: Result<Result<(), CompactionFailure>, InterruptionSource>,
     ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
-        let reason = match &settled {
-            Ok(Ok(())) => return settled,
-            Ok(Err(CompactionFailure::Failed(error))) => error.reason.clone(),
-            Ok(Err(
-                CompactionFailure::NoProgress { reason }
-                | CompactionFailure::Repeated { reason }
-                | CompactionFailure::DidNotFit { reason },
-            )) => reason.clone(),
-            Err(_) => String::new(),
+        let failed_compaction = match settled {
+            Ok(Ok(())) => return Ok(Ok(())),
+            Ok(Err(error)) => Ok(error),
+            Err(by) => Err(by),
         };
+        let reason = failed_compaction
+            .as_ref()
+            .map(|failure| failure.detail().into_owned())
+            .unwrap_or_default();
         let session = self.continuation.session.clone();
         let clock = self.clock.clone();
-        let aborted = settled.is_err();
+        let aborted = failed_compaction.is_err();
         let event: Result<EventId, _> = format!("evt_{}", self.ids.mint().as_str()).parse();
         let written = match event {
             Ok(event) => self
@@ -271,21 +270,14 @@ impl ProductCompactor {
                             failure,
                             created_ms: clock.now().as_millis(),
                         })
-                        .map_err(|error| error.to_string())
+                        .map_err(CompactionSettlementError::WriteFailed)
                 })
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(CompactionSettlementError::GatewayFailed)
                 .and_then(std::convert::identity),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(CompactionSettlementError::InvalidEvent(error)),
         };
-        match (settled, written) {
-            (Err(by), _) => Err(by),
-            (Ok(_), Ok(Some(_))) => Ok(Ok(())),
-            (Ok(failure), Ok(None)) => Ok(failure),
-            (Ok(_), Err(error)) => Ok(Err(failed(format!(
-                "requested compaction failed and could not settle: {error}"
-            )))),
-        }
+        finish_requested(failed_compaction, written)
     }
 
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
@@ -295,8 +287,8 @@ impl ProductCompactor {
                 .gateway
                 .exclusive(move |inbox| inbox.pending_compaction(&session))
                 .await
-                .map_err(|error| failed(error.to_string()))?
-                .map_err(|error| failed(error.to_string()))?
+                .map_err(CompactionFailure::failed_source)?
+                .map_err(CompactionFailure::failed_source)?
                 .and_then(|pending| pending.instructions)
         } else {
             None
@@ -314,7 +306,7 @@ impl ProductCompactor {
             if let Some(reason) = self
                 .continuation
                 .repeated_since_compaction()
-                .map_err(failed)?
+                .map_err(CompactionFailure::failed_source)?
             {
                 return Err(CompactionFailure::Repeated { reason });
             }
@@ -333,7 +325,10 @@ impl ProductCompactor {
         };
         // History since the retained cut that is past the read bounds is
         // summarized from its newest bounded window; the oldest is dropped.
-        let floor = self.continuation.summary_window_floor().map_err(failed)?;
+        let floor = self
+            .continuation
+            .summary_window_floor()
+            .map_err(CompactionFailure::failed_source)?;
         self.continuation.set_summary_floor(floor);
         if let Some(floor) = floor {
             crate::diagnostics::report(format!(
@@ -364,8 +359,7 @@ impl ProductCompactor {
             trigger,
             rebuilt.map(|(estimate, _)| estimate),
             server,
-        )
-        .map_err(failed)?;
+        )?;
         // The one guard: the descriptor is committed. If the context it left
         // is still at or above the proactive ceiling, or does not fit, the Step
         // stops with that error instead of compacting again at the next Step.
@@ -434,12 +428,15 @@ impl ProductCompactor {
                 Err(rejected)
                     if can_retry
                         && self.failure_cause == Some(Cause::Context)
-                        && matches!(rejected.failure, CompactionFailure::Failed(_)) =>
+                        && matches!(
+                            rejected.failure,
+                            CompactionFailure::Failed(_) | CompactionFailure::SourceFailed(_)
+                        ) =>
                 {
                     history -= history / 8;
                     let quoted = prepared
                         .requote(usize::try_from(history).unwrap_or(usize::MAX))
-                        .map_err(failed)?;
+                        .map_err(CompactionFailure::failed_source)?;
                     if !quoted {
                         return Err(failed(
                             "the provider refused the summary as a context overflow and it cannot be made smaller",
@@ -488,9 +485,7 @@ impl ProductCompactor {
             .admission_diagnosis
             .rebuilt_estimate(&rebuilt, budget)
             .map_err(|failure| {
-                failed(format!(
-                    "rebuilt coding request accounting failed: {failure:?}"
-                ))
+                CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
             })?;
         match estimate {
             Some(estimate) => Ok(Some(estimate)),
@@ -502,9 +497,9 @@ impl ProductCompactor {
         }
     }
 
-    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, String> {
+    fn capture(&self, text: &str) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
         let bound = CaptureBound::new(retained::MAX_SUMMARY_BYTES, 4096)
-            .ok_or("summary capture bound invalid")?;
+            .ok_or(CompactionCommitError::InvalidCaptureBound)?;
         let artifact = self
             .continuation
             .artifacts
@@ -514,18 +509,21 @@ impl ProductCompactor {
                 ArtifactKind::CapturedOutput,
                 Sensitivity::Ordinary,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(CompactionCommitError::CaptureFailed)?;
         if !artifact.disposition().is_complete() {
-            return Err("summary capture was truncated".to_owned());
+            return Err(CompactionCommitError::TruncatedSummary);
         }
         Ok(artifact.reference().clone())
     }
 
     /// A provider compaction's retained item states: secret-bearing, never
     /// displayed, and bounded like the items they carry.
-    fn capture_provider(&self, text: &str) -> Result<grapt_types::ArtifactRef, String> {
+    fn capture_provider(
+        &self,
+        text: &str,
+    ) -> Result<grapt_types::ArtifactRef, CompactionCommitError> {
         let bound = CaptureBound::new(retained::MAX_PROVIDER_SUMMARY_BYTES, 4096)
-            .ok_or("provider compaction capture bound invalid")?;
+            .ok_or(CompactionCommitError::InvalidProviderCaptureBound)?;
         let artifact = self
             .continuation
             .artifacts
@@ -535,9 +533,9 @@ impl ProductCompactor {
                 ArtifactKind::CapturedOutput,
                 Sensitivity::SecretBearing,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(CompactionCommitError::CaptureFailed)?;
         if !artifact.disposition().is_complete() {
-            return Err("provider compaction capture was truncated".to_owned());
+            return Err(CompactionCommitError::TruncatedProviderSummary);
         }
         Ok(artifact.reference().clone())
     }
@@ -555,7 +553,7 @@ impl ProductCompactor {
         trigger: CompactionTrigger,
         rebuilt_estimate: Option<u64>,
         server: Option<retained::ServerOutcome>,
-    ) -> Result<(), String> {
+    ) -> Result<(), CompactionCommitError> {
         let (summary, text, summary_bytes) = match summary {
             CommittedSummary::Text(text) => (
                 CompactionSummary::ClientReadable {
@@ -589,7 +587,7 @@ impl ProductCompactor {
         let retained_bytes = prepared
             .retained_bytes
             .checked_add(summary_bytes)
-            .ok_or("retained byte count overflowed")?;
+            .ok_or(CompactionCommitError::RetainedByteOverflow)?;
         prepared.selection.admission =
             self.admission_diagnosis.matching(trigger).map(|diagnosis| {
                 retained::AdmissionDiagnosis {
@@ -604,11 +602,11 @@ impl ProductCompactor {
             });
         let selection = self.capture(&prepared.selection.encode().to_string())?;
         let window = ContextWindowId::new(self.ids.mint().as_str())
-            .ok_or("context window identity invalid")?;
+            .ok_or(CompactionCommitError::InvalidWindowId)?;
         let target_epoch = prepared
             .source_epoch
             .next()
-            .ok_or("context epoch exhausted")?;
+            .ok_or(CompactionCommitError::EpochExhausted)?;
         let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
             id,
             source_session: self.continuation.session.clone(),
@@ -617,7 +615,7 @@ impl ProductCompactor {
             target_epoch,
             trigger,
             retention_policy: RetentionPolicyVersion::new(retained::RETENTION_POLICY)
-                .ok_or("retention policy invalid")?,
+                .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
             summary,
             retained: RetainedHistory::DeterministicSelection {
                 descriptor: selection.clone(),
@@ -625,10 +623,10 @@ impl ProductCompactor {
             baseline: selection.clone(),
             next_request: NextRequestRef::new(step, selection),
         })
-        .map_err(|error| format!("compaction descriptor refused: {error:?}"))?;
+        .map_err(CompactionCommitError::DescriptorRefused)?;
         let event: EventId = format!("evt_{}", self.ids.mint().as_str())
             .parse()
-            .map_err(|error| format!("descriptor event identity: {error}"))?;
+            .map_err(CompactionCommitError::InvalidDescriptorEvent)?;
         let commit = DescriptorCommit {
             session: self.continuation.session.clone(),
             event,
@@ -640,11 +638,10 @@ impl ProductCompactor {
             hub: self.hub.clone(),
         };
         crate::dogfood::read_projection::blocking(|| {
-            self.continuation
-                .gateway
-                .exclusive_blocking(move |inbox| commit.record(inbox))
-        })
-        .map_err(|error| error.to_string())?
+            self.continuation.gateway.exclusive_blocking(move |inbox| {
+                commit.record(inbox).map_err(CompactionCommitError::from)
+            })
+        })?
     }
 }
 
@@ -713,9 +710,169 @@ fn failed(reason: impl Into<String>) -> CompactionFailure {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum AccountingError {
+    #[error("summary accounting failed: {0:?}")]
+    Summary(grapt_types::ContextFailure),
+    #[error("rebuilt coding request accounting failed: {0:?}")]
+    Rebuilt(grapt_types::ContextFailure),
+}
+
+fn finish_requested(
+    failure: Result<CompactionFailure, InterruptionSource>,
+    written: Result<Option<grapt_session::inbox::PendingCompaction>, CompactionSettlementError>,
+) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+    match (failure, written) {
+        (Err(by), _) => Err(by),
+        (Ok(_), Ok(Some(_))) => Ok(Ok(())),
+        (Ok(failure), Ok(None)) => Ok(Err(failure)),
+        (Ok(failure), Err(error)) => Ok(Err(CompactionFailure::settlement_failed(
+            failure,
+            RequestedCompactionSettlementError(error),
+        ))),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("requested compaction failed and could not settle: {0}")]
+struct RequestedCompactionSettlementError(#[source] CompactionSettlementError);
+
+#[derive(Debug, thiserror::Error)]
+enum CompactionSettlementError {
+    #[error("{0}")]
+    WriteFailed(#[source] grapt_session::inbox::InboxError),
+    #[error("{0}")]
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    InvalidEvent(#[source] grapt_types::IdError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CompactionCommitError {
+    #[error("{0}")]
+    CaptureFailed(#[source] grapt_store::artifact::CaptureError),
+    #[error("{0}")]
+    GatewayFailed(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    DescriptorCommitFailed(#[from] descriptor_commit::DescriptorCommitError),
+    #[error("summary capture bound invalid")]
+    InvalidCaptureBound,
+    #[error("summary capture was truncated")]
+    TruncatedSummary,
+    #[error("provider compaction capture bound invalid")]
+    InvalidProviderCaptureBound,
+    #[error("provider compaction capture was truncated")]
+    TruncatedProviderSummary,
+    #[error("retained byte count overflowed")]
+    RetainedByteOverflow,
+    #[error("context window identity invalid")]
+    InvalidWindowId,
+    #[error("context epoch exhausted")]
+    EpochExhausted,
+    #[error("retention policy invalid")]
+    InvalidRetentionPolicy,
+    #[error("compaction descriptor refused: {0:?}")]
+    DescriptorRefused(grapt_types::ContextFailure),
+    #[error("descriptor event identity: {0}")]
+    InvalidDescriptorEvent(#[source] grapt_types::IdError),
+}
+
+impl From<CompactionCommitError> for CompactionFailure {
+    fn from(error: CompactionCommitError) -> Self {
+        Self::commit_failed(error)
+    }
+}
+
 #[cfg(test)]
 mod settle_tests {
     use super::*;
+
+    #[test]
+    fn requested_compaction_keeps_both_write_failures() -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::inbox::InboxError;
+        use std::error::Error;
+
+        let commit = CompactionFailure::from(CompactionCommitError::from(
+            descriptor_commit::DescriptorCommitError::CommitFailed(rusqlite::Error::InvalidQuery),
+        ));
+        let write = CompactionSettlementError::WriteFailed(InboxError::Sqlite(
+            rusqlite::Error::QueryReturnedNoRows,
+        ));
+        let result = finish_requested(Ok(commit), Err(write));
+        let Ok(Err(failure)) = result else {
+            return Err("expected requested compaction to fail".into());
+        };
+        assert_eq!(
+            failure.to_string(),
+            "history compaction failed: requested compaction failed and could not settle: \
+             sqlite: Query returned no rows"
+        );
+        let CompactionFailure::SettlementFailed { ref prior, .. } = failure else {
+            return Err("runtime lost the settlement failure".into());
+        };
+        assert!(matches!(**prior, CompactionFailure::CommitFailed(_)));
+        assert!(matches!(
+            prior
+                .source()
+                .and_then(|error| error.downcast_ref::<CompactionCommitError>()),
+            Some(CompactionCommitError::DescriptorCommitFailed(
+                descriptor_commit::DescriptorCommitError::CommitFailed(
+                    rusqlite::Error::InvalidQuery
+                )
+            ))
+        ));
+        assert!(matches!(
+            failure
+                .source()
+                .and_then(|error| error.source())
+                .and_then(|error| error.downcast_ref::<CompactionSettlementError>()),
+            Some(CompactionSettlementError::WriteFailed(InboxError::Sqlite(
+                rusqlite::Error::QueryReturnedNoRows
+            )))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_commit_failure_keeps_the_exclusive_job_cause(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_store::gateway::GatewayError;
+        use std::error::Error;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fixture =
+            crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
+        let gateway = fixture.gateway();
+        let entered = Arc::new(AtomicBool::new(false));
+        let job_entered = Arc::clone(&entered);
+        let result: Result<(), GatewayError> = gateway.exclusive_blocking(move |_| {
+            job_entered.store(true, Ordering::Relaxed);
+            panic!("fixture exclusive job panicked");
+        });
+        let refusal = result
+            .err()
+            .ok_or("the gateway suppressed the exclusive job panic")?;
+        assert!(entered.load(Ordering::Relaxed));
+        assert_eq!(refusal, GatewayError::ExclusivePanicked);
+        let reason = refusal.to_string();
+        let failure = CompactionFailure::from(CompactionCommitError::from(refusal));
+        let commit = failure
+            .source()
+            .and_then(|cause| cause.downcast_ref::<CompactionCommitError>())
+            .ok_or("runtime lost the commit error")?;
+        assert!(matches!(
+            commit,
+            CompactionCommitError::GatewayFailed(GatewayError::ExclusivePanicked)
+        ));
+        assert_eq!(
+            commit
+                .source()
+                .and_then(|cause| cause.downcast_ref::<GatewayError>()),
+            Some(&GatewayError::ExclusivePanicked)
+        );
+        assert_eq!(commit.to_string(), reason);
+        Ok(())
+    }
 
     /// An interrupt that lands once a summary that did not fit is committed,
     /// as one during PostCompact does, keeps the committed outcome and the

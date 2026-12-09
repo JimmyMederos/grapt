@@ -22,7 +22,7 @@ pub(super) fn project(
     tool: &str,
     call: &ToolCallId,
     output: &CodexToolText,
-) -> Result<CodexToolText, String> {
+) -> Result<CodexToolText, ShellPreviewError> {
     project_str(tool, call, output.as_str())
 }
 
@@ -30,7 +30,7 @@ pub(super) fn project_str(
     tool: &str,
     call: &ToolCallId,
     raw: &str,
-) -> Result<CodexToolText, String> {
+) -> Result<CodexToolText, ShellPreviewError> {
     // Off-mode shell results retain the established plain model contract;
     // the immutable artifact still records HarnessOnly for history and UI.
     let receipt = (tool == "shell")
@@ -44,7 +44,7 @@ pub(super) fn project_str(
     let text = plain.unwrap_or(raw);
     let is_shell = is_shell_tool(tool);
     if !is_previewed_tool(tool) || text.len() <= MAX_BYTES {
-        return CodexToolText::try_new(text.to_owned()).map_err(|error| error.to_string());
+        return CodexToolText::try_new(text.to_owned()).map_err(ShellPreviewError::from);
     }
     let identity = (call.as_str().len() <= INLINE_ID_BYTES)
         .then(|| serde_json::json!(call.as_str()).to_string())
@@ -72,7 +72,20 @@ pub(super) fn project_str(
         tail - head, text.len()
     );
     CodexToolText::try_new(format!("{}{marker}{}", &text[..head], &text[tail..]))
-        .map_err(|e| e.to_string())
+        .map_err(ShellPreviewError::from)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ShellPreviewError {
+    #[error("{0}")]
+    TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
+}
+
+#[cfg(test)]
+impl From<ShellPreviewError> for String {
+    fn from(error: ShellPreviewError) -> Self {
+        error.to_string()
+    }
 }
 
 #[cfg(test)]

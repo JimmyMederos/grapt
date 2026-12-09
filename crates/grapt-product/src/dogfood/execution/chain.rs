@@ -330,7 +330,7 @@ impl LiveLocation {
             Arc::clone(&self.terminals),
         )
         .await
-        .map_err(|reason| self.refused(session, reason))?;
+        .map_err(|error| self.refused(session, error.to_string()))?;
         Ok(DurableContinuation::new(
             opening.gateway.clone(),
             Arc::clone(&self.tool_artifacts),
