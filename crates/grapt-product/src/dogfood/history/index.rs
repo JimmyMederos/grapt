@@ -82,7 +82,6 @@ fn selected(raw: (i64, Option<String>, i64)) -> Result<PublicRow, RecoveryPointE
 /// It is recognised at the selection boundary and skipped, because the gap is
 /// already reported by the page's span scan and refusing the page would hide
 /// every other message on it.
-const UNREADABLE_OPENING: &str = "public history opening is unreadable";
 
 /// Rows beyond the requested page one read may skip while refilling it.
 ///
@@ -530,7 +529,7 @@ pub(crate) enum RecoveryPointError {
     NegativeSequence(#[source] std::num::TryFromIntError),
     #[error("public history source is invalid")]
     InvalidPublicSource,
-    #[error("{UNREADABLE_OPENING}")]
+    #[error("public history opening is unreadable")]
     UnreadableAssistantOpening,
     #[error("public history row at {0} has no bounded identity")]
     MissingPublicIdentity(u64),

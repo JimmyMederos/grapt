@@ -761,7 +761,6 @@
       "const MAX_MAIL_NOTIFICATIONS_PER_STEP": 1,
       "const MAX_MAIL_PRESENTATION_ROWS": 1,
       "const MAX_MAIL_STEP_BYTES": 1,
-      "enum MailPresentationError": 1,
       "fn append_mail_page": 1,
       "fn notification": 1,
       "impl MailWake::fn actionable_change": 1,

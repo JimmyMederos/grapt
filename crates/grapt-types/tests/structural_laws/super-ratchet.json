@@ -91,35 +91,17 @@
     "crates/grapt-product/src/dogfood/connections/project_approval.rs": {
       "super::super": 1
     },
-    "crates/grapt-product/src/dogfood/continuation/admission/persisted.rs": {
-      "super::super": 2
-    },
     "crates/grapt-product/src/dogfood/continuation/admission/request_diagnostics.rs": {
       "super::super": 2
     },
     "crates/grapt-product/src/dogfood/continuation/admission/summary.rs": {
       "super::super": 7
     },
-    "crates/grapt-product/src/dogfood/continuation/admission/usage.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/dogfood/continuation/compaction.rs": {
       "super::super": 8
     },
-    "crates/grapt-product/src/dogfood/continuation/compaction/plans.rs": {
-      "super::super": 3
-    },
     "crates/grapt-product/src/dogfood/continuation/compaction/summary_call.rs": {
       "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/continuation/history_tool/decoded.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/continuation/history_tool/source.rs": {
-      "super::super": 1
-    },
-    "crates/grapt-product/src/dogfood/continuation/summarization/preparation_error.rs": {
-      "super::super": 3
     },
     "crates/grapt-product/src/dogfood/execution/durable_history.rs": {
       "super::super": 1
