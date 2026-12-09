@@ -209,14 +209,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             FallbackPolicy::Outage
         };
         let trace = self.source.provider_fallback(policy)?;
-        grapt_tools::diagnostics::report(format!(
-            "provider-fallback {}",
-            serde_json::json!({
-                "status": trace.status,
-                "from": { "provider": trace.from.provider.as_str(), "model": trace.from.model.as_str() },
-                "to": { "provider": trace.to.provider.as_str(), "model": trace.to.model.as_str() },
-            })
-        ));
+        grapt_tools::diagnostics::report(format!("provider-fallback {trace}"));
         Some(AttemptDecision::Fallback(trace))
     }
 
