@@ -5,6 +5,7 @@
 mod bypass_preset;
 #[path = "../contracts.rs"]
 mod contracts;
+mod documents;
 #[path = "../ephemeral.rs"]
 mod ephemeral;
 #[path = "../executable_preparation.rs"]

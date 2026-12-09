@@ -505,7 +505,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 705,
+   "line": 713,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",
@@ -2953,7 +2953,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 211,
+   "line": 217,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -2970,7 +2970,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 223,
+   "line": 229,
    "function": "live_owners",
    "guard": "self.state",
    "kind": "std-lock",
@@ -2987,7 +2987,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 275,
+   "line": 281,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3004,7 +3004,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 347,
+   "line": 353,
    "function": "processes_requested",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3021,7 +3021,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 360,
+   "line": 366,
    "function": "release_admission",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3038,7 +3038,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 424,
+   "line": 430,
    "function": "drop",
    "guard": "self.slot.state",
    "kind": "std-lock",
@@ -3055,7 +3055,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 466,
+   "line": 472,
    "function": "slot",
    "guard": "self.0",
    "kind": "std-lock",
@@ -3072,7 +3072,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 498,
+   "line": 506,
    "function": "reserve_idle",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3089,7 +3089,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 528,
+   "line": 538,
    "function": "reserve_stop",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3106,7 +3106,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 566,
+   "line": 578,
    "function": "reserve",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3123,7 +3123,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 710,
+   "line": 722,
    "function": "cancel_waiters",
    "guard": "self.0",
    "kind": "std-lock",
@@ -3140,7 +3140,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 718,
+   "line": 730,
    "function": "cancel_waiters",
    "guard": "slot.state",
    "kind": "std-lock",
@@ -3157,7 +3157,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody.rs",
-   "line": 783,
+   "line": 795,
    "function": "take_capacity",
    "guard": "self.capacity",
    "kind": "std-lock",
@@ -3208,7 +3208,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody/interrupt_tests.rs",
-   "line": 119,
+   "line": 117,
    "function": "idle_release_keeps_a_successor_reservation_closed",
    "guard": "observed",
    "kind": "std-lock",
@@ -3225,7 +3225,7 @@
   },
   {
    "file": "crates/grapt-product/src/dogfood/wake_custody/interrupt_tests.rs",
-   "line": 124,
+   "line": 122,
    "function": "idle_release_keeps_a_successor_reservation_closed",
    "guard": "probe",
    "kind": "std-lock",

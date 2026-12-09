@@ -36,6 +36,7 @@ grapt-api = { path = "../grapt-api" }
 grapt-client = { path = "../grapt-client", features = ["async-http", "remote-tls"] }
 grapt-schema = { path = "../grapt-schema" }
 grapt-service = { path = "../grapt-service" }
+grapt-tools = { path = "../grapt-tools" }
 grapt-types = { path = "../grapt-types" }
 http = "1"
 sha2 = { workspace = true }

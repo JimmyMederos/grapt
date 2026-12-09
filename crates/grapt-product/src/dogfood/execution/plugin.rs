@@ -17,6 +17,10 @@ pub(in crate::dogfood) enum HookError {
     Record(#[from] InboxAccessError<grapt_runtime::SessionPortError>),
     #[error("{0}")]
     Child(#[from] InboxAccessError<grapt_session::subagent::service::SubagentError>),
+    #[error("{0}")]
+    Policy(#[from] crate::dogfood::permission_preset::EffectivePolicyError),
+    #[error("Session hook preparation failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
     #[error("Session hook directory is unreadable: {0}")]
     Directory(#[source] std::io::Error),
     #[error("{0}")]
@@ -132,22 +136,16 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
     ) -> Result<(), HookError> {
-        let record = self.location.access.record(session).await?;
-        let root =
-            std::fs::canonicalize(record.placement.directory()).map_err(HookError::Directory)?;
-        let runtime =
-            self.location
-                .load_hooks(&root)?
-                .with_notices(super::super::hooks::NoticeContext {
-                    gateway: self.location.access.gateway(),
-                    ids: Arc::clone(&self.ids),
-                    clock: Arc::clone(&self.clock),
-                    scope: grapt_session::notice::LifecycleHookScope::Session,
-                });
-        runtime
-            .waiting_for_input(session, None)
-            .await
-            .map_err(|error| HookError::Waiting(error.to_string()))
+        if let Some(runtime) = self
+            .mode_hooks(session, grapt_session::notice::LifecycleHookScope::Session)
+            .await?
+        {
+            runtime
+                .waiting_for_input(session, None)
+                .await
+                .map_err(|error| HookError::Waiting(error.to_string()))?;
+        }
+        Ok(())
     }
 
     fn plugin_hooks(

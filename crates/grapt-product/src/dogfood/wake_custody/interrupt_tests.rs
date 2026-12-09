@@ -89,11 +89,9 @@ async fn restart_timeout_and_cancellation_release_capacity_without_a_success_ack
 }
 
 #[test]
-fn idle_release_keeps_a_successor_reservation_closed() -> Result<(), String> {
+fn idle_release_keeps_a_successor_reservation_closed() -> Result<(), Box<dyn Error + Send + Sync>> {
     let slots = Arc::new(WakeSlots::default());
-    let session = "ses_idle_handoff"
-        .parse::<SessionId>()
-        .map_err(|error| error.to_string())?;
+    let session = "ses_idle_handoff".parse::<SessionId>()?;
     let mut first = slots.reserve_idle(&session)?;
     let slot = Arc::clone(&first.slot);
     let probe = Arc::new(Mutex::new(None));
@@ -109,11 +107,11 @@ fn idle_release_keeps_a_successor_reservation_closed() -> Result<(), String> {
                 contender
                     .reserve_idle(&target)
                     .map(Some)
-                    .map_err(String::from)
+                    .map_err(Box::<dyn Error + Send + Sync>::from)
             }
             Err(std::sync::TryLockError::WouldBlock) => Ok(None),
             Err(std::sync::TryLockError::Poisoned(_)) => {
-                Err("idle handoff state was poisoned".to_owned())
+                Err("idle handoff state was poisoned".into())
             }
         };
         *observed.lock().unwrap_or_else(|p| p.into_inner()) = Some(replacement);

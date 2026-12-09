@@ -9,7 +9,19 @@ pub(crate) struct AttachedSession {
     pub(crate) cwd: String,
     pub(crate) catalog: Catalog,
     pub(crate) model: ModelRef,
-    pub(crate) mode: String,
+    pub(crate) agent: String,
+    pub(crate) session_mode: grapt_types::SessionMode,
+}
+
+impl AttachedSession {
+    pub(crate) fn options(&self) -> Vec<Value> {
+        self.catalog
+            .options(&self.model, self.session_mode.as_str(), &self.agent)
+    }
+
+    pub(crate) fn modes(&self) -> Value {
+        Catalog::mode_state(self.session_mode.as_str())
+    }
 }
 
 #[derive(Debug, Clone)]

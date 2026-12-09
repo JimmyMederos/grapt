@@ -45,6 +45,9 @@ impl Dispatch {
                     .map_err(mcp_call::EffectFailure::caused_by)
             }
             EffectTarget::Plan => Ok(plan::ACKNOWLEDGEMENT.as_bytes().to_vec()),
+            EffectTarget::PlanGit(inspection) => {
+                plan_mode::run_git(&self.root, inspection, cancellation).await
+            }
             EffectTarget::CodeMode { request, nested } => {
                 codemode::run(
                     request,
