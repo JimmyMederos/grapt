@@ -8,6 +8,7 @@ use grapt_tools::pdf::{
 use serde_json::{json, Value};
 
 const PDF: &[u8] = include_bytes!("fixtures/pdf/pages.pdf");
+const ENCRYPTED_PDF: &[u8] = include_bytes!("fixtures/pdf/locked.pdf");
 const NOTEBOOK: &[u8] = include_bytes!("fixtures/notebook/cells.ipynb");
 
 #[test]
@@ -67,7 +68,7 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
     let second = PageRange::parse("2")?;
     let first = PageRange::parse("1")?;
     let zip_bomb = compress(&vec![b' '; MAX_DECODED_BYTES + 1])?;
-    let fixture = two_pages(&zip_bomb, b"1 0 R", false)?;
+    let fixture = two_pages(&zip_bomb, false)?;
     assert_eq!(read_pages(&fixture, &first)?[0].text, "");
     assert!(matches!(
         read_pages(&fixture, &second),
@@ -75,7 +76,7 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
     ));
 
     let one_stream = compress(&vec![b' '; MAX_DECODED_BYTES / 2 + 1])?;
-    let combined = two_pages(&one_stream, b"1 0 R", true)?;
+    let combined = two_pages(&one_stream, true)?;
     assert!(matches!(
         read_pages(&combined, &second),
         Err(PdfError::StreamBudgetExceeded)
@@ -83,7 +84,7 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
 
     let mut truncated = compress(b"q Q")?;
     truncated.pop();
-    let malformed = two_pages(&truncated, b"1 0 R", false)?;
+    let malformed = two_pages(&truncated, false)?;
     assert!(matches!(
         read_pages(&malformed, &second),
         Err(PdfError::Malformed(_))
@@ -92,9 +93,8 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
         read_pages(&malformed[..malformed.len() - 8], &first),
         Err(PdfError::Malformed(_))
     ));
-    let encrypted = two_pages(&one_stream, b"1 0 R /Encrypt 6 0 R", false)?;
     assert!(matches!(
-        read_pages(&encrypted, &first),
+        read_pages(ENCRYPTED_PDF, &first),
         Err(PdfError::Encrypted)
     ));
     assert!(matches!(
@@ -110,7 +110,7 @@ fn compress(content: &[u8]) -> std::io::Result<Vec<u8>> {
     encoder.finish()
 }
 
-fn two_pages(stream: &[u8], root: &[u8], repeated: bool) -> std::io::Result<Vec<u8>> {
+fn two_pages(stream: &[u8], repeated: bool) -> std::io::Result<Vec<u8>> {
     let mut pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets = vec![0];
     let contents = if repeated { "[5 0 R 5 0 R]" } else { "5 0 R" };
@@ -140,9 +140,11 @@ fn two_pages(stream: &[u8], root: &[u8], repeated: bool) -> std::io::Result<Vec<
     for offset in offsets.iter().skip(1) {
         writeln!(pdf, "{offset:010} 00000 n ")?;
     }
-    write!(pdf, "trailer\n<< /Size {} /Root ", offsets.len())?;
-    pdf.extend_from_slice(root);
-    writeln!(pdf, " >>\nstartxref\n{start}\n%%EOF")?;
+    writeln!(
+        pdf,
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF",
+        offsets.len()
+    )?;
     Ok(pdf)
 }
 
