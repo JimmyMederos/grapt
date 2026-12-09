@@ -5,7 +5,6 @@ impl LiveExecutor {
     pub async fn run(
         &self,
         session: SessionId,
-        _admission_seq: u64,
         principal: SealedPrincipal,
         agent: AgentId,
         startup: (
@@ -24,8 +23,7 @@ impl LiveExecutor {
         // next turn, and the block is a not-run-yet notice, not a refused
         // prompt (the oracle keeps it pending too).
         let observed_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut wake_cancelled = wake.cancellation();
-        let restarting = wake.restarting();
+        let (mut wake_cancelled, restarting) = (wake.cancellation(), wake.restarting());
         let entered = async {
             let Some(mut wake) = wake
                 .enter(&session, &started, shutdown)

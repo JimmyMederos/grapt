@@ -213,7 +213,28 @@ struct PromptRun {
 }
 
 impl PromptRun {
+    fn validate_target(&self) -> Result<(), crate::CommandError> {
+        if self.output_schema.is_some() && self.output != OutputMode::Text {
+            return Err(crate::CommandError::OutputSchemaFormat);
+        }
+        if self.mode.ephemeral
+            && (!matches!(&self.connection, ConnectionChoice::Embedded { .. })
+                || self.selector != SessionSelector::New
+                || self.fork
+                || self.mode.background
+                || self.mode.resident
+                || self.worktree.is_some())
+        {
+            return Err(crate::CommandError::EphemeralTarget);
+        }
+        Ok(())
+    }
+
     async fn execute(self, limits: CliLimits, host: &Host) -> u8 {
+        let mut sink = output_sink(self.output, limits);
+        if let Err(error) = self.validate_target() {
+            return diagnostic_exit(&mut sink, ExitClass::Usage, &error);
+        }
         let Self {
             connection,
             selector,
@@ -223,7 +244,6 @@ impl PromptRun {
             files,
             output_schema,
             title,
-            output,
             reasoning,
             reasoning_effort,
             selection,
@@ -240,29 +260,8 @@ impl PromptRun {
                     background,
                     resident,
                 },
+            ..
         } = self;
-        let mut sink = output_sink(output, limits);
-        if output_schema.is_some() && output != OutputMode::Text {
-            return diagnostic_exit(
-                &mut sink,
-                ExitClass::Usage,
-                &crate::CommandError::OutputSchemaFormat,
-            );
-        }
-        if ephemeral
-            && (!matches!(&connection, ConnectionChoice::Embedded { .. })
-                || selector != SessionSelector::New
-                || fork
-                || background
-                || resident
-                || worktree.is_some())
-        {
-            return diagnostic_exit(
-                &mut sink,
-                ExitClass::Usage,
-                &crate::CommandError::EphemeralTarget,
-            );
-        }
         let inputs = match inputs::PreparedInputs::prepare(images, files, output_schema).await {
             Ok(inputs) => inputs,
             Err(error) => return diagnostic_exit(&mut sink, error.exit_class(), &error),

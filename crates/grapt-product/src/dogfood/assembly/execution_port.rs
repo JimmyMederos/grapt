@@ -33,7 +33,6 @@ impl ExecutionPort for LiveExecutor {
                 external_notice,
                 inherited_spend,
                 session,
-                admission_seq,
                 input,
                 interrupted,
                 principal,
@@ -43,7 +42,6 @@ impl ExecutionPort for LiveExecutor {
             LiveExecutor::run(
                 self,
                 session,
-                admission_seq,
                 principal,
                 agent,
                 (

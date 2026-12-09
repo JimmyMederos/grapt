@@ -32,7 +32,6 @@ pub(super) struct ExecutionRequest {
     pub(super) external_notice: Option<ExternalNoticeFence>,
     pub(super) inherited_spend: Option<grapt_runtime::SpendBudget>,
     pub(super) session: SessionId,
-    pub(super) admission_seq: u64,
     pub(super) input: MessageId,
     pub(super) interrupted: watch::Receiver<bool>,
     pub(super) principal: SealedPrincipal,

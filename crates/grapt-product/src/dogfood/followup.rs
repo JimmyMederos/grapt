@@ -714,7 +714,6 @@ async fn drive(
                         external_notice: None,
                         inherited_spend: pending.inherited_spend.take(),
                         session: run.child,
-                        admission_seq: run.admitted_seq,
                         input: run.input,
                         interrupted: cancelled,
                         principal,
