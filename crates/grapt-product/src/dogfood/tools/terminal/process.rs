@@ -722,13 +722,13 @@ pub(super) enum ProcessCleanup {
     MacOs(#[source] macos::MacCensusError),
     #[cfg(windows)]
     #[error("{0}")]
-    WindowsJob(#[source] Arc<crate::dogfood::process_control::ShellCleanupError>),
+    Job(#[source] Arc<crate::dogfood::process_control::ShellCleanupError>),
     #[cfg(windows)]
     #[error("{0}")]
-    WindowsShim(#[source] Arc<crate::dogfood::tools::terminal::windows_shim::ShimError>),
+    Shim(#[source] Arc<crate::dogfood::tools::terminal::windows_shim::ShimError>),
     #[cfg(windows)]
     #[error("{0}")]
-    WindowsReport(String),
+    CleanupReport(String),
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     #[error("descendant cleanup after exit is unavailable on this platform")]
     Unsupported,

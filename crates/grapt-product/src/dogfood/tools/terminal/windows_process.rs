@@ -152,12 +152,12 @@ impl Control {
         };
         let evidence = match (&settling.failure, &self.child) {
             (Some(failure), _) => {
-                Evidence::Unconfirmed(ProcessCleanup::WindowsJob(Arc::clone(failure)))
+                Evidence::Unconfirmed(ProcessCleanup::Job(Arc::clone(failure)))
             }
             (None, Child::Pipes { job, .. }) => match job.exited() {
                 Ok(true) => Evidence::Confirmed,
                 Ok(false) => Evidence::Pending,
-                Err(error) => Evidence::Unconfirmed(ProcessCleanup::WindowsJob(Arc::new(error))),
+                Err(error) => Evidence::Unconfirmed(ProcessCleanup::Job(Arc::new(error))),
             },
             (None, Child::Terminal { link, .. }) => match link.heard() {
                 windows_shim::Heard::Nothing => Evidence::Pending,
@@ -166,12 +166,12 @@ impl Control {
                         Evidence::Pending => Evidence::Pending,
                         Evidence::Confirmed => Evidence::Confirmed,
                         Evidence::Unconfirmed(detail) => {
-                            Evidence::Unconfirmed(ProcessCleanup::WindowsReport(detail))
+                            Evidence::Unconfirmed(ProcessCleanup::CleanupReport(detail))
                         }
                     }
                 }
                 windows_shim::Heard::Closed(reason) => {
-                    Evidence::Unconfirmed(ProcessCleanup::WindowsShim(reason))
+                    Evidence::Unconfirmed(ProcessCleanup::Shim(reason))
                 }
             },
         };
@@ -182,9 +182,9 @@ impl Control {
                     Ok(active) => windows_job::unconfirmed(active),
                     Err(error) => error,
                 };
-                ProcessCleanup::WindowsJob(Arc::new(error))
+                ProcessCleanup::Job(Arc::new(error))
             }
-            Child::Terminal { .. } => ProcessCleanup::WindowsReport(
+            Child::Terminal { .. } => ProcessCleanup::CleanupReport(
                 "terminal shim did not report job-wide exit; its capacity stays reserved".into(),
             ),
         }) else {
