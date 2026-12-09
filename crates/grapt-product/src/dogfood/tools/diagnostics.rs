@@ -1,9 +1,12 @@
 //! Bounded diagnostic observations of published bytes, after edit receipts commit.
 mod config;
+pub(super) mod navigation;
 mod process;
 mod protocol;
 use super::*;
 pub(super) use config::Settings;
+pub(super) use process::Pool;
+pub(in crate::dogfood) use process::ShutdownError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -28,7 +31,7 @@ pub(super) struct Context<'a> {
     pub credentials: &'a [String],
     pub settings: Result<Settings, config::SettingsError>,
     pub cancellation: &'a ToolCancellation,
-    pub process_owner: Option<(&'a Arc<TerminalRegistry>, &'a SessionId)>,
+    pub pool: &'a Pool,
 }
 
 pub(super) struct Images(Vec<(PathBuf, Vec<u8>)>, usize);
@@ -111,15 +114,36 @@ impl Context<'_> {
             if entry.disabled {
                 continue;
             }
+            let candidates: Vec<_> = images
+                .0
+                .iter()
+                .filter(|(path, _)| matches(path, entry))
+                .cloned()
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            let root = self.root.to_path_buf();
+            let configuration = entry.clone();
+            let prepared = tokio::task::spawn_blocking(move || {
+                candidates
+                    .into_iter()
+                    .map(|(path, bytes)| {
+                        document(&root, &path, &bytes, &configuration)
+                            .map_err(|error| (path, error))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
             let mut documents = Vec::new();
-            for (path, bytes) in &images.0 {
-                if !matches(path, entry) {
-                    continue;
-                }
-                match document(self.root, path, bytes, entry) {
-                    Ok(document) => documents.push(document),
-                    Err(reason) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
-                }
+            match prepared {
+                Ok(prepared) => for document in prepared {
+                    match document {
+                        Ok(document) => documents.push(document),
+                        Err((path, reason)) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
+                    }
+                },
+                Err(reason) => feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":ObservationError::ReadTask(reason).to_string()})),
             }
             if documents.is_empty() {
                 continue;
@@ -134,16 +158,34 @@ impl Context<'_> {
             };
             match results {
                 Ok(results) => {
-                    for (document, mut result) in documents.iter().zip(results) {
+                    let root = self.root.to_path_buf();
+                    let verified = tokio::task::spawn_blocking(move || {
+                        documents
+                            .into_iter()
+                            .zip(results)
+                            .map(|(document, result)| {
+                                let verified =
+                                    verify(&root, &document.path, document.text.as_bytes());
+                                (document.path, result, verified)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                    let verified = match verified {
+                        Ok(verified) => verified,
+                        Err(reason) => {
+                            feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":ObservationError::ReadTask(reason).to_string()}));
+                            continue;
+                        }
+                    };
+                    for (path, mut result, verified) in verified {
                         result["server"] = name.as_str().into();
-                        if let Err(reason) =
-                            verify(self.root, &document.path, document.text.as_bytes())
-                        {
-                            result = json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
+                        if let Err(reason) = verified {
+                            result = json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
                         }
                         let size = result.to_string().len();
                         if size > budget {
-                            feedback.push(json!({"path":document.path,"server":name.as_str(),"status":"unavailable","reason":"diagnostic feedback exceeds the 64-KiB call bound"}));
+                            feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":"diagnostic feedback exceeds the 64-KiB call bound"}));
                         } else {
                             budget -= size;
                             feedback.push(result);
@@ -218,7 +260,7 @@ fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), ObservationEr
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ObservationError {
+pub(in crate::dogfood::tools) enum ObservationError {
     #[error("edit result is not an object")]
     ResultNotObject,
     #[error("LSP document version exhausted; restart the service")]
@@ -235,6 +277,8 @@ enum ObservationError {
     DocumentUtf8(#[source] std::str::Utf8Error),
     #[error("LSP document is not a readable regular file")]
     DocumentOpen(#[source] std::io::Error),
+    #[error("LSP document reader stopped")]
+    ReadTask(#[source] tokio::task::JoinError),
     #[error("LSP document read failed")]
     DocumentRead(#[source] std::io::Error),
     #[error("{0}")]

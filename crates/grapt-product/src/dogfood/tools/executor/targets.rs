@@ -59,6 +59,7 @@ impl Dispatch {
             EffectTarget::Read(expected) => {
                 run_read(&self.root, &expected, input).map_err(mcp_call::EffectFailure::from)
             }
+            EffectTarget::Lsp(query) => self.lsp(query, cancellation).await,
             EffectTarget::Image(expected) => {
                 image::run(&self.root, &expected, input).map_err(mcp_call::EffectFailure::caused_by)
             }
@@ -115,9 +116,26 @@ impl Dispatch {
         }
     }
 
+    async fn lsp(
+        &self,
+        query: diagnostics::navigation::Query,
+        cancellation: &ToolCancellation,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        diagnostics::navigation::run(
+            &self.terminals.language_servers,
+            &self.root,
+            self.plugins.service_root(),
+            &self.credential_environment,
+            query,
+            cancellation,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)
+    }
+
     /// The contexts a file effect runs under. Formatter and diagnostics
     /// settings load only for a mutation.
-    fn file_contexts<'a>(&'a self, call: &'a CallInput, mutation: bool) -> FileContexts<'a> {
+    async fn file_contexts<'a>(&'a self, call: &'a CallInput, mutation: bool) -> FileContexts<'a> {
         let service = self.plugins.service_root();
         let checkpoint = self
             .checkpoint_root
@@ -149,9 +167,9 @@ impl Dispatch {
             root: &self.root,
             service,
             credentials: &self.credential_environment,
-            process_owner: Some((&self.terminals, &self.parent)),
+            pool: &self.terminals.language_servers,
             settings: if mutation {
-                diagnostics::Settings::load(&self.root, service)
+                diagnostics::Settings::load_async(&self.root, service).await
             } else {
                 Ok(diagnostics::Settings::default())
             },
@@ -169,7 +187,7 @@ impl Dispatch {
         expected: &Path,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let contexts = self.file_contexts(call, true);
+        let contexts = self.file_contexts(call, true).await;
         let output = match effects::prepare_edit(&self.root, expected, &call.input) {
             Ok(file) => {
                 coding::checkpoints::run_file_formatted(
@@ -203,7 +221,7 @@ impl Dispatch {
         );
         let output = match expected {
             coding::CodingTarget::Patch(plan) => {
-                let contexts = self.file_contexts(call, mutation);
+                let contexts = self.file_contexts(call, mutation).await;
                 coding::checkpoints::run_formatted(
                     contexts.checkpoint,
                     &self.root,
@@ -215,7 +233,7 @@ impl Dispatch {
                 .await
             }
             coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. } => {
-                let contexts = self.file_contexts(call, mutation);
+                let contexts = self.file_contexts(call, mutation).await;
                 match coding::file_effects::prepare_write(&self.root, expected, &call.input) {
                     Ok(file) => {
                         coding::checkpoints::run_file_formatted(

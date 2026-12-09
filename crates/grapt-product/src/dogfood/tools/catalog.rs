@@ -17,6 +17,7 @@ pub(in super::super) const BUILTIN_TOOL_NAMES: &[&str] = &[
     super::GLOB_TOOL,
     super::GREP_TOOL,
     super::READ_LINES_TOOL,
+    super::diagnostics::navigation::TOOL,
     super::LIST_TOOL,
     super::PATCH_TOOL,
     super::APPLY_PATCH_TOOL,
@@ -62,6 +63,9 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
         tool_definition::<super::coding::GlobArguments>(super::coding::GLOB_DESCRIPTION),
         tool_definition::<super::coding::GrepArguments>(super::coding::GREP_DESCRIPTION),
         tool_definition::<super::coding::ReadLinesArguments>(super::coding::READ_LINES_DESCRIPTION),
+        tool_definition::<super::diagnostics::navigation::Arguments>(
+            super::diagnostics::navigation::DESCRIPTION,
+        ),
         tool_definition::<super::coding::ListArguments>(super::coding::LIST_DESCRIPTION),
         tool_definition::<super::coding::patch::PatchArguments>(
             super::coding::patch::PATCH_DESCRIPTION,

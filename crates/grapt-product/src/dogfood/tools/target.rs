@@ -26,6 +26,7 @@ pub(super) enum EffectTarget {
         nested: grapt_runtime::NestedTools,
     },
     Read(PathBuf),
+    Lsp(diagnostics::navigation::Query),
     Image(PathBuf),
     Edit(PathBuf),
     Coding(coding::CodingTarget),

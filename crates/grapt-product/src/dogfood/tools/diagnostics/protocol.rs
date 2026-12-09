@@ -1,229 +1,315 @@
-//! Bounded, side-effect-free LSP diagnostics exchange for one contained server.
-
+//! Bounded JSON-RPC framing and requests for one language-server process.
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use url::Url;
+
+use super::Document;
 
 const MESSAGE_LIMIT: usize = 1024 * 1024;
 const INPUT_LIMIT: usize = 4 * MESSAGE_LIMIT;
 const OUTPUT_LIMIT: usize = 64 * 1024;
+const FRAME_LIMIT: usize = 512;
+const SEEN_LIMIT: usize = 256;
 
-pub(super) async fn collect(
-    stdin: &mut ChildStdin,
+pub(super) enum Operation {
+    Diagnostics(Vec<Document>),
+    Navigation {
+        document: Document,
+        method: &'static str,
+        position: Option<(u64, u64)>,
+    },
+}
+
+type Frame = (usize, Vec<u8>, OwnedSemaphorePermit);
+
+pub(super) struct Inbox(mpsc::Receiver<Frame>);
+
+pub(super) fn inbox() -> (mpsc::Sender<Frame>, Inbox) {
+    let (tx, rx) = mpsc::channel(FRAME_LIMIT);
+    (tx, Inbox(rx))
+}
+
+pub(super) async fn read_frames(
     stdout: ChildStdout,
-    root: &Path,
-    initialization: &Value,
-    documents: &[super::Document],
-) -> Result<Vec<Value>, ProtocolError> {
-    let root_uri = Url::from_directory_path(root).map_err(|_| ProtocolError::InvalidRoot)?;
-    let folders = json!([{"uri": root_uri.as_str(), "name": "workspace"}]);
-    let mut reader = Reader {
-        stdout: BufReader::new(stdout),
-        bytes: 0,
-        frames: 0,
-    };
-    let initialize = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
-        "processId":null, "rootUri":root_uri.as_str(), "workspaceFolders":folders,
-        "initializationOptions":initialization,
-        "capabilities":{"workspace":{"configuration":true, "applyEdit":false},
-            "textDocument":{"publishDiagnostics":{"versionSupport":true}}}
-    }});
-    let (replies, pending_replies) = mpsc::channel(32);
-    let (shutdown_written, shutdown_pending) = oneshot::channel();
-    let (results, ()) = tokio::try_join!(
-        read_exchange(
-            &mut reader,
-            replies,
-            shutdown_pending,
-            initialization,
-            &folders,
-            documents
-        ),
-        write_exchange(
-            stdin,
-            pending_replies,
-            shutdown_written,
-            initialize,
-            documents
-        ),
-    )?;
-    let output = serde_json::to_vec(&results).map_err(ProtocolError::Encode)?;
-    if output.len() > OUTPUT_LIMIT {
-        return Err(ProtocolError::DiagnosticsOutputBound);
-    }
-    Ok(results)
-}
-
-#[derive(Debug)]
-pub(super) enum Outbound {
-    Reply(String),
-    Initialized { save_text: bool },
-    DiagnosticsComplete,
-}
-
-async fn write_exchange(
-    stdin: &mut ChildStdin,
-    mut replies: mpsc::Receiver<Outbound>,
-    shutdown_written: oneshot::Sender<()>,
-    initialize: Value,
-    documents: &[super::Document],
+    frames: mpsc::Sender<Frame>,
 ) -> Result<(), ProtocolError> {
-    send(stdin, initialize).await?;
-    let save_text = loop {
-        match replies
-            .recv()
-            .await
-            .ok_or(ProtocolError::EndedBeforeInitialize)?
-        {
-            Outbound::Reply(reply) => write_frame(stdin, &reply).await?,
-            Outbound::Initialized { save_text } => break save_text,
-            Outbound::DiagnosticsComplete => {
-                return Err(ProtocolError::DiagnosticsBeforeInitialize)
-            }
-        }
-    };
-    let notifications = std::iter::once(json!({
-        "jsonrpc":"2.0", "method":"initialized", "params":{}
-    }))
-    .chain(documents.iter().flat_map(|document| {
-        let mut params = json!({"textDocument":{"uri":document.uri.as_str()}});
-        if save_text {
-            params["text"] = Value::String(document.text.clone());
-        }
-        [
-            json!({"jsonrpc":"2.0", "method":"textDocument/didOpen", "params":{
-                "textDocument":{"uri":document.uri.as_str(), "languageId":document.language,
-                    "version":document.version.0, "text":document.text}
-            }}),
-            json!({"jsonrpc":"2.0", "method":"textDocument/didSave", "params":params}),
-        ]
-    }));
-    let mut complete = false;
-    for notification in notifications {
-        loop {
-            match replies.try_recv() {
-                Ok(Outbound::Reply(reply)) => write_frame(stdin, &reply).await?,
-                Ok(Outbound::DiagnosticsComplete) => complete = true,
-                Ok(Outbound::Initialized { .. }) => return Err(ProtocolError::DuplicateInitialize),
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    return Err(ProtocolError::EndedDuringNotifications);
-                }
-            }
-        }
-        // Never interrupt a partially written frame to service another message.
-        send(stdin, notification).await?;
+    let mut stdout = BufReader::new(stdout);
+    let capacity = Arc::new(Semaphore::new(INPUT_LIMIT));
+    loop {
+        let (bytes, body) = read_frame(&mut stdout).await?;
+        // Fail on backlog rather than deadlocking a server that writes while
+        // it waits to read a document. Queue raw bytes, not expanded JSON.
+        let permit = Arc::clone(&capacity)
+            .try_acquire_many_owned(bytes as u32)
+            .map_err(|_| ProtocolError::FrameQueueBound)?;
+        frames
+            .try_send((bytes, body, permit))
+            .map_err(|_| ProtocolError::FrameQueueBound)?;
     }
-    while !complete {
-        match replies
-            .recv()
-            .await
-            .ok_or(ProtocolError::EndedBeforeDiagnostics)?
-        {
-            Outbound::Reply(reply) => write_frame(stdin, &reply).await?,
-            Outbound::DiagnosticsComplete => complete = true,
-            Outbound::Initialized { .. } => return Err(ProtocolError::DuplicateInitialize),
-        }
-    }
-    send(
-        stdin,
-        json!({"jsonrpc":"2.0", "id":2, "method":"shutdown", "params":null}),
-    )
-    .await?;
-    shutdown_written
-        .send(())
-        .map_err(|_| ProtocolError::EndedBeforeShutdown)?;
-    while let Some(command) = replies.recv().await {
-        let Outbound::Reply(reply) = command else {
-            return Err(ProtocolError::LifecycleAfterShutdown);
-        };
-        write_frame(stdin, &reply).await?;
-    }
-    send(stdin, json!({"jsonrpc":"2.0", "method":"exit"})).await
 }
 
-async fn read_exchange(
-    reader: &mut Reader,
-    replies: mpsc::Sender<Outbound>,
-    shutdown_pending: oneshot::Receiver<()>,
-    initialization: &Value,
-    folders: &Value,
-    documents: &[super::Document],
-) -> Result<Vec<Value>, ProtocolError> {
-    let mut results = vec![None; documents.len()];
-    let mut initialized = false;
-    let mut complete = false;
-    loop {
-        if initialized && !complete && results.iter().all(Option::is_some) {
-            replies
-                .try_send(Outbound::DiagnosticsComplete)
-                .map_err(ProtocolError::ReplyQueue)?;
-            complete = true;
+async fn read_frame(
+    stdout: &mut BufReader<ChildStdout>,
+) -> Result<(usize, Vec<u8>), ProtocolError> {
+    let mut header = Vec::new();
+    while !header.ends_with(b"\r\n\r\n") {
+        if header.len() == 4096 {
+            return Err(ProtocolError::HeaderOrInputBound);
         }
-        let message = reader
-            .read()
+        header.push(stdout.read_u8().await.map_err(ProtocolError::HeaderRead)?);
+    }
+    let length = content_length(&header)?;
+    if length == 0 || length > MESSAGE_LIMIT {
+        return Err(ProtocolError::BodyEmptyOrOverBudget);
+    }
+    let mut body = vec![0; length];
+    stdout
+        .read_exact(&mut body)
+        .await
+        .map_err(ProtocolError::BodyRead)?;
+    Ok((header.len() + length, body))
+}
+
+fn decode(body: &[u8]) -> Result<Value, ProtocolError> {
+    let message = serde_json::from_slice(body).map_err(ProtocolError::InvalidJson)?;
+    envelope(&message)?;
+    Ok(message)
+}
+
+pub(super) struct Connection<'a> {
+    stdin: ChildStdin,
+    incoming: Inbox,
+    root: Url,
+    folders: Value,
+    initialization: &'a Value,
+    save_text: bool,
+    next_id: i64,
+    frames: usize,
+    bytes: usize,
+    seen: BTreeSet<Url>,
+}
+
+impl<'a> Connection<'a> {
+    pub(super) fn new(
+        stdin: ChildStdin,
+        incoming: Inbox,
+        root: &Path,
+        initialization: &'a Value,
+    ) -> Result<Self, ProtocolError> {
+        let root = Url::from_directory_path(root).map_err(|_| ProtocolError::InvalidRoot)?;
+        let folders = json!([{"uri":root.as_str(),"name":"workspace"}]);
+        Ok(Self {
+            stdin,
+            incoming,
+            root,
+            folders,
+            initialization,
+            save_text: false,
+            next_id: 3,
+            bytes: 0,
+            frames: 0,
+            seen: BTreeSet::new(),
+        })
+    }
+
+    pub(super) async fn initialize(&mut self) -> Result<(), ProtocolError> {
+        self.send(json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+            "processId":std::process::id(), "rootUri":self.root.as_str(), "workspaceFolders":self.folders,
+            "initializationOptions":self.initialization,
+            "capabilities":{"workspace":{"configuration":true, "applyEdit":false},
+                "textDocument":{"publishDiagnostics":{"versionSupport":true}}}
+        }})).await?;
+        let result = self.response(1).await?;
+        let capabilities = result
+            .get("capabilities")
+            .filter(|value| value.is_object())
+            .ok_or(ProtocolError::CapabilitiesNotObject)?;
+        self.save_text =
+            capabilities.pointer("/textDocumentSync/save/includeText") == Some(&Value::Bool(true));
+        self.notify("initialized", json!({})).await
+    }
+
+    pub(super) fn reset_budget(&mut self) {
+        self.bytes = 0;
+        self.frames = 0;
+    }
+
+    pub(super) async fn receive(&mut self) -> Result<Value, ProtocolError> {
+        let (bytes, body, _permit) = self
+            .incoming
+            .0
+            .recv()
             .await
-            .map_err(|error| ProtocolError::IncompleteExchange(Box::new(error)))?;
-        if let Some(reply) = request(&message, initialization, folders)? {
-            replies
-                .try_send(Outbound::Reply(frame(reply)?))
-                .map_err(ProtocolError::ReplyQueue)?;
-            continue;
+            .ok_or(ProtocolError::ReaderClosed)?;
+        self.frames += 1;
+        self.bytes += bytes;
+        if self.frames > FRAME_LIMIT {
+            return Err(ProtocolError::FrameCountBound);
         }
-        if !initialized {
-            if message.get("method").is_some() {
+        if self.bytes > INPUT_LIMIT {
+            return Err(ProtocolError::BodyEmptyOrOverBudget);
+        }
+        decode(&body)
+    }
+
+    pub(super) async fn unsolicited(&mut self, message: &Value) -> Result<(), ProtocolError> {
+        if self.serve_request(message).await? || message.get("method").is_some() {
+            return Ok(());
+        }
+        Err(ProtocolError::UnexpectedResponseId)
+    }
+
+    pub(super) async fn execute(&mut self, operation: Operation) -> Result<Value, ProtocolError> {
+        let result = match operation {
+            Operation::Diagnostics(documents) => self.diagnostics(&documents).await?,
+            Operation::Navigation {
+                document,
+                method,
+                position,
+            } => {
+                self.open(&document).await?;
+                let mut params = json!({"textDocument":{"uri":document.uri.as_str()}});
+                if let Some((line, character)) = position {
+                    params["position"] = json!({"line":line,"character":character});
+                }
+                if method == "textDocument/references" {
+                    params["context"] = json!({"includeDeclaration":true});
+                }
+                let id = self.next_id;
+                self.next_id = id.checked_add(1).ok_or(ProtocolError::RequestIdExhausted)?;
+                self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+                    .await?;
+                let value = self.response(id).await?;
+                self.close(&document).await?;
+                value
+            }
+        };
+        if serde_json::to_vec(&result)
+            .map_err(ProtocolError::Encode)?
+            .len()
+            > OUTPUT_LIMIT
+        {
+            return Err(ProtocolError::DiagnosticsOutputBound);
+        }
+        Ok(result)
+    }
+
+    async fn diagnostics(&mut self, documents: &[Document]) -> Result<Value, ProtocolError> {
+        let mut first_open = Vec::with_capacity(documents.len());
+        for document in documents {
+            first_open.push(self.open(document).await?);
+            let mut save = json!({"textDocument":{"uri":document.uri.as_str()}});
+            if self.save_text {
+                save["text"] = json!(&document.text);
+            }
+            self.notify("textDocument/didSave", save).await?;
+        }
+        let mut results = vec![None; documents.len()];
+        while results.iter().any(Option::is_none) {
+            let message = self.receive().await?;
+            if message.get("method").and_then(Value::as_str)
+                != Some("textDocument/publishDiagnostics")
+                || message.get("id").is_some()
+            {
+                self.unsolicited(&message).await?;
                 continue;
             }
-            let result = response_result(&message, 1)?;
-            let capabilities = result
-                .get("capabilities")
-                .filter(|value| value.is_object())
-                .ok_or(ProtocolError::CapabilitiesNotObject)?;
-            let save_text = capabilities.pointer("/textDocumentSync/save/includeText")
-                == Some(&Value::Bool(true));
-            replies
-                .try_send(Outbound::Initialized { save_text })
-                .map_err(ProtocolError::ReplyQueue)?;
-            initialized = true;
-            continue;
-        }
-        let Some(method) = message.get("method").and_then(Value::as_str) else {
-            if !complete {
-                return Err(ProtocolError::ResponseBeforeDiagnostics);
+            let (uri, version, items) = publication(&message)
+                .map_err(|error| ProtocolError::IncompleteExchange(Box::new(error)))?;
+            let Some(index) = documents.iter().position(|document| document.uri == uri) else {
+                continue;
+            };
+            let document = &documents[index];
+            if results[index].is_some()
+                || version.is_some_and(|number| number != document.version.0)
+            {
+                continue;
             }
-            if !response_result(&message, 2)?.is_null() {
-                return Err(ProtocolError::ShutdownResultNotNull);
+            let path = document
+                .path
+                .to_str()
+                .ok_or(ProtocolError::DocumentPathNotUtf8)?;
+            results[index] = Some(if version.is_none() && !first_open[index] {
+                json!({"path":path,"status":"unavailable","reason":"unversioned diagnostics cannot be matched to this edit on a warm server"})
+            } else {
+                json!({"path":path,"status":if items.is_empty() {"clean"} else {"reported"},
+                    "version":version,"versioned":version.is_some(),"items":items})
+            });
+        }
+        for document in documents {
+            self.close(document).await?;
+        }
+        results
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array)
+            .ok_or(ProtocolError::DiagnosticsMissing)
+    }
+
+    async fn open(&mut self, document: &Document) -> Result<bool, ProtocolError> {
+        // Open only for the current request. Remember prior opens without
+        // retaining worktree text, so stale unversioned feedback is never
+        // reported as belonging to a newer edit.
+        let first = self.seen.len() < SEEN_LIMIT && self.seen.insert(document.uri.clone());
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument":{
+                "uri":document.uri.as_str(), "languageId":document.language,
+                "text":document.text, "version":document.version.0
+            }}),
+        )
+        .await?;
+        Ok(first)
+    }
+
+    async fn close(&mut self, document: &Document) -> Result<(), ProtocolError> {
+        self.notify(
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":document.uri.as_str()}}),
+        )
+        .await
+    }
+
+    async fn response(&mut self, id: i64) -> Result<Value, ProtocolError> {
+        loop {
+            let message = self.receive().await?;
+            if message.get("method").is_none() {
+                return response_result(&message, id);
             }
-            shutdown_pending
-                .await
-                .map_err(ProtocolError::ShutdownWrite)?;
-            return results
-                .into_iter()
-                .map(|result| result.ok_or(ProtocolError::DiagnosticsMissing))
-                .collect();
-        };
-        if complete || method != "textDocument/publishDiagnostics" {
-            continue;
+            self.serve_request(&message).await?;
         }
-        let (uri, version, items) = publication(&message)?;
-        let Some(index) = documents.iter().position(|document| document.uri == uri) else {
-            continue;
-        };
-        if version.is_some_and(|version| version != documents[index].version.0) {
-            continue;
+    }
+
+    async fn serve_request(&mut self, message: &Value) -> Result<bool, ProtocolError> {
+        if let Some(reply) = request(message, self.initialization, &self.folders)? {
+            self.send(reply).await?;
+            return Ok(true);
         }
-        let path = documents[index]
-            .path
-            .to_str()
-            .ok_or(ProtocolError::DocumentPathNotUtf8)?;
-        results[index] = Some(json!({
-            "path":path, "status":if items.is_empty() { "clean" } else { "reported" },
-            "version":version, "versioned":version.is_some(), "items":items
-        }));
+        Ok(false)
+    }
+
+    async fn send(&mut self, message: Value) -> Result<(), ProtocolError> {
+        send(&mut self.stdin, message).await
+    }
+
+    async fn notify(&mut self, method: &str, params: Value) -> Result<(), ProtocolError> {
+        self.send(json!({"jsonrpc":"2.0","method":method,"params":params}))
+            .await
+    }
+
+    pub(super) async fn shutdown(&mut self) -> Result<(), ProtocolError> {
+        self.send(json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}))
+            .await?;
+        if !self.response(2).await?.is_null() {
+            return Err(ProtocolError::ShutdownResultNotNull);
+        }
+        self.send(json!({"jsonrpc":"2.0","method":"exit"})).await
     }
 }
 
@@ -245,52 +331,6 @@ async fn write_frame(stdin: &mut ChildStdin, frame: &str) -> Result<(), Protocol
         .await
         .map_err(ProtocolError::FrameWrite)?;
     stdin.flush().await.map_err(ProtocolError::InputFlush)
-}
-
-struct Reader {
-    stdout: BufReader<ChildStdout>,
-    bytes: usize,
-    frames: usize,
-}
-
-impl Reader {
-    async fn read(&mut self) -> Result<Value, ProtocolError> {
-        if self.frames >= 512 {
-            return Err(ProtocolError::FrameCountBound);
-        }
-        self.frames += 1;
-        let mut header = Vec::new();
-        while !header.ends_with(b"\r\n\r\n") {
-            if header.len() >= 4096 || self.bytes >= INPUT_LIMIT {
-                return Err(ProtocolError::HeaderOrInputBound);
-            }
-            header.push(
-                self.stdout
-                    .read_u8()
-                    .await
-                    .map_err(ProtocolError::HeaderRead)?,
-            );
-            self.bytes += 1;
-        }
-        let length = content_length(&header)?;
-        if length == 0 || length > MESSAGE_LIMIT || self.bytes + length > INPUT_LIMIT {
-            return Err(ProtocolError::BodyEmptyOrOverBudget);
-        }
-        let mut body = vec![0; length];
-        self.stdout
-            .read_exact(&mut body)
-            .await
-            .map_err(ProtocolError::BodyRead)?;
-        self.bytes += length;
-        let message: Value = serde_json::from_slice(&body).map_err(ProtocolError::InvalidJson)?;
-        envelope(&message)?;
-        if message.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics")
-            && message.get("id").is_none()
-        {
-            publication(&message)?;
-        }
-        Ok(message)
-    }
 }
 
 fn content_length(header: &[u8]) -> Result<usize, ProtocolError> {
@@ -420,7 +460,7 @@ fn request(
         "workspace/workspaceFolders" => folders.clone(),
         "client/registerCapability" | "window/workDoneProgress/create" => Value::Null,
         "workspace/applyEdit" => {
-            json!({"applied":false, "failureReason":"Diagnostics collection cannot apply edits"})
+            json!({"applied":false, "failureReason":"Grapt LSP observations cannot apply edits"})
         }
         _ => {
             return Ok(Some(json!({"jsonrpc":"2.0", "id":id,
@@ -488,32 +528,22 @@ fn position(value: Option<&Value>) -> Result<(u64, u64), ProtocolError> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ProtocolError {
+pub(in crate::dogfood::tools) enum ProtocolError {
+    #[error("LSP frame queue exceeded its bounded capacity")]
+    FrameQueueBound,
+    #[error("LSP reader closed")]
+    ReaderClosed,
+    #[error("LSP request identity exhausted")]
+    RequestIdExhausted,
     #[error("LSP workspace root must be an absolute directory path")]
     InvalidRoot,
-    #[error("LSP diagnostics exceed the 64 KiB output limit")]
+    #[error("LSP result exceeds the 64 KiB output limit")]
     DiagnosticsOutputBound,
-    #[error("LSP reader ended before initialization")]
-    EndedBeforeInitialize,
-    #[error("LSP diagnostics preceded initialization")]
-    DiagnosticsBeforeInitialize,
-    #[error("duplicate LSP initialization")]
-    DuplicateInitialize,
-    #[error("LSP reader ended before document notifications completed")]
-    EndedDuringNotifications,
-    #[error("LSP reader ended before diagnostics completed")]
-    EndedBeforeDiagnostics,
-    #[error("LSP reader ended before shutdown")]
-    EndedBeforeShutdown,
-    #[error("unexpected LSP lifecycle notification after shutdown")]
-    LifecycleAfterShutdown,
     #[error("LSP initialize result must contain a capabilities object")]
     CapabilitiesNotObject,
-    #[error("unexpected LSP response while awaiting diagnostics")]
-    ResponseBeforeDiagnostics,
     #[error("LSP shutdown result must be null")]
     ShutdownResultNotNull,
-    #[error("missing LSP diagnostics notification")]
+    #[error("LSP diagnostics are missing for an open document")]
     DiagnosticsMissing,
     #[error("LSP document path must be UTF-8")]
     DocumentPathNotUtf8,
@@ -593,10 +623,6 @@ pub(super) enum ProtocolError {
     HeaderRead(#[source] std::io::Error),
     #[error("read LSP body: {0}")]
     BodyRead(#[source] std::io::Error),
-    #[error("LSP reply queue unavailable: {0}")]
-    ReplyQueue(#[source] mpsc::error::TrySendError<Outbound>),
-    #[error("LSP shutdown write did not complete: {0}")]
-    ShutdownWrite(#[source] oneshot::error::RecvError),
     #[error("LSP diagnostics exchange is incomplete: {0}")]
     IncompleteExchange(#[source] Box<ProtocolError>),
     #[error("LSP request {id} failed with code {code}")]
@@ -630,15 +656,11 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut reader = Reader {
-            stdout: BufReader::new(child.stdout.take().ok_or("missing child stdout")?),
-            bytes: 0,
-            frames: 0,
-        };
-        let error = tokio::time::timeout(std::time::Duration::from_secs(5), reader.read())
-            .await?
-            .err()
-            .ok_or("malformed LSP JSON parsed")?;
+        let mut reader = BufReader::new(child.stdout.take().ok_or("missing child stdout")?);
+        let (_, body) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut reader))
+                .await??;
+        let error = decode(&body).err().ok_or("malformed LSP JSON parsed")?;
         assert!(child.wait().await?.success());
         let source = error
             .source()

@@ -184,6 +184,7 @@ pub(in crate::dogfood) struct TerminalRegistry {
     capacity: Arc<Semaphore>,
     history: Option<Arc<observed::History>>,
     shells: Arc<ShellOwners>,
+    pub(super) language_servers: super::diagnostics::Pool,
 }
 
 impl std::fmt::Debug for TerminalRegistry {
@@ -201,6 +202,7 @@ impl Default for TerminalRegistry {
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
             history: None,
             shells: Arc::new(ShellOwners::default()),
+            language_servers: super::diagnostics::Pool::default(),
         }
     }
 }
@@ -429,6 +431,12 @@ impl Drop for Delivery {
 }
 
 impl TerminalRegistry {
+    pub(in crate::dogfood) async fn shutdown_language_servers(
+        &self,
+    ) -> Result<(), super::diagnostics::ShutdownError> {
+        self.language_servers.shutdown().await
+    }
+
     pub(in crate::dogfood) fn with_history(
         gateway: InboxGateway,
         ids: Arc<OsRandomIds>,
@@ -439,6 +447,7 @@ impl TerminalRegistry {
             capacity: Arc::new(Semaphore::new(GLOBAL_RESOURCES)),
             history: Some(Arc::new(observed::History::new(gateway, ids, clock))),
             shells: Arc::new(ShellOwners::default()),
+            language_servers: super::diagnostics::Pool::default(),
         }
     }
 

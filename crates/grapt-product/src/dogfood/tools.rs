@@ -6,7 +6,6 @@ mod call_input;
 mod catalog;
 pub(in crate::dogfood) mod codemode_failure;
 mod decision_wait;
-mod diagnostics;
 mod failure_detail;
 mod formatting;
 mod history;
@@ -287,6 +286,7 @@ macro_rules! tool_arguments {
 mod agents;
 mod codemode;
 mod description;
+mod diagnostics;
 use description::ToolDescription;
 pub(in crate::dogfood) mod coding;
 pub(super) mod image;
@@ -790,6 +790,10 @@ fn prepare_effect_inner(
             })
         }
         image::TOOL => image::prepare(root, input).map_err(PreparationError::native),
+        diagnostics::navigation::TOOL => {
+            diagnostics::navigation::prepare(root, service, credential_environment, input)
+                .map_err(PreparationError::native)
+        }
         EDIT_TOOL => {
             let args: EditArguments = decode_tool_input(input).map_err(PreparationError::native)?;
             let target =

@@ -139,7 +139,8 @@ impl Dispatch {
         if let Some(observation) = self.observation.take() {
             observation.started();
         }
-        let preserve_output = self.machine_output || matches!(&target, EffectTarget::Image(_));
+        let preserve_output =
+            self.machine_output || matches!(&target, EffectTarget::Image(_) | EffectTarget::Lsp(_));
         let sensitive_output = target_output_is_sensitive(&target, self.machine_output);
         let mut records = EffectRecords {
             receipt: match &target {

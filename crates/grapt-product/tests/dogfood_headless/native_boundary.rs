@@ -8,7 +8,7 @@ mod idle_cpu;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn stop_cleanly(mut child: process_fixture::ManagedChild, root: &Path) -> TestResult {
+pub(super) fn stop_cleanly(mut child: process_fixture::ManagedChild, root: &Path) -> TestResult {
     drop(child.stdin.take());
     let wait = PollDeadline::within(Duration::from_secs(10));
     let status = loop {
