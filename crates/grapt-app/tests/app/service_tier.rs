@@ -1,4 +1,4 @@
-use std::convert::Infallible;
+use std::path::Path;
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
@@ -8,7 +8,7 @@ use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 
-use super::{provider_profile, text, Scratch, TestResult, APP};
+use super::{provider_profile, Scratch, TestResult, APP};
 
 const RESPONSES: &str = concat!(
     "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"answer\",\"delta\":\"wire answer\"}\n\n",
@@ -51,64 +51,55 @@ impl Endpoint {
                             .and_then(|value| value.to_str().ok())
                             .map(str::to_owned);
                         let chat = path.ends_with("/chat/completions");
-                        let payload = body.collect().await.map(|body| body.to_bytes()).ok();
-                        if let Some(json) = payload
-                            .as_ref()
-                            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                        {
-                            let _ = seen.try_send(Observation {
-                                path,
-                                authorization,
-                                json,
-                            });
+                        if let Ok(payload) = body.collect().await {
+                            if let Ok(json) = serde_json::from_slice(&payload.to_bytes()) {
+                                let _ = seen.try_send(Observation {
+                                    path,
+                                    authorization,
+                                    json,
+                                });
+                            }
                         }
-                        Ok::<_, Infallible>(reply(status, chat))
+                        reply(status, chat)
                     }
                 });
-                tokio::spawn(async move {
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(socket), service)
-                        .await;
-                });
+                let _ = http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await;
             }
         });
         Ok(Self { base, requests })
     }
 }
 
-fn reply(status: hyper::StatusCode, chat: bool) -> Response<Full<Bytes>> {
-    let body = if status.is_success() {
-        if chat {
-            CHAT
-        } else {
-            RESPONSES
-        }
-    } else {
-        r#"{"error":{"message":"fixture refused the request"}}"#
+fn reply(status: hyper::StatusCode, chat: bool) -> hyper::http::Result<Response<Full<Bytes>>> {
+    let (body, content_type) = match (status.is_success(), chat) {
+        (true, true) => (CHAT, "text/event-stream"),
+        (true, false) => (RESPONSES, "text/event-stream"),
+        (false, _) => (
+            r#"{"error":{"message":"fixture refused the request"}}"#,
+            "application/json",
+        ),
     };
-    let mut response = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
-    *response.status_mut() = status;
-    let headers = response.headers_mut();
-    let content_type = if status.is_success() {
-        "text/event-stream"
-    } else {
-        "application/json"
-    };
-    headers.insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static(content_type),
-    );
-    headers.insert(
-        hyper::header::TRANSFER_ENCODING,
-        hyper::header::HeaderValue::from_static("chunked"),
-    );
+    let mut response = Response::builder()
+        .status(status)
+        .header(hyper::header::CONTENT_TYPE, content_type)
+        .header(hyper::header::TRANSFER_ENCODING, "chunked");
     if status == hyper::StatusCode::TOO_MANY_REQUESTS {
-        headers.insert(
-            hyper::header::RETRY_AFTER,
-            hyper::header::HeaderValue::from_static("0"),
-        );
+        response = response.header(hyper::header::RETRY_AFTER, "0");
     }
-    response
+    response.body(Full::new(Bytes::from_static(body.as_bytes())))
+}
+
+fn wire_command(scratch: &Scratch, profile: &Path) -> std::process::Command {
+    let mut command = scratch.command(APP.as_ref());
+    command
+        .env_remove("GRAPT_SERVICE_TIER")
+        .args(["run", "--embedded", "--ephemeral", "--service"])
+        .arg(profile)
+        .args(["--product", APP]);
+    command
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -147,17 +138,7 @@ fn sends_service_tier_over_responses_and_chat_and_omits_it_by_default() -> TestR
                 document["service_tier"] = json!(tier);
             }
             std::fs::write(&config, serde_json::to_vec(&document)?)?;
-            let mut command = scratch.command(APP.as_ref());
-            command.args([
-                "run",
-                "--embedded",
-                "--ephemeral",
-                "--service",
-                text(&profile)?,
-                "--product",
-                APP,
-            ]);
-            command.env_remove("GRAPT_SERVICE_TIER");
+            let mut command = wire_command(&scratch, &profile);
             if let Some(tier) = env_tier {
                 command.env("GRAPT_SERVICE_TIER", tier);
             }
@@ -218,17 +199,8 @@ fn provider_fallback_routes_exhausted_429_and_503_but_stops_at_401() -> TestResu
             "endpoint": secondary.base
         }]);
         std::fs::write(&config, serde_json::to_vec(&document)?)?;
-        let mut command = scratch.command(APP.as_ref());
-        command.env_remove("GRAPT_SERVICE_TIER").args([
-            "run",
-            "--embedded",
-            "--ephemeral",
-            "--service",
-            text(&profile)?,
-            "--product",
-            APP,
-            "hello",
-        ]);
+        let mut command = wire_command(&scratch, &profile);
+        command.arg("hello");
         let (exit, stdout, stderr) = scratch.finish(command)?;
         let primary_requests: Vec<_> = primary.requests.try_iter().collect();
         if status == StatusCode::TOO_MANY_REQUESTS {

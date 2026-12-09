@@ -47,7 +47,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
-        CliCommand::Doctor { json } => crate::doctor::run(json, limits, host).await,
+        CliCommand::Doctor { json } => doctor(json, limits, host).await,
         CliCommand::Completions(shell) => print_text(&shell.script(), limits),
         CliCommand::Version => print_text(&version_text(), limits),
         CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
@@ -136,6 +136,45 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
     }
 }
 
+async fn doctor(json: bool, limits: CliLimits, host: &Host) -> u8 {
+    let Ok((profile, build)) = tokio::task::spawn_blocking(|| {
+        (
+            crate::command::terminal::user_profile(|name| std::env::var_os(name)),
+            crate::build_identity::of_running_binary().to_string(),
+        )
+    })
+    .await
+    else {
+        eprintln!("grapt: diagnostic worker failed");
+        return ExitClass::Child.code();
+    };
+    let Some(checks) = host.doctor(profile) else {
+        eprintln!("grapt: run doctor with the installed grapt executable");
+        return ExitClass::Refused.code();
+    };
+    let checks = match checks.await {
+        Ok(checks) => checks,
+        Err(failure) => {
+            eprintln!("grapt: {}", failure.message);
+            return failure.class.code();
+        }
+    };
+    let healthy = checks.healthy;
+    let text = match crate::doctor::render(checks, build, json) {
+        Ok(text) => text,
+        Err(_) => {
+            eprintln!("grapt: diagnostic report cannot be encoded");
+            return ExitClass::Output.code();
+        }
+    };
+    let exit = print_text(&text, limits);
+    if exit == 0 && !healthy {
+        ExitClass::Refused.code()
+    } else {
+        exit
+    }
+}
+
 fn version_text() -> String {
     format!(
         "grapt {}\n{}",
@@ -162,7 +201,7 @@ async fn service_status(
     }
 }
 
-pub(crate) fn print_text(text: &str, limits: CliLimits) -> u8 {
+fn print_text(text: &str, limits: CliLimits) -> u8 {
     let mut sink = output_sink(OutputMode::Text, limits);
     match sink.text(text) {
         Ok(()) => ExitClass::Success.code(),

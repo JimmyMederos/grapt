@@ -52,6 +52,7 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
             "fish",
             "powershell",
             "doctor",
+            "documents",
             "session",
             "status",
             "tui",
@@ -68,7 +69,7 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
             let mut bash = scratch.command("/bin/bash".as_ref());
             bash.args([
                 "-c",
-                &format!("{script}\nCOMP_CWORD=1; COMP_WORDS=(grapt doc); _grapt; [[ ${{COMPREPLY[*]}} == doctor ]]"),
+                &format!("{script}\nCOMP_CWORD=1; COMP_WORDS=(grapt doct); _grapt; [[ ${{COMPREPLY[*]}} == doctor ]]"),
             ]);
             assert!(scratch.finish(bash)?.0.success());
         }

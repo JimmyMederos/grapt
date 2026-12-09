@@ -2,9 +2,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::executor::print_text;
-use crate::{CliLimits, ExitClass, Host};
-
 #[derive(Serialize)]
 struct Report {
     version: &'static str,
@@ -67,48 +64,19 @@ impl Report {
     }
 }
 
-pub(crate) async fn run(json: bool, limits: CliLimits, host: &Host) -> u8 {
-    let Ok((profile, build)) = tokio::task::spawn_blocking(|| {
-        (
-            crate::command::terminal::user_profile(|name| std::env::var_os(name)),
-            crate::build_identity::of_running_binary().to_string(),
-        )
-    })
-    .await
-    else {
-        eprintln!("grapt: diagnostic worker failed");
-        return ExitClass::Child.code();
+pub(crate) fn render(
+    checks: DoctorChecks,
+    build: String,
+    json: bool,
+) -> Result<String, serde_json::Error> {
+    let report = Report {
+        checks,
+        build,
+        version: env!("CARGO_PKG_VERSION"),
     };
-    let Some(checks) = host.doctor(profile) else {
-        eprintln!("grapt: run doctor with the installed grapt executable");
-        return ExitClass::Refused.code();
-    };
-    let report = match checks.await {
-        Ok(checks) => Report {
-            checks,
-            build,
-            version: env!("CARGO_PKG_VERSION"),
-        },
-        Err(failure) => {
-            eprintln!("grapt: {}", failure.message);
-            return failure.class.code();
-        }
-    };
-    let text = if json {
-        match serde_json::to_string(&report) {
-            Ok(text) => text,
-            Err(_) => {
-                eprintln!("grapt: diagnostic report cannot be encoded");
-                return ExitClass::Output.code();
-            }
-        }
+    if json {
+        serde_json::to_string(&report)
     } else {
-        report.text()
-    };
-    let exit = print_text(&text, limits);
-    if exit == 0 && !report.checks.healthy {
-        ExitClass::Refused.code()
-    } else {
-        exit
+        Ok(report.text())
     }
 }
