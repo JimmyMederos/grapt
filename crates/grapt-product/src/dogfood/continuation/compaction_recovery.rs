@@ -31,9 +31,11 @@ impl Cause {
     ) -> Self {
         use grapt_runtime::CompactionFailure;
         match result {
-            Err(CompactionFailure::NoProgress { .. } | CompactionFailure::Repeated { .. }) => {
-                Self::NoProgress
-            }
+            Err(
+                CompactionFailure::NoProgress { .. }
+                | CompactionFailure::NoProgressSource(_)
+                | CompactionFailure::Repeated { .. },
+            ) => Self::NoProgress,
             Err(CompactionFailure::DidNotFit { .. }) => Self::DidNotFit,
             Ok(())
             | Err(

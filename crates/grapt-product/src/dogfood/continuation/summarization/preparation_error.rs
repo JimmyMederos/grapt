@@ -25,9 +25,14 @@ impl PreparationError {
 
     pub(in crate::dogfood) fn into_failure(self) -> grapt_runtime::CompactionFailure {
         match self {
-            Self::NoProgress(reason) => grapt_runtime::CompactionFailure::NoProgress {
-                reason: reason.to_string(),
-            },
+            Self::NoProgress(reason @ NoProgress::ContextCapacity(_)) => {
+                grapt_runtime::CompactionFailure::no_progress_source(reason)
+            }
+            Self::NoProgress(reason @ NoProgress::NoPrefix) => {
+                grapt_runtime::CompactionFailure::NoProgress {
+                    reason: reason.to_string(),
+                }
+            }
             Self::Failed(reason) => grapt_runtime::CompactionFailure::failed_source(reason),
         }
     }
@@ -59,6 +64,41 @@ impl From<PreparationError> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_no_progress_preserves_the_capacity_coordinates() {
+        use crate::dogfood::continuation::context_error::{Bound, Capacity, Unit};
+        use std::error::Error;
+
+        let error = PreparationError::from(ContextError::capacity(
+            Bound::ResponseGroups,
+            Unit::Items,
+            5,
+            4,
+        ));
+        let expected = error.to_string();
+        let failure = error.into_failure();
+        assert!(matches!(
+            failure,
+            grapt_runtime::CompactionFailure::NoProgressSource(_)
+        ));
+        assert_eq!(failure.to_string(), expected);
+        let capacity = failure
+            .source()
+            .and_then(|reason| reason.downcast_ref::<NoProgress>())
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref::<ContextError>())
+            .and_then(ContextError::capacity_bound);
+        assert_eq!(
+            capacity,
+            Some(Capacity {
+                bound: Bound::ResponseGroups,
+                unit: Unit::Items,
+                observed: 5,
+                limit: 4,
+            })
+        );
+    }
 
     #[test]
     fn text_cannot_promote_a_source_failure_to_no_progress() {

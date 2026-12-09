@@ -317,6 +317,8 @@ pub enum CompactionFailure {
     },
     #[error("{reason}")]
     NoProgress { reason: String },
+    #[error("{0}")]
+    NoProgressSource(#[source] crate::SharedError<dyn std::error::Error + Send + Sync>),
     /// Every call since the last compaction repeated what it summarized.
     #[error("{reason}")]
     Repeated { reason: String },
@@ -329,6 +331,10 @@ pub enum CompactionFailure {
 impl CompactionFailure {
     pub fn failed_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::SourceFailed(crate::SharedError::erased(error))
+    }
+
+    pub fn no_progress_source(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::NoProgressSource(crate::SharedError::erased(error))
     }
 
     pub fn commit_failed(error: impl std::error::Error + Send + Sync + 'static) -> Self {
@@ -351,6 +357,7 @@ impl CompactionFailure {
             Self::Failed(error) => std::borrow::Cow::Borrowed(&error.reason),
             Self::SourceFailed(error)
             | Self::CommitFailed(error)
+            | Self::NoProgressSource(error)
             | Self::SettlementFailed {
                 settlement: error, ..
             } => error.to_string().into(),
@@ -367,6 +374,7 @@ impl CompactionFailure {
                 (ContextFailure::CompactionFailed, true)
             }
             Self::NoProgress { .. } => (ContextFailure::CompactionNoProgress, false),
+            Self::NoProgressSource(_) => (ContextFailure::CompactionNoProgress, true),
             Self::Repeated { .. } => (ContextFailure::CompactionRepeated, false),
             Self::DidNotFit { .. } => (ContextFailure::CompactionDidNotFit, false),
         };
@@ -381,6 +389,7 @@ impl CompactionFailure {
             | Self::SourceFailed(_)
             | Self::CommitFailed(_)
             | Self::NoProgress { .. }
+            | Self::NoProgressSource(_)
             | Self::Repeated { .. }
             | Self::DidNotFit { .. } => self.detail().into_owned(),
         };
