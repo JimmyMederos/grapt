@@ -23,6 +23,52 @@ const MAX_FIELDS: usize = 32;
 const MAX_FIELD: usize = 16_384;
 const MAX_ANSWER: usize = 65_536;
 
+/// Why a question, a field or an answer is outside what R can present or send.
+#[derive(Debug, thiserror::Error)]
+pub enum FormError {
+    #[error("Too many fields for R; question remains unresolved")]
+    TooManyFields,
+    #[error("Unsupported field conditions")]
+    UnsupportedConditions,
+    #[error("Unsupported condition key")]
+    UnsupportedConditionKey,
+    #[error("Condition must name an earlier field; question unresolved")]
+    ConditionNotEarlier,
+    #[error("Unsupported condition value")]
+    UnsupportedConditionValue,
+    #[error("Unsupported condition operator")]
+    UnsupportedConditionOperator,
+    #[error("Unsupported field condition")]
+    UnsupportedCondition,
+    #[error("Unsupported field type")]
+    UnsupportedFieldType,
+    #[error("Unsupported field semantics: {0}")]
+    UnsupportedSemantics(String),
+    #[error("Unsupported choice field: no bounded options")]
+    NoBoundedOptions,
+    #[error("Unsupported or oversized default")]
+    UnsupportedDefault,
+    #[error("Number exceeds 128 bytes")]
+    NumberTooLong,
+    #[error("Enter a finite JSON number")]
+    NotANumber(#[source] serde_json::Error),
+    #[error("Integer exceeds the supported exact range")]
+    IntegerOutOfRange,
+    #[error("Number underflows the supported range")]
+    NumberUnderflow,
+    /// A value refused for one field, named by its displayable key.
+    #[error("{note}: {}", crate::transcript::markdown::literal(.key))]
+    Field { note: &'static str, key: String },
+    #[error("Answer contains inactive or unknown fields")]
+    InactiveFields,
+    #[error("Unsupported field: {}; answer not sent", crate::transcript::markdown::literal(.0))]
+    UnsupportedField(String),
+    #[error("Answer exceeds its 64 KiB bound")]
+    AnswerTooLarge,
+    #[error("Answer exceeds its fields or 64 KiB bound")]
+    AnswerOutsideFields,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Answer(BTreeMap<String, FormValue>),
@@ -291,22 +337,19 @@ pub(crate) fn supported(field: &grapt_client::wire::FormField) -> bool {
     fields::input(field).is_ok()
 }
 
-pub fn validate(row: &FormRow, values: &BTreeMap<String, FormValue>) -> Result<(), String> {
+pub fn validate(row: &FormRow, values: &BTreeMap<String, FormValue>) -> Result<(), FormError> {
     if row.fields.len() > MAX_FIELDS {
-        return Err("Too many fields for R; question remains unresolved".into());
+        return Err(FormError::TooManyFields);
     }
     let (visible, active) = conditions::project(row, values)?;
     if active.len() != values.len() {
-        return Err("Answer contains inactive or unknown fields".into());
+        return Err(FormError::InactiveFields);
     }
     let mut keys = std::collections::BTreeSet::new();
     let mut bytes = 13usize; // Include the JSON object wrapper and entry separators.
     for (index, field) in row.fields.iter().enumerate() {
         if !keys.insert(&field.key) || !supported(field) {
-            return Err(format!(
-                "Unsupported field: {}; answer not sent",
-                crate::transcript::markdown::literal(&field.key)
-            ));
+            return Err(FormError::UnsupportedField(field.key.clone()));
         }
         if !visible.contains(&index) {
             continue;
@@ -320,20 +363,20 @@ pub fn validate(row: &FormRow, values: &BTreeMap<String, FormValue>) -> Result<(
                     + value.to_json().to_string().len()
                     + 2;
                 if bytes > MAX_ANSWER {
-                    return Err("Answer exceeds its 64 KiB bound".into());
+                    return Err(FormError::AnswerTooLarge);
                 }
             }
             None if !field.required => {}
             None => {
-                return Err(format!(
-                    "Still needed: {}",
-                    crate::transcript::markdown::literal(&field.key)
-                ))
+                return Err(FormError::Field {
+                    note: "Still needed",
+                    key: field.key.clone(),
+                })
             }
         }
     }
     if values.keys().any(|key| !keys.contains(key)) || bytes > MAX_ANSWER {
-        return Err("Answer exceeds its fields or 64 KiB bound".into());
+        return Err(FormError::AnswerOutsideFields);
     }
     Ok(())
 }

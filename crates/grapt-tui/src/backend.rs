@@ -20,8 +20,10 @@ mod rows;
 use idle::{wait, wake_delay};
 mod publish;
 mod reads;
-pub use publish::{heartbeat, CommandId, Handoff, Link, QuitReply, LAG_AFTER};
+pub use interrupt::StopError;
+pub use publish::{heartbeat, CommandId, Handoff, Link, QuitError, QuitReply, LAG_AFTER};
 mod view;
+pub use driver::DriverError;
 pub use view::{Failure, Outcome, Settled, Submitted, Update};
 mod activity;
 mod sessions;
@@ -60,7 +62,7 @@ pub enum Command {
     /// As `Interrupt`, then resumes admitted input once the execution settles.
     InterruptAndResume(Option<grapt_client::wire::ExecutionWireId>),
     InterruptSession(grapt_client::wire::SessionWireId),
-    Quit(SyncSender<Result<(), String>>),
+    Quit(QuitReply),
     Models,
     RefreshModels,
     Commands,
@@ -85,29 +87,38 @@ pub struct Backend {
     pub wake: SyncSender<()>,
 }
 
+/// Why a command or quit request never reached the backend.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    #[error("Service worker stopped; draft kept")]
+    WorkerStopped,
+    #[error("A quit is already waiting for the service")]
+    QuitWaiting,
+}
+
 /// Hand a human-originated command to the backend. It never waits and never
 /// drops: the intake is unbounded, and its depth shows with the footer's lag.
-pub fn send(backend: &Backend, command: Command) -> Result<(), String> {
+pub fn send(backend: &Backend, command: Command) -> Result<(), SendError> {
     send_tracked(backend, command).map(|_| ())
 }
 
 /// Ask the backend to quit. Quit never queues behind other commands.
-pub fn request_quit(backend: &Backend, reply: QuitReply) -> Result<(), String> {
+pub fn request_quit(backend: &Backend, reply: QuitReply) -> Result<(), SendError> {
     backend.updates.request_quit(reply)?;
     if let Err(mpsc::TrySendError::Disconnected(())) = backend.wake.try_send(()) {
-        return Err("Service worker stopped; draft kept".to_owned());
+        return Err(SendError::WorkerStopped);
     }
     Ok(())
 }
 
 /// As `send`, returning the identity minted for the command, by which its
 /// results are matched when they come back.
-pub fn send_tracked(backend: &Backend, command: Command) -> Result<CommandId, String> {
+pub fn send_tracked(backend: &Backend, command: Command) -> Result<CommandId, SendError> {
     backend.updates.handed();
     let (id, command) = backend.updates.envelope(command);
     if backend.commands.send((id, command)).is_err() {
         backend.updates.received();
-        return Err("Service worker stopped; draft kept".to_owned());
+        return Err(SendError::WorkerStopped);
     }
     let _ = backend.wake.try_send(());
     Ok(id)

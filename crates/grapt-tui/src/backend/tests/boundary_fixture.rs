@@ -72,6 +72,27 @@ fn request(
     let method = first.next().ok_or("method")?;
     let target = first.next().ok_or("target")?;
     let wire = wire_request(method, target, &raw[head + 4..head + 4 + size])?;
+    gate.saw(wire.operation(), wire.path())?;
+    if gate.refusing(wire.operation())? {
+        let refused = grapt_client::WireResponse {
+            status: 503,
+            body: Vec::new(),
+        };
+        reply(socket, refused, false)
+            .map_err(|error| format!("{:?} refusal: {error}", wire.operation()))?;
+        // The client closes the connection once it has read the refusal.
+        let mut rest = [0; 64];
+        if loop {
+            match socket.read(&mut rest) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(_) => break false,
+            }
+        } {
+            gate.refusal_read()?;
+        }
+        return Ok(());
+    }
     let mut response = source.lock().map_err(|_| "source lock")?.call(&wire)?;
     if wire.operation() == Operation::MessageList && response.status == 200 {
         let page: grapt_api::u3a::SessionMessagesResponseDto =
@@ -325,11 +346,8 @@ impl Fixture {
                 &ui_wake,
                 client,
             );
-            if let Err(message) = result {
-                worker_updates.fail(crate::backend::Failure {
-                    message,
-                    unattached: false,
-                });
+            if let Err(error) = result {
+                worker_updates.fail(crate::backend::Failure::Ended(error));
             }
         });
         let fixture = Self {
@@ -402,7 +420,7 @@ impl Fixture {
         })?;
         result
             .ok_or("update")?
-            .map_err(|failure| failure.message.into())
+            .map_err(|failure| failure.to_string().into())
     }
     pub fn take_until(&self, mut accept: impl FnMut(&Update) -> bool) -> Result<Update> {
         let began = tokio::time::Instant::now();

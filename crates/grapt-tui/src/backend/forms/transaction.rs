@@ -10,7 +10,32 @@ use grapt_client::{
 
 /// What a transaction settles with: the state it read, its note, and
 /// whether a matching validation receipt refused the decision.
-type Settled = Result<(Option<FormState>, String, bool), String>;
+type Settled = Result<(Option<FormState>, String, bool), FormRefusal>;
+
+/// Why a transaction sent no decision, or could not confirm the one it sent.
+#[derive(Debug, thiserror::Error)]
+enum FormRefusal {
+    #[error("Session changed; no form response sent")]
+    SessionChanged,
+    #[error("Location changed; no form response sent")]
+    LocationChanged,
+    #[error("Question owner does not match its address; no response sent")]
+    OwnerMismatch,
+    #[error("Closing; no form response sent")]
+    Closing,
+    #[error("State unreadable; no new response sent: {0}")]
+    StateUnreadable(#[source] ClientError),
+    #[error("Question list unreadable; no response sent: {0}")]
+    ListUnreadable(#[source] ClientError),
+    #[error("Question unreadable; no response sent: {0}")]
+    QuestionUnreadable(#[source] ClientError),
+    #[error("Question changed or left the list; no response sent. Ctrl+O checks state")]
+    QuestionChanged,
+    #[error("{0}")]
+    Invalid(#[from] crate::forms::FormError),
+    #[error("Decision unconfirmed; draft kept. Ctrl+O reads; no automatic retry: {0}")]
+    Unconfirmed(#[source] ClientError),
+}
 
 #[derive(Debug)]
 pub(in crate::backend) struct Flow {
@@ -44,15 +69,14 @@ pub(in crate::backend) fn begin<C: Connection>(
         .target
         .active(client.selected(), client.form_location().as_ref())
     {
-        let note = match request.target {
-            Target::Session(_) => "Session changed; no form response sent",
-            Target::Location(_) => "Location changed; no form response sent",
+        let refusal = match request.target {
+            Target::Session(_) => FormRefusal::SessionChanged,
+            Target::Location(_) => FormRefusal::LocationChanged,
         };
-        return Turn::Settle(reply(&request, Err(note.into())));
+        return Turn::Settle(reply(&request, Err(refusal)));
     }
     if !request.target.owner_matches(&request.form) {
-        let note = "Question owner does not match its address; no response sent";
-        return Turn::Settle(reply(&request, Err(note.into())));
+        return Turn::Settle(reply(&request, Err(FormRefusal::OwnerMismatch)));
     }
     send(client, request, FormCall::State, Stage::Before)
 }
@@ -60,7 +84,7 @@ pub(in crate::backend) fn begin<C: Connection>(
 impl Flow {
     /// A quit overtook the transaction before its decision was sent.
     pub(in crate::backend) fn closed(self) -> Reply {
-        reply(&self.request, Err("Closing; no form response sent".into()))
+        reply(&self.request, Err(FormRefusal::Closing))
     }
 
     pub(in crate::backend) fn advance<C: Connection>(
@@ -72,8 +96,7 @@ impl Flow {
         match stage {
             Stage::Before => match state(done) {
                 Err(error) => {
-                    let note = format!("State unreadable; no new response sent: {error}");
-                    Turn::Settle(reply(&request, Err(note)))
+                    Turn::Settle(reply(&request, Err(FormRefusal::StateUnreadable(error))))
                 }
                 Ok(before) if !before.is_open() => {
                     let note = "Question already settled; no response sent";
@@ -97,19 +120,14 @@ impl Flow {
                     (Target::Session(_), Ok(_)) => Ok(client.forms().contains(&request.form)),
                     (Target::Location(_), Ok(Done::Form(row))) => Ok(row == request.form),
                     (Target::Location(_), Ok(_)) => Ok(false),
-                    (Target::Session(_), Err(error)) => Err(format!(
-                        "Question list unreadable; no response sent: {error}"
-                    )),
+                    (Target::Session(_), Err(error)) => Err(FormRefusal::ListUnreadable(error)),
                     (Target::Location(_), Err(error)) => {
-                        Err(format!("Question unreadable; no response sent: {error}"))
+                        Err(FormRefusal::QuestionUnreadable(error))
                     }
                 };
                 match unchanged {
-                    Err(note) => Turn::Settle(reply(&request, Err(note))),
-                    Ok(false) => {
-                        let note = "Question changed or left the list; no response sent. Ctrl+O checks state";
-                        Turn::Settle(reply(&request, Err(note.into())))
-                    }
+                    Err(refusal) => Turn::Settle(reply(&request, Err(refusal))),
+                    Ok(false) => Turn::Settle(reply(&request, Err(FormRefusal::QuestionChanged))),
                     Ok(true) => decide(client, request, before),
                 }
             }
@@ -155,8 +173,8 @@ fn decide<C: Connection>(
 ) -> Turn<Flow, Reply> {
     let call = match &request.decision {
         Some(Decision::Answer(answer)) => {
-            if let Err(note) = crate::forms::validate(&request.form, answer) {
-                return Turn::Settle(reply(&request, Err(note)));
+            if let Err(invalid) = crate::forms::validate(&request.form, answer) {
+                return Turn::Settle(reply(&request, Err(invalid.into())));
             }
             FormCall::Reply(answer.clone())
         }
@@ -217,9 +235,7 @@ fn confirm<C: Connection>(
             format!("Answer refused: {message}. Draft editable; state unreadable: {error}"),
             true,
         )),
-        (Err(error), None) => Err(format!(
-            "Decision unconfirmed; draft kept. Ctrl+O reads; no automatic retry: {error}"
-        )),
+        (Err(error), None) => Err(FormRefusal::Unconfirmed(error)),
     };
     Turn::Settle(reply(&request, settled))
 }
@@ -273,7 +289,7 @@ fn reply(request: &Request, settled: Settled) -> Reply {
             reply.validation_refused = validation_refused;
             reply.note = note;
         }
-        Err(note) => reply.note = note,
+        Err(refusal) => reply.note = refusal.to_string(),
     }
     reply
 }

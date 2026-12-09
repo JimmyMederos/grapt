@@ -61,14 +61,14 @@ pub(super) fn refuse(
             Command::SessionSearch(query) => {
                 Outcome::Session(crate::sessions::Message::Search(crate::sessions::Search {
                     query,
-                    result: Err(NOT_SENT.into()),
+                    result: Err(crate::sessions::SearchError::Closing),
                     reach: grapt_client::CatalogReach::Read,
                 }))
             }
             Command::ManageSession(request) => {
                 Outcome::Session(crate::sessions::Message::Managed {
                     request,
-                    result: Err(NOT_SENT.into()),
+                    result: Err(crate::sessions::ManageError::Closing),
                     refresh_error: None,
                 })
             }

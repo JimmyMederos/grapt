@@ -53,7 +53,7 @@ pub fn enter(ui: &mut Ui, backend: &Backend, text: String) {
             ui.pending = Some(text);
             ui.status = "Running command; draft kept until it completes".into();
         }
-        Err(error) => ui.status = error,
+        Err(error) => ui.status = error.to_string(),
     }
 }
 
@@ -138,7 +138,7 @@ pub fn advance(ui: &mut Ui, backend: &Backend) -> bool {
         Err(error) => {
             let session = ui.sending.selected.clone();
             ui.sending.requeue(Waiting { session, text });
-            ui.status = error;
+            ui.status = error.to_string();
         }
     }
     true

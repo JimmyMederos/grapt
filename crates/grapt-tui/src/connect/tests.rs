@@ -98,7 +98,9 @@ fn escape_cancels_a_late_oauth_start_and_failed_cancellation_remains_visible() -
     }))?))?;
     connect.poll();
     assert!(matches!(incoming.try_recv()?, Request::Cancel));
-    outgoing.send(Reply::Failed("Cancellation not confirmed".into()))?;
+    outgoing.send(Reply::Failed(super::ConnectError::Unconfirmed(
+        grapt_client::TransportError::NotConnected,
+    )))?;
     connect.poll();
     assert!(connect.visible());
     // Failure cannot trap terminal input; reopening retains the attempt.
@@ -157,9 +159,9 @@ fn aws_chain_retry_retains_the_explicit_profile_after_refusal() -> TestResult {
             "attempt {attempt} changed the credential source"
         );
         if attempt == 0 {
-            outgoing.send(Reply::Failed(
-                grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE.into(),
-            ))?;
+            outgoing.send(Reply::Failed(super::ConnectError::Credentials(
+                grapt_api::u3a::INTEGRATION_AWS_CREDENTIALS_MESSAGE,
+            )))?;
             connect.poll();
         }
     }

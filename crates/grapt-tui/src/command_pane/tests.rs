@@ -217,7 +217,7 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     let mut ui = Ui::new(false);
     ui.modal = Some(palette());
     for ch in "dif".chars() {
-        crate::command_palette::key(typed(ch), None, &mut ui);
+        crate::keys::palette_key(typed(ch), None, &mut ui);
     }
     // A delayed roster, a status-only notice and a held read all land late.
     ui.roster_update(Vec::new());
@@ -247,7 +247,7 @@ fn delayed_results_keep_a_filtered_palette() -> TestResult {
     receipt.effect = crate::backend::commands::Effect::Applied;
     ui.command_update(receipt);
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
-    crate::command_palette::key(esc(), None, &mut ui);
+    crate::keys::palette_key(esc(), None, &mut ui);
     assert!(ui.modal.is_none());
     assert!(ui.settle_deferred_receipt());
     assert!(matches!(ui.modal, Some(ActiveModal::Command { .. })));
@@ -282,7 +282,7 @@ fn a_session_switch_retires_the_former_sessions_deferred_receipt() -> TestResult
     assert!(!ui.settle_deferred_receipt());
     // …but leaving its session retires it: it surfaces in no other session.
     ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
-    crate::command_palette::key(esc(), None, &mut ui);
+    crate::keys::palette_key(esc(), None, &mut ui);
     assert!(ui.modal.is_none());
     assert!(!ui.settle_deferred_receipt());
     let text = drawn(&mut ui, 100, 30)?;
@@ -316,7 +316,7 @@ fn two_consecutive_confirmed_receipts_settle_in_arrival_order() -> TestResult {
     ui.modal = Some(palette());
     ui.command_update(applied_receipt("/preset one", "FIRST receipt", None));
     ui.command_update(applied_receipt("/preset two", "SECOND receipt", None));
-    crate::command_palette::key(esc(), None, &mut ui);
+    crate::keys::palette_key(esc(), None, &mut ui);
     assert!(ui.modal.is_none());
     // The first receipt survives; the second waits its turn.
     assert!(ui.settle_deferred_receipt());
@@ -401,7 +401,7 @@ fn a_safety_receipt_waits_behind_the_palette_and_warnings_never_retire_it() -> T
     ));
     ui.command_update(sandbox_warning());
     assert!(matches!(ui.modal, Some(ActiveModal::Palette(_))));
-    crate::command_palette::key(esc(), None, &mut ui);
+    crate::keys::palette_key(esc(), None, &mut ui);
     assert!(ui.settle_deferred_receipt());
     assert!(drawn(&mut ui, 120, 30)?.contains("Run /permissions to read it."));
     ui.modal = None;
@@ -470,5 +470,58 @@ fn a_status_notice_retires_an_open_help_pane_so_the_error_shows() -> TestResult 
     let text = drawn(&mut ui, 160, 45)?;
     assert!(text.contains("MCP resource 503"), "{text}");
     assert!(!text.contains("Help line"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn late_results_keep_the_sessions_picker_query() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(ActiveModal::Sessions(crate::sessions::Picker::new(&[])));
+    if let Some(ActiveModal::Sessions(picker)) = &mut ui.modal {
+        for ch in "rel".chars() {
+            picker.key(KeyCode::Char(ch), &ui.agents, &ui.session_pins);
+        }
+    }
+    let diff = Some(View::Text(vec!["DIFF rows".into()]));
+    ui.command_update(completion("/diff", false, None, diff));
+    let warning = Some(View::Notice("MCP resource 503".into()));
+    ui.command_update(completion("/mcp", false, None, warning));
+    let Some(ActiveModal::Sessions(picker)) = &ui.modal else {
+        return Err("a late result replaced the Sessions picker".into());
+    };
+    assert_eq!(picker.query(), "rel");
+    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    Ok(())
+}
+
+#[test]
+fn a_session_switch_keeps_an_unread_warning_and_retires_a_receipt_notice() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.session_update(Some(grapt_client::wire::session_id("ses_origin")?), false);
+    let warning = Some(View::Notice("MCP resource 503".into()));
+    ui.command_update(completion("/mcp", false, None, warning));
+    ui.session_update(Some(grapt_client::wire::session_id("ses_next")?), false);
+    assert_eq!(ui.command_notice.as_deref(), Some("MCP resource 503"));
+    assert!(drawn(&mut ui, 100, 30)?.contains("MCP resource 503"));
+    let receipt = View::NoticeText {
+        notice: "Preset applied".into(),
+        rows: vec!["PRESET author".into()],
+    };
+    ui.command_update(completion("/preset", true, None, Some(receipt)));
+    assert_eq!(ui.command_notice.as_deref(), Some("Preset applied"));
+    ui.session_update(Some(grapt_client::wire::session_id("ses_origin")?), false);
+    assert!(ui.command_notice.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_idle_sessions_picker_yields_to_a_late_result() -> TestResult {
+    let mut ui = Ui::new(false);
+    ui.modal = Some(ActiveModal::Sessions(crate::sessions::Picker::new(&[])));
+    let diff = Some(View::Text(vec!["DIFF rows".into()]));
+    ui.command_update(completion("/diff", false, None, diff));
+    if !matches!(ui.modal, Some(ActiveModal::Command { .. })) {
+        return Err("an untouched Sessions picker held back the result".into());
+    }
     Ok(())
 }

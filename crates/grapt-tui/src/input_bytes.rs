@@ -6,6 +6,21 @@ use grapt_client::{
 };
 use std::time::Duration;
 
+/// Why terminal input bytes did not become an event; the draft is kept.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DecodeError {
+    #[error("Incomplete terminal control sequence dropped; draft kept")]
+    Incomplete,
+    #[error("Terminal control sequence exceeds its bound; draft kept")]
+    TooLong,
+    #[error("Terminal key is not valid UTF-8; draft kept")]
+    KeyNotUtf8,
+    #[error("{0}")]
+    Mouse(#[from] crate::mouse::ReportError),
+    #[error("{}", .0.reason())]
+    Paste(grapt_client::vt::PasteRefusal),
+}
+
 mod discard;
 use discard::Discard;
 
@@ -43,7 +58,7 @@ impl Parser {
         self.vt.escape_wait(now)
     }
 
-    pub fn expire(&mut self, now: Duration) -> Vec<Result<Event, String>> {
+    pub fn expire(&mut self, now: Duration) -> Vec<Result<Event, DecodeError>> {
         if self.wait(now) != Some(Duration::ZERO) {
             return vec![];
         }
@@ -59,9 +74,7 @@ impl Parser {
             self.discard = Discard::unfinished(&self.control);
             self.control.clear();
             self.escape_at = None;
-            return vec![Err(
-                "Incomplete terminal control sequence dropped; draft kept".into(),
-            )];
+            return vec![Err(DecodeError::Incomplete)];
         }
         self.vt
             .flush_expired_escape(now)
@@ -70,7 +83,7 @@ impl Parser {
             .collect()
     }
 
-    pub fn feed(&mut self, bytes: &[u8], now: Duration) -> Vec<Result<Event, String>> {
+    pub fn feed(&mut self, bytes: &[u8], now: Duration) -> Vec<Result<Event, DecodeError>> {
         let mut output = Vec::new();
         for byte in bytes {
             if let Some(discard) = self.discard.take() {
@@ -100,9 +113,7 @@ impl Parser {
                 self.control.clear();
                 self.control.push(*byte);
                 self.escape_at = Some(now);
-                output.push(Err(
-                    "Incomplete terminal control sequence dropped; draft kept".into(),
-                ));
+                output.push(Err(DecodeError::Incomplete));
                 continue;
             }
             self.control.push(*byte);
@@ -112,9 +123,7 @@ impl Parser {
                 }
                 self.control.clear();
                 self.escape_at = None;
-                output.push(Err(
-                    "Terminal control sequence exceeds its bound; draft kept".into(),
-                ));
+                output.push(Err(DecodeError::TooLong));
                 continue;
             }
             if !matches!(self.control.get(1), Some(b'[' | b'O')) {
@@ -138,9 +147,7 @@ impl Parser {
                 match parsed {
                     Ok(None) => continue,
                     Ok(Some(key)) => output.push(Ok(Event::Key(key))),
-                    Err(()) => {
-                        output.push(Err("Terminal key is not valid UTF-8; draft kept".into()))
-                    }
+                    Err(()) => output.push(Err(DecodeError::KeyNotUtf8)),
                 }
                 self.control.clear();
                 self.escape_at = None;
@@ -166,7 +173,7 @@ impl Parser {
                 match crate::mouse::decode(&self.control) {
                     Ok(Some(event)) => output.push(Ok(event)),
                     Ok(None) => {}
-                    Err(error) => output.push(Err(error)),
+                    Err(error) => output.push(Err(error.into())),
                 }
             } else if let Some(event) = extra {
                 output.push(Ok(Event::Key(event)));
@@ -297,10 +304,10 @@ fn modified(bytes: &[u8]) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, modifiers))
 }
 
-pub fn convert(event: VtEvent) -> Result<Event, String> {
+pub fn convert(event: VtEvent) -> Result<Event, DecodeError> {
     let key = match event {
         VtEvent::Paste(text) => return Ok(Event::Paste(text)),
-        VtEvent::PasteRefused(reason) => return Err(reason.reason()),
+        VtEvent::PasteRefused(refusal) => return Err(DecodeError::Paste(refusal)),
         VtEvent::Key(key) => key,
     };
     let (code, modifiers) = match key {

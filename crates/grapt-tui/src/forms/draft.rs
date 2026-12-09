@@ -292,7 +292,7 @@ impl Draft {
         let (visible, values) = match conditions::project(&self.row, &self.values) {
             Ok(projected) => projected,
             Err(error) => {
-                self.note = error;
+                self.note = error.to_string();
                 return None;
             }
         };
@@ -313,7 +313,7 @@ impl Draft {
             }
         }
         if let Err(error) = validate(&self.row, &values) {
-            self.note = error;
+            self.note = error.to_string();
             return None;
         }
         Some(Decision::Answer(values))
@@ -356,7 +356,7 @@ impl Draft {
             return None;
         }
         if let Err(error) = fields::input(field) {
-            self.note = error;
+            self.note = error.to_string();
         } else if matches!(
             fields::input(field),
             Ok(fields::Input::Choice | fields::Input::Multi)

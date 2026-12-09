@@ -1,6 +1,7 @@
 //! Timed quit confirmation for the native backend.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Grapt: injected elapsed time and an acknowledged normal Session interrupt.
+use crate::backend::{QuitError, QuitReply, SendError};
 use std::{sync::mpsc, time::Duration};
 
 const CONFIRM: Duration = Duration::from_millis(1500);
@@ -11,7 +12,6 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(135);
 // platform that can report one: a Windows console event or a Unix signal.
 const CONSOLE_GRACE: Duration = Duration::from_secs(4);
 pub const HINT: &str = "Press Ctrl+C again to exit";
-const UNCONFIRMED: &str = "Exited before the session stop was confirmed";
 
 #[derive(Default)]
 pub struct Quit {
@@ -19,7 +19,7 @@ pub struct Quit {
     unattached: bool,
     local_exit: bool,
     closing: Option<Duration>,
-    stopping: Option<(Duration, mpsc::Receiver<Result<(), String>>)>,
+    stopping: Option<(Duration, mpsc::Receiver<Result<(), QuitError>>)>,
     /// A confirmed quit whose stop request never reached the service.
     unsent: bool,
 }
@@ -89,8 +89,8 @@ impl Quit {
     pub(crate) fn request_with(
         &mut self,
         now: Duration,
-        send_quit: impl FnOnce(mpsc::SyncSender<Result<(), String>>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        send_quit: impl FnOnce(QuitReply) -> Result<(), SendError>,
+    ) -> Result<(), SendError> {
         if self.unattached {
             self.disarm();
             self.local_exit = true;
@@ -112,7 +112,7 @@ impl Quit {
     pub(crate) fn close_console_with(
         &mut self,
         now: Duration,
-        send_quit: impl FnOnce(mpsc::SyncSender<Result<(), String>>) -> Result<(), String>,
+        send_quit: impl FnOnce(QuitReply) -> Result<(), SendError>,
     ) {
         self.closing
             .get_or_insert(now.saturating_add(CONSOLE_GRACE));
@@ -123,15 +123,15 @@ impl Quit {
     pub(crate) fn poll_with(
         &mut self,
         now: Duration,
-        send_quit: impl FnOnce(mpsc::SyncSender<Result<(), String>>) -> Result<(), String>,
-    ) -> Option<Result<(), String>> {
+        send_quit: impl FnOnce(QuitReply) -> Result<(), SendError>,
+    ) -> Option<Result<(), QuitError>> {
         if std::mem::take(&mut self.local_exit) {
             return Some(Ok(()));
         }
         if let Some(until) = self.closing {
             if now >= until {
                 self.stopping = None;
-                return Some(Err(UNCONFIRMED.into()));
+                return Some(Err(QuitError::Unconfirmed));
             }
             if self.stopping.is_none() && self.request_with(now, send_quit).is_err() {
                 return None;
@@ -141,12 +141,8 @@ impl Quit {
         let result = match reply.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) if now < *until => return None,
-            Err(mpsc::TryRecvError::Empty) => {
-                Err("Stopping session timed out; terminal kept open".into())
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Err("Session stop was not confirmed; terminal kept open".into())
-            }
+            Err(mpsc::TryRecvError::Empty) => Err(QuitError::TimedOut),
+            Err(mpsc::TryRecvError::Disconnected) => Err(QuitError::ReplyLost),
         };
         self.stopping = None;
         Some(result)

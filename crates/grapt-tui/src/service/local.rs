@@ -6,7 +6,7 @@ use grapt_client::{
     BasicCredential, Connection, FramePoll, LocalConnection, TransportError, WatchedSessions,
 };
 
-use super::{Attached, Cancel, Commands, Events, Limits, Service};
+use super::{AttachError, Attached, Cancel, Commands, Events, Limits, Service};
 
 /// Attachments to one in-process host, under one credential. Each attachment
 /// names the product the host's health route reports, so a launch that
@@ -28,9 +28,9 @@ impl LocalService {
 }
 
 impl Service for LocalService {
-    fn attach(&self, limits: Limits) -> Result<Attached, String> {
+    fn attach(&self, limits: Limits) -> Result<Attached, AttachError> {
         let mut commands = self.connection(limits.commands);
-        let health = commands.product_health().map_err(|e| e.to_string())?;
+        let health = commands.product_health()?;
         commands.pin_product(health.clone());
         let mut events = self.connection(limits.events);
         events.pin_product(health.clone());

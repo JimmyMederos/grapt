@@ -30,7 +30,7 @@ impl Write for Writer {
     }
 }
 
-fn frames(enabled: bool) -> Result<(Vec<Vec<u8>>, Vec<usize>), String> {
+fn frames(enabled: bool) -> crate::test_support::Result<(Vec<Vec<u8>>, Vec<usize>)> {
     let record = Rc::new(RefCell::new(Recorded::default()));
     let bytes = Cell::new(0);
     let batch = output::Batch::new(enabled);
@@ -71,7 +71,7 @@ fn frames(enabled: bool) -> Result<(Vec<Vec<u8>>, Vec<usize>), String> {
 }
 
 #[test]
-fn input_frames_have_identical_vt_and_one_complete_buffered_write() -> Result<(), String> {
+fn input_frames_have_identical_vt_and_one_complete_buffered_write() -> crate::test_support::Result {
     let (reference, fragmented) = frames(false)?;
     let (batched, writes) = frames(true)?;
     assert_eq!(
