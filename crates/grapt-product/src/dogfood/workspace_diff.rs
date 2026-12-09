@@ -210,11 +210,11 @@ async fn filter_overrides(
                 "Git filter configuration has an unexpected key.".into(),
             ))?;
         if driver.len() > 4096 {
-            return Err("Git filter key exceeds its byte bound.".to_owned());
+            return Err(GitInspectionError::FilterKeyBound);
         }
         drivers.insert(driver.to_owned());
         if drivers.len() > MAX_FILTER_DRIVERS {
-            return Err("Git filter configuration exceeds 64 drivers.".to_owned());
+            return Err(GitInspectionError::FilterCountBound);
         }
     }
     Ok(drivers
@@ -262,6 +262,10 @@ pub(super) enum GitInspectionError {
     Lookup(#[from] tokio::task::JoinError),
     #[error("Git executable is unavailable: {0}")]
     Environment(#[from] super::shell_environment::EnvironmentError),
+    #[error("Git filter key exceeds its byte bound.")]
+    FilterKeyBound,
+    #[error("Git filter configuration exceeds 64 drivers.")]
+    FilterCountBound,
     #[error("{0}")]
     Git(String),
 }
