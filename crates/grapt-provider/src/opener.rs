@@ -795,6 +795,7 @@ fn attempt_input_from_carrier(
     if user_agent.trim().is_empty() {
         return Err(CodexConfigError::UserAgentEmpty);
     }
+    let service_tier = carrier.service_tier();
     let (custody, endpoint, lease, request) = carrier.into_parts();
     let attempt = custody.attempt().clone();
     Ok((
@@ -804,6 +805,7 @@ fn attempt_input_from_carrier(
             lease,
             request,
             user_agent: user_agent.to_owned(),
+            service_tier,
         },
         custody,
     ))

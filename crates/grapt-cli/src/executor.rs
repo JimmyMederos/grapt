@@ -45,6 +45,8 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
+        CliCommand::Doctor { json } => crate::doctor::run(json, limits).await,
+        CliCommand::Completions(shell) => print_text(&shell.script(), limits),
         CliCommand::Version => {
             // Report the attested build alongside the crate version.
             let version = format!(
@@ -99,6 +101,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             output,
             reasoning,
             reasoning_effort,
+            service_tier,
             selection,
             max_steps,
             fork,
@@ -119,6 +122,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 output,
                 reasoning,
                 reasoning_effort,
+                service_tier,
                 selection,
                 max_steps,
                 fork,
@@ -156,7 +160,7 @@ async fn service_status(
     }
 }
 
-fn print_text(text: &str, limits: CliLimits) -> u8 {
+pub(crate) fn print_text(text: &str, limits: CliLimits) -> u8 {
     let mut sink = output_sink(OutputMode::Text, limits);
     match sink.text(text) {
         Ok(()) => ExitClass::Success.code(),
@@ -180,6 +184,7 @@ struct PromptRun {
     output: OutputMode,
     reasoning: bool,
     reasoning_effort: Option<String>,
+    service_tier: Option<grapt_types::service_tier::ServiceTier>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
     fork: bool,
@@ -201,6 +206,7 @@ impl PromptRun {
             output,
             reasoning,
             reasoning_effort,
+            service_tier,
             selection,
             max_steps,
             fork,
@@ -215,6 +221,13 @@ impl PromptRun {
                 },
         } = self;
         let mut sink = output_sink(output, limits);
+        if service_tier.is_some() && !ephemeral {
+            return diagnostic_exit(
+                &mut sink,
+                ExitClass::Usage,
+                &crate::CommandError::ServiceTierTarget,
+            );
+        }
         if ephemeral
             && (!matches!(&connection, ConnectionChoice::Embedded { .. })
                 || selector != SessionSelector::New
@@ -241,7 +254,7 @@ impl PromptRun {
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
         let connected = if ephemeral {
-            ephemeral::connect_ephemeral(connection, limits, host).await
+            ephemeral::connect_ephemeral(connection, limits, host, service_tier).await
         } else if background {
             connect_running(connection, limits, host).await
         } else {
@@ -957,6 +970,8 @@ const USAGE: &str = "\
 usage: grapt <command> [options]
 
 commands:
+  doctor [--json]
+  completions <bash|zsh|fish|powershell>
   recover-sign-in --profile <profile> [--restore-legacy] (Windows)
   update  --from <package-directory> [--prefix <installation>]
   update  --prune [--prefix <installation>]

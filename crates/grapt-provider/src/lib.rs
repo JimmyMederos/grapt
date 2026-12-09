@@ -148,6 +148,8 @@ mod citations;
 mod native_search;
 mod web_search;
 pub use anthropic_web_search::{AnthropicWebSearchSpec, AnthropicWebSearchUsesError};
+pub use grapt_config::service_tier::ServiceTier;
+
 /// Re-exported for the runtime consumer of [`opener::AttemptOpener::open`],
 /// whose signature names it. `grapt-runtime` deliberately has no direct
 /// `grapt-config` dependency edge; the opener's input type travels with the

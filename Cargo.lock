@@ -1579,6 +1579,9 @@ dependencies = [
  "grapt-product",
  "grapt-service",
  "grapt-tui",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde_json",
  "tokio",
 ]
@@ -1594,6 +1597,8 @@ dependencies = [
  "grapt-connections",
  "grapt-image",
  "grapt-login",
+ "grapt-platform",
+ "grapt-sandbox",
  "grapt-schema",
  "grapt-service",
  "grapt-types",

@@ -1,6 +1,7 @@
 //! A deliberately small, closed command grammar.
 
 mod arg_bound;
+pub mod completions;
 pub mod ephemeral;
 pub mod help;
 pub mod import;
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 
 use arg_bound::check_len;
 
+use grapt_types::service_tier::ServiceTier;
 use grapt_types::{MessageId, ProjectId, SessionId};
 
 use crate::bounds::{MAX_STDIN_BYTES, MAX_STDIN_RECORD_BYTES};
@@ -87,6 +89,10 @@ pub enum CliCommand {
     Help,
     FocusedHelp(help::Topic),
     Version,
+    Doctor {
+        json: bool,
+    },
+    Completions(completions::Shell),
     SessionProvision(crate::seat::ProvisionCommand),
     Connections(login::ConnectionCommand),
     SessionRename {
@@ -126,6 +132,7 @@ pub enum CliCommand {
         /// Also render reasoning in text mode (`--thinking`).
         reasoning: bool,
         reasoning_effort: Option<String>,
+        service_tier: Option<ServiceTier>,
         selection: crate::StartupSelection,
         max_steps: Option<std::num::NonZeroU32>,
         /// Fork the selected Session and run in the child (`--fork`).
@@ -159,6 +166,15 @@ impl CliCommand {
         match command.as_str() {
             "--help" | "-h" | "help" => Ok(CliCommand::Help),
             "--version" if rest.is_empty() => Ok(CliCommand::Version),
+            "doctor" => match rest.as_slice() {
+                [] => Ok(Self::Doctor { json: false }),
+                [flag] if flag == "--json" => Ok(Self::Doctor { json: true }),
+                _ => Err(CommandError::DoctorUsage),
+            },
+            "completions" => match rest.as_slice() {
+                [shell] => shell.parse().map(Self::Completions),
+                _ => Err(CommandError::CompletionsUsage),
+            },
             "session" if rest.first().is_some_and(|value| value == "rename") => {
                 session::rename(&rest[1..])
             }
@@ -252,6 +268,7 @@ struct Parsed {
     message: Vec<String>,
     format: Option<String>,
     reasoning_effort: Option<String>,
+    service_tier: Option<ServiceTier>,
     selection: crate::StartupSelection,
     max_steps: Option<std::num::NonZeroU32>,
     worktree: Option<PathBuf>,
@@ -352,6 +369,11 @@ impl Parsed {
                 string_value(arguments, index, "--format")?,
                 "--format",
             )?,
+            "--service-tier" => {
+                let value = string_value(arguments, index, "--service-tier")?;
+                let tier = value.parse().map_err(CommandError::ServiceTier)?;
+                assign(&mut self.service_tier, tier, "--service-tier")?;
+            }
             "--reasoning-effort" => assign(
                 &mut self.reasoning_effort,
                 string_value(arguments, index, "--reasoning-effort")?,
@@ -410,6 +432,7 @@ impl Parsed {
             || self.title.is_some()
             || self.has(Flag::Thinking)
             || self.reasoning_effort.is_some()
+            || self.service_tier.is_some()
             || !self.selection.is_empty()
             || self.max_steps.is_some()
             || self.has(Flag::Fork)
@@ -502,6 +525,9 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         return Err(CommandError::InputIdTarget);
     }
     ephemeral::validate(&parsed)?;
+    if parsed.service_tier.is_some() && !parsed.has(Flag::Ephemeral) {
+        return Err(CommandError::ServiceTierTarget);
+    }
     if !parsed.selection.is_empty()
         && (parsed.session.is_some() || parsed.has(Flag::Resume) || parsed.has(Flag::Fork))
     {
@@ -555,6 +581,7 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         output,
         reasoning: parsed.has(Flag::Thinking),
         reasoning_effort: parsed.reasoning_effort.clone(),
+        service_tier: parsed.service_tier,
         selection: parsed.selection.clone(),
         max_steps: parsed.max_steps,
         fork: parsed.has(Flag::Fork),

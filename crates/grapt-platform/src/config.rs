@@ -183,6 +183,8 @@ pub enum ConfigPublicationError {
          provider.credential file, not in configuration"
     )]
     CredentialReference,
+    #[error("invalid service_tier or GRAPT_SERVICE_TIER: {0}")]
+    ServiceTier(#[from] grapt_config::service_tier::InvalidServiceTier),
     #[error("platform configuration field {path} is missing")]
     Missing { path: &'static str },
     #[error("platform configuration field {path} must be {expected}")]
@@ -318,6 +320,7 @@ struct AccountSpec {
 }
 
 struct CatalogSpec {
+    service_tier: Option<grapt_config::service_tier::ServiceTier>,
     managed_connections: bool,
     model: ModelId,
     base_model: BaseModelId,
@@ -441,6 +444,7 @@ impl ProviderTargetAuthority {
                 variant.or(default.as_ref()),
                 account.routing.clone(),
             )
+            .map(|target| target.with_service_tier(self.catalog.service_tier))
             .map_err(ConfigPublicationError::Issuance)
     }
     pub fn provider(&self) -> &ProviderId {
@@ -681,6 +685,7 @@ impl PublishedConfig {
         .map_err(|error| ConfigPublicationError::Load(error.into()))?;
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
+        derive::service_tier(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {
             return Err(crate::PlatformRefusal::HandoverBuildChanged);
@@ -844,6 +849,7 @@ impl PublishedConfig {
         let variant = self.catalog.default_variant(provider, &model);
         self.registry
             .issue(provider, &model, variant.as_ref(), account.routing.clone())
+            .map(|target| target.with_service_tier(self.catalog.service_tier))
             .map_err(ConfigPublicationError::Issuance)
     }
 

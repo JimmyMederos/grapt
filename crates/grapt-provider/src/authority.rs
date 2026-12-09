@@ -520,6 +520,10 @@ where
         };
         (custody, self.endpoint, self.lease, self.request)
     }
+
+    pub(crate) fn service_tier(&self) -> Option<crate::ServiceTier> {
+        self.authority.model().service_tier()
+    }
 }
 
 #[cfg(test)]

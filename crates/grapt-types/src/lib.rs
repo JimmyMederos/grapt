@@ -51,6 +51,7 @@ pub mod remote_mail;
 pub mod request_cache;
 pub mod secret;
 pub mod service;
+pub mod service_tier;
 pub mod session;
 pub mod subagent;
 pub mod terminality;

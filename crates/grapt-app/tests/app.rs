@@ -7,6 +7,11 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[path = "app/diagnostics.rs"]
+mod diagnostics;
+#[path = "app/service_tier.rs"]
+mod service_tier;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const APP: &str = env!("CARGO_BIN_EXE_grapt");

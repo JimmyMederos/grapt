@@ -79,6 +79,7 @@ mod policy_prefix_identity;
 mod policy_secret;
 pub mod reload;
 pub mod resolve;
+pub mod service_tier;
 pub mod source;
 pub mod source_bounds;
 

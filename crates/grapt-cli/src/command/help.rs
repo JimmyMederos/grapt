@@ -7,6 +7,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
     Status,
+    Doctor,
+    Completions,
     ServiceStatus,
     SessionRename,
     Run,
@@ -18,6 +20,8 @@ pub enum Topic {
 /// Recognize only standalone help forms; never reinterpret an option value.
 pub fn parse(command: &str, rest: &[String]) -> Option<Topic> {
     let (topic, flags) = match command {
+        "doctor" => (Topic::Doctor, rest),
+        "completions" => (Topic::Completions, rest),
         "status" => (Topic::Status, rest),
         "run" => (Topic::Run, rest),
         "attach" => (Topic::Attach, rest),
@@ -45,6 +49,8 @@ impl Topic {
     pub fn text(self) -> &'static str {
         match self {
             Self::Status => STATUS,
+            Self::Doctor => "usage: grapt doctor [--json]\n\nInspect the default user profile, local store and native sandbox.",
+            Self::Completions => "usage: grapt completions <bash|zsh|fish|powershell>\n\nPrint a completion script for the selected shell.",
             Self::ServiceStatus => SERVICE_STATUS,
             Self::SessionRename => SESSION_RENAME,
             Self::Run => RUN,
@@ -206,6 +212,10 @@ Output (choose at most one; default is text):
   --format default | --json | --jsonl
   --thinking                              Include reasoning in text output.
   --reasoning-effort <level>               Request reasoning effort.
+  --service-tier <auto|default|flex|priority>
+                                          Override the OpenAI tier for an ephemeral run.
+                                          A user profile can set service_tier in grapt.jsonc.
+                                          GRAPT_SERVICE_TIER overrides the profile at service startup.
   --format json is refused; use --json or --jsonl instead.
   JSONL emits one initial history page, then session.messages.upsert records
   for changed completed messages and new notices or inputs. Partial assistant

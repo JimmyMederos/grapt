@@ -69,6 +69,7 @@ pub struct AttemptInput {
     pub(crate) lease: CredentialLease,
     pub(crate) request: ProviderRequest,
     pub(crate) user_agent: String,
+    pub(crate) service_tier: Option<crate::ServiceTier>,
 }
 
 impl AttemptInput {
@@ -323,10 +324,11 @@ impl ProviderAdapter {
         let family = input.request.family();
 
         verify_scope(&input, family)?;
-        let projected = request_body(&input.request, &input.endpoint, self.compatible_protocol)
-            .map_err(|reason| CodexError::RequestBuild {
+        let projected = request_body(&input, self.compatible_protocol).map_err(|reason| {
+            CodexError::RequestBuild {
                 reason: reason.to_owned(),
-            })?;
+            }
+        })?;
         let body = serde_json::to_string(&projected).map_err(|error| CodexError::RequestBuild {
             reason: error.to_string(),
         })?;
@@ -525,16 +527,16 @@ pub fn placement_for(family: ProtocolFamily) -> CredentialPlacement {
 }
 
 fn request_body(
-    request: &ProviderRequest,
-    endpoint: &ProviderEndpoint,
+    input: &AttemptInput,
     compatible: crate::CompatibleProtocol,
 ) -> Result<serde_json::Value, &'static str> {
     crate::RequestEncoding::new(
         compatible,
-        endpoint.cloudflare().cloned(),
-        endpoint.watsonx_project().cloned(),
+        input.endpoint.cloudflare().cloned(),
+        input.endpoint.watsonx_project().cloned(),
     )
-    .body(request)
+    .with_service_tier(input.service_tier)
+    .body(&input.request)
 }
 
 /// Whether the request asks for a provider compaction.

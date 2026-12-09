@@ -257,6 +257,7 @@ mod tests {
                 lease,
                 request,
                 user_agent: user_agent.to_owned(),
+                service_tier: None,
             },
             custody,
         ))

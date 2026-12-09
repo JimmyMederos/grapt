@@ -34,6 +34,7 @@ pub use credential::{
     CredentialAuthority, CredentialCustody, CredentialRefusal, CredentialResolutionRequest,
     CredentialSettlement, ReloadableCredentialAuthority, MAX_CREDENTIAL_BYTES,
 };
+pub use grapt_config::service_tier::SERVICE_TIER_ENV;
 pub use integration::{
     IntegrationConnection, IntegrationCredentialAuthority, IntegrationCredentialOwner,
     IntegrationCredentialRefusal, IntegrationOAuthWrite, ResolvedIntegrationCredential,

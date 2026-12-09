@@ -117,6 +117,7 @@ impl ModelTargetCapabilityId {
 )]
 pub struct ResolvedModelTarget {
     model: ModelRef,
+    service_tier: Option<crate::service_tier::ServiceTier>,
     route: ModelRouteId,
     account: AccountId,
     credential_version: CredentialVersion,
@@ -155,12 +156,24 @@ impl ResolvedModelTarget {
         ));
         Self {
             model,
+            service_tier: None,
             route,
             account,
             credential_version,
             capability,
             policy,
         }
+    }
+
+    /// Select the request's processing tier without changing model, route,
+    /// credential authority or issuance identity.
+    pub fn with_service_tier(mut self, tier: Option<crate::service_tier::ServiceTier>) -> Self {
+        self.service_tier = tier;
+        self
+    }
+
+    pub fn service_tier(&self) -> Option<crate::service_tier::ServiceTier> {
+        self.service_tier
     }
 
     pub fn model_ref(&self) -> &ModelRef {

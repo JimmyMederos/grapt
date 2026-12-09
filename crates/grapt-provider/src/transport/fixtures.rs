@@ -291,6 +291,7 @@ pub(crate) fn input(
         lease: lease(crate::transport::adapter::placement_for(family)),
         request,
         user_agent: "secode-fixture/0.1".to_owned(),
+        service_tier: None,
     }
 }
 

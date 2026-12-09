@@ -8,6 +8,14 @@ pub enum CommandError {
         "a command is required: status, launch, attach, run, service, session, mcp, import, or acp (start the native terminal with grapt or grapt code; see grapt --help)"
     )]
     MissingCommand,
+    #[error("usage: grapt doctor [--json]")]
+    DoctorUsage,
+    #[error("usage: grapt completions <bash|zsh|fish|powershell>")]
+    CompletionsUsage,
+    #[error(transparent)]
+    ServiceTier(grapt_types::service_tier::InvalidServiceTier),
+    #[error("--service-tier requires --ephemeral with its own provider service; use GRAPT_SERVICE_TIER when launching a persistent service")]
+    ServiceTierTarget,
     #[error("{0}")]
     Mcp(&'static str),
     #[error("{0}")]

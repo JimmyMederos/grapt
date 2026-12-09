@@ -34,6 +34,8 @@ grapt-login = { path = "../grapt-login" }
 grapt-worktree = { path = "../grapt-worktree" }
 grapt-api = { path = "../grapt-api" }
 grapt-client = { path = "../grapt-client", features = ["async-http", "remote-tls"] }
+grapt-platform = { path = "../grapt-platform" }
+grapt-sandbox = { path = "../grapt-sandbox" }
 grapt-schema = { path = "../grapt-schema" }
 grapt-service = { path = "../grapt-service" }
 grapt-types = { path = "../grapt-types" }

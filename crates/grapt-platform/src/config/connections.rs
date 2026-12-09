@@ -183,6 +183,7 @@ pub(super) fn catalog(
         "$.default_model.id",
     )?;
     Ok(CatalogSpec {
+        service_tier: super::derive::service_tier(resolution)?,
         managed_connections: true,
         model: selected.model,
         base_model,

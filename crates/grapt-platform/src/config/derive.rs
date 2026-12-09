@@ -246,6 +246,7 @@ pub(super) fn legacy_catalog(
     let primary = primary_account(resolution, provider, routing)?;
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
+        service_tier: service_tier(resolution)?,
         managed_connections: false,
         inventory: None,
         model,
@@ -855,6 +856,7 @@ pub(super) fn issue(
             spec.selected_variant.as_ref().or(default.as_ref()),
             spec.routing().clone(),
         )
+        .map(|target| target.with_service_tier(spec.service_tier))
         .map_err(ConfigPublicationError::Issuance)
 }
 
@@ -875,6 +877,16 @@ pub(super) fn nearest<'a>(
         .contributions_at(path)
         .last()
         .map(|contribution| contribution.value())
+}
+
+pub(super) fn service_tier(
+    resolution: &Resolution<'_>,
+) -> Result<Option<grapt_config::service_tier::ServiceTier>, ConfigPublicationError> {
+    use grapt_config::service_tier::{resolve_service_tier, SERVICE_TIER_ENV};
+    Ok(resolve_service_tier(
+        resolution,
+        std::env::var_os(SERVICE_TIER_ENV).as_deref(),
+    )?)
 }
 
 pub(super) fn required_string(
