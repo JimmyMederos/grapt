@@ -14,9 +14,9 @@ const DEFAULT_EFFORT: &str = "default";
 #[derive(Debug, Clone)]
 pub(crate) struct Catalog {
     models: Vec<Model>,
-    modes: Vec<Mode>,
+    agents: Vec<Mode>,
     pub(crate) default_model: ModelRef,
-    pub(crate) default_mode: String,
+    pub(crate) default_agent: String,
     pub(crate) commands: Vec<Value>,
     pub(crate) skills: Vec<Value>,
 }
@@ -41,6 +41,26 @@ pub(crate) struct ModelRef {
     pub(crate) provider: String,
     pub(crate) id: String,
     pub(crate) variant: Option<String>,
+}
+
+impl Mode {
+    fn option(&self, id_key: &str) -> Value {
+        let mut option = json!({(id_key): self.id, "name": self.name});
+        if let Some(description) = &self.description {
+            option["description"] = json!(description);
+        }
+        option
+    }
+}
+
+fn mode_options(id_key: &str) -> [Value; 2] {
+    use grapt_types::SessionMode;
+    [
+        json!({(id_key): SessionMode::Plan.as_str(), "name": "Plan",
+            "description": "Inspect and present a plan for approval"}),
+        json!({(id_key): SessionMode::Implement.as_str(), "name": "Implement",
+            "description": "Approve implementation with the Session's permission preset"}),
+    ]
 }
 
 impl ModelRef {
@@ -103,7 +123,7 @@ impl Catalog {
             .filter(|value| value.get("enabled").and_then(Value::as_bool) == Some(true))
             .map(model)
             .collect::<Result<Vec<_>, _>>()?;
-        let modes = rows(&agents)?
+        let visible_agents = rows(&agents)?
             .iter()
             .filter(|value| {
                 value.get("hidden").and_then(Value::as_bool) == Some(false)
@@ -120,8 +140,12 @@ impl Catalog {
             .ok_or_else(|| {
                 RpcFault::internal("no enabled model is available for this directory")
             })?;
-        let default_mode = modes
-            .iter()
+        let ordinary_agents = || {
+            visible_agents
+                .iter()
+                .filter(|agent| !matches!(agent.id.as_str(), "plan" | "implement"))
+        };
+        let default_agent = ordinary_agents()
             .find(|mode| {
                 rows(&agents).ok().is_some_and(|values| {
                     values.iter().any(|value| {
@@ -130,15 +154,15 @@ impl Catalog {
                     })
                 })
             })
-            .or_else(|| modes.first())
+            .or_else(|| ordinary_agents().next())
             .map(|mode| mode.id.clone())
             .ok_or_else(|| RpcFault::internal("no visible primary agent is available"))?;
 
         Ok(Self {
             models,
-            modes,
+            agents: visible_agents,
             default_model,
-            default_mode,
+            default_agent,
             commands: rows(&commands)?.to_vec(),
             skills: rows(&skills)?
                 .iter()
@@ -148,7 +172,7 @@ impl Catalog {
         })
     }
 
-    pub(crate) fn options(&self, model: &ModelRef, mode: &str) -> Vec<Value> {
+    pub(crate) fn options(&self, model: &ModelRef, mode: &str, agent: &str) -> Vec<Value> {
         let mut providers = self
             .models
             .iter()
@@ -216,13 +240,14 @@ impl Catalog {
             "category": "mode",
             "type": "select",
             "currentValue": mode,
-            "options": self.modes.iter().map(|candidate| {
-                let mut option = json!({"value": candidate.id, "name": candidate.name});
-                if let Some(description) = &candidate.description {
-                    option["description"] = json!(description);
-                }
-                option
-            }).collect::<Vec<_>>(),
+            "options": mode_options("value"),
+        }));
+        options.push(json!({
+            "id": "agent",
+            "name": "Agent",
+            "type": "select",
+            "currentValue": agent,
+            "options": self.agents.iter().map(|choice| choice.option("value")).collect::<Vec<_>>(),
         }));
         options
     }
@@ -274,8 +299,12 @@ impl Catalog {
         Ok(selected)
     }
 
-    pub(crate) fn has_mode(&self, value: &str) -> bool {
-        self.modes.iter().any(|mode| mode.id == value)
+    pub(crate) fn mode_state(current: &str) -> Value {
+        json!({"currentModeId": current, "availableModes": mode_options("id")})
+    }
+
+    pub(crate) fn has_agent(&self, value: &str) -> bool {
+        self.agents.iter().any(|agent| agent.id == value)
     }
 
     fn find_model(&self, provider: &str, id: &str) -> Option<&Model> {

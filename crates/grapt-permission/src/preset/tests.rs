@@ -682,3 +682,31 @@ fn an_ancestor_ask_is_a_floor_even_when_the_preset_also_asks() {
         );
     }
 }
+
+#[test]
+fn plan_floor_precedes_bypass_grants_and_ordinary_presets() {
+    for preset in Preset::ALL {
+        let layers = [
+            Layer::preset(preset),
+            Layer::plan(),
+            Layer::approvals("shell", &["fixture".into()]),
+        ];
+        for action in [
+            "fs.create",
+            "fs.modify",
+            "fs.delete",
+            "shell",
+            "execute",
+            "mcp__fixture__write",
+        ] {
+            assert_eq!(
+                decide(action, &["fixture"], &layers),
+                Decision {
+                    effect: Effect::Deny,
+                    layer: Some(LayerName::Plan)
+                },
+            );
+        }
+        assert_eq!(decide("read", &["fixture"], &layers).effect, Effect::Allow);
+    }
+}
