@@ -505,7 +505,7 @@
   },
   {
    "file": "crates/grapt-cli/src/client.rs",
-   "line": 705,
+   "line": 713,
    "function": "streak",
    "guard": "self.streak",
    "kind": "std-lock",

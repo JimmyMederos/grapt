@@ -203,11 +203,10 @@ impl LiveLocation {
         gateway: &InboxGateway,
         admitted: &Admitted,
     ) -> Result<Arc<HookRuntime>, LocationError> {
-        if admitted.policy.mode == grapt_types::SessionMode::Plan {
-            return Ok(Arc::new(HookRuntime::disabled(&admitted.tool_root)));
-        }
         let refusal = |reason: String| self.refused(session, reason);
-        let hooks = Arc::new(
+        let hooks = Arc::new(if admitted.policy.mode == grapt_types::SessionMode::Plan {
+            HookRuntime::disabled(&admitted.tool_root)
+        } else {
             self.load_hooks(&admitted.tool_root)
                 .map_err(|error| refusal(error.to_string()))?
                 .with_notices(crate::dogfood::hooks::NoticeContext {
@@ -217,8 +216,8 @@ impl LiveLocation {
                     scope: grapt_session::notice::LifecycleHookScope::Execution(
                         admitted.principal.execution.clone(),
                     ),
-                }),
-        );
+                })
+        });
         let child = self
             .access
             .is_child(session)
