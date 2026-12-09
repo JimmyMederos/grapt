@@ -18,6 +18,7 @@ use crate::{
 mod acp;
 mod connection_client;
 mod connections;
+mod documents;
 mod ephemeral;
 mod images;
 pub(crate) mod import;
@@ -40,6 +41,7 @@ pub async fn execute(command: CliCommand) -> u8 {
 pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
     let limits = CliLimits::production();
     match command {
+        CliCommand::Documents(command) => documents::execute(command, limits).await,
         CliCommand::Mcp(command) => mcp::execute(command, limits).await,
         CliCommand::Plugin(command) => plugin::execute(command, limits, host).await,
         CliCommand::Import(command) => import::execute(command, limits).await,
@@ -995,6 +997,8 @@ commands:
   import mcp --from <claude|codex> --service <root> [--directory <repository>] [--apply]
   import <instructions|skills|hooks> --from <claude|codex> [--service <root>] [--directory <repository>] [--apply]
              copy MCP server definitions into Grapt configuration; dry run by default
+  documents --help
+          extract PDF pages and read or edit Jupyter notebooks
   acp     [<connection>]
   tui     --service <root> (--session <id> | --directory <repository>) [--prompt <text>]
           open the interface on a running service, as a seat launcher does
