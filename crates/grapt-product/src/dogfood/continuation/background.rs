@@ -328,6 +328,18 @@ impl From<BackgroundRecoveryError> for String {
     }
 }
 
+/// Read the opening's notice and pass a refusal to its diagnostic owner.
+pub(in crate::dogfood) async fn notice_snapshot<E: From<BackgroundRecoveryError>>(
+    gateway: &grapt_session::inbox::InboxGateway,
+    artifacts: Arc<FilesystemArtifactStore>,
+    session: SessionId,
+    live: Arc<TerminalRegistry>,
+) -> Result<Option<String>, E> {
+    read_notice_snapshot(gateway, artifacts, session, live)
+        .await
+        .map_err(E::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,16 +373,4 @@ mod tests {
         assert!(text.contains("history({})"));
         Ok(())
     }
-}
-
-/// Read the opening's notice and pass a refusal to its diagnostic owner.
-pub(in crate::dogfood) async fn notice_snapshot<E: From<BackgroundRecoveryError>>(
-    gateway: &grapt_session::inbox::InboxGateway,
-    artifacts: Arc<FilesystemArtifactStore>,
-    session: SessionId,
-    live: Arc<TerminalRegistry>,
-) -> Result<Option<String>, E> {
-    read_notice_snapshot(gateway, artifacts, session, live)
-        .await
-        .map_err(E::from)
 }
