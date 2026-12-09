@@ -1,22 +1,42 @@
 //! Validated Cloudflare gateway coordinates and their fixed API destinations.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudflareCoordinateError {
-    #[error("enter the 32-character lowercase hexadecimal Cloudflare account ID")]
     Account,
-    #[error("enter a Cloudflare gateway ID of 1..=64 URL-safe letters, digits, hyphens, dots, underscores or tildes")]
     Gateway,
-    #[error("choose a model provider listed for Cloudflare AI Gateway")]
     Provider,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+impl std::fmt::Display for CloudflareCoordinateError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Account => "enter the 32-character lowercase hexadecimal Cloudflare account ID",
+            Self::Gateway => "enter a Cloudflare gateway ID of 1..=64 URL-safe letters, digits, hyphens, dots, underscores or tildes",
+            Self::Provider => "choose a model provider listed for Cloudflare AI Gateway",
+        })
+    }
+}
+
+impl std::error::Error for CloudflareCoordinateError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudflareModelError {
-    #[error("the model does not belong to the selected Cloudflare provider")]
     OutsideProvider,
-    #[error("invalid Cloudflare model ID")]
     InvalidWireModel,
 }
+
+impl std::fmt::Display for CloudflareModelError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::OutsideProvider => {
+                "the model does not belong to the selected Cloudflare provider"
+            }
+            Self::InvalidWireModel => "invalid Cloudflare model ID",
+        })
+    }
+}
+
+impl std::error::Error for CloudflareModelError {}
 
 macro_rules! coordinate {
     ($name:ident, $valid:expr, $error:ident) => {

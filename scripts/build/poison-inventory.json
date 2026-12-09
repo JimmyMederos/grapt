@@ -80,7 +80,7 @@
   },
   {
    "file": "crates/grapt-api/src/http1/local/host.rs",
-   "line": 551,
+   "line": 564,
    "function": "drop",
    "guard": "exited",
    "kind": "std-lock",
