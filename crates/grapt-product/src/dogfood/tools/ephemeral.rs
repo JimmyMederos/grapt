@@ -6,7 +6,7 @@
 //! requested file. No disk-backed checkpoint owner or artifact fallback is used.
 use super::*;
 
-pub(super) fn ensure_supported(tool: &str) -> Result<(), &'static str> {
+pub(super) fn ensure_supported(tool: &str) -> Result<(), PreparationError> {
     match tool {
         READ_TOOL
         | EDIT_TOOL
@@ -22,10 +22,7 @@ pub(super) fn ensure_supported(tool: &str) -> Result<(), &'static str> {
         | PLAN_TOOL
         | image::TOOL
         | web::FETCH_TOOL => Ok(()),
-        _ => Err(
-            "tool unavailable in ephemeral sessions: terminal/background processes, delegation, \
-             MCP, plugins/auth, skills, CodeMode, and undo are disabled; no effect ran",
-        ),
+        _ => Err(PreparationError::UnsupportedEphemeralTool),
     }
 }
 
@@ -37,7 +34,7 @@ pub(super) fn prepare(
     credentials: &[String],
     session: &SessionId,
     msys_session_granted: bool,
-) -> Result<PreparedEffect, mcp_call::EffectFailure> {
+) -> Result<PreparedEffect, PreparationError> {
     ensure_supported(tool)?;
     if tool == SHELL_TOOL {
         // Configuration is read-only; bounded shell output remains in pipes.
@@ -50,8 +47,7 @@ pub(super) fn prepare(
             credentials,
             session,
             msys_session_granted,
-        )
-        .map_err(mcp_call::EffectFailure::from);
+        );
     }
     // Neither plugins nor published external routes participate, including
     // before/after callbacks and plugin-originated integration commands.
@@ -128,7 +124,7 @@ mod tests {
             )
             .err()
             .ok_or("unsafe tool prepared")?;
-            assert!(error.detail.contains("no effect ran"));
+            assert!(error.to_string().contains("no effect ran"));
         }
         assert!(!service.exists());
         Ok(())
@@ -151,7 +147,7 @@ mod tests {
             &session,
             false,
         )
-        .map_err(|error| error.detail)?;
+        .map_err(|error| error.to_string())?;
         let EffectTarget::Coding(target) = prepared.target else {
             return Err("patch did not prepare coding target".into());
         };

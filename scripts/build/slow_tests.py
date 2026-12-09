@@ -32,6 +32,9 @@ TESTS = {
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
         'agent_control::an_anthropic_fork_reuses_the_parent_wire_prefix':
             'crates/grapt-product/tests/dogfood_headless/agent_control.rs',
+        # The live question and restart journey exceeds the per-test gate budget.
+        'ask_user::questions_answer_decline_disconnect_and_restart_without_replaying_a_wait':
+            'crates/grapt-product/tests/dogfood_headless/ask_user.rs',
         'local_inventory::a_local_reasoning_stream_keeps_the_cli_alive':
             'crates/grapt-product/tests/dogfood_headless/local_inventory.rs',
         'side_question::side_question_times_out_a_stalled_stream_and_releases_the_provider_slot':

@@ -489,23 +489,25 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
 {
     use crate::dogfood::tools::read_history::{read, Request};
     let (fixture, app, _driver) = long_session("model-history").await?;
-    let first: serde_json::Value = serde_json::from_slice(&read(
-        &app,
-        &fixture.session,
-        Request::List { cursor: None },
-    )?)
+    let first: serde_json::Value = serde_json::from_slice(
+        &read(&app, &fixture.session, Request::List { cursor: None })
+            .map_err(|error| error.to_string())?,
+    )
     .map_err(|e| e.to_string())?;
     let cursor = first["next_cursor"]
         .as_str()
         .ok_or("next cursor")?
         .to_owned();
-    let second: serde_json::Value = serde_json::from_slice(&read(
-        &app,
-        &fixture.session,
-        Request::List {
-            cursor: Some(cursor),
-        },
-    )?)
+    let second: serde_json::Value = serde_json::from_slice(
+        &read(
+            &app,
+            &fixture.session,
+            Request::List {
+                cursor: Some(cursor),
+            },
+        )
+        .map_err(|error| error.to_string())?,
+    )
     .map_err(|e| e.to_string())?;
     assert_ne!(first["messages"][0]["id"], second["messages"][0]["id"]);
     let id: MessageId = "msg_history_unicode".parse().map_err(|_| "id")?;
@@ -521,7 +523,8 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
                 id: id.clone(),
                 offset,
             },
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         assert!(bytes.len() < 65536, "tool page exceeds composition capture");
         let page: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         joined.push_str(page["text"].as_str().ok_or("chunk")?);

@@ -7,7 +7,8 @@ fn sec03_shell_alias_cannot_change_the_default_programs_argument_contract() -> R
     let scratch = Scratch::new()?;
     for name in ["cmd", "powershell"] {
         let alias = scratch.0.join(name);
-        std::os::unix::fs::symlink(shell_program()?, &alias).map_err(|error| error.to_string())?;
+        std::os::unix::fs::symlink(shell_program().map_err(|error| error.to_string())?, &alias)
+            .map_err(|error| error.to_string())?;
         let prepared = prepare_effect(
             &scratch.0,
             terminal::EXEC_COMMAND,
@@ -20,7 +21,10 @@ fn sec03_shell_alias_cannot_change_the_default_programs_argument_contract() -> R
         let EffectTarget::TerminalExec(spec) = prepared.target else {
             return Err("terminal preparation changed effect class".into());
         };
-        assert_eq!(spec.program, shell_program()?);
+        assert_eq!(
+            spec.program,
+            shell_program().map_err(|error| error.to_string())?
+        );
         assert!(
             !terminal_prefix_grants(&spec),
             "aliased shell startup argv received a command-only prefix grant: {name}"

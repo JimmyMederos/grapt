@@ -198,7 +198,10 @@ fn a_wait_stopped_behind_the_writer_cannot_publish_mail_after_returning() -> Tes
             }
             let result = tokio::time::timeout(Duration::from_secs(3), wait).await?;
             if cancel_during_wait {
-                assert_eq!(result.as_deref(), Err(&"agent wait cancelled".to_owned()));
+                assert_eq!(
+                    result.as_deref().map_err(ToString::to_string),
+                    Err("agent wait cancelled".to_owned())
+                );
             } else {
                 let result: serde_json::Value = serde_json::from_slice(&result?)?;
                 assert_eq!(result["timed_out"], true);

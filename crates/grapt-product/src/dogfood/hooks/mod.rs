@@ -200,7 +200,7 @@ impl HookRuntime {
             .await
     }
 
-    async fn dispatch(
+    pub(in crate::dogfood) async fn dispatch(
         &self,
         event: Event,
         session: &SessionId,

@@ -22,27 +22,31 @@ pub(super) fn available(environment: &shell_environment::Environment) -> String 
 pub(super) fn resolve(
     requested: &str,
     environment: &shell_environment::Environment,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, ShellPathError> {
     let result = if requested.len() > 8192 || requested.contains('\0') {
-        Err("shell must contain at most 8192 bytes and no NUL".into())
+        Err(ShellPathCause::Bounds)
     } else if NAMES.contains(&requested) {
         find(requested, environment)
     } else if Path::new(requested).is_absolute() {
         executable(Path::new(requested))
     } else {
-        Err("use a supported shell name or an absolute path".into())
+        Err(ShellPathCause::RelativeUnknownName)
     };
     result.map_err(|detail| {
         // Debug escaping keeps model-supplied control characters out of diagnostics.
         let path = requested.chars().take(512).collect::<String>();
-        format!(
-            "shell {path:?} could not be resolved: {detail}; available shells: {}",
-            available(environment)
-        )
+        ShellPathError {
+            path,
+            available: available(environment),
+            source: detail,
+        }
     })
 }
 
-fn find(name: &str, environment: &shell_environment::Environment) -> Result<PathBuf, String> {
+fn find(
+    name: &str,
+    environment: &shell_environment::Environment,
+) -> Result<PathBuf, ShellPathCause> {
     let path = environment.iter().find_map(|(key, value)| {
         let matches = if cfg!(windows) {
             key.eq_ignore_ascii_case(std::ffi::OsStr::new("PATH"))
@@ -51,7 +55,7 @@ fn find(name: &str, environment: &shell_environment::Environment) -> Result<Path
         };
         matches.then_some(value)
     });
-    let path = path.ok_or("prepared PATH is unset")?;
+    let path = path.ok_or(ShellPathCause::PathUnset)?;
     let filename = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -62,10 +66,10 @@ fn find(name: &str, environment: &shell_environment::Environment) -> Result<Path
             return Ok(path);
         }
     }
-    Err("no executable found on prepared PATH (empty and relative entries are not searched)".into())
+    Err(ShellPathCause::NotOnPath)
 }
 
-fn executable(path: &Path) -> Result<PathBuf, String> {
+fn executable(path: &Path) -> Result<PathBuf, ShellPathCause> {
     let canonical = match std::fs::canonicalize(path) {
         Ok(path) => path,
         Err(error) => {
@@ -73,7 +77,7 @@ fn executable(path: &Path) -> Result<PathBuf, String> {
             if execution_alias(path, &error) {
                 return Ok(path.to_owned());
             }
-            return Err(error.to_string());
+            return Err(ShellPathCause::Io(error));
         }
     };
     let metadata = match std::fs::metadata(&canonical) {
@@ -83,17 +87,17 @@ fn executable(path: &Path) -> Result<PathBuf, String> {
             if execution_alias(path, &error) {
                 return Ok(path.to_owned());
             }
-            return Err(error.to_string());
+            return Err(ShellPathCause::Io(error));
         }
     };
     if !metadata.is_file() {
-        return Err("shell must be a regular executable file".into());
+        return Err(ShellPathCause::NotRegular);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if metadata.permissions().mode() & 0o111 == 0 {
-            return Err("shell is not executable".into());
+            return Err(ShellPathCause::NotExecutable);
         }
     }
     Ok(canonical)
@@ -132,5 +136,33 @@ fn alias_failure(path: &Path, error: Option<i32>, attributes: u32, symlink: bool
         })
 }
 
+#[derive(Debug, thiserror::Error)]
+enum ShellPathCause {
+    #[error("shell must contain at most 8192 bytes and no NUL")]
+    Bounds,
+    #[error("use a supported shell name or an absolute path")]
+    RelativeUnknownName,
+    #[error("prepared PATH is unset")]
+    PathUnset,
+    #[error("no executable found on prepared PATH (empty and relative entries are not searched)")]
+    NotOnPath,
+    #[error("shell must be a regular executable file")]
+    NotRegular,
+    #[cfg(unix)]
+    #[error("shell is not executable")]
+    NotExecutable,
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, thiserror::Error)]
+#[error("shell {path:?} could not be resolved: {source}; available shells: {available}")]
+pub(in crate::dogfood::tools) struct ShellPathError {
+    path: String,
+    available: String,
+    #[source]
+    source: ShellPathCause,
+}

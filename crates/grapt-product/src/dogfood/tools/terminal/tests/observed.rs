@@ -309,14 +309,17 @@ async fn assert_evicted(
         .await
         .err()
         .ok_or("evicted handle was resurrected")?;
-    assert!(error.contains("exited with status 17"), "{error}");
+    assert!(
+        error.to_string().contains("exited with status 17"),
+        "{error}"
+    );
     let foreign = session("ses_foreign_retention")?;
     let error = registry
         .lookup(&foreign, first)
         .await
         .err()
         .ok_or("foreign terminal was exposed")?;
-    assert!(!error.contains("status 17"), "{error}");
+    assert!(!error.to_string().contains("status 17"), "{error}");
     Ok(())
 }
 
@@ -361,13 +364,16 @@ async fn assert_reopened_without_replay(
         .await
         .err()
         .ok_or("reopen recreated an old handle")?;
-    assert!(error.contains("exited with status 17"), "{error}");
+    assert!(
+        error.to_string().contains("exited with status 17"),
+        "{error}"
+    );
     let error = registry
         .lookup(owner, lost)
         .await
         .err()
         .ok_or("lost owner recreated a command")?;
-    assert!(error.contains("handle was lost"), "{error}");
+    assert!(error.to_string().contains("handle was lost"), "{error}");
     assert!(matches!(
         latest(&reopened.gateway(), owner, lost)
             .await?

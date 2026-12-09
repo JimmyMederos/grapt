@@ -233,7 +233,8 @@ impl McpSnapshot {
         sources: &CatalogSources,
         location: &str,
     ) -> Result<Self, String> {
-        let roots = super::mcp::roots::Config::read(sources, location)?;
+        let roots = super::mcp::roots::Config::read(sources, location)
+            .map_err(|error| error.to_string())?;
         // Each declaration keeps the document that made it, so a refusal names
         // that document: the one a user must edit, not merely the first one
         // that mentions MCP.
@@ -293,7 +294,7 @@ impl McpSnapshot {
         registry: &super::mcp::McpRegistry,
         key: &str,
         revision: super::mcp::roots::Revision,
-    ) -> Result<(), String> {
+    ) -> Result<(), super::mcp::roots::RootAuthorityError> {
         registry
             .configure_roots(key, &self.roots, &self.declared, revision)
             .await

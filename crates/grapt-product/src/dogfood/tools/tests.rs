@@ -359,7 +359,7 @@ fn absolute_paths_preserve_root_and_control_metadata_boundaries() -> Result<(), 
 }
 
 #[tokio::test]
-async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), String> {
+async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     let shell_input = input(r#"{"command":"echo harness","timeout_ms":5000}"#)?;
     let prepared = prepare_effect(&scratch.0, SHELL_TOOL, &shell_input, &no_routes())?;
@@ -369,7 +369,7 @@ async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), String> {
         mut environment,
     } = prepared.target
     else {
-        return Err("shell preparation changed effect class".to_owned());
+        return Err("shell preparation changed effect class".into());
     };
     environment.without_sandbox();
     let output = run_shell(
@@ -400,7 +400,7 @@ async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), String> {
         environment: mut failed_environment,
     } = failed.target
     else {
-        return Err("failed shell preparation changed effect class".to_owned());
+        return Err("failed shell preparation changed effect class".into());
     };
     failed_environment.without_sandbox();
     let failed_output = run_shell(
@@ -421,7 +421,7 @@ async fn shell_is_cwd_bound_timed_and_output_bounded() -> Result<(), String> {
 #[cfg(windows)]
 #[tokio::test]
 async fn shell_preserves_quoted_program_and_spaced_arguments_after_authorization(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new()?;
     std::fs::write(
         scratch.0.join("quoted program.cmd"),
@@ -441,7 +441,7 @@ async fn shell_preserves_quoted_program_and_spaced_arguments_after_authorization
             mut environment,
         } = prepared.target
         else {
-            return Err("shell preparation changed effect class".to_owned());
+            return Err("shell preparation changed effect class".into());
         };
         environment.without_sandbox();
         let output = run_shell(

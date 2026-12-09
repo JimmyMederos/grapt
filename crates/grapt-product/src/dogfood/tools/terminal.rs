@@ -32,11 +32,14 @@ mod observed;
 use crate::tools_local::terminal::output;
 mod process;
 #[cfg(windows)]
-pub(super) use process::{launch_path, shell_cwd};
+pub(super) use process::{launch_path, shell_cwd, LaunchPathError};
 pub(in crate::dogfood) mod recovery;
 mod report;
 mod session_stop;
 mod shell_owners;
+#[cfg(not(windows))]
+pub(super) use shell_owners::cleanup_cause;
+pub(super) use shell_owners::ShellWorkFailure;
 mod shell_path;
 #[cfg(windows)]
 use crate::tools_local::terminal::shim_protocol;
@@ -127,12 +130,11 @@ impl Entries {
         &mut self,
         capacity: &Arc<Semaphore>,
         session: &SessionId,
-    ) -> Result<OwnedSemaphorePermit, String> {
-        let unavailable = "terminal resources are still draining; capacity is unavailable";
+    ) -> Result<OwnedSemaphorePermit, TerminalAccessError> {
         let permit = match Arc::clone(capacity).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(TryAcquireError::NoPermits) => None,
-            Err(TryAcquireError::Closed) => return Err(unavailable.into()),
+            Err(TryAcquireError::Closed) => return Err(TerminalAccessError::CapacityUnavailable),
         };
         let session_full = self
             .by_id
@@ -141,7 +143,7 @@ impl Entries {
             .count()
             >= SESSION_RESOURCES;
         if !session_full && self.by_id.len() + self.quarantine.len() < GLOBAL_RESOURCES {
-            return permit.ok_or_else(|| unavailable.into());
+            return permit.ok_or(TerminalAccessError::CapacityUnavailable);
         }
 
         // At capacity, an exclusively held finished entry can transfer its
@@ -157,15 +159,18 @@ impl Entries {
                 })
             })
             .cloned()
-            .ok_or("terminal resource limit reached; finish or stop an existing process")?;
-        let retired = self.by_id.remove(&victim).ok_or(unavailable)?;
+            .ok_or(TerminalAccessError::ResourceLimit)?;
+        let retired = self
+            .by_id
+            .remove(&victim)
+            .ok_or(TerminalAccessError::CapacityUnavailable)?;
         let permit = match permit {
             Some(permit) => permit,
             None => match Arc::try_unwrap(retired) {
                 Ok(entry) => entry.resource,
                 Err(retired) => {
                     self.by_id.insert(victim, retired);
-                    return Err(unavailable.into());
+                    return Err(TerminalAccessError::CapacityUnavailable);
                 }
             },
         };
@@ -251,7 +256,7 @@ struct Observation {
     writer_open: bool,
     pipe: PipeState,
     cleanup: CleanupState,
-    cleanup_error: Option<String>,
+    cleanup_error: Option<Arc<CleanupFailure>>,
     /// A Ctrl-C written to the terminal did not end the command, and the
     /// fallback requested termination. What happened is read from `exit`.
     forced_interrupt: bool,
@@ -259,7 +264,7 @@ struct Observation {
     /// The blocking spawn owner has returned and cannot install more workers.
     startup_settled: bool,
     supervision: Supervision,
-    persistence_error: Option<String>,
+    persistence_error: Option<Arc<CleanupFailure>>,
     process_notes: Vec<String>,
 }
 
@@ -272,16 +277,24 @@ impl Observation {
         }
     }
 
-    fn observed_cleanup_error(&self) -> Option<String> {
+    fn observed_cleanup_error(&self) -> Option<Arc<CleanupFailure>> {
         let error = match (&self.cleanup_error, &self.persistence_error) {
-            (Some(cleanup), Some(persistence)) => Some(format!("{cleanup}; {persistence}")),
+            (Some(cleanup), Some(persistence)) => Some(Arc::new(CleanupFailure::AndPersistence {
+                cleanup: Arc::clone(cleanup),
+                persistence: Arc::clone(persistence),
+            })),
             (Some(error), None) | (None, Some(error)) => Some(error.clone()),
             (None, None) => None,
         };
         error.or_else(|| {
-            (self.exit.is_some() && self.pipe == PipeState::TimedOut
-                && (self.readers != 0 || self.writer_open)).then(|| {
-                    format!("terminal I/O cleanup is incomplete: {} output readers and {} input writer remain; their resource capacity stays reserved", self.readers, usize::from(self.writer_open))
+            (self.exit.is_some()
+                && self.pipe == PipeState::TimedOut
+                && (self.readers != 0 || self.writer_open))
+                .then(|| {
+                    Arc::new(CleanupFailure::IoIncomplete {
+                        readers: self.readers,
+                        writers: usize::from(self.writer_open),
+                    })
                 })
         })
     }
@@ -289,7 +302,7 @@ impl Observation {
 
 struct Input {
     bytes: Vec<u8>,
-    reply: oneshot::Sender<Result<(), String>>,
+    reply: oneshot::Sender<Result<(), InputWriteError>>,
 }
 
 struct Entry {
@@ -371,10 +384,10 @@ impl Entry {
             && !self.interaction.load(Ordering::Acquire)
     }
 
-    fn acquire(self: &Arc<Self>) -> Result<Interaction, String> {
+    fn acquire(self: &Arc<Self>) -> Result<Interaction, TerminalAccessError> {
         self.interaction
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "terminal is busy with another interaction".to_owned())?;
+            .map_err(|_| TerminalAccessError::Busy)?;
         Ok(Interaction {
             entry: Arc::clone(self),
         })
@@ -483,9 +496,12 @@ impl TerminalRegistry {
         );
         match (terminals, shells) {
             (Ok(()), Ok(())) => Ok(()),
-            (Err(terminals), Ok(())) => Err(TerminalStopError::Terminal(terminals)),
+            (Err(terminals), Ok(())) => Err(TerminalStopError::Terminal(Box::new(terminals))),
             (Ok(()), Err(shells)) => Err(TerminalStopError::Shell(shells)),
-            (Err(terminals), Err(shells)) => Err(TerminalStopError::Both { terminals, shells }),
+            (Err(terminals), Err(shells)) => Err(TerminalStopError::Both {
+                terminals: Box::new(terminals),
+                shells,
+            }),
         }
     }
 
@@ -494,12 +510,12 @@ impl TerminalRegistry {
         session: SessionId,
         operation: OperationId,
         mut spec: ExecSpec,
-    ) -> Result<Arc<Entry>, String> {
+    ) -> Result<Arc<Entry>, TerminalAccessError> {
         let mut entries = lock(&self.entries);
         grants::validate(&entries, &spec)?;
         entries.prune_quarantine();
         if entries.by_id.contains_key(&operation) {
-            return Err("duplicate terminal identity".into());
+            return Err(TerminalAccessError::DuplicateIdentity);
         }
         let permit = entries.admit(&self.capacity, &session)?;
         let write_resources = spec.environment.release_write_targets();
@@ -557,16 +573,16 @@ impl TerminalRegistry {
         &self,
         session: &SessionId,
         operation: &OperationId,
-    ) -> Result<Arc<Entry>, String> {
+    ) -> Result<Arc<Entry>, TerminalAccessError> {
         if let Some(entry) = self.live_entry(session, operation) {
             return Ok(entry);
         }
         if let Some(history) = &self.history {
             if let Some(reason) = history.missing(session, operation).await? {
-                return Err(reason);
+                return Err(TerminalAccessError::PreviouslyObserved(reason));
             }
         }
-        Err("terminal session_id is absent, expired, or belongs to another Session; status unknown; use history({}) to find this session's retained results; do not rerun the command to recover its output".into())
+        Err(TerminalAccessError::UnknownHandle)
     }
 
     pub(super) async fn prepare_stdin(
@@ -574,7 +590,7 @@ impl TerminalRegistry {
         root: &Path,
         session: &SessionId,
         input: &BoundedToolInput,
-    ) -> Result<PreparedEffect, String> {
+    ) -> Result<PreparedEffect, TerminalAccessError> {
         let mut spec = arguments::decode_stdin(input)?;
         let entry = self.lookup(session, &spec.operation).await?;
         let (action, resource, capability) = if spec.chars.is_empty() {
@@ -639,14 +655,16 @@ impl TerminalRegistry {
             Ok(entry) => entry,
             Err(error) => {
                 if let Some(history) = &self.history {
-                    history.record(session, &operation, grapt_store::event::session_terminal::TerminalState::NotStarted { reason: error.clone() }, None)
+                    history.record(session, &operation, grapt_store::event::session_terminal::TerminalState::NotStarted { reason: error.to_string() }, None)
                         .await
                         .map_err(|record| mcp_call::EffectFailure::from(format!("command did not start: {error}; its refusal could not be saved: {record}")))?;
                 }
-                return Err(mcp_call::EffectFailure::from(error));
+                return Err(mcp_call::EffectFailure::caused_by(error));
             }
         };
-        let interaction = entry.acquire().map_err(mcp_call::EffectFailure::from)?;
+        let interaction = entry
+            .acquire()
+            .map_err(mcp_call::EffectFailure::caused_by)?;
         let mut delivery = Delivery {
             entry: Arc::clone(&entry),
             _interaction: interaction,
@@ -668,7 +686,7 @@ impl TerminalRegistry {
         }
         let (bytes, cursor) = observe(&entry, entry.spec.wait_ms, entry.spec.page_bytes, None)
             .await
-            .map_err(mcp_call::EffectFailure::from)?;
+            .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -688,8 +706,10 @@ impl TerminalRegistry {
         let entry = self
             .lookup(session, &spec.operation)
             .await
-            .map_err(mcp_call::EffectFailure::from)?;
-        let interaction = entry.acquire().map_err(mcp_call::EffectFailure::from)?;
+            .map_err(mcp_call::EffectFailure::caused_by)?;
+        let interaction = entry
+            .acquire()
+            .map_err(mcp_call::EffectFailure::caused_by)?;
         let mut delivery = Delivery {
             entry: Arc::clone(&entry),
             _interaction: interaction,
@@ -719,7 +739,7 @@ impl TerminalRegistry {
                         format!("terminal interrupt delivery could not be observed: {error}"),
                     )
                 })?
-                .map_err(mcp_call::EffectFailure::from)?;
+                .map_err(mcp_call::EffectFailure::caused_by)?;
         } else if !spec.chars.is_empty() {
             // Another write delivered since this one was decided would change
             // the line it completes.
@@ -766,7 +786,7 @@ impl TerminalRegistry {
         }
         let (bytes, cursor) = observe(&entry, spec.wait_ms, spec.page_bytes, spec.cursor)
             .await
-            .map_err(mcp_call::EffectFailure::from)?;
+            .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -795,7 +815,7 @@ fn interrupt_fallback(entry: &Arc<Entry>) {
                 Ok(true) => data.forced_interrupt = true,
                 Err(error) => {
                     data.forced_interrupt = true;
-                    data.cleanup_error = Some(error);
+                    data.cleanup_error = Some(Arc::new(CleanupFailure::Control(error)));
                 }
             }
         }
@@ -862,9 +882,7 @@ async fn settle_spawn_failure(
         };
         data.pipe = PipeState::Drained;
         if uncertain {
-            data.cleanup_error = Some(
-                "spawn failed without returned process handles; cleanup cannot be confirmed".into(),
-            );
+            data.cleanup_error = Some(Arc::new(CleanupFailure::SpawnWithoutHandles));
         } else {
             data.cleanup = CleanupState::Complete;
         }
@@ -909,7 +927,7 @@ async fn observe(
     wait_ms: u64,
     bound: usize,
     cursor: Option<u64>,
-) -> Result<(Vec<u8>, u64), String> {
+) -> Result<(Vec<u8>, u64), TerminalOutputError> {
     let _elapsed = tokio::time::timeout(Duration::from_millis(wait_ms), async {
         loop {
             let changed = entry.changed.notified();
@@ -933,7 +951,8 @@ async fn observe(
     let data = lock(&entry.observation);
     let page = data
         .output
-        .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())?;
+        .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())
+        .map_err(TerminalOutputError::Page)?;
     let next = page.cursor;
     let mut sandbox_notes = entry.spec.environment.sandbox_notes(&page.bytes);
     sandbox_notes.extend(data.process_notes.iter().cloned());
@@ -944,7 +963,10 @@ async fn observe(
         exit: data.exit.clone(),
         pipe: data.pipe,
         cleanup: data.cleanup(),
-        cleanup_error: data.observed_cleanup_error(),
+        cleanup_error: data
+            .observed_cleanup_error()
+            .as_deref()
+            .map(ToString::to_string),
         interrupt: interrupt_note(data.forced_interrupt, data.exit.as_ref()),
         total_bytes: data.output.total(),
         origin: entry.spec.origin.clone(),
@@ -959,4 +981,80 @@ impl Drop for TerminalRegistry {
             entry.cancel();
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum TerminalAccessError {
+    #[error("terminal resources are still draining; capacity is unavailable")]
+    CapacityUnavailable,
+    #[error("terminal resource limit reached; finish or stop an existing process")]
+    ResourceLimit,
+    #[error("terminal is busy with another interaction")]
+    Busy,
+    #[error("duplicate terminal identity")]
+    DuplicateIdentity,
+    #[error("terminal session_id is absent, expired, or belongs to another Session; status unknown; use history({{}}) to find this session's retained results; do not rerun the command to recover its output")]
+    UnknownHandle,
+    #[error("{0}")]
+    PreviouslyObserved(String),
+    #[error("{0}")]
+    History(#[from] observed::HistoryError),
+    #[error("{0}")]
+    Grant(#[from] grants::WriteGrantError),
+    #[error("{0}")]
+    Input(#[from] arguments::TerminalInputError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum InputWriteError {
+    #[error("terminal was cancelled")]
+    Cancelled,
+    #[error("terminal input write failed: {0}")]
+    Write(#[source] std::io::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TerminalOutputError {
+    #[error("{0}")]
+    Page(&'static str),
+    #[error("{0}")]
+    Report(#[from] report::ReportError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CleanupFailure {
+    #[error("{0}")]
+    Control(#[source] process::ControlError),
+    #[error("{0}")]
+    Observed(#[source] process::ProcessCleanup),
+    #[error("{0}")]
+    Poll(#[source] supervise::ObservationError),
+    #[error("terminal cancellation task failed: {0}")]
+    CancelTask(#[source] tokio::task::JoinError),
+    #[cfg(target_os = "linux")]
+    #[error("terminal sandbox stop task failed: {0}")]
+    SandboxStopTask(#[source] tokio::task::JoinError),
+    #[error("terminal cleanup did not confirm process exit within {} ms", STOP_SETTLE_BOUND.as_millis())]
+    ReapTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("terminal I/O cleanup is incomplete: {readers} output readers and {writers} input writer remain; their resource capacity stays reserved")]
+    IoIncomplete { readers: usize, writers: usize },
+    #[error("spawn failed without returned process handles; cleanup cannot be confirmed")]
+    SpawnWithoutHandles,
+    #[error("terminal output read failed: {0}")]
+    OutputRead(#[source] std::io::Error),
+    #[error("{0}")]
+    OutputAppend(&'static str),
+    #[error("terminal end could not be saved; its settlement owner is closed")]
+    PersistenceOwnerClosed(#[source] tokio::sync::AcquireError),
+    #[error("terminal end could not be saved; its handle is retained: {0}")]
+    Persistence(#[source] observed::HistoryError),
+    #[error("{cleanup}; {persistence}")]
+    AndPersistence {
+        #[source]
+        cleanup: Arc<CleanupFailure>,
+        persistence: Arc<CleanupFailure>,
+    },
+    #[cfg(test)]
+    #[error("{0}")]
+    TestFixture(&'static str),
 }

@@ -20,10 +20,10 @@ tool_arguments! {
 pub(super) fn prepare_subagent(
     root: &Path,
     input: &BoundedToolInput,
-) -> Result<PreparedEffect, String> {
-    let args: SubagentArguments = decode_input(input)?;
+) -> Result<PreparedEffect, DelegationError> {
+    let args: SubagentArguments = decode_tool_input(input)?;
     if args.task.as_str().trim().is_empty() {
-        return Err("subagent task must not be empty".to_owned());
+        return Err(DelegationError::BlankTask);
     }
     // `ToolInvoke`, NOT `ProcessSpawn`. A subagent child is an in-process
     // durable operation on this same product; claiming a process spawn would
@@ -64,19 +64,20 @@ pub(super) async fn run_subagent(
     call: &ToolCallId,
     task: &str,
     cancellation: &grapt_runtime::ToolCancellation,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, DelegationError> {
     // A seam that cannot be upgraded means the application is gone. That is a
     // composition defect, and it REFUSES rather than quietly answering without
     // a child — an empty success here would be a subagent tool that never ran
     // one and said nothing about it.
     let application = seam
         .get()
-        .ok_or("the child execution seam was never bound")?
+        .ok_or(DelegationError::Unbound)?
         .upgrade()
-        .ok_or("the application is gone; no child can be run")?;
+        .ok_or(DelegationError::ApplicationGone)?;
 
     let admitted =
-        crate::dogfood::subagent::admit(&application, parent, agent, task, Some(call.clone()))?;
+        crate::dogfood::subagent::admit(&application, parent, agent, task, Some(call.clone()))
+            .map_err(DelegationError::Admission)?;
 
     // THE OPERATION IS SETTLED EVEN IF THIS CALL NEVER RETURNS.
     //
@@ -139,17 +140,19 @@ pub(super) async fn run_subagent(
         grapt_session::subagent::SubagentTerminal::Completed { .. }
     );
     crate::dogfood::subagent::settle(&application, &admitted.operation, &terminal)
-        .map_err(|error| error.to_string())?;
+        .map_err(DelegationError::Settlement)?;
     settlement.disarm();
 
     // A child whose answer could not be captured is NOT a successful tool call,
     // even though the child itself answered: the parent would be handed text
     // the operation record does not agree it produced.
     let ChildOutcome::Answered(answer) = outcome else {
-        return Err(outcome.reason().to_owned());
+        return Err(DelegationError::ChildUnfinished(
+            outcome.reason().to_owned(),
+        ));
     };
     if !completed {
-        return Err("the child answered but its output could not be recorded".to_owned());
+        return Err(DelegationError::OutputUnrecorded);
     }
     Ok(answer.into_bytes())
 }
@@ -227,6 +230,26 @@ impl Drop for SettleOnDrop<'_> {
         let _settled =
             crate::dogfood::subagent::settle(self.application, self.operation, &terminal);
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DelegationError {
+    #[error("subagent task must not be empty")]
+    BlankTask,
+    #[error("the child execution seam was never bound")]
+    Unbound,
+    #[error("the application is gone; no child can be run")]
+    ApplicationGone,
+    #[error("the child answered but its output could not be recorded")]
+    OutputUnrecorded,
+    #[error("{0}")]
+    Input(#[from] ToolInputError),
+    #[error("{0}")]
+    Admission(#[source] crate::dogfood::subagent::ChildAdmissionError),
+    #[error("{0}")]
+    Settlement(#[source] crate::dogfood::execution_types::SpawnSettlementWriteError),
+    #[error("{0}")]
+    ChildUnfinished(String),
 }
 
 #[cfg(test)]
