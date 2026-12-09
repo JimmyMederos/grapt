@@ -129,6 +129,9 @@ impl From<grapt_types::ContextFailure> for ContextPreparationFailure {
 /// post-compaction value and must plan over the reloaded history, never the one
 /// that overflowed.
 pub trait AttemptPlan: Send {
+    /// Bind the transport's effective request tier before planning on its route.
+    fn set_service_tier(&mut self, _tier: Option<grapt_provider::ServiceTier>) {}
+
     /// Rebuild the next request for this already configured target. Return
     /// false if the planner cannot adopt it without losing context.
     fn fallback_to(&mut self, _target: &grapt_provider::fallback::FallbackTarget) -> bool {

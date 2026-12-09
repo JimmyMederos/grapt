@@ -69,7 +69,6 @@ pub struct AttemptInput {
     pub(crate) lease: CredentialLease,
     pub(crate) request: ProviderRequest,
     pub(crate) user_agent: String,
-    pub(crate) service_tier: Option<crate::ServiceTier>,
 }
 
 impl AttemptInput {
@@ -172,7 +171,7 @@ impl SessionRouting {
 pub struct ProviderAdapter {
     clients: ScopedClients,
     compatible_protocol: crate::CompatibleProtocol,
-    supports_service_tier: bool,
+    service_tier: Option<crate::ServiceTier>,
     session_routing: SessionRouting,
     deadlines: CodexDeadlines,
     active: ActiveAttempts,
@@ -203,7 +202,7 @@ impl ProviderAdapter {
         Self {
             clients: ScopedClients::new(factory, deadlines),
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
-            supports_service_tier: false,
+            service_tier: None,
             session_routing: SessionRouting::default(),
             deadlines,
             active,
@@ -219,22 +218,21 @@ impl ProviderAdapter {
         &self,
         input: &AttemptInput,
     ) -> Result<serde_json::Value, crate::RequestEncodingError> {
-        let official = Some(input.endpoint.base())
-            == crate::family_default_endpoint(ProtocolFamily::OpenAiResponses);
-        let tier = input
-            .service_tier
-            .filter(|_| official || self.supports_service_tier);
         crate::RequestEncoding::new(
             self.compatible_protocol,
             input.endpoint.cloudflare().cloned(),
             input.endpoint.watsonx_project().cloned(),
         )
-        .with_service_tier(tier)
+        .with_service_tier(self.service_tier)
         .body(&input.request)
     }
 
-    pub(crate) fn set_service_tier_support(&mut self, supported: bool) {
-        self.supports_service_tier = supported;
+    pub(crate) fn set_service_tier(&mut self, tier: Option<crate::ServiceTier>) {
+        self.service_tier = tier;
+    }
+
+    pub(crate) fn service_tier(&self) -> Option<crate::ServiceTier> {
+        self.service_tier
     }
 
     pub(crate) fn set_compatible_protocol(&mut self, protocol: crate::CompatibleProtocol) {

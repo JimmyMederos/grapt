@@ -4,6 +4,10 @@
       "status": 200,
       "body": "data: {\"choices\":[{\"delta\":{\"content\":\"wire answer\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\ndata: [DONE]\n\n"
     },
+    "responses": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire answer\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
     "seed": {
       "status": 200,
       "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire prefix\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_fixture\",\"name\":\"read\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"loopback-read.txt\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"wire partial\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
@@ -60,10 +64,26 @@
       "account": "third",
       "credential_version": "fixture-v1",
       "policy_version": "fixture-policy",
-      "protocol_family": "openai-compatible",
+      "protocol_family": "openai-responses",
       "credential": "third.credential",
       "discovery": "third.json",
       "supports_service_tier": true
+    }
+  ],
+  "files": {
+    "custom.credential": "custom-placeholder",
+    "custom.json": "{\"data\":[{\"id\":\"fixture-custom\",\"max_model_len\":128000}]}",
+    "third.credential": "third-placeholder",
+    "third.json": "{\"data\":[{\"id\":\"fixture-third\",\"max_model_len\":128000}]}"
+  },
+  "fallback": [
+    {
+      "provider": "custom",
+      "model": "fixture-custom"
+    },
+    {
+      "provider": "third",
+      "model": "fixture-third"
     }
   ],
   "scenarios": [
@@ -107,8 +127,9 @@
       ],
       [
         "overflow",
-        "ok",
-        "ok"
+        "responses",
+        "responses",
+        "responses"
       ]
     ]
   ]

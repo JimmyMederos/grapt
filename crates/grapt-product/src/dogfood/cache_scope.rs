@@ -7,60 +7,96 @@
 
 use std::path::Path;
 
-use grapt_provider::PromptCacheKey;
-use grapt_types::{ProjectId, ResolvedModelTarget, SessionId};
+use grapt_provider::{PromptCacheKey, PromptCacheKeyError};
+use grapt_types::{ModelRef, ProjectId, SessionId};
 
 use crate::input::{read_prompt_cache_scope, PromptCacheScope};
 
-/// The key for `session`'s requests to `target`, under the profile at
-/// `service_root`.
-pub(super) fn session_cache_key_via_gateway(
+#[derive(Clone)]
+pub(super) enum CacheAffinity {
+    Session(PromptCacheKey),
+    Project {
+        project: ProjectId,
+        session_header: Option<PromptCacheKey>,
+    },
+}
+
+impl From<PromptCacheKey> for CacheAffinity {
+    fn from(key: PromptCacheKey) -> Self {
+        Self::Session(key)
+    }
+}
+
+impl CacheAffinity {
+    fn scoped(scope: PromptCacheScope, own: PromptCacheKey, project: ProjectId) -> Self {
+        match scope {
+            PromptCacheScope::Session => Self::Session(own),
+            PromptCacheScope::ProjectKey => Self::Project {
+                project,
+                session_header: Some(own),
+            },
+            PromptCacheScope::ProjectKeyAndHeader => Self::Project {
+                project,
+                session_header: None,
+            },
+        }
+    }
+
+    /// Project scopes share only within the model's actual provider and model.
+    pub(super) fn for_model(&self, model: &ModelRef) -> PromptCacheKey {
+        match self {
+            Self::Session(key) => key.clone(),
+            Self::Project {
+                project,
+                session_header,
+            } => {
+                let key = PromptCacheKey::for_project(
+                    project.as_str(),
+                    model.provider().as_str(),
+                    model.model().as_str(),
+                );
+                match session_header {
+                    Some(session) => key.with_session_header(session),
+                    None => key,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CacheAffinityError {
+    #[error(transparent)]
+    Profile(#[from] crate::product_refusal::ProductRefusal),
+    #[error(transparent)]
+    Key(#[from] PromptCacheKeyError),
+    #[error(transparent)]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error(transparent)]
+    Ancestry(#[from] grapt_session::SessionStoreError),
+}
+
+/// Resolve the execution's affinity scope and immutable Session ancestry.
+pub(super) fn session_affinity(
     service_root: &Path,
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
     project: &ProjectId,
-    target: &ResolvedModelTarget,
-) -> Result<PromptCacheKey, String> {
-    let own = PromptCacheKey::for_session(session).map_err(|error| error.to_string())?;
-    let scope = read_prompt_cache_scope(&service_root.join("service.conf"))
-        .map_err(|error| error.to_string())?;
-    if scope == PromptCacheScope::Session {
+) -> Result<CacheAffinity, CacheAffinityError> {
+    let scope = read_prompt_cache_scope(&service_root.join("service.conf"))?;
+    let session = if scope == PromptCacheScope::Session {
         let session = session.clone();
-        // A promoted input must open its execution even when the WAL readers
-        // are leased. Resolve immutable ancestry on the same writer lane.
-        let origin = super::read_projection::blocking(|| {
+        // The writer lane can read immutable ancestry while WAL readers are leased.
+        super::read_projection::blocking(|| {
             gateway.exclusive_blocking(move |inbox| {
                 grapt_session::SessionStore::over(inbox.store()).history_fork_origin(&session)
             })
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        // ChatGPT routes prompt caching by session-id, not only the body key.
-        // Both affinity values must agree.
-        // CodexTurn still supplies this Session's thread/client-request IDs.
-        return PromptCacheKey::for_session(&origin).map_err(|e| e.to_string());
-    }
-    Ok(scoped(scope, own, project, target))
-}
-
-fn scoped(
-    scope: PromptCacheScope,
-    own: PromptCacheKey,
-    project: &ProjectId,
-    target: &ResolvedModelTarget,
-) -> PromptCacheKey {
-    let shared = || {
-        PromptCacheKey::for_project(
-            project.as_str(),
-            target.provider().as_str(),
-            target.model().as_str(),
-        )
+        })??
+    } else {
+        session.clone()
     };
-    match scope {
-        PromptCacheScope::Session => own,
-        PromptCacheScope::ProjectKey => shared().with_session_header(&own),
-        PromptCacheScope::ProjectKeyAndHeader => shared(),
-    }
+    let own = PromptCacheKey::for_session(&session)?;
+    Ok(CacheAffinity::scoped(scope, own, project.clone()))
 }
 
 #[cfg(test)]

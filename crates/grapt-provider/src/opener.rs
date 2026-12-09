@@ -347,14 +347,40 @@ impl AttemptOpener {
         self
     }
 
-    /// Enable an explicitly compatible profile route's OpenAI service tier.
-    pub fn with_service_tier_support(mut self, supported: bool) -> Self {
+    /// Bind the tier to the opener's actual route once, before any requests
+    /// are sized or sent.
+    pub fn with_service_tier(
+        mut self,
+        requested: Option<crate::ServiceTier>,
+        opted_in: bool,
+    ) -> Result<Self, AttemptOpenRefusal> {
+        let effective = if let Some(tier) = requested {
+            let endpoint = self.issue_endpoint()?;
+            let official = Some(endpoint.base())
+                == crate::family_default_endpoint(ProtocolFamily::OpenAiResponses);
+            let openai = matches!(
+                self.family,
+                ProtocolFamily::OpenAiResponses | ProtocolFamily::OpenAiCompatible
+            );
+            ((official || opted_in) && openai && endpoint.cloudflare().is_none()).then_some(tier)
+        } else {
+            None
+        };
         match &mut self.transport {
-            Transport::Real(adapter) => adapter.set_service_tier_support(supported),
+            Transport::Real(adapter) => adapter.set_service_tier(effective),
             #[cfg(any(test, feature = "deterministic-testkit"))]
             Transport::Deterministic(_) => {}
         }
-        self
+        Ok(self)
+    }
+
+    /// The same route option shared with context sizing before dispatch.
+    pub fn service_tier(&self) -> Option<crate::ServiceTier> {
+        match &self.transport {
+            Transport::Real(adapter) => adapter.service_tier(),
+            #[cfg(any(test, feature = "deterministic-testkit"))]
+            Transport::Deterministic(_) => None,
+        }
     }
 
     /// Bind the verified connection's IBM project before any attempt is staged.
@@ -816,7 +842,6 @@ fn attempt_input_from_carrier(
     if user_agent.trim().is_empty() {
         return Err(CodexConfigError::UserAgentEmpty);
     }
-    let service_tier = carrier.service_tier();
     let (custody, endpoint, lease, request) = carrier.into_parts();
     let attempt = custody.attempt().clone();
     Ok((
@@ -826,7 +851,6 @@ fn attempt_input_from_carrier(
             lease,
             request,
             user_agent: user_agent.to_owned(),
-            service_tier,
         },
         custody,
     ))

@@ -1,4 +1,5 @@
 use super::*;
+use grapt_types::ResolvedModelTarget;
 
 fn fixture() -> Result<(PromptCacheKey, ProjectId, ResolvedModelTarget), String> {
     let session: SessionId = "ses_scope".parse().map_err(|_| "session")?;
@@ -11,7 +12,8 @@ fn fixture() -> Result<(PromptCacheKey, ProjectId, ResolvedModelTarget), String>
 #[test]
 fn session_scope_is_the_sessions_own_key_byte_for_byte() -> Result<(), String> {
     let (own, project, target) = fixture()?;
-    let key = scoped(PromptCacheScope::Session, own.clone(), &project, &target);
+    let key = CacheAffinity::scoped(PromptCacheScope::Session, own.clone(), project)
+        .for_model(target.model_ref());
     assert_eq!(key, own);
     assert_eq!(key.session_header(), own.as_str());
     Ok(())
@@ -25,15 +27,12 @@ fn project_scopes_share_the_key_and_only_one_shares_the_header() -> Result<(), S
         target.provider().as_str(),
         target.model().as_str(),
     );
-    let key = scoped(PromptCacheScope::ProjectKey, own.clone(), &project, &target);
+    let key = CacheAffinity::scoped(PromptCacheScope::ProjectKey, own.clone(), project.clone())
+        .for_model(target.model_ref());
     assert_eq!(key.as_str(), shared.as_str());
     assert_eq!(key.session_header(), own.as_str());
-    let both = scoped(
-        PromptCacheScope::ProjectKeyAndHeader,
-        own.clone(),
-        &project,
-        &target,
-    );
+    let both = CacheAffinity::scoped(PromptCacheScope::ProjectKeyAndHeader, own, project)
+        .for_model(target.model_ref());
     assert_eq!(both.as_str(), shared.as_str());
     assert_eq!(both.session_header(), shared.as_str());
     Ok(())

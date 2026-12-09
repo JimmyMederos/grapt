@@ -453,7 +453,6 @@ impl ProviderTargetAuthority {
                 variant.or(default.as_ref()),
                 account.routing.clone(),
             )
-            .map(|target| target.with_service_tier(self.catalog.service_tier))
             .map_err(ConfigPublicationError::Issuance)
     }
     pub fn provider(&self) -> &ProviderId {
@@ -496,7 +495,7 @@ impl ProviderTargetAuthority {
             .and_then(|account| account.endpoint.as_deref())
     }
     /// Explicit opt-in for an OpenAI-compatible endpoint that accepts the
-    /// OpenAI service tier field; official OpenAI is recognized on the wire.
+    /// OpenAI service tier field; the opener also recognizes official OpenAI.
     pub fn supports_service_tier_for(&self, provider: &ProviderId) -> bool {
         self.catalog
             .account_for(provider)
@@ -867,7 +866,6 @@ impl PublishedConfig {
         let variant = self.catalog.default_variant(provider, &model);
         self.registry
             .issue(provider, &model, variant.as_ref(), account.routing.clone())
-            .map(|target| target.with_service_tier(self.catalog.service_tier))
             .map_err(ConfigPublicationError::Issuance)
     }
 

@@ -143,10 +143,15 @@ fn opener(
     route
         .open(endpoint, credential)?
         .and_then(|opener| with_watsonx_project(opener, targets, target, family))
+        .and_then(|opener| {
+            opener.with_service_tier(
+                targets.service_tier(),
+                targets.supports_service_tier_for(target.provider()),
+            )
+        })
         .map(|opener| {
             let opener = opener
                 .with_compatible_protocol(compatible_protocol)
-                .with_service_tier_support(targets.supports_service_tier_for(target.provider()))
                 .with_child_capacity(limits.child_attempts)
                 .with_dispatch_observer(dispatch)
                 .with_error_text(error_text);

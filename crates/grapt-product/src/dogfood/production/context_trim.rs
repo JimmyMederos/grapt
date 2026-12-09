@@ -41,7 +41,7 @@ impl ProductPlan {
                     .unwrap_or(u64::MAX)
                     .saturating_sub(1),
             );
-        let encoding = self.targets.request_encoding();
+        let encoding = self.request_encoding();
         let before = encoding
             .estimate(request)
             .map_err(|error| refusal(error.to_string()))?;

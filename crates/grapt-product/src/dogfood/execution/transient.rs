@@ -40,7 +40,7 @@ pub(in crate::dogfood) enum TransientGenerationError {
     #[error("transient Step identity is invalid")]
     StepId,
     #[error("{0}")]
-    Cache(String),
+    Cache(#[from] crate::dogfood::cache_scope::CacheAffinityError),
     #[error("{0}")]
     Location(String),
     #[error("{0}")]
@@ -127,14 +127,13 @@ impl LiveExecutor {
             .get(first_target.provider())
             .ok_or(TransientGenerationError::NoOpener)?;
         let step = StepNumber::new(1).ok_or(TransientGenerationError::StepId)?;
-        let cache = super::super::cache_scope::session_cache_key_via_gateway(
+        let cache = crate::dogfood::cache_scope::session_affinity(
             &self.location.service_root,
             &self.location.access.gateway(),
             &session,
             &record.project,
-            &first_target,
-        )
-        .map_err(TransientGenerationError::Cache)?;
+        )?
+        .for_model(first_target.model_ref());
         let location = self
             .location
             .locations

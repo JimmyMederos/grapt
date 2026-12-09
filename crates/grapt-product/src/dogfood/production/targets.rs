@@ -437,5 +437,4 @@ fn encoding(
         targets.cloudflare_for(provider).cloned(),
         targets.watsonx_project_for(provider).cloned(),
     )
-    .with_service_tier(targets.service_tier())
 }

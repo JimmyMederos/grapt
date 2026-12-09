@@ -895,7 +895,6 @@ pub(super) fn issue(
             spec.selected_variant.as_ref().or(default.as_ref()),
             spec.routing().clone(),
         )
-        .map(|target| target.with_service_tier(spec.service_tier))
         .map_err(ConfigPublicationError::Issuance)
 }
 

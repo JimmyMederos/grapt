@@ -21,6 +21,7 @@ use grapt_types::{
     ResolvedCapability, ResolvedModelTarget, StepNumber,
 };
 
+use super::cache_scope::CacheAffinity;
 use super::continuation::DurableContinuation;
 
 mod targets;
@@ -153,9 +154,10 @@ pub(super) struct ProductPlan {
     ephemeral: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
     family: ProtocolFamily,
+    service_tier: Option<grapt_provider::ServiceTier>,
     web_search: Option<grapt_provider::WebSearchSpec>,
     prompt: String,
-    prompt_cache_key: PromptCacheKey,
+    cache_affinity: CacheAffinity,
     first_target: Option<ResolvedModelTarget>,
     targets: Arc<dyn ProductTargetAuthority>,
     /// What this execution's configured MCP servers publish, snapshotted once
@@ -256,8 +258,14 @@ fn exchange(item: &grapt_provider::CodexInputItem) -> bool {
 }
 
 impl ProductPlan {
+    fn request_encoding(&self) -> grapt_provider::RequestEncoding {
+        self.targets
+            .request_encoding()
+            .with_service_tier(self.service_tier)
+    }
+
     fn prepare_request_accounting(&mut self) {
-        let encoding = self.targets.request_encoding();
+        let encoding = self.request_encoding();
         // Ordinary admission retains its conservative byte charge. Encoded
         // sizing belongs to the explicit recovery after unusable compaction.
         let recovery = matches!(&self.context, PlanContext::Durable(continuation) if continuation.trim_requested());
@@ -332,7 +340,7 @@ impl ProductPlan {
     pub(super) fn new(
         family: ProtocolFamily,
         prompt: String,
-        prompt_cache_key: PromptCacheKey,
+        cache_affinity: impl Into<CacheAffinity>,
         first_target: Option<ResolvedModelTarget>,
         targets: Arc<dyn ProductTargetAuthority>,
         published: Arc<super::mcp::PublishedTools>,
@@ -343,9 +351,10 @@ impl ProductPlan {
             ephemeral: false,
             retry_feedback: None,
             family,
+            service_tier: None,
             web_search: None,
             prompt,
-            prompt_cache_key,
+            cache_affinity: cache_affinity.into(),
             first_target,
             targets,
             published,
@@ -393,9 +402,10 @@ impl ProductPlan {
             ephemeral: false,
             retry_feedback: None,
             family,
+            service_tier: None,
             web_search: None,
             prompt,
-            prompt_cache_key,
+            cache_affinity: prompt_cache_key.into(),
             first_target: Some(first_target),
             targets,
             published,
@@ -571,7 +581,6 @@ impl ProductPlan {
         )?;
         if self.trimmed_request {
             estimate.tokens = self
-                .targets
                 .request_encoding()
                 .estimate(&planned.request)
                 .map_err(|_| grapt_types::ContextFailure::CompactionFailed)?;
@@ -686,6 +695,10 @@ fn compactable_at(
 }
 
 impl grapt_runtime::AttemptPlan for ProductPlan {
+    fn set_service_tier(&mut self, tier: Option<grapt_provider::ServiceTier>) {
+        self.service_tier = tier;
+    }
+
     fn fallback_to(&mut self, target: &grapt_provider::fallback::FallbackTarget) -> bool {
         self.switch_fallback(target)
     }

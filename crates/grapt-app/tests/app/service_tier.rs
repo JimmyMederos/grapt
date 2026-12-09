@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs};
 
 use super::{provider_profile, Scratch, TestResult, APP};
 
@@ -11,65 +11,54 @@ use provider_wire::{Endpoint, WireReply};
 struct Fixture {
     replies: BTreeMap<String, WireReply>,
     accounts: [Value; 2],
+    files: BTreeMap<String, String>,
+    fallback: [Value; 2],
     scenarios: [[Vec<String>; 3]; 4],
 }
 
-fn messages(output: &str) -> TestResult<Vec<Value>> {
-    let mut messages = Vec::new();
-    for line in output.lines() {
-        let event: Value = serde_json::from_str(line)?;
-        if let Some(rows) = event["data"].as_array() {
-            messages.extend(rows.iter().cloned());
-        }
-    }
-    Ok(messages)
-}
-
-fn assert_wire(endpoint: &Endpoint, count: usize, provider: &str, tier: Option<&str>) {
-    let (path, account, model) = if provider == "openai" {
-        ("/v1/responses", "provider", "gpt-5.6".to_owned())
+fn assert_wire(endpoint: &Endpoint, count: usize, provider: &str, tier: Option<&str>) -> Value {
+    let (account, model) = if provider == "openai" {
+        ("provider", "gpt-5.6".to_owned())
     } else {
-        (
-            "/v1/chat/completions",
-            provider,
-            format!("fixture-{provider}"),
-        )
+        (provider, format!("fixture-{provider}"))
     };
     let auth = format!("Bearer {account}-placeholder");
     let requests: Vec<_> = endpoint.requests.try_iter().collect();
     assert_eq!(requests.len(), count, "{requests:?}");
+    let cache = requests
+        .first()
+        .map_or(Value::Null, |(_, body)| body["prompt_cache_key"].clone());
+    let path = if provider == "custom" {
+        "/v1/chat/completions"
+    } else {
+        "/v1/responses"
+    };
     for (head, body) in requests {
         assert_eq!(head.uri.path(), path);
         assert_eq!(head.headers["authorization"], auth.as_str());
         assert_eq!(body["model"], model);
+        assert_eq!(body["prompt_cache_key"], cache);
         assert_eq!(body.get("service_tier"), tier.map(Value::from).as_ref());
     }
+    cache
 }
 
 #[test]
 fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output() -> TestResult {
     let scratch = Scratch::new()?;
     let dir = provider_profile(&scratch.0.join("provider"))?;
+    let settings = dir.join("service.conf");
+    let config_text = fs::read_to_string(&settings)? + "prompt_cache_scope=project-key\n";
+    fs::write(settings, config_text)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let mut config: Value = serde_json::from_slice(&std::fs::read(dir.join("grapt.jsonc"))?)?;
+    let mut config: Value = serde_json::from_slice(&fs::read(dir.join("grapt.jsonc"))?)?;
     let fixture: Fixture = serde_json::from_str(include_str!("provider_wire_cases.json"))?;
-    let accounts = fixture.accounts;
-    let mut chain = Vec::new();
-    for account in &accounts {
-        let id = account["id"].as_str().ok_or("missing fixture provider")?;
-        let model = format!("fixture-{id}");
-        std::fs::write(
-            dir.join(format!("{id}.credential")),
-            format!("{id}-placeholder"),
-        )?;
-        std::fs::write(
-            dir.join(format!("{id}.json")),
-            json!({"data":[{"id":model,"max_model_len":128000}]}).to_string(),
-        )?;
-        chain.push(json!({"provider":id,"model":model}));
+    config["provider"]["supports_service_tier"] = json!(true);
+    for (name, contents) in fixture.files {
+        fs::write(dir.join(name), contents)?;
     }
     for plans in fixture.scenarios {
         let partial = plans[0].first().is_some_and(|name| name == "partial");
@@ -80,20 +69,15 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         });
         let [primary, secondary, third] = [primary?, secondary?, third?];
         let bound = if c > 0 { 2 } else { 1 };
-        let mut routes = accounts[..bound].to_vec();
+        let mut routes = fixture.accounts[..bound].to_vec();
+        let chat_tier = (b > 0 && c == 0).then_some("priority");
+        routes[0]["supports_service_tier"] = json!(chat_tier.is_some());
         for (route, endpoint) in routes.iter_mut().zip([&secondary, &third]) {
             route["endpoint"] = json!(format!("{}/v1", endpoint.base));
         }
         config["provider"]["endpoint"] = json!(format!("{}/v1", primary.base));
-        config["provider"]["supports_service_tier"] = json!(true);
         config["provider"]["accounts"] = json!(routes);
-        config["fallback_chain"] = json!(chain[..bound]);
-        if b > 0 {
-            config["service_tier"] = json!("default");
-        } else if let Some(config) = config.as_object_mut() {
-            config.remove("service_tier");
-        }
-        std::fs::write(dir.join("grapt.jsonc"), config.to_string())?;
+        config["fallback_chain"] = json!(fixture.fallback[..bound]);
         let mut command = scratch.command(APP.as_ref());
         command
             .env_remove("GRAPT_SERVICE_TIER")
@@ -101,8 +85,12 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
             .arg(&dir)
             .args(["--product", APP]);
         if b > 0 {
+            config["service_tier"] = json!("default");
             command.env("GRAPT_SERVICE_TIER", "priority");
+        } else if let Some(config) = config.as_object_mut() {
+            config.remove("service_tier");
         }
+        fs::write(dir.join("grapt.jsonc"), config.to_string())?;
         if c > 0 {
             command.args(["--service-tier", "flex"]);
         }
@@ -110,11 +98,16 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         let (exit, stdout, stderr) = scratch.finish(command)?;
         assert_eq!(exit.success(), b > 0, "{stdout}{stderr}");
         let primary_tier = (c > 0).then_some("flex").or((b > 0).then_some("priority"));
-        assert_wire(&primary, a, "openai", primary_tier);
-        assert_wire(&secondary, b, "custom", None);
-        assert_wire(&third, c, "third", Some("flex"));
-        let producing = (b > 0).then_some(if c > 0 { "third" } else { "custom" });
-        assert_history(&stdout, &stderr, partial, producing, c > 0)?;
+        let primary_key = assert_wire(&primary, a, "openai", primary_tier);
+        assert_wire(&secondary, b, "custom", chat_tier);
+        let third_key = assert_wire(&third, c, "third", Some("flex"));
+        assert!(c == 0 || (third_key.is_string() && third_key != primary_key));
+        let producing = if c > 0 {
+            Some("third")
+        } else {
+            chat_tier.map(|_| "custom")
+        };
+        assert_history(&stdout, &stderr, partial, producing)?;
     }
     Ok(())
 }
@@ -124,9 +117,16 @@ fn assert_history(
     stderr: &str,
     partial: bool,
     producing: Option<&str>,
-    compacted: bool,
 ) -> TestResult {
-    let rows = messages(stdout)?;
+    let events: Vec<Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let rows: Vec<_> = events
+        .iter()
+        .filter_map(|event| event["data"].as_array())
+        .flatten()
+        .collect();
     let answer = rows.iter().rfind(|row| row["type"] == "assistant");
     if partial {
         let content = answer
@@ -136,14 +136,12 @@ fn assert_history(
             let found = content.iter().filter(|item| item["text"] == text).count();
             assert_eq!(found, 1, "{content:?}");
         }
-        let tools = content.iter().filter(|item| item["type"] == "tool");
-        assert_eq!(tools.count(), 1, "{content:?}");
-        assert!(
-            content
-                .iter()
-                .any(|item| item["state"]["status"] == "error"),
-            "{content:?}"
-        );
+        let statuses: Vec<_> = content
+            .iter()
+            .filter(|item| item["type"] == "tool")
+            .map(|item| &item["state"]["status"])
+            .collect();
+        assert_eq!(statuses, [&json!("error")], "{content:?}");
     } else if let Some(provider) = producing {
         let answer = answer.ok_or("missing fallback answer")?;
         assert_eq!(
@@ -153,7 +151,10 @@ fn assert_history(
         );
         assert!(answer.to_string().contains("wire answer") && stderr.contains("provider-fallback"));
     }
-    let has_compaction = rows.iter().any(|row| row["type"] == "compaction");
-    assert_eq!(has_compaction, compacted, "{stdout}");
+    assert_eq!(
+        rows.iter().any(|row| row["type"] == "compaction"),
+        producing == Some("third"),
+        "{stdout}"
+    );
     Ok(())
 }

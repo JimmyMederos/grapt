@@ -206,8 +206,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         clock: Arc<dyn Clock>,
         session: SessionId,
         ceiling: AttemptRecordCeiling,
-        planner: P,
+        mut planner: P,
     ) -> Self {
+        planner.set_service_tier(opener.service_tier());
         Self {
             opener,
             fallbacks: None,
@@ -594,6 +595,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
             .fallbacks
             .as_mut()?
             .advance(&mut self.planner, policy)?;
+        self.planner.set_service_tier(opener.service_tier());
         self.opener = Arc::clone(&opener);
         compaction::lock(&self.compaction).alternate = Some((trace.to.clone(), opener));
         self.plan_state.clear();

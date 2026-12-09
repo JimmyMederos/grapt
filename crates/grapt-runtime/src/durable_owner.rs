@@ -718,17 +718,26 @@ impl<'a, A: ArtifactStore + Send, S: CommittedFactSink> DurableAttemptOwner<'a, 
     }
 
     async fn open_for_fragment(&mut self, fragment: &AttemptFragment) -> Result<(), OwnerError> {
-        if self.message().is_some()
-            || !matches!(
-                fragment,
-                AttemptFragment::TextOpened { .. }
-                    | AttemptFragment::ReasoningOpened { .. }
-                    | AttemptFragment::ToolCalled { .. }
-                    | AttemptFragment::HostedToolResult { .. }
-                    | AttemptFragment::HostedToolFailed { .. }
-                    | AttemptFragment::ProviderTerminal { .. }
-            )
-        {
+        let opens_message = match fragment {
+            AttemptFragment::TextOpened { .. }
+            | AttemptFragment::ReasoningOpened { .. }
+            | AttemptFragment::ToolCalled { .. }
+            | AttemptFragment::HostedToolResult { .. }
+            | AttemptFragment::HostedToolFailed { .. }
+            | AttemptFragment::ProviderTerminal { .. } => true,
+            AttemptFragment::AttemptOpened
+            | AttemptFragment::TextDelta { .. }
+            | AttemptFragment::TextClosed { .. }
+            | AttemptFragment::ReasoningDelta { .. }
+            | AttemptFragment::ReasoningClosed { .. }
+            | AttemptFragment::ToolInputOpened { .. }
+            | AttemptFragment::ToolInputDelta { .. }
+            | AttemptFragment::ToolInputClosed { .. }
+            | AttemptFragment::ToolInputInvalid { .. }
+            | AttemptFragment::Usage { .. }
+            | AttemptFragment::ProviderFailure { .. } => false,
+        };
+        if self.message().is_some() || !opens_message {
             return Ok(());
         }
         let Some(attempt) = self.streaming_attempt().cloned() else {
