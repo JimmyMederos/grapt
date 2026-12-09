@@ -118,6 +118,7 @@ fn a_child_call_cost_counts_against_the_parent_cap() -> Result<(), Box<dyn std::
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 8_000);
     unattended(&root);
+    configure_provider_route(&root, "openai-responses")?;
     for name in ["grapt.jsonc", "model-catalog.json", "account-models.json"] {
         let path = root.join(name);
         let config = fs::read_to_string(&path)?.replace("gpt-live", "gpt-5.6");
