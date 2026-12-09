@@ -248,7 +248,7 @@ pub enum PackageError {
     #[error("prune manifest has an invalid receipt path")]
     PruneManifestInvalidReceiptPath,
     #[error("prune manifest must identify one build receipt")]
-    MissingPruneManifestReceipt,
+    PruneManifestReceiptCountMismatch,
     #[error("prune manifest has no compatibility alias target")]
     MissingPruneManifestAliasTarget,
     #[error("prune manifest has no plugin inventory")]
@@ -384,7 +384,7 @@ pub enum ActivationError {
     #[error("installation record cannot be encoded")]
     EncodeRecord(#[source] serde_json::Error),
     #[error("installation history must be a regular file")]
-    NonregularHistory,
+    InvalidHistoryFileMetadata,
     #[error("installation history is unreadable: {source_kind:?}", source_kind = .0.kind())]
     HistoryUnreadable(#[source] std::io::Error),
     #[error("installation history is full; archive history.jsonl before retrying")]

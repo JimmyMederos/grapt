@@ -93,7 +93,7 @@ pub enum MigrationError {
     #[error("hooks must be an event object")]
     HooksNotEventObject,
     #[error("hook event must contain groups")]
-    HookEventMissingGroups,
+    HookEventGroupsNotArray,
     #[error("hook event group is malformed")]
     HookEventGroupMalformed,
     #[error("source exceeds 32 hook events")]

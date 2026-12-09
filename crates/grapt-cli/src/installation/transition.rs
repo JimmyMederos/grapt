@@ -142,7 +142,7 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         {
             metadata.len()
         }
-        Ok(_) => return Err(ActivationError::NonregularHistory.into()),
+        Ok(_) => return Err(ActivationError::InvalidHistoryFileMetadata.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => return Err(ActivationError::HistoryUnreadable(error).into()),
     };
@@ -166,7 +166,7 @@ fn history(prefix: &Path, intent: &Intent) -> Result<(), InstallationError> {
         || named.dev() != opened.dev()
         || named.ino() != opened.ino()
     {
-        return Err(ActivationError::NonregularHistory.into());
+        return Err(ActivationError::InvalidHistoryFileMetadata.into());
     }
     file.write_all(&bytes)
         .and_then(|()| file.sync_all())

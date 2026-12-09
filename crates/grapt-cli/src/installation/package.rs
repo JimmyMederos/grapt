@@ -714,7 +714,7 @@ pub(super) fn prune_paths(
         receipts.insert(receipt);
     }
     if receipts.len() != 1 {
-        return Err(PackageError::MissingPruneManifestReceipt.into());
+        return Err(PackageError::PruneManifestReceiptCountMismatch.into());
     }
     // Materialized aliases go with their version; each may only hold its
     // target's attested bytes.

@@ -103,7 +103,7 @@ fn read(command: &ImportCommand) -> Result<(Map<String, Value>, String), Migrati
         {
             let groups = groups
                 .as_array()
-                .ok_or(MigrationError::HookEventMissingGroups)?;
+                .ok_or(MigrationError::HookEventGroupsNotArray)?;
             let previous = merged
                 .entry(event.clone())
                 .or_insert_with(|| Value::Array(Vec::new()));
