@@ -356,20 +356,11 @@ impl LocalHost {
             Some(Err(_)) => return Err(LocalError::Dropped),
             None => return Err(LocalError::TimedOut),
         };
-        let answer = match within(deadline, answered).await {
-            Some(answer) => answer.unwrap_or(Err(LocalError::Dropped)),
-            None => Err(LocalError::TimedOut),
-        };
-        if (200..300).contains(&status) {
-            return answer;
+        match within(deadline, answered).await {
+            Some(Ok(answer)) => answer,
+            Some(Err(_)) => Err(refusal_read_error(status, LocalError::Dropped)),
+            None => Err(refusal_read_error(status, LocalError::TimedOut)),
         }
-        answer.map_err(|error| match error {
-            LocalError::TooLarge { .. } => error,
-            other => LocalError::RefusalUnread {
-                status,
-                source: Box::new(other),
-            },
-        })
     }
 
     /// Serve `request` on the runtime: its status goes to `head` once known,
@@ -391,7 +382,8 @@ impl LocalHost {
             }
             let reply = read_bounded(response, bounds.for_status(status))
                 .await
-                .map(|body| LocalReply { status, body });
+                .map(|body| LocalReply { status, body })
+                .map_err(|error| refusal_read_error(status, error));
             answer(reply);
         });
         Ok(task.abort_handle())
@@ -500,6 +492,16 @@ async fn next_chunk(body: &mut LocalBody) -> Option<Result<Bytes, LocalError>> {
             },
             Err(error) => return Some(Err(LocalError::Failed(error))),
         }
+    }
+}
+
+fn refusal_read_error(status: u16, error: LocalError) -> LocalError {
+    if (200..300).contains(&status) || matches!(error, LocalError::TooLarge { .. }) {
+        return error;
+    }
+    LocalError::RefusalUnread {
+        status,
+        source: Box::new(error),
     }
 }
 

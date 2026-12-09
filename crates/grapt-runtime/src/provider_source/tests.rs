@@ -20,6 +20,7 @@ use grapt_provider::{
 use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::{AggregateId, AttemptRecordCeiling, EventStore};
+use grapt_types::failure_diagnostic::{AdmissionRefusalWord, StepFailureDiagnostic};
 use grapt_types::usage::UsageField;
 use grapt_types::{
     AccountId, AttemptTerminalReason, BaseModelId, CredentialVersion, EventId, IdAuthority,
@@ -48,88 +49,62 @@ const PROVIDER: &str = "openai";
 const MODEL: &str = "gpt-5-codex";
 
 fn ids() -> (ProviderId, ModelId) {
-    let (Some(provider), Some(model)) = (ProviderId::new(PROVIDER), ModelId::new(MODEL)) else {
-        panic!("test ids must be non-empty")
-    };
-    (provider, model)
+    (
+        ProviderId::new(PROVIDER).unwrap_or_else(|| panic!("test provider")),
+        ModelId::new(MODEL).unwrap_or_else(|| panic!("test model")),
+    )
 }
 
 fn route() -> ModelRouteId {
-    match ModelRouteId::new("route_u2_runtime") {
-        Some(route) => route,
-        None => panic!("test route must be non-empty"),
-    }
+    ModelRouteId::new("route_u2_runtime").unwrap_or_else(|| panic!("test route"))
 }
 
 fn records() -> Vec<ModelCatalogRecord> {
     let (provider, model) = ids();
-    let (Some(base), Some(family)) = (BaseModelId::new(MODEL), ModelFamilyId::new(PROVIDER)) else {
-        panic!("test catalog coordinates must be non-empty")
-    };
+    let base = BaseModelId::new(MODEL).unwrap_or_else(|| panic!("test base model"));
+    let family = ModelFamilyId::new(PROVIDER).unwrap_or_else(|| panic!("test model family"));
     vec![ModelCatalogRecord::new(provider, model, base, family, None)]
 }
 
 fn catalog(version: &str) -> ModelCatalog {
-    let Some(version) = ModelCatalogVersion::new(version) else {
-        panic!("test catalog version must be non-empty")
-    };
-    match ModelCatalog::load(version, records()) {
-        Some(catalog) => catalog,
-        None => panic!("test catalog must load"),
-    }
+    let version = ModelCatalogVersion::new(version).unwrap_or_else(|| panic!("test version"));
+    ModelCatalog::load(version, records()).unwrap_or_else(|| panic!("test catalog"))
 }
 
 fn routing() -> RoutingRequest {
-    let (Some(account), Some(credential_version), Some(policy)) = (
-        AccountId::new("acct_u2_runtime"),
-        CredentialVersion::new("7"),
-        PolicyVersion::new("policy_u2_runtime"),
-    ) else {
-        panic!("test routing coordinates must be non-empty")
-    };
     RoutingRequest {
         route: route(),
-        account,
-        credential_version,
-        policy,
+        account: AccountId::new("acct_u2_runtime").unwrap_or_else(|| panic!("test account")),
+        credential_version: CredentialVersion::new("7")
+            .unwrap_or_else(|| panic!("test credential version")),
+        policy: PolicyVersion::new("policy_u2_runtime").unwrap_or_else(|| panic!("test policy")),
     }
 }
 
 fn issue(registry: &ModelRegistry) -> ResolvedModelTarget {
     let (provider, model) = ids();
-    match registry.issue(&provider, &model, None, routing()) {
-        Ok(target) => target,
-        Err(refusal) => panic!("the test catalog must issue its own row: {refusal:?}"),
-    }
+    registry
+        .issue(&provider, &model, None, routing())
+        .unwrap_or_else(|refusal| panic!("test issuance: {refusal:?}"))
 }
 
 fn authority_of(target: ResolvedModelTarget) -> PhysicalAttemptAuthoritySnapshot {
     let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-    if builder.model(target).is_err() {
-        panic!("a registry-issued target must enter its own authority");
-    }
-    match builder.build() {
-        Ok(snapshot) => snapshot,
-        Err(error) => panic!("test authority must build: {error:?}"),
-    }
+    assert!(builder.model(target).is_ok(), "test model authority");
+    builder
+        .build()
+        .unwrap_or_else(|error| panic!("test authority: {error:?}"))
 }
 
 fn credential() -> OpenerCredential {
-    let (Some(account), Some(version)) = (
-        AccountId::new("acct_u2_runtime"),
-        CredentialVersion::new("7"),
-    ) else {
-        panic!("test credential coordinates must be non-empty")
-    };
-    match OpenerCredential::inject(
-        account,
-        version,
+    let routing = routing();
+    OpenerCredential::inject(
+        routing.account,
+        routing.credential_version,
         grapt_provider::CredentialPlacement::BearerAuthorization,
         Secret::new("runtime-token".to_owned()),
-    ) {
-        Ok(credential) => credential,
-        Err(error) => panic!("test credential: {error}"),
-    }
+    )
+    .unwrap_or_else(|error| panic!("test credential: {error}"))
 }
 
 #[path = "test_plan.rs"]
@@ -167,10 +142,9 @@ impl Clock for SettlementClock {
 struct TestEventIds;
 impl EventIds for TestEventIds {
     fn mint(&self) -> EventId {
-        match "evt_u2_step_terminal".parse() {
-            Ok(id) => id,
-            Err(error) => panic!("test event id must parse: {error}"),
-        }
+        "evt_u2_step_terminal"
+            .parse()
+            .unwrap_or_else(|error| panic!("test event id: {error}"))
     }
 }
 
@@ -179,10 +153,7 @@ struct SeqAttemptIds(AtomicUsize);
 impl IdAuthority for SeqAttemptIds {
     fn mint(&self) -> IdToken {
         let ordinal = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        match IdToken::new(format!("pat_u2_{ordinal}")) {
-            Some(token) => token,
-            None => panic!("test token must be non-empty"),
-        }
+        IdToken::new(format!("pat_u2_{ordinal}")).unwrap_or_else(|| panic!("test token"))
     }
 }
 
@@ -199,17 +170,12 @@ impl ToolRunner for NoTools {
 }
 
 fn ceiling() -> AttemptRecordCeiling {
-    match std::num::NonZeroU32::new(512) {
-        Some(value) => AttemptRecordCeiling::new(value),
-        None => panic!("test ceiling must be non-zero"),
-    }
+    let bound = NonZeroU32::new(512).unwrap_or_else(|| panic!("test ceiling"));
+    AttemptRecordCeiling::new(bound)
 }
 
 fn attempt(id: &str) -> PhysicalAttemptId {
-    match PhysicalAttemptId::new(id) {
-        Some(attempt) => attempt,
-        None => panic!("test attempt id must be non-empty"),
-    }
+    PhysicalAttemptId::new(id).unwrap_or_else(|| panic!("test attempt id"))
 }
 
 #[tokio::test]
@@ -232,10 +198,7 @@ async fn swr_c1_structural_plan_refusal_enters_compaction_before_identity_or_ope
         preparation.compaction_required(),
         Some(grapt_types::CompactionTrigger::StructuralBound)
     );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
@@ -251,10 +214,9 @@ struct Harness {
 
 impl Harness {
     fn take_owner(&mut self) -> StepSettlementOwner<RecordingOwner> {
-        match self.owner.take() {
-            Some(owner) => owner,
-            None => panic!("the harness owner is taken once per run"),
-        }
+        self.owner
+            .take()
+            .unwrap_or_else(|| panic!("test owner already taken"))
     }
 
     fn into_recorder(mut self) -> RecordingOwner {
@@ -282,33 +244,23 @@ fn harness_owned(
     clock: Arc<dyn Clock>,
     recorder: RecordingOwner,
 ) -> Harness {
-    let session: SessionId = match label.parse() {
-        Ok(session) => session,
-        Err(error) => panic!("session id must parse: {error}"),
-    };
+    let session: SessionId = label
+        .parse()
+        .unwrap_or_else(|error| panic!("test session id: {error}"));
     let aggregate = AggregateId::Session(session.clone());
-    let mut store = match EventStore::open_in_memory() {
-        Ok(store) => store,
-        Err(error) => panic!("in-memory store must open: {error}"),
-    };
-    if let Err(error) = store.elect_writer(&aggregate) {
-        panic!("test owner must elect once upstream: {error}");
-    }
-    let writer = match store.fencing_token(&aggregate) {
-        Ok(writer) => writer,
-        Err(error) => panic!("the elected writer token must exist: {error}"),
-    };
+    let mut store =
+        EventStore::open_in_memory().unwrap_or_else(|error| panic!("test store: {error}"));
+    store
+        .elect_writer(&aggregate)
+        .unwrap_or_else(|error| panic!("test election: {error}"));
+    let writer = store
+        .fencing_token(&aggregate)
+        .unwrap_or_else(|error| panic!("test writer: {error}"));
     let inbox_owner = InboxGatewayOwner::start(store, GatewayConfig::default())
         .unwrap_or_else(|error| panic!("inbox must initialise: {error}"));
     let inbox = inbox_owner.handle();
-    let step = match StepNumber::new(1) {
-        Some(step) => step,
-        None => panic!("Step 1 must be positive"),
-    };
-    let terminal_event: EventId = match "evt_u2_step_terminal".parse() {
-        Ok(id) => id,
-        Err(error) => panic!("event id must parse: {error}"),
-    };
+    let step = StepNumber::new(1).unwrap_or_else(|| panic!("test step"));
+    let terminal_event = TestEventIds.mint();
     let created_ms = TestClock.now_ms();
     let context = StepSettlementContext::new(
         session.clone(),
@@ -359,13 +311,10 @@ fn hold_paused_clock() -> std::sync::mpsc::SyncSender<std::convert::Infallible> 
 }
 
 fn policy(base_backoff: Duration) -> StepPolicy {
-    let Some(version) = PolicyVersion::new("policy_u2_witness") else {
-        panic!("test policy version must be non-empty")
-    };
-    match StepPolicy::new(version, 5, base_backoff, 1, Duration::from_secs(30)) {
-        Ok(policy) => policy,
-        Err(error) => panic!("test policy must construct: {error}"),
-    }
+    let version =
+        PolicyVersion::new("policy_u2_witness").unwrap_or_else(|| panic!("test policy version"));
+    StepPolicy::new(version, 5, base_backoff, 1, Duration::from_secs(30))
+        .unwrap_or_else(|error| panic!("test policy: {error}"))
 }
 
 async fn receipt_row(
@@ -381,10 +330,34 @@ async fn receipt_row(
         .map(|record| record.receipt().disposition())
 }
 
+async fn assert_no_receipt(harness: &Harness, id: &str) {
+    assert_eq!(
+        receipt_row(&harness.inbox, &attempt(id)).await,
+        None,
+        "{id}"
+    );
+}
+
+fn committed_text(facts: &[DurableFact]) -> String {
+    facts
+        .iter()
+        .filter_map(|fact| {
+            let DurableFact::Fragment { fragment } = fact else {
+                return None;
+            };
+            match &**fragment {
+                AttemptFragment::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 fn transcript_script() -> Script {
-    let reported = |value| match TokenCount::new(value) {
-        Ok(count) => UsageField::reported(count),
-        Err(error) => panic!("fixture token count is bounded: {error}"),
+    let reported = |value| {
+        UsageField::reported(
+            TokenCount::new(value).unwrap_or_else(|error| panic!("test tokens: {error}")),
+        )
     };
     ScriptBuilder::new()
         .reasoning(&["thinking"])
@@ -441,24 +414,17 @@ async fn prepare_without_a_terminal_handoff_fails_closed() {
         Box::new(RegistryPlan { registry }),
     );
     harness.source.begin_step(StepTerminalHandoff::new(
-        match StepNumber::new(9) {
-            Some(step) => step,
-            None => panic!("step must be positive"),
-        },
-        match "evt_u2_wrong_step".parse() {
-            Ok(id) => id,
-            Err(error) => panic!("event id must parse: {error}"),
-        },
+        StepNumber::new(9).unwrap_or_else(|| panic!("test step")),
+        "evt_u2_wrong_step"
+            .parse()
+            .unwrap_or_else(|error| panic!("test event id: {error}")),
         0,
         harness.writer,
     ));
     let (harness, report) = run(harness, policy(Duration::from_millis(5))).await;
 
     assert!(matches!(report.result, StepResult::AdmissionRefused { .. }));
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
     assert_eq!(
         terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
@@ -503,10 +469,7 @@ async fn prepare_reserves_and_the_step_ended_commit_settles_and_releases() {
     if let Err(error) = crate::AttemptOwner::commit(&mut owner, fact).await {
         panic!("the terminal must commit: {error}");
     }
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
@@ -535,10 +498,7 @@ async fn a_clean_transcript_settles_receipt_and_custody_at_the_step_ended_commit
         terminal_rows(&harness.inbox, &harness.session, "session.step.ended.3").await,
         1
     );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
 
     let inner = harness.into_recorder();
@@ -553,17 +513,7 @@ async fn a_clean_transcript_settles_receipt_and_custody_at_the_step_ended_commit
         DurableFact::Fragment { fragment }
             if matches!(**fragment, grapt_provider::AttemptFragment::Usage { .. })
     )));
-    let text: String = committed
-        .iter()
-        .filter_map(|fact| match fact {
-            DurableFact::Fragment { fragment } => match &**fragment {
-                grapt_provider::AttemptFragment::TextDelta { text, .. } => Some(text.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(text, "Hello");
+    assert_eq!(committed_text(committed), "Hello");
 }
 
 #[tokio::test]
@@ -608,25 +558,11 @@ async fn visible_output_then_rate_limit_fails_without_a_second_provider_call() {
         terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
 
     let inner = harness.into_recorder();
-    let text: String = inner
-        .committed
-        .iter()
-        .filter_map(|fact| match fact {
-            DurableFact::Fragment { fragment } => match &**fragment {
-                grapt_provider::AttemptFragment::TextDelta { text, .. } => Some(text.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(text, "partial visible answer");
+    assert_eq!(committed_text(&inner.committed), "partial visible answer");
 
     let fresh_registry = ModelRegistry::install(catalog("u2-rt-noretry-b"));
     let authority = authority_of(issue(&fresh_registry));
@@ -668,14 +604,8 @@ async fn a_pre_output_retry_settles_both_receipts_at_the_one_step_terminal() {
         1,
         "however many attempts, ONE Step terminal"
     );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_2")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
+    assert_no_receipt(&harness, "pat_u2_2").await;
     assert_eq!(harness.source.ledger().held(), 0);
 }
 
@@ -728,29 +658,127 @@ async fn an_interrupt_during_backoff_settles_the_reserved_receipt_truthfully() {
         terminal_rows(&harness.inbox, &harness.session, "session.step.failed.3").await,
         1
     );
-    assert_eq!(
-        receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
-        None
-    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
     assert_eq!(harness.source.ledger().held(), 0);
+}
+
+#[tokio::test]
+async fn a_cloudflare_projection_refusal_keeps_its_cause_through_admission(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_provider::request::{OpenAiResponsesRequest, ProtocolFamily};
+    use grapt_provider::{AttemptOpenRefusal, CodexError, RequestEncodingError};
+    use grapt_types::cloudflare::{
+        CloudflareAccountId, CloudflareGatewayId, CloudflareGatewayScope, CloudflareModelError,
+        CloudflareProviderId,
+    };
+    use std::error::Error;
+
+    struct GatewayPlan(ModelRegistry);
+    impl AttemptPlan for GatewayPlan {
+        fn plan(
+            &mut self,
+            _step: StepNumber,
+            _ordinal: u32,
+            _generation: HistoryGeneration,
+        ) -> Result<PlannedAttempt, PlanRefusal> {
+            let authority = authority_of(issue(&self.0));
+            let request = OpenAiResponsesRequest {
+                model: authority.model().model_ref().clone(),
+                input: request_for(&authority).input,
+                prompt_cache_key: None,
+                max_output_tokens: None,
+                tools: Vec::new(),
+                web_search: None,
+                tool_choice: None,
+            };
+            Ok(PlannedAttempt {
+                operation_mail: None,
+                context: None,
+                authority,
+                request: ProviderRequest::OpenAiResponses(request),
+            })
+        }
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let scope = CloudflareGatewayScope::new(
+        CloudflareAccountId::try_from("a".repeat(32))?,
+        CloudflareGatewayId::try_from("fixture-gateway".to_owned())?,
+        CloudflareProviderId::Openai,
+    );
+    let base = format!("http://{}{}", listener.local_addr()?, scope.api_path());
+    let routing = routing();
+    let credential = OpenerCredential::inject(
+        routing.account,
+        routing.credential_version,
+        grapt_provider::CredentialPlacement::CloudflareGateway,
+        Secret::new("fixture-gateway-token".to_owned()),
+    )?
+    .bind_cloudflare(scope.clone())?;
+    let opener = Arc::new(AttemptOpener::route(
+        ProtocolFamily::OpenAiResponses,
+        CodexDeadlines::new(Duration::from_secs(1), Duration::from_secs(1))?,
+        grapt_provider::CodexLimits::new(std::num::NonZeroUsize::MIN),
+        grapt_provider::EndpointConfig::new()
+            .with_configured_profile(&base)
+            .with_cloudflare(scope),
+        route(),
+        "grapt-fixture",
+        credential,
+    )?);
+    // The issued model has no gateway provider prefix, so route projection fails.
+    let registry = ModelRegistry::install(catalog("gateway-projection"));
+    let harness = harness(
+        "ses_u2_gateway_projection",
+        opener,
+        Box::new(GatewayPlan(registry)),
+    );
+    let (harness, report) = run(harness, policy(Duration::from_millis(1))).await;
+    let refusal = match &report.result {
+        StepResult::AdmissionRefused { refusal, .. } => refusal,
+        other => panic!("expected projection refusal: {other:?}"),
+    };
+    assert_eq!(
+        refusal.admission_diagnostic(),
+        StepFailureDiagnostic::admission_refused(AdmissionRefusalWord::OpenRefused, None)
+    );
+    assert_eq!(
+        refusal.to_string(),
+        "the provider opener refused: staging refused: the request could not be serialized: the model does not belong to the selected Cloudflare provider"
+    );
+    let mut causes = std::iter::successors(refusal.source(), |&cause| cause.source());
+    assert!(causes
+        .next()
+        .is_some_and(|cause| cause.is::<AttemptOpenRefusal>()));
+    assert!(causes.next().is_some_and(|cause| cause.is::<CodexError>()));
+    assert!(causes
+        .next()
+        .is_some_and(|cause| cause.is::<RequestEncodingError>()));
+    assert_eq!(
+        causes
+            .next()
+            .and_then(|cause| cause.downcast_ref::<CloudflareModelError>()),
+        Some(&CloudflareModelError::OutsideProvider)
+    );
+    assert_no_receipt(&harness, "pat_u2_1").await;
+    assert_eq!(
+        listener.accept().err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
+    Ok(())
 }
 
 #[tokio::test]
 async fn a_stale_issuance_refuses_with_zero_durable_attempt_rows() {
     let mut registry = ModelRegistry::install(catalog("u2-rt-stale"));
     let authority = authority_of(issue(&registry));
-    if registry
-        .supersede(
-            match ModelCatalogVersion::new("u2-rt-stale-2") {
-                Some(version) => version,
-                None => panic!("test version must be non-empty"),
-            },
-            records(),
-        )
-        .is_none()
-    {
-        panic!("the successor release must admit");
-    }
+    let version =
+        ModelCatalogVersion::new("u2-rt-stale-2").unwrap_or_else(|| panic!("test version"));
+    assert!(
+        registry.supersede(version, records()).is_some(),
+        "successor catalog"
+    );
     let opener = Arc::new(AttemptOpener::deterministic(
         [transcript_script()],
         route(),
@@ -765,15 +793,14 @@ async fn a_stale_issuance_refuses_with_zero_durable_attempt_rows() {
     );
     let (harness, report) = run(harness, policy(Duration::from_millis(5))).await;
 
-    match &report.result {
-        StepResult::AdmissionRefused { refusal, .. } => {
-            assert!(
-                matches!(refusal, AttemptAdmissionRefusal::OpenRefused { .. }),
-                "{refusal:?}"
-            );
-        }
+    let refusal = match &report.result {
+        StepResult::AdmissionRefused { refusal, .. } => refusal,
         other => panic!("a stale issuance must refuse admission: {other:?}"),
-    }
+    };
+    assert_eq!(
+        refusal.admission_diagnostic(),
+        StepFailureDiagnostic::admission_refused(AdmissionRefusalWord::OpenRefused, None)
+    );
     assert_eq!(
         receipt_row(&harness.inbox, &attempt("pat_u2_1")).await,
         None,
@@ -939,40 +966,24 @@ async fn a_stream_that_does_not_open_first_is_refused_and_a_reopening_is_not_swa
 /// class, so retry eligibility survives. Driven over the REAL staged-Codex
 /// path, because a script never reaches `CodexOpen::Failed` and would mask it.
 #[tokio::test]
-async fn a_pre_stream_transport_failure_keeps_its_class_and_still_retries() {
+async fn a_pre_stream_transport_failure_keeps_its_class_and_still_retries(
+) -> Result<(), Box<dyn std::error::Error>> {
     let registry = ModelRegistry::install(catalog("u2-rt-prestream"));
-    let deadlines = match CodexDeadlines::new(Duration::from_millis(50), Duration::from_millis(50))
-    {
-        Ok(deadlines) => deadlines,
-        Err(error) => panic!("test deadlines: {error}"),
-    };
-    let limits = match std::num::NonZeroUsize::new(4) {
-        Some(capacity) => grapt_provider::codex::CodexLimits::new(capacity),
-        None => panic!("test capacity must be non-zero"),
-    };
-    // A CONTROLLED blackhole: bound here and held for the whole Step, so the
-    // port is ours and no availability is assumed. It accepts nothing, so the
-    // send reaches its response-head deadline and the adapter classifies a real
-    // Transport failure — the production path, with no script in it.
-    let blackhole = match std::net::TcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => listener,
-        Err(error) => panic!("blackhole bind: {error}"),
-    };
-    let address = match blackhole.local_addr() {
-        Ok(address) => address,
-        Err(error) => panic!("blackhole address: {error}"),
-    };
-    let opener = match AttemptOpener::codex(
+    let timeout = Duration::from_millis(50);
+    let deadlines = CodexDeadlines::new(timeout, timeout)?;
+    let limits =
+        grapt_provider::CodexLimits::new(std::num::NonZeroUsize::new(4).ok_or("test capacity")?);
+    // Hold the loopback port without accepting, so the real send times out.
+    let blackhole = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = blackhole.local_addr()?;
+    let opener = Arc::new(AttemptOpener::codex(
         deadlines,
         limits,
         &format!("https://{address}"),
         route(),
         "grapt-u2-prestream",
         credential(),
-    ) {
-        Ok(opener) => Arc::new(opener),
-        Err(error) => panic!("codex opener: {error:?}"),
-    };
+    )?);
     let harness = harness(
         "ses_u2_prestream",
         opener,
@@ -1029,6 +1040,7 @@ async fn a_pre_stream_transport_failure_keeps_its_class_and_still_retries() {
     }
     assert_eq!(harness.source.ledger().held(), 0, "custody released");
     drop(blackhole);
+    Ok(())
 }
 
 #[path = "compaction_tests.rs"]

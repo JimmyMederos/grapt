@@ -1620,10 +1620,12 @@ dependencies = [
 name = "grapt-client"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "grapt-api",
  "grapt-client",
  "grapt-schema",
  "grapt-types",
+ "http-body",
  "ignore",
  "nucleo",
  "reqwest",

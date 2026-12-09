@@ -33,6 +33,20 @@ const STUCK: Duration = Duration::from_secs(6);
 
 type Fixture = (LocalHost, Arc<DogfoodEventHub>, Receiver<()>);
 
+struct BrokenBody;
+
+impl http_body::Body for BrokenBody {
+    type Data = axum::body::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Ready(Some(Err(std::io::Error::other("fixture body broke"))))
+    }
+}
+
 #[derive(Debug)]
 struct FixedClock;
 
@@ -119,6 +133,16 @@ fn host_with(subscribers: usize) -> Result<Fixture, Box<dyn Error>> {
             }
         })?;
     }
+    builder.register(
+        RouteMethod::Get,
+        RoutePath::try_new("/api/model")?,
+        || async {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                axum::body::Body::new(BrokenBody),
+            )
+        },
+    )?;
     register_dogfood_event_route(&mut builder, Arc::clone(&hub))?;
     let service = AuthenticatedApiService::new(
         builder.seal(),
@@ -381,6 +405,30 @@ fn an_opener_queued_before_a_stream_ends_waits_for_its_release() -> TestResult {
     }
     assert_eq!(reconnected, Some(true));
     until(&mut replacement, "evt_local_hello")?;
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_local_refusal_keeps_its_status_and_body_cause() -> TestResult {
+    let (host, _, _) = host()?;
+    let mut client = connection(&host, "zephyr")?;
+    let request = WireRequest::new(Operation::ModelList, None, None)?;
+    let err = client.call(&request).err().ok_or("body must fail")?;
+    assert_eq!(
+        err.to_string(),
+        TransportError::Status { status: 502 }.to_string()
+    );
+    assert!(err.is_transient());
+    assert!(!err.is_after_send());
+    assert!(matches!(
+        err.source()
+            .and_then(|cause| cause.downcast_ref::<grapt_api::LocalError>()),
+        Some(grapt_api::LocalError::Failed(_))
+    ));
+    let io = std::iter::successors(err.source(), |&cause| cause.source())
+        .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .ok_or("missing I/O cause")?;
+    assert_eq!(io.to_string(), "fixture body broke");
     Ok(())
 }
 

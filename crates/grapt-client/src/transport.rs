@@ -252,6 +252,12 @@ pub enum TransportError {
     Unavailable { reason: String },
     #[error("HTTP response answered {status}")]
     Status { status: u16 },
+    #[error("HTTP response answered {status}")]
+    LocalStatus {
+        status: u16,
+        #[source]
+        source: grapt_api::LocalError,
+    },
     #[error("request could not be addressed: {0}")]
     Contract(#[from] crate::contract::ContractError),
     #[error("transport is not connected")]
@@ -292,7 +298,9 @@ impl TransportError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Unavailable { .. } | Self::UnavailableFraming(_) | Self::NotConnected => true,
-            Self::Status { status } => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            Self::Status { status } | Self::LocalStatus { status, .. } => {
+                matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+            }
             Self::Contract(_)
             | Self::Io { .. }
             | Self::Http(_)
@@ -317,6 +325,7 @@ impl TransportError {
             Self::Unavailable { .. }
             | Self::UnavailableFraming(_)
             | Self::Status { .. }
+            | Self::LocalStatus { .. }
             | Self::Contract(_)
             | Self::NotConnected
             | Self::Io { .. }

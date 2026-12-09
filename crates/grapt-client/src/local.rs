@@ -410,7 +410,10 @@ fn failure(error: LocalError) -> TransportError {
         | LocalError::Failed(_)
         | LocalError::StreamFailed(_) => TransportError::AfterSendLocal(error),
         LocalError::TooLarge { bound, .. } => TransportError::ResponseTooLarge { bound },
-        LocalError::RefusalUnread { status, .. } => TransportError::Status { status },
+        LocalError::RefusalUnread { status, source } => TransportError::LocalStatus {
+            status,
+            source: *source,
+        },
         LocalError::Releasing => releasing(),
         LocalError::InsideRuntime | LocalError::Invalid(_) | LocalError::Start(_) => {
             TransportError::Io {
@@ -475,6 +478,7 @@ impl Connection for LocalConnection {
             Ok(()) => {}
             Err(
                 refusal @ (TransportError::Status { .. }
+                | TransportError::LocalStatus { .. }
                 | TransportError::ServerTooOld { .. }
                 | TransportError::Unavailable { .. }),
             ) => self.refusal = Some(refusal),

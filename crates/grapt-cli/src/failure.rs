@@ -66,6 +66,12 @@ pub enum ApiClientError {
     EmbeddedServiceExited { status: std::process::ExitStatus },
     #[error("server returned HTTP status {0}")]
     Status(StatusCode),
+    #[error("server returned HTTP status {status}")]
+    LocalStatus {
+        status: StatusCode,
+        #[source]
+        source: grapt_api::LocalError,
+    },
     #[error("the provider rejected this key")]
     ProviderKeyRejected,
     #[error("provider verification did not complete")]
@@ -115,15 +121,15 @@ impl ApiClientError {
     /// Stable process classification, independent of server diagnostic wording.
     pub const fn exit_class(&self) -> ExitClass {
         match self {
-            ApiClientError::Status(status) | ApiClientError::StatusDetail { status, .. } => {
-                match status.as_u16() {
-                    404 => ExitClass::NotFound,
-                    401 => ExitClass::Authentication,
-                    400..=499 => ExitClass::Refused,
-                    500..=599 => ExitClass::Remote,
-                    _ => ExitClass::Protocol,
-                }
-            }
+            ApiClientError::Status(status)
+            | ApiClientError::LocalStatus { status, .. }
+            | ApiClientError::StatusDetail { status, .. } => match status.as_u16() {
+                404 => ExitClass::NotFound,
+                401 => ExitClass::Authentication,
+                400..=499 => ExitClass::Refused,
+                500..=599 => ExitClass::Remote,
+                _ => ExitClass::Protocol,
+            },
             ApiClientError::ProviderKeyRejected
             | ApiClientError::GoogleAdcCredentials
             | ApiClientError::AzureCredentials

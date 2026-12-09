@@ -799,6 +799,7 @@ impl HttpConnection {
             other @ (TransportError::Unavailable { .. }
             | TransportError::UnavailableFraming(_)
             | TransportError::Status { .. }
+            | TransportError::LocalStatus { .. }
             | TransportError::Contract(_)
             | TransportError::NotConnected
             | TransportError::AfterSend { .. }
