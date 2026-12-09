@@ -34,7 +34,7 @@ pub(super) fn item<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum RecoveryReferenceError {
+pub(in crate::dogfood) enum RecoveryReferenceError {
     #[error("{0}")]
     UnreadableAnchor(#[source] crate::dogfood::history::RecoveryPointError),
     #[error("{0}")]

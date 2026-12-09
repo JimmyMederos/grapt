@@ -93,7 +93,7 @@ pub(super) fn labelled_summary(summary: &str, original_users: bool) -> String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum RetainedUsersError {
+pub(in crate::dogfood) enum RetainedUsersError {
     #[error("{0}")]
     UnreadablePromotedInputs(#[source] grapt_session::inbox::promoted_read::PromotedReadError),
     #[error("retained original input is unreadable: {0}")]

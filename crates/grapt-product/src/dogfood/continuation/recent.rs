@@ -302,7 +302,7 @@ fn join_entry_units(entries: &[ConversationEntry]) -> Vec<u16> {
 /// where a bound is hit, lets a later start be tried: every other refusal
 /// is evidence. Either way the text is the producer's own message.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WindowError {
+pub(in crate::dogfood) enum WindowError {
     #[error("{0}")]
     Capacity(&'static str),
     #[error("{0}")]
@@ -746,7 +746,7 @@ pub(super) fn prepare_recent<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RecentPreparationError {
+pub(in crate::dogfood) enum RecentPreparationError {
     #[error("{0}")]
     Lineage(#[from] RecentLineageError),
     #[error("{0}")]
@@ -761,7 +761,7 @@ impl From<RecentPreparationError> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum RecentProjectionError {
+pub(in crate::dogfood) enum RecentProjectionError {
     #[error("compaction conversation is empty")]
     EmptyConversation,
     #[error("{0}")]

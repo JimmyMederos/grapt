@@ -39,7 +39,7 @@ pub(super) fn input(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum UserInputError {
+pub(in crate::dogfood) enum UserInputError {
     #[error("{0}")]
     InvalidImageReferences(#[source] grapt_session::inbox::ImageReferenceError),
     #[error("{0}")]

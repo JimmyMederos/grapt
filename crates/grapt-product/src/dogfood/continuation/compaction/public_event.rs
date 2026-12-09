@@ -23,10 +23,10 @@ pub(super) fn public_ended(
     };
     Ok(DogfoodEvent::CompactionEnded(DurableEvent::new(
         WireId::parse(event.as_str().to_owned()).ok_or(CompactionEventError::InvalidEventId)?,
-        FiniteF64::try_new(created as f64).map_err(CompactionEventError::InvalidTimestamp)?,
+        FiniteF64::try_new(created as f64).map_err(CompactionEventError::NonFiniteTimestamp)?,
         DurableEventRef::new(
             AggregateIdDto::try_new(session.as_str())
-                .map_err(CompactionEventError::InvalidAggregateId)?,
+                .map_err(CompactionEventError::AggregateIdRejected)?,
             seq.into(),
         ),
         CompactionEndedData::new(
@@ -46,7 +46,7 @@ pub(super) enum CompactionEventError {
     #[error("compaction session identity is invalid")]
     InvalidSessionId,
     #[error("{0}")]
-    InvalidTimestamp(&'static str),
+    NonFiniteTimestamp(&'static str),
     #[error("{0}")]
-    InvalidAggregateId(&'static str),
+    AggregateIdRejected(&'static str),
 }

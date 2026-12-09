@@ -490,7 +490,7 @@ fn trigger_name(trigger: grapt_types::CompactionTrigger) -> &'static str {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SelectionDecodeError {
+pub(in crate::dogfood) enum SelectionDecodeError {
     #[error("{0}")]
     InvalidJson(#[source] serde_json::Error),
     #[error("{0}")]
@@ -549,7 +549,7 @@ impl From<SelectionDecodeError> for String {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum RetainedError {
+pub(in crate::dogfood) enum RetainedError {
     #[error("committed context is unreadable: {0}")]
     UnreadableContext(#[source] grapt_store::compaction::CompactionError),
     #[error("retained selection is malformed: {0}")]

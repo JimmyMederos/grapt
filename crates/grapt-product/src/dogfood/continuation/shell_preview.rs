@@ -76,7 +76,7 @@ pub(super) fn project_str(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum ShellPreviewError {
+pub(in crate::dogfood) enum ShellPreviewError {
     #[error("{0}")]
     TextTooLarge(#[from] grapt_provider::CodexToolTextTooLarge),
 }

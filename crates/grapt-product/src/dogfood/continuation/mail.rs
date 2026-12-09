@@ -88,7 +88,7 @@ pub(super) fn rows(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum MailReplayError {
+pub(in crate::dogfood) enum MailReplayError {
     #[error("mail context cut exceeds SQLite range")]
     CutOutOfRange(#[source] std::num::TryFromIntError),
     #[error("mail context window exceeds SQLite range")]

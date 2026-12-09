@@ -163,7 +163,7 @@ fn nested_start(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum UnknownEffectsError {
+pub(in crate::dogfood) enum UnknownEffectsError {
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error("unknown effect query failed: {0}")]

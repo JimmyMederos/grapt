@@ -193,7 +193,7 @@ impl DurableContinuation {
         from: Option<grapt_types::EventSeq>,
         until: Option<grapt_types::EventSeq>,
     ) -> Result<Vec<grapt_session::inbox::PromotedMessage>, ContextError> {
-        Ok(match (retained, until) {
+        match (retained, until) {
             // A summary window starting past the retained cut: the caller
             // chose it within the read bounds, so no descriptor is consulted.
             (_, until) if self.summary_floor().is_some() && from == self.summary_floor() => inbox
@@ -222,7 +222,7 @@ impl DurableContinuation {
             }
             (None, None) => inbox.promoted_messages(&self.session, MAX_CONTINUATION_ROWS),
         }
-        .map_err(ContextError::UserHistoryUnreadable)?)
+        .map_err(ContextError::UserHistoryUnreadable)
     }
 
     /// Permissions, calls and terminals since the read start, then the

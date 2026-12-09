@@ -95,7 +95,7 @@ pub(super) fn cut<S: grapt_session::inbox::ExposedStore>(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WorkingSetError {
+pub(in crate::dogfood) enum WorkingSetError {
     #[error("tail head exceeds SQLite range")]
     HeadOutOfRange(#[source] std::num::TryFromIntError),
     #[error("tail cut exceeds SQLite range")]

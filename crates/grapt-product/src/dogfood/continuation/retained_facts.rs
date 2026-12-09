@@ -286,7 +286,7 @@ pub(super) fn model_terminals(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum RetainedFactsError {
+pub(in crate::dogfood) enum RetainedFactsError {
     #[error("{0}")]
     EncodeQuote(#[source] serde_json::Error),
     #[error("{0}")]

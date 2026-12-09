@@ -200,7 +200,7 @@ fn issuing_position(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood::continuation) enum OutputRecoveryError {
+pub(in crate::dogfood) enum OutputRecoveryError {
     #[error("{0}")]
     UnreadableInput(#[from] grapt_session::inbox::InboxError),
     #[error("{0}")]
