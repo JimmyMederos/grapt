@@ -2,10 +2,8 @@ use super::application_read::ApplicationRead;
 use super::history_coordinates::{Cursor, Direction, Order};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
-#[cfg(test)]
-use grapt_api::u3a::WireId;
 use grapt_api::u3a::{
-    MessageListQueryDto, SessionMessagesApplicationError, SessionMessagesResponseDto,
+    MessageListQueryDto, SessionMessagesApplicationError, SessionMessagesResponseDto, WireId,
 };
 use grapt_types::{MessageId, SessionId};
 use serde_json::{json, Value};
