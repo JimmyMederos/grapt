@@ -69,6 +69,58 @@ impl Images {
     }
 }
 
+type PreparedDocument = Result<Document, (PathBuf, ObservationError)>;
+
+struct VerifiedObservation {
+    path: PathBuf,
+    output: Value,
+    checked: Result<(), ObservationError>,
+}
+
+/// Build and verify observations on blocking threads, outside the server exchange.
+async fn collect_documents(
+    root: &Path,
+    candidates: Vec<(PathBuf, Vec<u8>)>,
+    entry: &config::Entry,
+) -> Result<Vec<PreparedDocument>, ObservationError> {
+    let root = root.to_path_buf();
+    let configuration = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        candidates
+            .into_iter()
+            .map(|(path, bytes)| {
+                document(&root, &path, &bytes, &configuration).map_err(|error| (path, error))
+            })
+            .collect()
+    })
+    .await
+    .map_err(ObservationError::ReadTask)
+}
+
+async fn verify_observations(
+    root: &Path,
+    documents: Vec<Document>,
+    results: Vec<Value>,
+) -> Result<Vec<VerifiedObservation>, ObservationError> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        documents
+            .into_iter()
+            .zip(results)
+            .map(|(document, result)| {
+                let checked = verify(&root, &document.path, document.text.as_bytes());
+                VerifiedObservation {
+                    path: document.path,
+                    output: result,
+                    checked,
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(ObservationError::ReadTask)
+}
+
 impl Context<'_> {
     pub(super) async fn annotate(self, mut output: Vec<u8>, images: Images) -> Vec<u8> {
         let feedback = self.observe(images).await;
@@ -123,18 +175,7 @@ impl Context<'_> {
             if candidates.is_empty() {
                 continue;
             }
-            let root = self.root.to_path_buf();
-            let configuration = entry.clone();
-            let prepared = tokio::task::spawn_blocking(move || {
-                candidates
-                    .into_iter()
-                    .map(|(path, bytes)| {
-                        document(&root, &path, &bytes, &configuration)
-                            .map_err(|error| (path, error))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await;
+            let prepared = collect_documents(self.root, candidates, entry).await;
             let mut documents = Vec::new();
             match prepared {
                 Ok(prepared) => for document in prepared {
@@ -143,7 +184,7 @@ impl Context<'_> {
                         Err((path, reason)) => feedback.push(json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
                     }
                 },
-                Err(reason) => feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":ObservationError::ReadTask(reason).to_string()})),
+                Err(reason) => feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":reason.to_string()})),
             }
             if documents.is_empty() {
                 continue;
@@ -158,29 +199,22 @@ impl Context<'_> {
             };
             match results {
                 Ok(results) => {
-                    let root = self.root.to_path_buf();
-                    let verified = tokio::task::spawn_blocking(move || {
-                        documents
-                            .into_iter()
-                            .zip(results)
-                            .map(|(document, result)| {
-                                let verified =
-                                    verify(&root, &document.path, document.text.as_bytes());
-                                (document.path, result, verified)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .await;
+                    let verified = verify_observations(self.root, documents, results).await;
                     let verified = match verified {
                         Ok(verified) => verified,
                         Err(reason) => {
-                            feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":ObservationError::ReadTask(reason).to_string()}));
+                            feedback.push(json!({"server":name.as_str(),"status":"unavailable","reason":reason.to_string()}));
                             continue;
                         }
                     };
-                    for (path, mut result, verified) in verified {
+                    for VerifiedObservation {
+                        path,
+                        output: mut result,
+                        checked,
+                    } in verified
+                    {
                         result["server"] = name.as_str().into();
-                        if let Err(reason) = verified {
+                        if let Err(reason) = checked {
                             result = json!({"path":path,"server":name.as_str(),"status":"unavailable","reason":reason.to_string()});
                         }
                         let size = result.to_string().len();

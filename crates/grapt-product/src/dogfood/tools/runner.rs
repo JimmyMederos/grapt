@@ -534,16 +534,7 @@ impl PermissionToolRunner {
                 .await
                 .map_err(PreparationError::native)
         } else if tool == diagnostics::navigation::TOOL {
-            let root = self.root.clone();
-            let service = self.plugins.service_root().to_path_buf();
-            let credentials = self.credential_environment.clone();
-            let prepared_input = input.clone();
-            tokio::task::spawn_blocking(move || {
-                diagnostics::navigation::prepare(&root, &service, &credentials, &prepared_input)
-            })
-            .await
-            .map_err(PreparationError::native)
-            .and_then(|result| result.map_err(PreparationError::native))
+            self.prepare_lsp(&input).await
         } else if tool == EXECUTE_TOOL {
             codemode::prepare(&self.published, &input, nested).map_err(PreparationError::native)
         } else if matches!(
@@ -591,6 +582,22 @@ impl PermissionToolRunner {
         }
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
             .await
+    }
+
+    async fn prepare_lsp(
+        &self,
+        input: &BoundedToolInput,
+    ) -> Result<PreparedEffect, PreparationError> {
+        let root = self.root.clone();
+        let service = self.plugins.service_root().to_path_buf();
+        let credentials = self.credential_environment.clone();
+        let input = input.clone();
+        tokio::task::spawn_blocking(move || {
+            diagnostics::navigation::prepare(&root, &service, &credentials, &input)
+        })
+        .await
+        .map_err(PreparationError::native)?
+        .map_err(PreparationError::native)
     }
 
     async fn preparation_failure(
