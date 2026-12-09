@@ -146,7 +146,7 @@ pub fn decode_row(
             .map_err(DecodeError::MailPresented)?;
     }
     if record.kind() == crate::event::EventKind::SessionOperationMailPresentedV1 {
-        crate::operation_mail::OperationMailPresented::decode_typed(record.data())
+        crate::operation_mail::OperationMailPresented::decode(record.data())
             .map_err(DecodeError::OperationMailPresented)?;
     }
     Ok(DecodedEvent {

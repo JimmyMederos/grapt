@@ -1,7 +1,25 @@
 //! Validated Cloudflare gateway coordinates and their fixed API destinations.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CloudflareCoordinateError {
+    #[error("enter the 32-character lowercase hexadecimal Cloudflare account ID")]
+    Account,
+    #[error("enter a Cloudflare gateway ID of 1..=64 URL-safe letters, digits, hyphens, dots, underscores or tildes")]
+    Gateway,
+    #[error("choose a model provider listed for Cloudflare AI Gateway")]
+    Provider,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CloudflareModelError {
+    #[error("the model does not belong to the selected Cloudflare provider")]
+    OutsideProvider,
+    #[error("invalid Cloudflare model ID")]
+    InvalidWireModel,
+}
+
 macro_rules! coordinate {
-    ($name:ident, $valid:expr, $message:literal) => {
+    ($name:ident, $valid:expr, $error:ident) => {
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub struct $name(String);
         impl $name {
@@ -10,12 +28,12 @@ macro_rules! coordinate {
             }
         }
         impl TryFrom<String> for $name {
-            type Error = String;
+            type Error = CloudflareCoordinateError;
             fn try_from(value: String) -> Result<Self, Self::Error> {
                 if ($valid)(&value) {
                     Ok(Self(value))
                 } else {
-                    Err($message.into())
+                    Err(CloudflareCoordinateError::$error)
                 }
             }
         }
@@ -28,14 +46,17 @@ coordinate!(
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-    "enter the 32-character lowercase hexadecimal Cloudflare account ID"
+    Account
 );
 coordinate!(
     CloudflareGatewayId,
-    |value: &str| !value.is_empty() && value.len() <= 64
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    |value: &str| !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
         && !matches!(value, "." | ".."),
-    "enter a Cloudflare gateway ID of 1..=64 URL-safe letters, digits, hyphens, dots, underscores or tildes"
+    Gateway
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +93,7 @@ impl CloudflareProviderId {
     }
 }
 impl TryFrom<String> for CloudflareProviderId {
-    type Error = String;
+    type Error = CloudflareCoordinateError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "openai" => Ok(Self::Openai),
@@ -87,7 +108,7 @@ impl TryFrom<String> for CloudflareProviderId {
             "reflection-ai" => Ok(Self::ReflectionAi),
             "minimax" => Ok(Self::Minimax),
             "deepseek" => Ok(Self::Deepseek),
-            _ => Err("choose a model provider listed for Cloudflare AI Gateway".into()),
+            _ => Err(CloudflareCoordinateError::Provider),
         }
     }
 }
@@ -166,18 +187,21 @@ impl CloudflareGatewayScope {
             CloudflareWire::Chat => "/chat/completions",
         }
     }
-    pub fn wire_model(&self, model: &crate::ModelId) -> Result<crate::ModelId, String> {
+    pub fn wire_model(
+        &self,
+        model: &crate::ModelId,
+    ) -> Result<crate::ModelId, CloudflareModelError> {
         let prefix = format!("{}/", self.provider.as_str());
         let native = model
             .as_str()
             .strip_prefix(&prefix)
             .filter(|id| !id.is_empty())
-            .ok_or("the model does not belong to the selected Cloudflare provider")?;
+            .ok_or(CloudflareModelError::OutsideProvider)?;
         let value = match self.wire() {
             CloudflareWire::Responses => native.to_owned(),
             CloudflareWire::Messages => native.replace('.', "-"),
             CloudflareWire::Chat => model.as_str().to_owned(),
         };
-        crate::ModelId::new(value).ok_or_else(|| "invalid Cloudflare model ID".into())
+        crate::ModelId::new(value).ok_or(CloudflareModelError::InvalidWireModel)
     }
 }

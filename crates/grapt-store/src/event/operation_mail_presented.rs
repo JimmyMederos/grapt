@@ -17,7 +17,7 @@ pub enum OperationMailDecodeError {
     #[error("mail capture has no {key}")]
     MissingField { key: &'static str },
     #[error("mail capture {key} exceeds its identity bound")]
-    IdentityBound { key: &'static str },
+    IdentityLength { key: &'static str },
     #[error("capture session: {0}")]
     SessionIdentity(#[source] grapt_types::IdError),
     #[error("capture input: {0}")]
@@ -41,11 +41,7 @@ impl OperationMailPresented {
             "sourceSeq":self.source_seq.value(), "attemptID":self.attempt.as_str(), "step":self.step.value()})
     }
 
-    pub fn decode(value: &Value) -> Result<Self, String> {
-        Self::decode_typed(value).map_err(|error| error.to_string())
-    }
-
-    pub fn decode_typed(value: &Value) -> Result<Self, OperationMailDecodeError> {
+    pub fn decode(value: &Value) -> Result<Self, OperationMailDecodeError> {
         let object = value
             .as_object()
             .ok_or(OperationMailDecodeError::NotObject)?;
@@ -58,7 +54,7 @@ impl OperationMailPresented {
                 .and_then(Value::as_str)
                 .ok_or(OperationMailDecodeError::MissingField { key })?;
             if text.is_empty() || text.len() > 512 {
-                return Err(OperationMailDecodeError::IdentityBound { key });
+                return Err(OperationMailDecodeError::IdentityLength { key });
             }
             Ok(text)
         };
@@ -96,7 +92,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let raw = json!({"sessionID":"ses_parent", "inputID":"msg_result", "sourceSeq":7,
             "attemptID":"attempt_result", "step":1});
-        let capture = OperationMailPresented::decode_typed(&raw)?;
+        let capture = OperationMailPresented::decode(&raw)?;
         assert_eq!(capture.encode(), raw);
         for (key, bad) in [
             ("step", json!(0)),
@@ -106,11 +102,11 @@ mod tests {
         ] {
             let mut malformed = raw.clone();
             malformed[key] = bad;
-            assert!(OperationMailPresented::decode_typed(&malformed).is_err());
+            assert!(OperationMailPresented::decode(&malformed).is_err());
         }
         let mut extra = raw;
         extra["projection"] = json!("caller-authored output");
-        assert!(OperationMailPresented::decode_typed(&extra).is_err());
+        assert!(OperationMailPresented::decode(&extra).is_err());
         Ok(())
     }
 }

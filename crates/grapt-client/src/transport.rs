@@ -268,6 +268,8 @@ pub enum TransportError {
     #[error("no reply after the request was sent: {0}")]
     AfterSendHttp(#[source] HttpError),
     #[error("no reply after the request was sent: {0}")]
+    AfterSendLocal(#[source] grapt_api::LocalError),
+    #[error("no reply after the request was sent: {0}")]
     AfterSendFraming(#[from] ResponseFramingError),
     #[error("transport temporarily unavailable: {0}")]
     UnavailableFraming(#[source] ResponseFramingError),
@@ -296,6 +298,7 @@ impl TransportError {
             | Self::Http(_)
             | Self::AfterSend { .. }
             | Self::AfterSendHttp(_)
+            | Self::AfterSendLocal(_)
             | Self::AfterSendFraming(_)
             | Self::ResponseTooLarge { .. }
             | Self::FrameTooLarge { .. }
@@ -307,7 +310,10 @@ impl TransportError {
     /// The request was sent, but no complete reply arrived.
     pub fn is_after_send(&self) -> bool {
         match self {
-            Self::AfterSend { .. } | Self::AfterSendHttp(_) | Self::AfterSendFraming(_) => true,
+            Self::AfterSend { .. }
+            | Self::AfterSendHttp(_)
+            | Self::AfterSendLocal(_)
+            | Self::AfterSendFraming(_) => true,
             Self::Unavailable { .. }
             | Self::UnavailableFraming(_)
             | Self::Status { .. }

@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Condvar, OnceLock, Weak};
 
 use super::process::{settle_stream_end_classification, StreamEnd, ViolationKind};
-use super::transport::{Channel, Closure, HostQueues};
+use super::transport::{Channel, Closure, HostQueues, HostRequestError};
 use super::*;
 use crate::error::{BridgeError, NetworkError};
 use crate::protocol::HostRequest;
@@ -509,10 +509,6 @@ impl PluginProcess {
     }
 
     pub(super) fn serve_host_request(&self, request: HostRequest) {
-        // The outcome is the host-response wire payload: the error text is
-        // serialized verbatim into the bridge's frame, so the typed broker
-        // and host-context failures render to their exact diagnostics here,
-        // at the one boundary where the wire shape is decided.
         let outcome = if request.operation == HostOperation::NetworkFetch {
             // Top-level module evaluation may fetch before the exported plugin
             // identity is bound. Authority is already fixed by this process's
@@ -529,14 +525,18 @@ impl PluginProcess {
                     request.payload,
                     self.limits.frame_bytes,
                 )
-                .map_err(|error| error.to_string())
+                .map_err(HostRequestError::Network)
             } else {
-                Err(NetworkError::GenerationClosed.to_string())
+                Err(HostRequestError::Network(NetworkError::GenerationClosed))
             }
         } else {
             self.host_context(request.authority)
-                .map_err(|error| error.to_string())
-                .and_then(|context| self.host.call(&context, request.operation, request.payload))
+                .map_err(HostRequestError::Context)
+                .and_then(|context| {
+                    self.host
+                        .call(&context, request.operation, request.payload)
+                        .map_err(HostRequestError::Operation)
+                })
         };
         if let Err(error) = self
             .channel

@@ -21,7 +21,7 @@ use grapt_cli::{
 use grapt_product::embed::{self, EmbedMode};
 
 use crate::client::client;
-use crate::hosts::Hosts;
+use crate::hosts::{DrainError, Hosts};
 use crate::interface::Interface;
 use crate::process_log::{Destination, ProcessLog};
 
@@ -37,7 +37,7 @@ pub(crate) struct AppHost {
 impl AppHost {
     /// Stop whatever is still running once the command line has returned.
     /// Its `finish` normally left nothing. Call it off the runtime.
-    pub(crate) fn drain(&self) -> Result<usize, String> {
+    pub(crate) fn drain(&self) -> Result<usize, DrainError> {
         self.hosts.drain()
     }
 }
@@ -99,7 +99,7 @@ impl CliHost for AppHost {
             // Unregistered: the drain joins every registered thread.
             let drained = match crate::hosts::spawn("embedded host stop", move || hosts.drain()) {
                 Ok((_thread, answer)) => match answer.await {
-                    Ok(drained) => drained,
+                    Ok(drained) => drained.map_err(|error| error.to_string()),
                     Err(_) => {
                         self.hosts.detach();
                         Err(crate::hosts::panicked("embedded host stop").message)

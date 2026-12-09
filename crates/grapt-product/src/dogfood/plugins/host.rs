@@ -575,15 +575,13 @@ impl ProductPluginHost {
 }
 
 impl PluginHost for ProductPluginHost {
-    // The bridge protocol carries a diagnostic string as the error reply.
     fn call(
         &self,
         context: &PluginHostContext,
         operation: HostOperation,
         payload: Value,
-    ) -> Result<Value, String> {
-        self.dispatch(context, operation, payload)
-            .map_err(|error| error.to_string())
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.dispatch(context, operation, payload)?)
     }
 
     fn generation_closed(&self, generation: PluginGenerationId) {

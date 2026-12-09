@@ -1,5 +1,6 @@
 use grapt_release::{
     domain_fingerprint, inspect_status, path_identity, rehearse, restore_backup_rehearsal,
+    HandoffError, JournalError, RehearsalError,
 };
 use grapt_store::SystemClock;
 use grapt_types::{MigrationId, RecoveryDisposition};
@@ -9,6 +10,40 @@ use std::path::{Path, PathBuf};
 const MAX_ARGUMENTS: usize = 32;
 const CUTOVER_REFUSAL: &str =
     "cutover is owned by the unified R6 release authority; migration operator cannot commit it";
+
+#[derive(Debug, thiserror::Error)]
+enum OperatorError {
+    #[error("{}", usage())]
+    Usage,
+    #[error("{CUTOVER_REFUSAL}")]
+    CutoverReserved,
+    #[error("operator accepts at most {MAX_ARGUMENTS} arguments")]
+    ArgumentLimit,
+    #[error("duplicate argument {0}")]
+    DuplicateArgument(&'static str),
+    #[error("{0} requires a value")]
+    MissingValue(&'static str),
+    #[error("missing required argument {0}")]
+    MissingArgument(&'static str),
+    #[error("unknown argument {0:?}")]
+    UnknownArgument(String),
+    #[error("--run-id must be non-empty")]
+    EmptyRunId,
+    #[error("the rehearsal never reached ReadyForHandoff, so there is no proven activation baseline to compare against")]
+    NotReadyForHandoff,
+    #[error("the journal records no {0} domain digest")]
+    MissingDigest(&'static str),
+    #[error("the journal's {0} domain digest is empty")]
+    EmptyDigest(&'static str),
+    #[error("{0}")]
+    Rehearsal(#[from] RehearsalError),
+    #[error("{0}")]
+    Journal(#[from] JournalError),
+    #[error("{0}")]
+    Handoff(#[from] HandoffError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+}
 
 #[derive(Debug, Serialize)]
 struct Refusal<'a> {
@@ -26,7 +61,7 @@ fn main() {
             let refusal = Refusal {
                 schema: "grapt.release.operator.v1",
                 outcome: "refused",
-                reason: &reason,
+                reason: &reason.to_string(),
             };
             match serde_json::to_string(&refusal) {
                 Ok(rendered) => println!("{rendered}"),
@@ -39,40 +74,34 @@ fn main() {
     }
 }
 
-fn run(arguments: &[String]) -> Result<String, String> {
+fn run(arguments: &[String]) -> Result<String, OperatorError> {
     let Some(command) = arguments.first().map(String::as_str) else {
-        return Err(usage().to_owned());
+        return Err(OperatorError::Usage);
     };
     if command == "cutover" {
-        return Err(CUTOVER_REFUSAL.to_owned());
+        return Err(OperatorError::CutoverReserved);
     }
     if arguments.len() > MAX_ARGUMENTS {
-        return Err(format!(
-            "operator accepts at most {MAX_ARGUMENTS} arguments"
-        ));
+        return Err(OperatorError::ArgumentLimit);
     }
     match command {
         "rehearse" => {
             let (source, root, run_id, engine_version) = rehearsal_arguments(arguments)?;
-            let _ = rehearse(&source, &root, run_id, &engine_version, &SystemClock)
-                .map_err(|error| error.to_string())?;
-            let status = inspect_status(&root).map_err(|error| error.to_string())?;
-            serde_json::to_string(&status).map_err(|error| error.to_string())
+            let _ = rehearse(&source, &root, run_id, &engine_version, &SystemClock)?;
+            let status = inspect_status(&root)?;
+            serde_json::to_string(&status).map_err(OperatorError::from)
         }
         "handoff" => {
             let (source, root, run_id, engine_version) = rehearsal_arguments(arguments)?;
-            let rehearsal = rehearse(&source, &root, run_id, &engine_version, &SystemClock)
-                .map_err(|error| error.to_string())?;
-            let receipt = rehearsal
-                .eligibility_receipt()
-                .map_err(|error| error.to_string())?;
-            serde_json::to_string(&receipt).map_err(|error| error.to_string())
+            let rehearsal = rehearse(&source, &root, run_id, &engine_version, &SystemClock)?;
+            let receipt = rehearsal.eligibility_receipt()?;
+            serde_json::to_string(&receipt).map_err(OperatorError::from)
         }
         "status" => {
             reject_unknown(arguments, &["--run-root"])?;
             let root = PathBuf::from(required(arguments, "--run-root")?);
-            let status = inspect_status(&root).map_err(|error| error.to_string())?;
-            serde_json::to_string(&status).map_err(|error| error.to_string())
+            let status = inspect_status(&root)?;
+            serde_json::to_string(&status).map_err(OperatorError::from)
         }
         // The executable rollback. It had no command-line surface before, which
         // meant the only recovery path from a failed activation was reachable
@@ -87,8 +116,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
             let source = PathBuf::from(required(arguments, "--source")?);
             let backup = PathBuf::from(required(arguments, "--backup")?);
             let restored = PathBuf::from(required(arguments, "--restored")?);
-            let receipt = restore_backup_rehearsal(&source, &backup, &restored)
-                .map_err(|error| error.to_string())?;
+            let receipt = restore_backup_rehearsal(&source, &backup, &restored)?;
             serde_json::to_string(&RestoreReport {
                 schema: "grapt.release.rollback-restore.v1",
                 outcome: "restored",
@@ -96,7 +124,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
                 restored_fingerprint: receipt.file_fingerprint().as_str().to_owned(),
                 restored_domain_fingerprint: receipt.domain_fingerprint().as_str().to_owned(),
             })
-            .map_err(|error| error.to_string())
+            .map_err(OperatorError::from)
         }
         // The truthful bounded recovery disposition: what a rollback would and
         // would not resume, stated BEFORE anyone acts on it.
@@ -115,27 +143,23 @@ fn run(arguments: &[String]) -> Result<String, String> {
             reject_unknown(arguments, &["--run-root", "--served"])?;
             let root = PathBuf::from(required(arguments, "--run-root")?);
             let served = PathBuf::from(required(arguments, "--served")?);
-            let status = inspect_status(&root).map_err(|error| error.to_string())?;
+            let status = inspect_status(&root)?;
             if !status.ready_for_handoff {
-                return Err(
-                    "the rehearsal never reached ReadyForHandoff, so there is no proven \
-                     activation baseline to compare against"
-                        .to_owned(),
-                );
+                return Err(OperatorError::NotReadyForHandoff);
             }
             let activation_baseline = recorded(status.clone_domain_digest, "candidate")?;
             let restored_domain = recorded(status.rollback_domain_digest, "rollback")?;
-            let observed = domain_fingerprint_of(&served)?;
+            let observed = domain_fingerprint(&served)?;
             let disposition = RecoveryDisposition::classify(
                 restored_domain,
                 activation_baseline,
                 &observed,
-                path_identity_of(&served),
+                path_identity(&served),
             );
             serde_json::to_string(&DispositionReport::render(&disposition, &served))
-                .map_err(|error| error.to_string())
+                .map_err(OperatorError::from)
         }
-        _ => Err(usage().to_owned()),
+        _ => Err(OperatorError::Usage),
     }
 }
 
@@ -215,75 +239,57 @@ impl DispositionReport {
 /// never express is an unfounded "nothing was lost".
 fn recorded(
     digest: Option<String>,
-    which: &str,
-) -> Result<grapt_types::DatabaseFingerprint, String> {
-    let digest = digest.ok_or_else(|| format!("the journal records no {which} domain digest"))?;
-    grapt_types::DatabaseFingerprint::new(digest)
-        .ok_or_else(|| format!("the journal's {which} domain digest is empty"))
-}
-
-fn domain_fingerprint_of(database: &Path) -> Result<grapt_types::DatabaseFingerprint, String> {
-    domain_fingerprint(database).map_err(|error| error.to_string())
-}
-
-fn path_identity_of(database: &Path) -> grapt_types::path::PathIdentity {
-    path_identity(database)
+    which: &'static str,
+) -> Result<grapt_types::DatabaseFingerprint, OperatorError> {
+    let digest = digest.ok_or(OperatorError::MissingDigest(which))?;
+    grapt_types::DatabaseFingerprint::new(digest).ok_or(OperatorError::EmptyDigest(which))
 }
 
 fn rehearsal_arguments(
     arguments: &[String],
-) -> Result<(PathBuf, PathBuf, MigrationId, String), String> {
-    rehearsal_arguments_with(
+) -> Result<(PathBuf, PathBuf, MigrationId, String), OperatorError> {
+    reject_unknown(
         arguments,
         &["--source", "--run-root", "--run-id", "--engine-version"],
-    )
-}
-
-/// The rehearsal's four arguments, validated against a caller-supplied allowed
-/// set so a verb that accepts one MORE flag does not have to restate the four.
-fn rehearsal_arguments_with(
-    arguments: &[String],
-    allowed: &[&str],
-) -> Result<(PathBuf, PathBuf, MigrationId, String), String> {
-    reject_unknown(arguments, allowed)?;
+    )?;
     let source = PathBuf::from(required(arguments, "--source")?);
     let root = PathBuf::from(required(arguments, "--run-root")?);
-    let run_id = MigrationId::new(required(arguments, "--run-id")?)
-        .ok_or_else(|| "--run-id must be non-empty".to_owned())?;
+    let run_id =
+        MigrationId::new(required(arguments, "--run-id")?).ok_or(OperatorError::EmptyRunId)?;
     let engine_version = required(arguments, "--engine-version")?;
     Ok((source, root, run_id, engine_version))
 }
 
-fn required(arguments: &[String], flag: &str) -> Result<String, String> {
+fn required(arguments: &[String], flag: &'static str) -> Result<String, OperatorError> {
     let mut found = None;
     let mut index = 1_usize;
     while index < arguments.len() {
         if arguments[index] == flag {
             if found.is_some() {
-                return Err(format!("duplicate argument {flag}"));
+                return Err(OperatorError::DuplicateArgument(flag));
             }
             let value = arguments
                 .get(index + 1)
-                .ok_or_else(|| format!("{flag} requires a value"))?;
+                .ok_or(OperatorError::MissingValue(flag))?;
             if value.starts_with("--") {
-                return Err(format!("{flag} requires a value"));
+                return Err(OperatorError::MissingValue(flag));
             }
             found = Some(value.clone());
         }
         index = index.saturating_add(2);
     }
-    found.ok_or_else(|| format!("missing required argument {flag}"))
+    found.ok_or(OperatorError::MissingArgument(flag))
 }
 
-fn reject_unknown(arguments: &[String], allowed: &[&str]) -> Result<(), String> {
+fn reject_unknown(arguments: &[String], allowed: &[&str]) -> Result<(), OperatorError> {
     if arguments.len().is_multiple_of(2) {
-        return Err(usage().to_owned());
+        return Err(OperatorError::Usage);
     }
     let mut index = 1_usize;
     while index < arguments.len() {
         let flag = arguments[index].as_str();
         if !allowed.contains(&flag) {
-            return Err(format!("unknown argument {flag:?}"));
+            return Err(OperatorError::UnknownArgument(flag.to_owned()));
         }
         index = index.saturating_add(2);
     }

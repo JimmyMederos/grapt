@@ -94,7 +94,7 @@ pub enum InboxEventError {
     #[error("native mail state: {0}")]
     NativeMailState(String),
     #[error("agent message: {0}")]
-    AgentMessage(String),
+    AgentMessage(#[source] grapt_store::agent_message::AgentMessageError),
     #[error("field {field} is missing")]
     Missing { field: &'static str },
     #[error("field {field} is explicit null (absent and null are distinct)")]

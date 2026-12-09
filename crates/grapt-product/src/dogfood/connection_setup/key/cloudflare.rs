@@ -9,9 +9,21 @@ pub(super) fn scope(
 ) -> Result<Option<CloudflareGatewayScope>, InvalidRequestErrorDto> {
     match (id == "cloudflare-ai-gateway", entered) {
         (true, Some(entered)) => Ok(Some(CloudflareGatewayScope::new(
-            entered.account.into_string().try_into().map_err(invalid)?,
-            entered.gateway.into_string().try_into().map_err(invalid)?,
-            entered.provider.into_string().try_into().map_err(invalid)?,
+            entered.account.into_string().try_into().map_err(
+                |error: grapt_types::cloudflare::CloudflareCoordinateError| {
+                    invalid(error.to_string())
+                },
+            )?,
+            entered.gateway.into_string().try_into().map_err(
+                |error: grapt_types::cloudflare::CloudflareCoordinateError| {
+                    invalid(error.to_string())
+                },
+            )?,
+            entered.provider.into_string().try_into().map_err(
+                |error: grapt_types::cloudflare::CloudflareCoordinateError| {
+                    invalid(error.to_string())
+                },
+            )?,
         ))),
         (true, None) => Err(invalid(
             "enter the Cloudflare account ID, gateway ID and model provider",

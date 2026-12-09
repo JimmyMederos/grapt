@@ -230,18 +230,32 @@ pub enum LocalError {
     TooLarge { bound: usize, status: u16 },
     /// A refusal arrived, but its body failed or outlived the allowance. The
     /// status is still the answer.
-    #[error("the local response with status {status} could not be read: {reason}")]
-    RefusalUnread { status: u16, reason: String },
+    #[error("the local response with status {status} could not be read: {}", refusal_detail(.source))]
+    RefusalUnread {
+        status: u16,
+        #[source]
+        source: Box<LocalError>,
+    },
     #[error("the local request could not be built: {0}")]
     Invalid(String),
     #[error("the local response body failed: {0}")]
-    Failed(String),
+    Failed(#[source] super::LocalBodyError),
+    #[error("the local response body failed: {0}")]
+    StreamFailed(#[source] Box<LocalError>),
     #[error("the local runtime could not start: {0}")]
     Start(String),
     /// A stream this host ended is still held by its route, so a new one
     /// would compete with it for what it holds.
     #[error("a stream this host ended has not been released yet")]
     Releasing,
+}
+
+fn refusal_detail(error: &LocalError) -> &dyn std::fmt::Display {
+    if let LocalError::Failed(body) = error {
+        body
+    } else {
+        error
+    }
 }
 
 impl LocalHost {
@@ -351,10 +365,9 @@ impl LocalHost {
         }
         answer.map_err(|error| match error {
             LocalError::TooLarge { .. } => error,
-            LocalError::Failed(reason) => LocalError::RefusalUnread { status, reason },
             other => LocalError::RefusalUnread {
                 status,
-                reason: other.to_string(),
+                source: Box::new(other),
             },
         })
     }
@@ -485,7 +498,7 @@ async fn next_chunk(body: &mut LocalBody) -> Option<Result<Bytes, LocalError>> {
                 // Trailers carry no body bytes.
                 Err(_) => continue,
             },
-            Err(error) => return Some(Err(LocalError::Failed(error.to_string()))),
+            Err(error) => return Some(Err(LocalError::Failed(error))),
         }
     }
 }

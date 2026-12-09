@@ -405,11 +405,10 @@ fn opening_failure(error: LocalError) -> TransportError {
 /// have acted, so a missing answer is never read as "nothing happened".
 fn failure(error: LocalError) -> TransportError {
     match error {
-        LocalError::TimedOut | LocalError::Dropped | LocalError::Failed(_) => {
-            TransportError::AfterSend {
-                reason: error.to_string(),
-            }
-        }
+        LocalError::TimedOut
+        | LocalError::Dropped
+        | LocalError::Failed(_)
+        | LocalError::StreamFailed(_) => TransportError::AfterSendLocal(error),
         LocalError::TooLarge { bound, .. } => TransportError::ResponseTooLarge { bound },
         LocalError::RefusalUnread { status, .. } => TransportError::Status { status },
         LocalError::Releasing => releasing(),

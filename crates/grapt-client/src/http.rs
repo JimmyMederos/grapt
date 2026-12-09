@@ -803,6 +803,7 @@ impl HttpConnection {
             | TransportError::NotConnected
             | TransportError::AfterSend { .. }
             | TransportError::AfterSendHttp(_)
+            | TransportError::AfterSendLocal(_)
             | TransportError::AfterSendFraming(_)
             | TransportError::ResponseTooLarge { .. }
             | TransportError::FrameTooLarge { .. }

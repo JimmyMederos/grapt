@@ -40,6 +40,8 @@ pub enum KeyError {
     AzureCredentials,
     #[error("provider endpoint or API key is invalid")]
     Invalid,
+    #[error("provider endpoint or API key is invalid")]
+    CloudflareModel(#[source] grapt_types::cloudflare::CloudflareModelError),
     #[error("provider could not be reached to check the key")]
     Unreachable,
     #[error("provider refused the API key")]

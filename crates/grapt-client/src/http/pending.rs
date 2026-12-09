@@ -127,6 +127,7 @@ fn retry_body(error: TransportError) -> TransportError {
         | TransportError::Io { .. }
         | TransportError::Http(_)
         | TransportError::AfterSendHttp(_)
+        | TransportError::AfterSendLocal(_)
         | TransportError::ResponseTooLarge { .. }
         | TransportError::FrameTooLarge { .. }
         | TransportError::NotUtf8 { .. }
