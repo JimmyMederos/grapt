@@ -23,6 +23,8 @@ const SEEN_LIMIT: usize = 256;
 const ABANDONED_LIMIT: usize = 128;
 const BACKGROUND_WINDOW: Duration = Duration::from_secs(1);
 const UNVERSIONED_GRACE: Duration = Duration::from_millis(40);
+const CLOSE_DRAIN: Duration = Duration::from_millis(10);
+const CLOSE_RESERVE: Duration = Duration::from_millis(50);
 const WRITE_BOUND: Duration = Duration::from_secs(2);
 
 pub(super) enum Operation {
@@ -34,15 +36,92 @@ pub(super) enum Operation {
     },
 }
 
-type Frame = (usize, Vec<u8>, OwnedSemaphorePermit);
-type Inbound = Result<Frame, ProtocolError>;
+type Frame = (usize, Vec<u8>);
+type Inbound = Result<(Frame, OwnedSemaphorePermit), ProtocolError>;
 pub(super) type Reply = Result<Value, RequestError>;
 
-pub(super) struct Inbox(mpsc::Receiver<Inbound>);
+pub(super) struct Inbox {
+    incoming: mpsc::Receiver<Inbound>,
+    deferred: VecDeque<Result<Frame, ProtocolError>>,
+    deferred_budget: Budget,
+    background_budget: Budget,
+    background_since: Instant,
+    ended: bool,
+}
 
 pub(super) fn inbox() -> (mpsc::Sender<Inbound>, Inbox) {
-    let (tx, rx) = mpsc::channel(FRAME_LIMIT);
-    (tx, Inbox(rx))
+    let (tx, incoming) = mpsc::channel(FRAME_LIMIT);
+    let inbox = Inbox {
+        incoming,
+        deferred: VecDeque::new(),
+        deferred_budget: Budget::ZERO,
+        background_budget: Budget::ZERO,
+        background_since: Instant::now(),
+        ended: false,
+    };
+    (tx, inbox)
+}
+
+impl Inbox {
+    async fn read(&mut self, mode: ReceiveMode) -> Result<(usize, Value), ProtocolError> {
+        loop {
+            let (bytes, body) = if let Some(frame) = self.deferred.pop_front() {
+                let frame = frame?;
+                self.deferred_budget.frames -= 1;
+                self.deferred_budget.bytes -= frame.0;
+                frame
+            } else {
+                self.read_pipe().await?
+            };
+            let message = decode(&body)?;
+            if !mode.ignores(&message) {
+                return Ok((bytes, message));
+            }
+            self.background(bytes).await;
+        }
+    }
+
+    async fn read_pipe(&mut self) -> Result<Frame, ProtocolError> {
+        let (frame, _permit) = self
+            .incoming
+            .recv()
+            .await
+            .ok_or(ProtocolError::ReaderClosed)??;
+        Ok(frame)
+    }
+
+    async fn defer(
+        &mut self,
+        frame: Result<Frame, ProtocolError>,
+        mode: ReceiveMode,
+    ) -> Result<(), ProtocolError> {
+        let frame = frame.and_then(|(bytes, body)| {
+            let message = decode(&body)?;
+            Ok((bytes, body, message))
+        });
+        match frame {
+            Ok((bytes, _, message)) if mode.ignores(&message) => self.background(bytes).await,
+            Ok((bytes, body, _)) => {
+                self.deferred_budget.charge(bytes)?;
+                self.deferred.push_back(Ok((bytes, body)));
+            }
+            Err(error) => {
+                self.ended = true;
+                self.deferred.push_back(Err(error));
+            }
+        }
+        Ok(())
+    }
+
+    async fn background(&mut self, bytes: usize) {
+        if self.background_since.elapsed() >= BACKGROUND_WINDOW {
+            self.background_since = Instant::now();
+            self.background_budget = Budget::ZERO;
+        }
+        if self.background_budget.charge(bytes).is_err() {
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 pub(super) async fn read_frames(stdout: ChildStdout, frames: mpsc::Sender<Inbound>) {
@@ -60,7 +139,7 @@ pub(super) async fn read_frames(stdout: ChildStdout, frames: mpsc::Sender<Inboun
         let Ok(permit) = Arc::clone(&capacity).acquire_many_owned(bytes as u32).await else {
             return;
         };
-        if frames.send(Ok((bytes, body, permit))).await.is_err() {
+        if frames.send(Ok(((bytes, body), permit))).await.is_err() {
             return;
         }
     }
@@ -95,6 +174,23 @@ enum ReceiveMode {
     Idle,
     Control,
     Diagnostics,
+}
+
+impl ReceiveMode {
+    fn ignores(self, message: &Value) -> bool {
+        if message.get("id").is_some() {
+            return false;
+        }
+        let Some(method) = message.get("method").and_then(Value::as_str) else {
+            return false;
+        };
+        matches!(self, Self::Idle)
+            || matches!(
+                method,
+                "$/progress" | "window/logMessage" | "telemetry/event" | "window/showMessage"
+            )
+            || (method == "textDocument/publishDiagnostics" && !matches!(self, Self::Diagnostics))
+    }
 }
 
 pub(super) struct RequestWait<'a> {
@@ -167,6 +263,12 @@ fn decode(body: &[u8]) -> Result<Value, ProtocolError> {
     Ok(message)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationVersion {
+    Versioned,
+    Unversioned,
+}
+
 pub(super) struct Connection<'a> {
     stdin: ChildStdin,
     incoming: Inbox,
@@ -176,9 +278,8 @@ pub(super) struct Connection<'a> {
     save_text: bool,
     next_id: i64,
     job_budget: Budget,
-    background_budget: Budget,
-    background_since: Instant,
-    versioned: VecDeque<Url>,
+    write_mode: ReceiveMode,
+    publication_versions: VecDeque<(Url, PublicationVersion)>,
     abandoned: VecDeque<i64>,
     retired_through: i64,
     close_error: Option<ProtocolError>,
@@ -202,9 +303,8 @@ impl<'a> Connection<'a> {
             save_text: false,
             next_id: 3,
             job_budget: Budget::ZERO,
-            background_budget: Budget::ZERO,
-            background_since: Instant::now(),
-            versioned: VecDeque::new(),
+            write_mode: ReceiveMode::Control,
+            publication_versions: VecDeque::new(),
             abandoned: VecDeque::new(),
             retired_through: 0,
             close_error: None,
@@ -233,36 +333,11 @@ impl<'a> Connection<'a> {
     }
 
     async fn receive(&mut self, mode: ReceiveMode) -> Result<Value, ProtocolError> {
-        loop {
-            let (bytes, body, _permit) = self
-                .incoming
-                .0
-                .recv()
-                .await
-                .ok_or(ProtocolError::ReaderClosed)??;
-            let message = decode(&body)?;
-            let notification = message.get("id").is_none() && message.get("method").is_some();
-            let method = message.get("method").and_then(Value::as_str);
-            let ignored = notification
-                && (matches!(mode, ReceiveMode::Idle)
-                    || method == Some("$/progress")
-                    || method == Some("textDocument/publishDiagnostics")
-                        && !matches!(mode, ReceiveMode::Diagnostics));
-            if ignored {
-                if self.background_since.elapsed() >= BACKGROUND_WINDOW {
-                    self.background_since = Instant::now();
-                    self.background_budget = Budget::ZERO;
-                }
-                if self.background_budget.charge(bytes).is_err() {
-                    tokio::task::yield_now().await;
-                }
-                continue;
-            }
-            if !matches!(mode, ReceiveMode::Idle) {
-                self.job_budget.charge(bytes)?;
-            }
-            return Ok(message);
+        let (bytes, message) = self.incoming.read(mode).await?;
+        if !matches!(mode, ReceiveMode::Idle) {
+            self.job_budget.charge(bytes)?;
         }
+        Ok(message)
     }
 
     pub(super) async fn receive_idle(&mut self) -> Result<Value, ProtocolError> {
@@ -397,6 +472,7 @@ impl<'a> Connection<'a> {
         documents: &[Document],
         wait: &mut RequestWait<'_>,
     ) -> Result<Reply, ProtocolError> {
+        self.write_mode = ReceiveMode::Diagnostics;
         for (opened, document) in documents.iter().enumerate() {
             if let Some(reason) = wait.interruption().await {
                 self.close_completed(&documents[..opened]).await;
@@ -427,9 +503,15 @@ impl<'a> Connection<'a> {
                 Arrival::Interrupted(reason) => return Ok(Err(reason)),
                 Arrival::Fallback => {
                     let now = Instant::now();
-                    for (result, candidate) in results.iter_mut().zip(&mut fallback) {
+                    for ((result, candidate), document) in
+                        results.iter_mut().zip(&mut fallback).zip(documents)
+                    {
                         if candidate.as_ref().is_some_and(|(at, _)| *at <= now) {
                             *result = candidate.take().map(|(_, value)| value);
+                            self.remember_version(
+                                document.uri.clone(),
+                                PublicationVersion::Unversioned,
+                            );
                         }
                     }
                 }
@@ -447,20 +529,33 @@ impl<'a> Connection<'a> {
                     else {
                         continue;
                     };
-                    if results[index].is_some() {
+                    let document = &documents[index];
+                    if results[index]
+                        .as_ref()
+                        .is_some_and(|result: &Value| result["versioned"] == true)
+                    {
                         continue;
                     }
-                    let document = &documents[index];
                     if let Some(version) = version {
-                        self.remember_versioned(uri);
+                        self.remember_version(uri, PublicationVersion::Versioned);
                         fallback[index] = None;
-                        if version == document.version.0 {
-                            results[index] =
-                                Some(diagnostic_result(document, Some(version), items)?);
+                        results[index] = if version == document.version.0 {
+                            Some(diagnostic_result(document, Some(version), items)?)
+                        } else {
+                            None
+                        };
+                    } else if self.publication_version(&uri) != Some(PublicationVersion::Versioned)
+                    {
+                        let latest = diagnostic_result(document, None, items)?;
+                        if results[index].is_some() {
+                            results[index] = Some(latest);
+                        } else {
+                            let at = fallback[index].as_ref().map_or_else(
+                                || self.fallback_at(&uri, wait.deadline),
+                                |(at, _)| *at,
+                            );
+                            fallback[index] = Some((at, latest));
                         }
-                    } else if !self.versioned.contains(&uri) && fallback[index].is_none() {
-                        let at = Instant::now() + UNVERSIONED_GRACE;
-                        fallback[index] = Some((at, diagnostic_result(document, None, items)?));
                     }
                 }
             }
@@ -472,13 +567,37 @@ impl<'a> Connection<'a> {
         Ok(Ok(Value::Array(results)))
     }
 
-    fn remember_versioned(&mut self, uri: Url) {
-        if let Some(index) = self.versioned.iter().position(|known| *known == uri) {
-            self.versioned.remove(index);
-        } else if self.versioned.len() == SEEN_LIMIT {
-            self.versioned.pop_front();
+    fn publication_version(&self, uri: &Url) -> Option<PublicationVersion> {
+        self.publication_versions
+            .iter()
+            .find_map(|(known, version)| (known == uri).then_some(*version))
+    }
+
+    fn remember_version(&mut self, uri: Url, version: PublicationVersion) {
+        if let Some(index) = self
+            .publication_versions
+            .iter()
+            .position(|(known, _)| *known == uri)
+        {
+            self.publication_versions.remove(index);
+        } else if self.publication_versions.len() == SEEN_LIMIT {
+            self.publication_versions.pop_front();
         }
-        self.versioned.push_back(uri);
+        self.publication_versions.push_back((uri, version));
+    }
+
+    fn fallback_at(&self, uri: &Url, deadline: Instant) -> Instant {
+        let now = Instant::now();
+        let cutoff = deadline
+            .checked_sub(CLOSE_RESERVE)
+            .map_or(now, |at| at.max(now));
+        // A URI without observed version behavior may still publish the
+        // matching version. Keep its candidate until the close reserve.
+        if self.publication_version(uri) == Some(PublicationVersion::Unversioned) {
+            (now + UNVERSIONED_GRACE).min(cutoff)
+        } else {
+            cutoff
+        }
     }
 
     async fn open(&mut self, document: &Document) -> Result<(), ProtocolError> {
@@ -493,13 +612,34 @@ impl<'a> Connection<'a> {
     }
 
     async fn close_completed(&mut self, documents: &[Document]) {
+        self.write_mode = ReceiveMode::Idle;
+        let result = self.close_documents(documents).await;
+        // A complete reply still belongs to the caller if the server exited
+        // before taking the document-close notification.
+        self.close_error = result.err();
+        self.write_mode = ReceiveMode::Control;
+    }
+
+    async fn close_documents(&mut self, documents: &[Document]) -> Result<(), ProtocolError> {
         for document in documents {
-            if let Err(error) = self.close(document).await {
-                // Deliver a fully received reply even when the server exited
-                // before accepting the document-close notification.
-                self.close_error = Some(error);
-                break;
+            self.close(document).await?;
+        }
+        if documents.iter().any(|document| {
+            self.publication_version(&document.uri) != Some(PublicationVersion::Versioned)
+        }) {
+            // Some unversioned servers clear their diagnostics as they close.
+            // Drain those notifications before reopening the URI for another edit.
+            if let Ok(result) = tokio::time::timeout(CLOSE_DRAIN, self.drain_close()).await {
+                result?;
             }
+        }
+        Ok(())
+    }
+
+    async fn drain_close(&mut self) -> Result<(), ProtocolError> {
+        loop {
+            let message = self.receive_idle().await?;
+            self.unsolicited(&message).await?;
         }
     }
 
@@ -537,9 +677,24 @@ impl<'a> Connection<'a> {
     }
 
     async fn send(&mut self, message: Value) -> Result<(), ProtocolError> {
-        tokio::time::timeout(WRITE_BOUND, send(&mut self.stdin, message))
-            .await
-            .map_err(ProtocolError::WriteTimeout)?
+        let encoded = frame(message)?;
+        let write = write_frame(&mut self.stdin, &encoded);
+        tokio::pin!(write);
+        let incoming = &mut self.incoming;
+        let mode = self.write_mode;
+        // The server may have to finish writing notifications before it can
+        // consume this frame. Keep non-background messages in wire order.
+        tokio::time::timeout(WRITE_BOUND, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut write => return result,
+                    frame = incoming.read_pipe(), if !incoming.ended => incoming.defer(frame, mode).await?,
+                }
+            }
+        })
+        .await
+        .map_err(ProtocolError::WriteTimeout)?
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<(), ProtocolError> {
@@ -590,10 +745,6 @@ fn frame(message: Value) -> Result<String, ProtocolError> {
         return Err(ProtocolError::OutgoingMessageBound);
     }
     Ok(format!("Content-Length: {}\r\n\r\n{body}", body.len()))
-}
-
-async fn send(stdin: &mut ChildStdin, message: Value) -> Result<(), ProtocolError> {
-    write_frame(stdin, &frame(message)?).await
 }
 
 async fn write_frame(stdin: &mut ChildStdin, frame: &str) -> Result<(), ProtocolError> {

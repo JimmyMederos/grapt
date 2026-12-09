@@ -249,6 +249,8 @@ async fn diagnostics_prefer_matching_versions_and_keep_unversioned_repeats(
     for text in [
         "unversioned first",
         "unversioned again",
+        "unversioned-close first",
+        "unversioned-close error",
         "mixed",
         "stale",
         "register",
@@ -257,6 +259,13 @@ async fn diagnostics_prefer_matching_versions_and_keep_unversioned_repeats(
         assert_eq!(results[0]["items"][0]["message"], text, "{results}");
         assert_eq!(results[0]["versioned"], !text.starts_with("unversioned"));
     }
+    let path = Path::new("slow.lsp");
+    let text = b"mixed-slow";
+    std::fs::write(root.join(path), text)?;
+    let query = protocol::Operation::Diagnostics(vec![document(&root, path, text, &entry)?]);
+    let results = call(&pool, &launch, query).await?;
+    assert_eq!(results[0]["items"][0]["message"], "mixed-slow", "{results}");
+    assert_eq!(results[0]["versioned"], true);
     pool.shutdown().await?;
     let event: Value = serde_json::from_str(std::fs::read_to_string(root.join("events"))?.trim())?;
     assert_eq!(event["response"]["error"]["code"], -32601);
@@ -315,5 +324,35 @@ async fn shutdown_cancels_active_and_queued_jobs() -> Result<(), Box<dyn Error>>
         std::fs::read_to_string(root.join("opens"))?.lines().count(),
         1
     );
+    assert_absent(&root, 0)
+}
+
+#[tokio::test]
+async fn shutdown_reaps_an_initializing_server_at_the_stop_deadline() -> Result<(), Box<dyn Error>>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mut entry = fixture(&root)?;
+    entry
+        .environment
+        .insert("LSP_STALL_INITIALIZE".into(), "1".into());
+    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let pool = Pool::default();
+    let mut worker = pool.worker(launch)?;
+    let (reply, _response) = oneshot::channel();
+    worker
+        .jobs
+        .try_send(Job {
+            operation: hover(&root, &entry, b"initializing")?,
+            deadline: Instant::now() + Duration::from_secs(8),
+            reply,
+        })
+        .map_err(|_| "could not start fixture job")?;
+    wait_for_server_event(&root).await?;
+    tokio::time::timeout(Duration::from_secs(5), pool.shutdown()).await??;
+    assert!(matches!(
+        worker.outcome().await,
+        ProcessError::Daemon(error) if matches!(&*error, ProcessError::Helper(HelperError::Exchange(SessionError::ShutdownDeadline)))
+    ));
     assert_absent(&root, 0)
 }

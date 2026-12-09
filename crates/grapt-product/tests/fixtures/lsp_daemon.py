@@ -38,6 +38,9 @@ while True:
     elif method == 'initialize':
         assert message['id'] == 1
         record('LSP_STARTS', {})
+        if os.environ.get('LSP_STALL_INITIALIZE') == '1':
+            record('LSP_EVENTS', dict(event='initializing'))
+            time.sleep(60)
         send(dict(id=1, result=dict(capabilities=dict(textDocumentSync=1))))
     elif method == 'textDocument/didOpen':
         document = message['params']['textDocument']
@@ -49,8 +52,9 @@ while True:
         if text.startswith('silent'):
             continue
         if text.startswith('burst'):
-            for _ in range(32):
-                send(dict(method='window/logMessage', params=dict(type=3, message='x' * 4096)))
+            methods = ['window/logMessage', 'telemetry/event', 'window/showMessage']
+            for index in range(1024):
+                send(dict(method=methods[index % len(methods)], params=dict(type=3, message='x' * 512)))
         summary = text.split('\n', 1)[0] if text.startswith(('burst', 'large')) else text
         item = dict(severity=1, message=summary, range=dict(
             start=dict(line=0, character=0), end=dict(line=0, character=1)))
@@ -59,12 +63,20 @@ while True:
         if text == 'register':
             send(dict(id='fixture-registration', method='client/registerCapability',
                       params=dict(registrations=[dict(id='ignored', method='textDocument/hover')])))
-        if text == 'mixed':
+        if text.startswith('mixed'):
             publish(document, [dict(item, message='unversioned distractor')], None)
+            if text == 'mixed-slow':
+                time.sleep(0.09)
         if text.startswith('stale'):
             publish(document, [dict(item, message='must-not-surface')], version - 1)
+        if text == 'unversioned-close error':
+            publish(document, [], None)
         publish(document, [] if text.startswith('clean') else [item],
                 None if text.startswith('unversioned') else version)
+    elif method == 'textDocument/didClose' and document['text'].startswith('unversioned-close'):
+        # Keep the close publication separate from the client's completed write.
+        time.sleep(0.004)
+        publish(document, [], None)
     elif method == '$/cancelRequest':
         cancelled = message['params']['id']
         assert pending == cancelled

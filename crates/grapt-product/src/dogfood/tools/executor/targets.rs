@@ -80,15 +80,7 @@ impl Dispatch {
             }
             EffectTarget::Mcp { route, arguments } => self.mcp(&route, arguments, call).await,
             EffectTarget::Plugin { route, arguments } => self.plugin(route, arguments, id).await,
-            EffectTarget::IntegrationCommand { argv } => {
-                let root = self.root.clone();
-                self.terminals
-                    .run_helper_owned(parent.clone(), move |control| async move {
-                        effects::integration::run(root, argv, control).await
-                    })
-                    .await
-                    .map_err(mcp_call::EffectFailure::caused_by)
-            }
+            EffectTarget::IntegrationCommand { argv } => self.integration_command(argv).await,
             EffectTarget::Subagent { task } => self.subagent(&task, call).await,
             EffectTarget::AgentSpawn(task) => {
                 agent_spawn::run(child, parent, &self.agent, &self.principal, id, &task)
@@ -117,6 +109,19 @@ impl Dispatch {
                 offset,
             } => self.history(call, cursor, offset).await,
         }
+    }
+
+    async fn integration_command(
+        &self,
+        argv: Vec<String>,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        let root = self.root.clone();
+        self.terminals
+            .run_helper_owned(self.parent.clone(), move |control| async move {
+                effects::integration::run(root, argv, control).await
+            })
+            .await
+            .map_err(mcp_call::EffectFailure::caused_by)
     }
 
     async fn lsp(

@@ -15,6 +15,7 @@ use tokio::time::Instant;
 const MAX_SERVERS: usize = 8;
 const IDLE: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(1);
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(9);
 const MAX_LIFETIME: Duration = Duration::from_secs(30 * 60);
 
 pub(in crate::dogfood::tools) struct Pool {
@@ -72,7 +73,7 @@ impl Launch {
     async fn run(
         self,
         jobs: mpsc::Receiver<Job>,
-        stop: watch::Receiver<bool>,
+        stop: watch::Receiver<Option<Instant>>,
         idle: Duration,
     ) -> Result<(), ProcessError> {
         let mut command = tokio::process::Command::new(&self.program);
@@ -127,14 +128,14 @@ impl Launch {
 #[derive(Clone)]
 struct Worker {
     jobs: mpsc::Sender<Job>,
-    stop: watch::Sender<bool>,
+    stop: watch::Sender<Option<Instant>>,
     finished: watch::Receiver<Option<Arc<ProcessError>>>,
 }
 
 impl Worker {
     fn start(launch: Launch, idle: Duration) -> Self {
         let (jobs, incoming) = mpsc::channel(1);
-        let (stop, stopping) = watch::channel(false);
+        let (stop, stopping) = watch::channel(None);
         let (completion, finished) = watch::channel(None);
         tokio::spawn(async move {
             let error = launch
@@ -204,14 +205,16 @@ impl Pool {
             .map_err(|_| ShutdownCause::Lock)?
             .take()
             .unwrap_or_default();
+        let started = Instant::now();
+        let graceful_deadline = started + SHUTDOWN;
         let completions: Vec<_> = workers
             .into_iter()
             .map(|(_, worker)| {
-                worker.stop.send_replace(true);
+                worker.stop.send_replace(Some(graceful_deadline));
                 worker.finished
             })
             .collect();
-        tokio::time::timeout(Duration::from_secs(9), async {
+        tokio::time::timeout_at(started + SHUTDOWN_BUDGET, async {
             let mut failure = None;
             for mut finished in completions {
                 while finished.borrow().is_none() {
@@ -286,13 +289,49 @@ async fn serve(
     frames: protocol::Inbox,
     launch: &Launch,
     mut jobs: mpsc::Receiver<Job>,
-    mut stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<Option<Instant>>,
     idle_bound: Duration,
 ) -> Result<(), SessionError> {
     let mut connection =
         protocol::Connection::new(stdin, frames, &launch.root, &launch.initialization)?;
+    let result = tokio::select! {
+        biased;
+        () = wait_for_shutdown_deadline(stop.clone()) => Err(SessionError::ShutdownDeadline),
+        result = serve_jobs(&mut connection, &mut jobs, &mut stop, idle_bound) => result,
+    };
+    jobs.close();
+    if result.is_ok() || stop.borrow().is_some() || stop.has_changed().is_err() {
+        while let Ok(job) = jobs.try_recv() {
+            let _closed = job.reply.send(Err(protocol::RequestError::Cancelled));
+        }
+    }
+    if result? {
+        let deadline = stop.borrow().unwrap_or_else(|| Instant::now() + SHUTDOWN);
+        connection.reset_budget();
+        tokio::time::timeout_at(deadline, connection.shutdown())
+            .await
+            .map_err(SessionError::ShutdownTimeout)??;
+    }
+    Ok(())
+}
+
+async fn wait_for_shutdown_deadline(mut stop: watch::Receiver<Option<Instant>>) {
+    let deadline = stop
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|deadline| *deadline);
+    tokio::time::sleep_until(deadline.unwrap_or_else(|| Instant::now() + SHUTDOWN)).await;
+}
+
+async fn serve_jobs(
+    connection: &mut protocol::Connection<'_>,
+    jobs: &mut mpsc::Receiver<Job>,
+    stop: &mut watch::Receiver<Option<Instant>>,
+    idle_bound: Duration,
+) -> Result<bool, SessionError> {
     let mut initialized = false;
-    while let Some(mut job) = next_job(&mut connection, &mut jobs, &mut stop, idle_bound).await? {
+    while let Some(mut job) = next_job(connection, jobs, stop, idle_bound).await? {
         if job.reply.is_closed() || job.deadline <= Instant::now() {
             continue;
         }
@@ -312,7 +351,7 @@ async fn serve(
             let cancelled = async {
                 tokio::select! {
                     () = job.reply.closed() => {}
-                    _ = stop.wait_for(|closed| *closed) => {}
+                    _ = stop.wait_for(Option::is_some) => {}
                 }
             };
             tokio::pin!(cancelled);
@@ -331,30 +370,20 @@ async fn serve(
             return Err(error.into());
         }
     }
-    jobs.close();
-    while let Ok(job) = jobs.try_recv() {
-        let _closed = job.reply.send(Err(protocol::RequestError::Cancelled));
-    }
-    if initialized {
-        connection.reset_budget();
-        tokio::time::timeout(SHUTDOWN, connection.shutdown())
-            .await
-            .map_err(SessionError::ShutdownTimeout)??;
-    }
-    Ok(())
+    Ok(initialized)
 }
 
 async fn next_job(
     connection: &mut protocol::Connection<'_>,
     jobs: &mut mpsc::Receiver<Job>,
-    stop: &mut watch::Receiver<bool>,
+    stop: &mut watch::Receiver<Option<Instant>>,
     idle_bound: Duration,
 ) -> Result<Option<Job>, SessionError> {
     let idle = Instant::now() + idle_bound;
     loop {
         let next = tokio::select! {
             biased;
-            _ = stop.wait_for(|closed| *closed) => return Ok(None),
+            _ = stop.wait_for(Option::is_some) => return Ok(None),
             job = jobs.recv() => return Ok(job),
             message = tokio::time::timeout_at(idle, connection.receive_idle()) => message,
         };
@@ -469,6 +498,8 @@ pub(in crate::dogfood::tools) enum SessionError {
     TimedOut(#[source] tokio::time::error::Elapsed),
     #[error("LSP shutdown did not complete")]
     ShutdownTimeout(#[source] tokio::time::error::Elapsed),
+    #[error("LSP exchange exceeded the shutdown deadline")]
+    ShutdownDeadline,
     #[error("{0}")]
     Protocol(#[from] protocol::ProtocolError),
 }

@@ -271,6 +271,41 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
 }
 
 #[test]
+fn diagnostics_keep_the_latest_unversioned_error_after_close() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("close-clear", false)?;
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            input(
+                "first",
+                "write",
+                json!({"path":"notes.lsp","content":"unversioned-close first"}),
+            ),
+            input(
+                "next",
+                "edit",
+                json!({
+                    "path":"notes.lsp","old_text":"first","new_text":"error"
+                }),
+            ),
+        ],
+    )?;
+    let feedback = feedback(&provider, "next")?;
+    assert_eq!(feedback[0]["status"], "reported", "{feedback}");
+    assert_eq!(feedback[0]["versioned"], false, "{feedback}");
+    assert_eq!(
+        feedback[0]["items"][0]["message"], "unversioned-close error",
+        "{feedback}"
+    );
+    assert_eq!(trace(&service, "starts")?.len(), 1);
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[test]
 fn installed_servers_require_user_authority_before_edit_diagnostics() -> TestResult {
     let _journey = process_journey_custody();
     let (service, workspace) = fixture("authority", false)?;
