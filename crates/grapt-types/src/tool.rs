@@ -72,6 +72,8 @@ pub enum ToolFailureReason {
     AuthorityUnavailable,
     /// Policy requires approval, but no matching approver is attached.
     ApprovalUnavailable,
+    /// The Session is in read-only planning mode.
+    PlanMode,
     /// The governed executor reported failure.
     EffectFailed,
     /// Bounded artifact capture could not commit the executor's result/detail.

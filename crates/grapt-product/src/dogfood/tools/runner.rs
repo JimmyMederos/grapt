@@ -123,6 +123,10 @@ impl ToolRunner for PermissionToolRunner {
 }
 
 impl PermissionToolRunner {
+    pub(super) fn planning(&self) -> bool {
+        self.policy.mode == grapt_types::SessionMode::Plan
+    }
+
     pub(super) fn early_failure(
         &self,
         tool: &str,
@@ -207,7 +211,9 @@ impl PermissionToolRunner {
             state_feedback: None,
             published,
             mcp,
-            plugin_generation: plugins.generation(),
+            plugin_generation: (policy.mode == grapt_types::SessionMode::Implement)
+                .then(|| plugins.generation())
+                .flatten(),
             plugins,
             session_capabilities,
             location,
@@ -253,7 +259,7 @@ impl PermissionToolRunner {
     }
 
     pub(in crate::dogfood) fn with_hooks(mut self, runtime: Arc<hooks::HookRuntime>) -> Self {
-        if !self.ephemeral {
+        if !self.ephemeral && !self.planning() {
             self.hooks = Some(runtime);
         }
         self
@@ -283,6 +289,13 @@ impl PermissionToolRunner {
         tool: String,
         input: BoundedToolInput,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        if self.planning() {
+            return self.early_failure(
+                &tool,
+                ToolFailureReason::PlanMode,
+                grapt_permission::session_mode::REFUSAL.into(),
+            );
+        }
         if self.ephemeral {
             return self.early_failure(
                 &tool,
@@ -327,6 +340,13 @@ impl PermissionToolRunner {
         origin: shadow::Origin,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        if self.planning() && !plan_mode::allows_tool(&tool) {
+            return self.early_failure(
+                &tool,
+                ToolFailureReason::PlanMode,
+                grapt_permission::session_mode::REFUSAL.into(),
+            );
+        }
         // Refuse before callbacks, preparation, permissions, or external work.
         // The integration-command effect runs only a plugin method's declared
         // argv through `run_plugin_host_effect`; no model or CodeMode call can
@@ -517,7 +537,12 @@ impl PermissionToolRunner {
                 )
                 .await;
         }
-        let preparation = if self.ephemeral {
+        let preparation = if self.planning() && tool == SHELL_TOOL {
+            match plan_mode::prepare_git(&self.root, &input) {
+                Ok(prepared) => Ok(prepared),
+                Err(error) => return self.early_failure(&tool, error.reason, error.detail).await,
+            }
+        } else if self.ephemeral {
             ephemeral::prepare(
                 &self.root,
                 self.plugins.service_root(),

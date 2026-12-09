@@ -12,6 +12,16 @@ impl LiveExecutor {
             return Ok(None);
         }
         let record = self.location.access.record_blocking(session)?;
+        use crate::dogfood::permission_preset::{effective, EffectivePolicyError};
+        let policy = effective(&self.location.service_root, &record, |id| {
+            self.location
+                .access
+                .record_blocking(id)
+                .map_err(EffectivePolicyError::ancestor)
+        })?;
+        if policy.mode == grapt_types::SessionMode::Plan {
+            return Ok(None);
+        }
         let root =
             std::fs::canonicalize(record.placement.directory()).map_err(HookError::Directory)?;
         Ok(Some(Arc::new(

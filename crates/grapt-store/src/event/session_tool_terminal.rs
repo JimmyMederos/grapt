@@ -306,6 +306,7 @@ fn failure_tag(reason: ToolFailureReason) -> &'static str {
     match reason {
         ToolFailureReason::AuthorityUnavailable => "authority-unavailable",
         ToolFailureReason::ApprovalUnavailable => "approval-unavailable",
+        ToolFailureReason::PlanMode => "plan-mode",
         ToolFailureReason::EffectFailed => "effect-failed",
         ToolFailureReason::CaptureFailed => "capture-failed",
         ToolFailureReason::EffectUnknown => "effect-unknown",
@@ -317,6 +318,7 @@ fn failure_of(raw: &str) -> Result<ToolFailureReason, PayloadError> {
     match raw {
         "authority-unavailable" => Ok(ToolFailureReason::AuthorityUnavailable),
         "approval-unavailable" => Ok(ToolFailureReason::ApprovalUnavailable),
+        "plan-mode" => Ok(ToolFailureReason::PlanMode),
         "effect-failed" => Ok(ToolFailureReason::EffectFailed),
         "capture-failed" => Ok(ToolFailureReason::CaptureFailed),
         "effect-unknown" => Ok(ToolFailureReason::EffectUnknown),

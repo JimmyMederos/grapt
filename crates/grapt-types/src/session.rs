@@ -6,6 +6,31 @@ crate::id::prefixed_id! {
     SessionId, "ses"
 }
 
+/// A user-selected restriction on the effects a Session may run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SessionMode {
+    #[default]
+    Implement,
+    Plan,
+}
+
+impl SessionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Implement => "implement",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "implement" | "default" => Some(Self::Implement),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+}
+
 /// How a Session was launched: whether it may legitimately run with no window.
 ///
 /// This is a fact about the *launch*, never an inference from who happens to be

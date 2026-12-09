@@ -103,10 +103,13 @@ impl Catalog {
             .filter(|value| value.get("enabled").and_then(Value::as_bool) == Some(true))
             .map(model)
             .collect::<Result<Vec<_>, _>>()?;
-        let modes = rows(&agents)?
+        let mut modes = rows(&agents)?
             .iter()
             .filter(|value| {
-                value.get("hidden").and_then(Value::as_bool) == Some(false)
+                !matches!(
+                    value.get("id").and_then(Value::as_str),
+                    Some("plan" | "implement")
+                ) && value.get("hidden").and_then(Value::as_bool) == Some(false)
                     && value.get("mode").and_then(Value::as_str) != Some("subagent")
             })
             .map(mode)
@@ -134,6 +137,20 @@ impl Catalog {
             .map(|mode| mode.id.clone())
             .ok_or_else(|| RpcFault::internal("no visible primary agent is available"))?;
 
+        modes.extend([
+            Mode {
+                id: "plan".into(),
+                name: "Plan".into(),
+                description: Some("Inspect and present a plan for approval".into()),
+            },
+            Mode {
+                id: "implement".into(),
+                name: "Implement".into(),
+                description: Some(
+                    "Approve implementation with the Session's permission preset".into(),
+                ),
+            },
+        ]);
         Ok(Self {
             models,
             modes,
@@ -216,13 +233,7 @@ impl Catalog {
             "category": "mode",
             "type": "select",
             "currentValue": mode,
-            "options": self.modes.iter().map(|candidate| {
-                let mut option = json!({"value": candidate.id, "name": candidate.name});
-                if let Some(description) = &candidate.description {
-                    option["description"] = json!(description);
-                }
-                option
-            }).collect::<Vec<_>>(),
+            "options": self.mode_options("value"),
         }));
         options
     }
@@ -272,6 +283,23 @@ impl Catalog {
             selected.variant = Some(value.to_owned());
         }
         Ok(selected)
+    }
+
+    pub(crate) fn mode_state(&self, current: &str) -> Value {
+        json!({"currentModeId": current, "availableModes": self.mode_options("id")})
+    }
+
+    fn mode_options(&self, id_key: &str) -> Vec<Value> {
+        self.modes
+            .iter()
+            .map(|candidate| {
+                let mut option = json!({(id_key): candidate.id, "name": candidate.name});
+                if let Some(description) = &candidate.description {
+                    option["description"] = json!(description);
+                }
+                option
+            })
+            .collect()
     }
 
     pub(crate) fn has_mode(&self, value: &str) -> bool {

@@ -203,6 +203,9 @@ impl LiveLocation {
         gateway: &InboxGateway,
         admitted: &Admitted,
     ) -> Result<Arc<HookRuntime>, LocationError> {
+        if admitted.policy.mode == grapt_types::SessionMode::Plan {
+            return Ok(Arc::new(HookRuntime::disabled(&admitted.tool_root)));
+        }
         let refusal = |reason: String| self.refused(session, reason);
         let hooks = Arc::new(
             self.load_hooks(&admitted.tool_root)
@@ -436,7 +439,11 @@ impl LiveLocation {
                 Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
             ))
             .with_lifecycle(Arc::clone(&opening.hooks), session.clone());
-        if let Some(generation) = self.plugins.generation() {
+        if let Some(generation) = self
+            .plugins
+            .generation()
+            .filter(|_| opening.admitted.policy.mode == grapt_types::SessionMode::Implement)
+        {
             plan = plan.with_context_hook(
                 Arc::clone(&self.plugins),
                 generation,

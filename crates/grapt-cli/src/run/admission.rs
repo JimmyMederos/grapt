@@ -17,6 +17,11 @@ impl Runner {
         self
     }
 
+    pub(crate) fn with_session_mode(mut self, mode: Option<grapt_types::SessionMode>) -> Self {
+        self.session_mode = mode;
+        self
+    }
+
     pub(super) async fn admit_prompt(
         &self,
         session: &SessionId,
@@ -27,6 +32,11 @@ impl Runner {
                 crate::CommandError::MaxSteps.to_string(),
             ));
         }
+        if let Some(grapt_types::SessionMode::Plan) = self.session_mode {
+            self.client
+                .select_session_mode(session, grapt_types::SessionMode::Plan)
+                .await?;
+        }
         if let Some(preset) = self.preset {
             self.client.select_preset(session, preset).await?;
         }
@@ -35,6 +45,11 @@ impl Runner {
         }
         if let Some(title) = &self.title {
             self.client.rename_session(session, title).await?;
+        }
+        if let Some(grapt_types::SessionMode::Implement) = self.session_mode {
+            self.client
+                .select_session_mode(session, grapt_types::SessionMode::Implement)
+                .await?;
         }
         // Non-idempotent admission is never hidden behind transport retry.
         Ok(self

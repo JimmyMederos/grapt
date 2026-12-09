@@ -410,6 +410,9 @@ fn state_json(
 /// return the same bytes but cannot become a builtin tool or mint a typed
 /// AuthorityUnavailable terminal through the permission runner.
 fn eligible_public_failure_detail(projection: &continuation::ToolProjection) -> Option<String> {
+    if projection.failure_reason == Some(grapt_types::ToolFailureReason::PlanMode) {
+        return Some(grapt_permission::session_mode::REFUSAL.to_owned());
+    }
     let generic = projection.error.as_deref()?;
     if tools::codemode_failure::owns(
         &projection.name,

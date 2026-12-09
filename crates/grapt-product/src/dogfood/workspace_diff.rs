@@ -49,6 +49,7 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         &[],
         MAX_DIFF_BYTES,
         false,
+        GitScope::Discover,
     )
     .await?;
     let actual_root = String::from_utf8(actual_root).map_err(|_| "Git root is not UTF-8")?;
@@ -62,7 +63,7 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         return Err("Git worktree differs from the selected repository root.".to_owned());
     }
 
-    let filters = filter_overrides(root).await?;
+    let filters = filter_overrides(root, GitScope::Discover).await?;
     let base = [
         "diff",
         "--no-textconv",
@@ -79,7 +80,15 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
             args.push("--cached");
         }
         args.push("--");
-        let (_, output) = git(root, &args, &filters, remaining(&text)?, false).await?;
+        let (_, output) = git(
+            root,
+            &args,
+            &filters,
+            remaining(&text)?,
+            false,
+            GitScope::Discover,
+        )
+        .await?;
         append(&mut text, title, &output)?;
     }
     // NUL separation preserves spaces, newlines and leading dashes in filenames.
@@ -89,6 +98,7 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         &filters,
         MAX_DIFF_BYTES,
         false,
+        GitScope::Discover,
     )
     .await?;
     for path in untracked_paths(&paths)? {
@@ -102,7 +112,15 @@ async fn snapshot(directory: &Path) -> Result<(bool, String), String> {
         }
         let mut args = base.to_vec();
         args.extend(["--no-index", "--", NULL_DEVICE, path]);
-        let (_, output) = git(root, &args, &filters, remaining(&text)?, true).await?;
+        let (_, output) = git(
+            root,
+            &args,
+            &filters,
+            remaining(&text)?,
+            true,
+            GitScope::Discover,
+        )
+        .await?;
         append(&mut text, "UNTRACKED", &output)?;
     }
     Ok((true, text))
@@ -158,7 +176,10 @@ fn append(text: &mut String, title: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-async fn filter_overrides(root: &Path) -> Result<Vec<(String, String)>, String> {
+async fn filter_overrides(
+    root: &Path,
+    scope: GitScope<'_>,
+) -> Result<Vec<(String, String)>, GitInspectionError> {
     let (code, keys) = git(
         root,
         &[
@@ -171,6 +192,7 @@ async fn filter_overrides(root: &Path) -> Result<Vec<(String, String)>, String> 
         &[],
         MAX_DIFF_BYTES,
         true,
+        scope,
     )
     .await?;
     if code == 1 {
@@ -178,11 +200,15 @@ async fn filter_overrides(root: &Path) -> Result<Vec<(String, String)>, String> 
     }
     let mut drivers = std::collections::BTreeSet::new();
     for key in keys.split(|byte| *byte == 0).filter(|key| !key.is_empty()) {
-        let key = std::str::from_utf8(key).map_err(|_| "Git filter configuration is not UTF-8.")?;
+        let key = std::str::from_utf8(key).map_err(|_| {
+            GitInspectionError::Git("Git filter configuration is not UTF-8.".into())
+        })?;
         let driver = key
             .strip_suffix(".clean")
             .or_else(|| key.strip_suffix(".process"))
-            .ok_or("Git filter configuration has an unexpected key.")?;
+            .ok_or(GitInspectionError::Git(
+                "Git filter configuration has an unexpected key.".into(),
+            ))?;
         if driver.len() > 4096 {
             return Err("Git filter key exceeds its byte bound.".to_owned());
         }
@@ -222,20 +248,101 @@ async fn read(stream: impl AsyncRead + Unpin, cap: usize) -> Result<Vec<u8>, Str
     Ok(bytes)
 }
 
+#[derive(Clone, Copy)]
+enum GitScope<'a> {
+    Discover,
+    SessionRoot(&'a Path),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum GitInspectionError {
+    #[error("Git inspection exceeded its deadline")]
+    Deadline(#[from] tokio::time::error::Elapsed),
+    #[error("Git executable lookup failed: {0}")]
+    Lookup(#[from] tokio::task::JoinError),
+    #[error("Git executable is unavailable: {0}")]
+    Environment(#[from] super::shell_environment::EnvironmentError),
+    #[error("{0}")]
+    Git(String),
+}
+
+impl From<&str> for GitInspectionError {
+    fn from(message: &str) -> Self {
+        Self::Git(message.to_owned())
+    }
+}
+
+impl From<GitInspectionError> for String {
+    fn from(error: GitInspectionError) -> Self {
+        error.to_string()
+    }
+}
+
+pub(super) async fn inspect_git(
+    root: &Path,
+    inspection: grapt_permission::session_mode::GitInspection,
+) -> Result<Vec<u8>, GitInspectionError> {
+    use grapt_permission::session_mode::GitInspection;
+    let args: &[&str] = match inspection {
+        GitInspection::Status => &["status", "--ignore-submodules=all"],
+        GitInspection::ShortStatus => &["status", "--short", "--ignore-submodules=all"],
+        GitInspection::Diff => &[
+            "diff",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--no-color",
+            "--ignore-submodules=all",
+            "--",
+        ],
+        GitInspection::Log => &["log", "--max-count=20", "--no-patch", "--no-show-signature"],
+    };
+    tokio::time::timeout(DIFF_DEADLINE, async {
+        let directory = root.to_owned();
+        let binary = tokio::task::spawn_blocking(move || {
+            use super::shell_environment::{configured_program, EnvironmentError};
+            let name = if cfg!(windows) { "git.exe" } else { "git" };
+            let path = std::env::var_os("PATH")
+                .ok_or_else(|| EnvironmentError::MissingPath("Git".into()))?;
+            configured_program::resolve_installed(Path::new(name), &directory, &path, "Git")
+        })
+        .await??;
+        let scope = GitScope::SessionRoot(&binary);
+        let marker = tokio::fs::symlink_metadata(root.join(".git"))
+            .await
+            .map_err(|error| {
+                GitInspectionError::Git(format!(
+                    "Git inspection needs a repository at the Session directory: {error}"
+                ))
+            })?;
+        if !marker.is_dir() {
+            return Err(GitInspectionError::Git(
+                "Git inspection needs a .git directory inside the Session workspace.".into(),
+            ));
+        }
+        let filters = filter_overrides(root, scope).await?;
+        let (_, output) = git(root, args, &filters, MAX_DIFF_BYTES, false, scope).await?;
+        Ok(output)
+    })
+    .await?
+}
+
 async fn git(
     root: &Path,
     args: &[&str],
     filters: &[(String, String)],
     cap: usize,
     allow_one: bool,
-) -> Result<(i32, Vec<u8>), String> {
-    let mut command = tokio::process::Command::new("git");
+    scope: GitScope<'_>,
+) -> Result<(i32, Vec<u8>), GitInspectionError> {
+    let mut command = tokio::process::Command::new(match scope {
+        GitScope::Discover => Path::new("git"),
+        GitScope::SessionRoot(binary) => binary,
+    });
     // Share the cleared native process environment. Git needs executable and
     // configuration roots so global ignore rules still apply; provider secrets
     // and directory/execution overrides stay out.
     command.env_clear();
-    super::shell_environment::allow_shell_environment(&mut command)
-        .map_err(|error| error.to_string())?;
+    super::shell_environment::allow_shell_environment(&mut command)?;
     for key in [
         "PATH",
         "HOME",
@@ -248,17 +355,27 @@ async fn git(
             command.env(key, value);
         }
     }
+    command.current_dir(root).args([
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        &format!("core.hooksPath={NULL_DEVICE}"),
+        "--no-pager",
+    ]);
+    if let GitScope::SessionRoot(_) = scope {
+        command
+            .args([
+                "--git-dir=.git",
+                "--work-tree=.",
+                "-c",
+                "protocol.allow=never",
+            ])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+    }
     command
-        .current_dir(root)
-        .args([
-            "-c",
-            "safe.bareRepository=explicit",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            &format!("core.hooksPath={NULL_DEVICE}"),
-            "--no-pager",
-        ])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -278,11 +395,12 @@ async fn git(
             .env(format!("GIT_CONFIG_KEY_{index}"), key)
             .env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
-    let group = processkit::ProcessGroup::new()
-        .map_err(|error| format!("Git process containment failed: {error}"))?;
+    let group = processkit::ProcessGroup::new().map_err(|error| {
+        GitInspectionError::Git(format!("Git process containment failed: {error}"))
+    })?;
     let mut child = group
         .spawn(command)
-        .map_err(|error| format!("Git could not start: {error}"))?;
+        .map_err(|error| GitInspectionError::Git(format!("Git could not start: {error}")))?;
     let stdout = child.stdout.take().ok_or("Git stdout is absent.")?;
     let stderr = child.stderr.take().ok_or("Git stderr is absent.")?;
     let (out, err, status) = tokio::try_join!(read(stdout, cap), read(stderr, 16 * 1024), async {
@@ -290,15 +408,20 @@ async fn git(
             .wait()
             .await
             .map_err(|error| format!("Git wait failed: {error}"))
-    })?;
+    })
+    .map_err(GitInspectionError::Git)?;
     let code = status
         .code()
         .ok_or("Git terminated without an exit code.")?;
     if code != 0 && !(allow_one && code == 1) {
-        return Err(format!(
-            "Git diff failed ({code}): {}",
+        let operation = match scope {
+            GitScope::Discover => "diff",
+            GitScope::SessionRoot(_) => "inspection",
+        };
+        return Err(GitInspectionError::Git(format!(
+            "Git {operation} failed ({code}): {}",
             String::from_utf8_lossy(&err)
-        ));
+        )));
     }
     Ok((code, out))
 }

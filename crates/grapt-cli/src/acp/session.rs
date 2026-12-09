@@ -2,7 +2,7 @@
 
 use std::{future::Future, path::Path, sync::Arc};
 
-use grapt_types::SessionId;
+use grapt_types::{SessionId, SessionMode};
 use serde_json::{json, Map, Value};
 
 use super::catalog::{Catalog, ModelRef};
@@ -36,7 +36,8 @@ impl AcpService {
         let state = attached(record, cwd, catalog)?;
         let result = json!({
             "sessionId": state.id.as_str(),
-            "configOptions": state.catalog.options(&state.model, &state.mode),
+            "configOptions": state.catalog.options(&state.model, state.mode()),
+            "modes": state.catalog.mode_state(state.mode()),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state).await?;
@@ -61,7 +62,10 @@ impl AcpService {
         }
         let catalog = Catalog::load(self.client(), &actual_cwd).await?;
         let state = attached(record, actual_cwd, catalog)?;
-        let result = json!({"configOptions": state.catalog.options(&state.model, &state.mode)});
+        let result = json!({
+            "configOptions": state.catalog.options(&state.model, state.mode()),
+            "modes": state.catalog.mode_state(state.mode()),
+        });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state.clone()).await?;
         self.replay(&state).await?;
@@ -86,7 +90,10 @@ impl AcpService {
         }
         let catalog = Catalog::load(self.client(), &actual_cwd).await?;
         let state = attached(record, actual_cwd, catalog)?;
-        let result = json!({"configOptions": state.catalog.options(&state.model, &state.mode)});
+        let result = json!({
+            "configOptions": state.catalog.options(&state.model, state.mode()),
+            "modes": state.catalog.mode_state(state.mode()),
+        });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state).await?;
         Ok(result)
@@ -171,7 +178,8 @@ impl AcpService {
         let state = attached(record, actual_cwd, catalog)?;
         let result = json!({
             "sessionId": state.id.as_str(),
-            "configOptions": state.catalog.options(&state.model, &state.mode),
+            "configOptions": state.catalog.options(&state.model, state.mode()),
+            "modes": state.catalog.mode_state(state.mode()),
         });
         self.register_mcp(&state, &mcp).await?;
         self.attach(state.clone()).await?;
@@ -196,25 +204,48 @@ impl AcpService {
 
     pub(crate) async fn set_session_mode(&self, params: Value) -> Result<Value, RpcFault> {
         let session = session_id(&params)?;
-        let mode = required_string(&params, "modeId")?.to_owned();
-        let current = self.require_session(&session).await?;
-        if !current.catalog.has_mode(&mode) {
-            return Err(RpcFault::invalid_params("unknown session mode"));
-        }
-        self.client()
-            .send_wire_empty(
-                &route::json(
-                    route::to(Operation::SessionAgentSelect, Some(&session)).map_err(remote)?,
-                    &json!({"agent": mode}),
-                )
-                .map_err(remote)?,
-            )
-            .await
-            .map_err(remote)?;
-        if let Some(state) = self.sessions.lock().await.get_mut(&session) {
-            state.mode = mode;
-        }
+        let mode = required_string(&params, "modeId")?;
+        self.select_mode(&session, mode).await?;
         Ok(json!({}))
+    }
+
+    async fn select_mode(
+        &self,
+        session: &SessionId,
+        mode: &str,
+    ) -> Result<AttachedSession, RpcFault> {
+        let gate = self.prompt_gates.get(session).await;
+        let _selection = gate.reserve_admission().await;
+        let mut current = self.require_session(session).await?;
+        if let Some(selected) = SessionMode::parse(mode)
+            .filter(|_| mode != "default" || current.session_mode == SessionMode::Plan)
+        {
+            self.client()
+                .select_session_mode(session, selected)
+                .await
+                .map_err(remote)?;
+            current.session_mode = selected;
+        } else {
+            if !current.catalog.has_mode(mode) {
+                return Err(RpcFault::invalid_params("unknown session mode"));
+            }
+            self.client()
+                .send_wire_empty(
+                    &route::json(
+                        route::to(Operation::SessionAgentSelect, Some(session)).map_err(remote)?,
+                        &json!({"agent": mode}),
+                    )
+                    .map_err(remote)?,
+                )
+                .await
+                .map_err(remote)?;
+            current.agent_mode = mode.to_owned();
+        }
+        if let Some(state) = self.sessions.lock().await.get_mut(session) {
+            state.agent_mode.clone_from(&current.agent_mode);
+            state.session_mode = current.session_mode;
+        }
+        Ok(current)
     }
 
     pub(crate) async fn set_config_option(&self, params: Value) -> Result<Value, RpcFault> {
@@ -226,13 +257,10 @@ impl AcpService {
             "model" => current.model = current.catalog.select_model(value)?,
             "effort" => current.model = current.catalog.select_effort(&current.model, value)?,
             "mode" => {
-                return self
-                    .set_session_mode(json!({"sessionId": session.as_str(), "modeId": value}))
-                    .await
-                    .map(|_| {
-                        current.mode = value.to_owned();
-                        json!({"configOptions": current.catalog.options(&current.model, &current.mode)})
-                    });
+                let selected = self.select_mode(&session, value).await?;
+                return Ok(
+                    json!({"configOptions": selected.catalog.options(&selected.model, selected.mode())}),
+                );
             }
             _ => {
                 return Err(RpcFault::invalid_params(
@@ -254,7 +282,7 @@ impl AcpService {
             state.model = current.model.clone();
         }
         Ok(json!({
-            "configOptions": current.catalog.options(&current.model, &current.mode),
+            "configOptions": current.catalog.options(&current.model, current.mode()),
         }))
     }
 
@@ -459,7 +487,7 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
         })
         .filter(|model| !model.provider.is_empty() && !model.id.is_empty())
         .unwrap_or_else(|| catalog.default_model.clone());
-    let mode = record
+    let agent_mode = record
         .get("agent")
         .and_then(Value::as_str)
         .unwrap_or(&catalog.default_mode)
@@ -469,7 +497,12 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
         cwd,
         catalog,
         model,
-        mode,
+        agent_mode,
+        session_mode: record
+            .get("mode")
+            .and_then(Value::as_str)
+            .and_then(SessionMode::parse)
+            .unwrap_or_default(),
     })
 }
 

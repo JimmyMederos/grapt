@@ -24,6 +24,18 @@ pub(in crate::dogfood) fn resolve(
         })
         .map(|(_, value)| value)
         .ok_or_else(|| EnvironmentError::MissingPath(label.to_owned()))?;
+    resolve_installed(program, root, path, label)
+}
+
+pub(in crate::dogfood) fn resolve_installed(
+    program: &Path,
+    root: &Path,
+    path: &std::ffi::OsStr,
+    label: &str,
+) -> Result<PathBuf, EnvironmentError> {
+    if program.is_absolute() || program.components().count() != 1 {
+        return Err(EnvironmentError::InvalidExecutableName(label.to_owned()));
+    }
     for (index, directory) in std::env::split_paths(path).enumerate() {
         if index >= 1024 {
             return Err(EnvironmentError::PathBudget(label.to_owned()));

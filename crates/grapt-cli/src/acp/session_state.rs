@@ -9,7 +9,17 @@ pub(crate) struct AttachedSession {
     pub(crate) cwd: String,
     pub(crate) catalog: Catalog,
     pub(crate) model: ModelRef,
-    pub(crate) mode: String,
+    pub(crate) agent_mode: String,
+    pub(crate) session_mode: grapt_types::SessionMode,
+}
+
+impl AttachedSession {
+    pub(crate) fn mode(&self) -> &str {
+        match self.session_mode {
+            grapt_types::SessionMode::Plan => self.session_mode.as_str(),
+            grapt_types::SessionMode::Implement => &self.agent_mode,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

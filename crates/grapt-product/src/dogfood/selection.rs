@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use grapt_api::u3a::{NoContent, SessionLookupApplicationError};
+use grapt_permission::{preset::Preset, session_mode::Selection};
 use grapt_session::selection::{
     select_agent_committed, select_model_committed, select_preset_committed, SelectionError,
 };
 use grapt_session::{SessionListProjector, SessionStore, SessionStoreError};
-use grapt_types::{DeterministicAuthorities, SessionId};
+use grapt_types::{DeterministicAuthorities, SessionId, SessionMode};
 use serde_json::{json, Value};
 
 use super::{
@@ -220,7 +221,8 @@ pub(crate) fn preset_get(
                         .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
                 })
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))?;
-            decode(json!({"data":{"selected":selected.preset,"effective":policy.preset.name()}}))
+            let selection = Selection::read(selected.preset.as_deref());
+            decode(json!({"data":{"selected":selection.preset,"effective":policy.preset.name()}}))
                 .map_err(|error| SessionLookupApplicationError::InvalidRequest(invalid(error)))
         },
         |_| SessionLookupApplicationError::Unavailable,
@@ -235,21 +237,40 @@ pub(crate) fn preset(
     session: SessionId,
     request: grapt_api::u3a::SessionPresetSelectDto,
 ) -> Result<NoContent, SessionLookupApplicationError> {
-    use grapt_permission::preset::Preset;
     let name = request.preset().get().as_str();
-    let preset = Preset::parse(name).ok_or_else(|| {
+    let (preset, mode) = (Preset::parse(name), SessionMode::parse(name));
+    if preset.is_none() && mode.is_none() {
         let available: Vec<&str> = Preset::ALL.iter().map(|preset| preset.name()).collect();
-        SessionLookupApplicationError::InvalidRequest(invalid(format!(
-            "Unknown permission preset: {name}. Available: {}",
-            available.join(", ")
-        )))
-    })?;
+        return Err(SessionLookupApplicationError::InvalidRequest(invalid(
+            format!(
+                "Unknown permission preset: {name}. Available: {}",
+                available.join(", ")
+            ),
+        )));
+    }
+    let _idle = mode
+        .map(|_| application.wake_slots.reserve_idle(&session))
+        .transpose()
+        .map_err(|error| {
+            SessionLookupApplicationError::InvalidRequest(invalid(format!(
+                "Wait for the Session to finish its current work before changing mode: {error}"
+            )))
+        })?;
     commit_selection(application, session, move |store, authorities, session| {
+        let record = SessionStore::over(store).record(session)?;
+        let mut selection = Selection::read(record.preset.as_deref());
+        if let Some(mode) = mode {
+            selection.mode = mode;
+        }
+        if let Some(preset) = preset {
+            selection.preset = Some(preset.name());
+        }
+        let encoded = selection.encode();
         select_preset_committed(
             store,
             authorities,
             session,
-            Some(preset.name()),
+            encoded.as_deref(),
             &mut [&mut SessionListProjector],
         )
         .map(|_| None)

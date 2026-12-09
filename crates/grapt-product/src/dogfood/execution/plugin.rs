@@ -17,6 +17,8 @@ pub(in crate::dogfood) enum HookError {
     Record(#[from] InboxAccessError<grapt_runtime::SessionPortError>),
     #[error("{0}")]
     Child(#[from] InboxAccessError<grapt_session::subagent::service::SubagentError>),
+    #[error("{0}")]
+    Policy(#[from] crate::dogfood::permission_preset::EffectivePolicyError),
     #[error("Session hook directory is unreadable: {0}")]
     Directory(#[source] std::io::Error),
     #[error("{0}")]

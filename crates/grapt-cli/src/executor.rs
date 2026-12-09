@@ -107,6 +107,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
             resident,
             worktree,
             preset,
+            session_mode,
             auto,
         } => {
             PromptRun {
@@ -124,6 +125,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
                 fork,
                 worktree,
                 preset,
+                session_mode,
                 auto,
                 mode: RunMode {
                     ephemeral,
@@ -185,6 +187,7 @@ struct PromptRun {
     fork: bool,
     worktree: Option<std::path::PathBuf>,
     preset: Option<&'static str>,
+    session_mode: Option<grapt_types::SessionMode>,
     auto: crate::command::AutoReply,
     mode: RunMode,
 }
@@ -206,6 +209,7 @@ impl PromptRun {
             fork,
             worktree,
             preset,
+            session_mode,
             auto,
             mode:
                 RunMode {
@@ -261,6 +265,7 @@ impl PromptRun {
                     .with_fork(fork)
                     .with_worktree(worktree)
                     .with_preset(preset)
+                    .with_session_mode(session_mode)
                     .with_auto(auto)
                     .with_resident(resident);
                 if background {

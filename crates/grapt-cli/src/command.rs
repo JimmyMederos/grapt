@@ -137,6 +137,7 @@ pub enum CliCommand {
         worktree: Option<PathBuf>,
         /// The Session's permission preset, when a flag chose one.
         preset: Option<&'static str>,
+        session_mode: Option<grapt_types::SessionMode>,
         auto: AutoReply,
     },
     Acp {
@@ -256,6 +257,7 @@ struct Parsed {
     max_steps: Option<std::num::NonZeroU32>,
     worktree: Option<PathBuf>,
     preset: Option<&'static str>,
+    session_mode: Option<grapt_types::SessionMode>,
     auto: AutoReply,
 }
 
@@ -375,6 +377,17 @@ impl Parsed {
                 path_value(arguments, index, "--worktree")?,
                 "--worktree",
             )?,
+            "--plan" => assign(
+                &mut self.session_mode,
+                grapt_types::SessionMode::Plan,
+                "--mode",
+            )?,
+            "--mode" => {
+                let value = string_value(arguments, index, "--mode")?;
+                let mode = grapt_types::SessionMode::parse(&value)
+                    .ok_or(CommandError::Selection("--mode accepts plan or implement"))?;
+                assign(&mut self.session_mode, mode, "--mode")?;
+            }
             "--inspect" => self.choose_preset("inspect"),
             "--author" => self.choose_preset("author"),
             "--maintainer" => self.choose_preset("maintainer"),
@@ -418,6 +431,7 @@ impl Parsed {
             || self.has(Flag::Resident)
             || self.worktree.is_some()
             || self.preset.is_some()
+            || self.session_mode.is_some()
             || self.auto != AutoReply::Off
     }
 
@@ -563,6 +577,7 @@ fn parse_run(arguments: &[String]) -> Result<CliCommand, CommandError> {
         resident: parsed.has(Flag::Resident),
         worktree: parsed.worktree.clone(),
         preset: parsed.preset,
+        session_mode: parsed.session_mode,
         auto: parsed.auto,
     })
 }
