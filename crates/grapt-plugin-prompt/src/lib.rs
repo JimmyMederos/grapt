@@ -41,10 +41,6 @@ fn append(output: &mut String, value: &str) -> Result<(), ExpansionError> {
     Ok(())
 }
 
-pub fn expand(template: &str, arguments: &str, paths: &Paths<'_>) -> Result<String, String> {
-    expand_typed(template, arguments, paths).map_err(|error| error.to_string())
-}
-
 pub fn expand_typed(
     template: &str,
     arguments: &str,

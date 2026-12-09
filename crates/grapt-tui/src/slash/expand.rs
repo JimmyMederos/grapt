@@ -25,9 +25,8 @@ pub(crate) enum ExpandError {
     OutputTooLarge,
     #[error("{0}")]
     Split(#[from] SplitError),
-    /// The plugin prompt expander reports its refusal only as text.
     #[error("{0}")]
-    PluginTemplate(String),
+    PluginTemplate(#[source] grapt_plugin_prompt::ExpansionError),
 }
 
 #[cfg(test)]
@@ -46,7 +45,7 @@ pub(crate) fn expand_with_paths(
             data: &paths.data,
             project: &paths.project,
         };
-        return grapt_plugin_prompt::expand(template, arguments, &paths)
+        return grapt_plugin_prompt::expand_typed(template, arguments, &paths)
             .map_err(ExpandError::PluginTemplate);
     }
     if template.len() > MAX_BYTES || arguments.len() > MAX_BYTES {
