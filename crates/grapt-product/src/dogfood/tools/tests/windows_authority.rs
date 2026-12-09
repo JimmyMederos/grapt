@@ -263,7 +263,8 @@ fn contained_request(
         project,
         &input(&raw.to_string())?,
         shell_environment::Environment::parent()?,
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let EffectTarget::TerminalExec(spec) = prepared.target else {
         return Err("native shell was not prepared".into());
     };
