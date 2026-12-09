@@ -22,6 +22,7 @@ pub(crate) const READ_ACTIONS: &[&str] = &[
 
 /// The existing Session selection row stores both values during planning.
 /// Active sessions retain the original spelling and absence semantics.
+#[derive(Debug)]
 pub struct Selection<'a> {
     pub mode: SessionMode,
     pub preset: Option<&'a str>,

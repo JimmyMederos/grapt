@@ -55,6 +55,7 @@ pub fn session_info(
         project_id: Required::new(project),
         agent: Optional::absent(),
         preset: Optional::absent(),
+        mode: Optional::absent(),
         model: Optional::absent(),
         cost: Optional::present(MoneyUSDDto::new(finite(0.0)?)),
         cost_status: Optional::present(grapt_api::u3a::SessionInfoDtoCostStatus::KnownNonbillable),
