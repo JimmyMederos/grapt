@@ -368,8 +368,7 @@ impl ProductCompactor {
             trigger,
             rebuilt.map(|(estimate, _)| estimate),
             server,
-        )
-        .map_err(CompactionFailure::commit_failed)?;
+        )?;
         // The one guard: the descriptor is committed. If the context it left
         // is still at or above the proactive ceiling, or does not fit, the Step
         // stops with that error instead of compacting again at the next Step.
@@ -650,8 +649,7 @@ impl ProductCompactor {
             self.continuation.gateway.exclusive_blocking(move |inbox| {
                 commit.record(inbox).map_err(CompactionCommitError::from)
             })
-        })
-        .map_err(CompactionCommitError::GatewayFailed)?
+        })?
     }
 }
 
@@ -735,7 +733,7 @@ enum CompactionCommitError {
     #[error("{0}")]
     CaptureFailed(#[source] grapt_store::artifact::CaptureError),
     #[error("{0}")]
-    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
+    GatewayFailed(#[from] grapt_store::gateway::GatewayError),
     #[error("{0}")]
     DescriptorCommitFailed(#[from] descriptor_commit::DescriptorCommitError),
     #[error("summary capture bound invalid")]
@@ -760,16 +758,49 @@ enum CompactionCommitError {
     InvalidDescriptorEvent(#[source] grapt_types::IdError),
 }
 
-#[cfg(test)]
-impl From<CompactionCommitError> for String {
+impl From<CompactionCommitError> for CompactionFailure {
     fn from(error: CompactionCommitError) -> Self {
-        error.to_string()
+        Self::commit_failed(error)
     }
 }
 
 #[cfg(test)]
 mod settle_tests {
     use super::*;
+
+    #[test]
+    fn compaction_commit_failure_keeps_the_exclusive_job_cause(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_store::gateway::GatewayError;
+        use std::error::Error;
+
+        let fixture =
+            crate::dogfood::test_gateway::TestGateway::start(EventStore::open_in_memory()?)?;
+        let gateway = fixture.gateway();
+        let refusal = gateway
+            .exclusive_blocking(|inbox| inbox.store().connection().execute_batch("BEGIN IMMEDIATE"))
+            .err()
+            .ok_or("the writer accepted an open transaction")?;
+        assert_eq!(refusal, GatewayError::LeftOpen);
+        let reason = refusal.to_string();
+        let failure = CompactionFailure::from(CompactionCommitError::from(refusal));
+        let commit = failure
+            .source()
+            .and_then(|cause| cause.downcast_ref::<CompactionCommitError>())
+            .ok_or("runtime lost the commit error")?;
+        assert!(matches!(
+            commit,
+            CompactionCommitError::GatewayFailed(GatewayError::LeftOpen)
+        ));
+        assert_eq!(
+            commit
+                .source()
+                .and_then(|cause| cause.downcast_ref::<GatewayError>()),
+            Some(&GatewayError::LeftOpen)
+        );
+        assert_eq!(commit.to_string(), reason);
+        Ok(())
+    }
 
     /// An interrupt that lands once a summary that did not fit is committed,
     /// as one during PostCompact does, keeps the committed outcome and the
