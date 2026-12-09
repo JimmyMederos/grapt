@@ -48,7 +48,7 @@ pub(crate) enum PromptDriverError {
     #[error("MCP resource unsubscribe cleanup exceeded five seconds")]
     McpClose(#[source] tokio::time::error::Elapsed),
     #[error("{0}")]
-    LanguageServers(#[source] Box<dyn std::error::Error + Send + Sync>),
+    LanguageServers(#[source] super::tools::LanguageServerShutdownError),
     #[error("{0}")]
     SessionEnd(#[source] super::hooks::session_end::SessionEndError),
 }
@@ -496,7 +496,7 @@ impl PromptDriver {
     ) -> Result<(), PromptDriverError> {
         if let Some(terminals) = &self.terminals {
             if let Err(reason) = terminals.shutdown_language_servers().await {
-                result = Err(PromptDriverError::LanguageServers(Box::new(reason)));
+                result = Err(PromptDriverError::LanguageServers(reason));
             }
         }
         if let Some(mcp) = &self.mcp {

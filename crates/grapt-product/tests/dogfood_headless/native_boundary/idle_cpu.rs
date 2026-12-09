@@ -54,5 +54,5 @@ fn an_idle_service_main_thread_parks() -> TestResult {
     let mut child = process_fixture::spawn_controlled(&root, provider.address);
     let _address = await_ready(&root, &mut child);
     assert_main_thread_parks(&child, "no sessions");
-    stop_cleanly(child, &root)
+    child.stop_cleanly(&root).map_err(Into::into)
 }

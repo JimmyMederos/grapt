@@ -4,12 +4,12 @@ pub(super) mod navigation;
 mod process;
 mod protocol;
 use super::*;
+use crate::tools_local::filesystem::WorkspaceRead;
 pub(super) use config::Settings;
 pub(super) use process::Pool;
-pub(in crate::dogfood) use process::ShutdownError;
+pub(crate) use process::ShutdownError;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 // Versions are process-local observations, not durable edit or checkpoint identities.
@@ -260,6 +260,15 @@ fn document(
     entry: &config::Entry,
 ) -> Result<Document, ObservationError> {
     verify(root, path, bytes)?;
+    document_from_bytes(root, path, bytes, entry)
+}
+
+fn document_from_bytes(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    entry: &config::Entry,
+) -> Result<Document, ObservationError> {
     let text = std::str::from_utf8(bytes)
         .map_err(ObservationError::DocumentUtf8)?
         .to_owned();
@@ -279,13 +288,11 @@ fn document(
 
 fn verify(root: &Path, path: &Path, expected: &[u8]) -> Result<(), ObservationError> {
     let requested = path.to_str().ok_or(ObservationError::PathNotUtf8)?;
-    let resolved = paths::resolve_existing_typed(root, requested, true)
+    paths::resolve_existing_typed(root, requested, true)
         .map_err(ObservationError::PathResolution)?;
-    let mut bytes = Vec::new();
-    coding::patch::open_stage(&resolved)
-        .map_err(ObservationError::DocumentOpen)?
-        .take(FILE_EFFECT_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let workspace = WorkspaceRead::open(root).map_err(ObservationError::DocumentOpen)?;
+    let bytes = workspace
+        .read(path, FILE_EFFECT_MAX_BYTES)
         .map_err(ObservationError::DocumentRead)?;
     if bytes != expected {
         return Err(ObservationError::PublishedBytesChanged);
@@ -314,7 +321,7 @@ pub(in crate::dogfood::tools) enum ObservationError {
     #[error("LSP document reader stopped")]
     ReadTask(#[source] tokio::task::JoinError),
     #[error("LSP document read failed")]
-    DocumentRead(#[source] std::io::Error),
+    DocumentRead(#[source] crate::tools_local::filesystem::BoundedReadError),
     #[error("{0}")]
     PathResolution(#[source] paths::ResolveError),
 }

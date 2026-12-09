@@ -20,7 +20,8 @@ fn fixture(label: &str, formatted: bool) -> TestResult<(PathBuf, PathBuf)> {
     config["lsp"] = json!({"fixture":{
         "command":[python,script],"extensions":[".lsp"],
         "env":{"LSP_EXIT_MARKER":service.join("exits.jsonl"),
-            "LSP_STARTS":service.join("starts.jsonl"),"LSP_OPENS":service.join("opens.jsonl")}
+            "LSP_STARTS":service.join("starts.jsonl"),"LSP_OPENS":service.join("opens.jsonl"),
+            "LSP_EVENTS":service.join("events.jsonl")}
     }});
     if formatted {
         let command = if cfg!(windows) {
@@ -96,7 +97,7 @@ fn run(service: &Path, workspace: &Path, mut scripts: Vec<Script>) -> TestResult
         r#"{"text":"change the source files"}"#,
     );
     permission_residuals::wait_session_idle(address, &session);
-    native_boundary::stop_cleanly(child, service)?;
+    child.stop_cleanly(service)?;
     Ok(provider)
 }
 
@@ -262,7 +263,7 @@ fn diagnostics_distinguish_current_unversioned_clean_silent_and_invalid() -> Tes
         assert!(opened.iter().any(|e| e["text"] == witness));
         assert_observed(mode, observation, &output)?;
     }
-    assert_eq!(trace(&service, "starts")?.len(), 3);
+    assert_eq!(trace(&service, "starts")?.len(), 2);
     assert_eq!(trace(&service, "exits")?.len(), 1);
     process_fixture::cleanup(&service);
     process_fixture::cleanup(&workspace);
@@ -466,6 +467,64 @@ fn navigation_shares_the_edit_server_restarts_after_crash_and_reaps_at_shutdown(
             "daemon {pid} survived service shutdown"
         );
     }
+    process_fixture::cleanup(&service);
+    process_fixture::cleanup(&workspace);
+    Ok(())
+}
+
+#[test]
+fn navigation_reuses_the_daemon_after_progress_timeout_and_rpc_error() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("recoverable", false)?;
+    let files = ["idle-flood", "wait-for-cancel", "rpc-error", "ready"];
+    for name in files {
+        fs::write(workspace.join(format!("{name}.lsp")), name)?;
+    }
+    let query = |call, file| {
+        input(
+            call,
+            "lsp",
+            json!({
+                "path":format!("{file}.lsp"), "operation":"hover", "line":0, "character":0
+            }),
+        )
+    };
+    let provider = run(
+        &service,
+        &workspace,
+        vec![
+            query("flood", "idle-flood"),
+            query("after-flood", "ready"),
+            query("timeout", "wait-for-cancel"),
+            query("after-timeout", "ready"),
+            query("rpc-error", "rpc-error"),
+            query("after-error", "ready"),
+        ],
+    )?;
+    let output = |call| permission_boundaries::output(&provider, call);
+    for (call, expected) in [
+        ("flood", "idle-flood"),
+        ("after-flood", "ready"),
+        ("after-timeout", "ready"),
+        ("after-error", "ready"),
+    ] {
+        let result: Value = serde_json::from_str(&output(call))?;
+        assert_eq!(result["result"]["contents"]["value"], expected, "{result}");
+    }
+    assert!(output("timeout").contains("timed out"));
+    assert!(output("rpc-error").contains("-32601"));
+    let starts = trace(&service, "starts")?;
+    let opens = trace(&service, "opens")?;
+    let events = trace(&service, "events")?;
+    assert_eq!(starts.len(), 1);
+    assert_eq!(opens.len(), 6);
+    assert!(opens.iter().all(|open| open["pid"] == starts[0]["pid"]));
+    assert_eq!(events[0]["event"], "flood");
+    assert_eq!(events[0]["frames"], 1024);
+    assert_eq!(events[1]["event"], "waiting");
+    assert_eq!(events[2]["event"], "cancel");
+    assert_eq!(events[1]["id"], events[2]["id"]);
+    assert_eq!(trace(&service, "exits")?.len(), 1);
     process_fixture::cleanup(&service);
     process_fixture::cleanup(&workspace);
     Ok(())

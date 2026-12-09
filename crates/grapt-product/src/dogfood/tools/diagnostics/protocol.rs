@@ -1,12 +1,16 @@
 //! Bounded JSON-RPC framing and requests for one language-server process.
-use std::collections::BTreeSet;
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 use url::Url;
 
 use super::Document;
@@ -16,6 +20,10 @@ const INPUT_LIMIT: usize = 4 * MESSAGE_LIMIT;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const FRAME_LIMIT: usize = 512;
 const SEEN_LIMIT: usize = 256;
+const ABANDONED_LIMIT: usize = 128;
+const BACKGROUND_WINDOW: Duration = Duration::from_secs(1);
+const UNVERSIONED_GRACE: Duration = Duration::from_millis(40);
+const WRITE_BOUND: Duration = Duration::from_secs(2);
 
 pub(super) enum Operation {
     Diagnostics(Vec<Document>),
@@ -27,30 +35,107 @@ pub(super) enum Operation {
 }
 
 type Frame = (usize, Vec<u8>, OwnedSemaphorePermit);
+type Inbound = Result<Frame, ProtocolError>;
+pub(super) type Reply = Result<Value, RequestError>;
 
-pub(super) struct Inbox(mpsc::Receiver<Frame>);
+pub(super) struct Inbox(mpsc::Receiver<Inbound>);
 
-pub(super) fn inbox() -> (mpsc::Sender<Frame>, Inbox) {
+pub(super) fn inbox() -> (mpsc::Sender<Inbound>, Inbox) {
     let (tx, rx) = mpsc::channel(FRAME_LIMIT);
     (tx, Inbox(rx))
 }
 
-pub(super) async fn read_frames(
-    stdout: ChildStdout,
-    frames: mpsc::Sender<Frame>,
-) -> Result<(), ProtocolError> {
+pub(super) async fn read_frames(stdout: ChildStdout, frames: mpsc::Sender<Inbound>) {
     let mut stdout = BufReader::new(stdout);
     let capacity = Arc::new(Semaphore::new(INPUT_LIMIT));
     loop {
-        let (bytes, body) = read_frame(&mut stdout).await?;
-        // Fail on backlog rather than deadlocking a server that writes while
-        // it waits to read a document. Queue raw bytes, not expanded JSON.
-        let permit = Arc::clone(&capacity)
-            .try_acquire_many_owned(bytes as u32)
-            .map_err(|_| ProtocolError::FrameQueueBound)?;
-        frames
-            .try_send((bytes, body, permit))
-            .map_err(|_| ProtocolError::FrameQueueBound)?;
+        let (bytes, body) = match read_frame(&mut stdout).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                // EOF and other read failures are ordered after complete frames.
+                let _closed = frames.send(Err(error)).await;
+                return;
+            }
+        };
+        let Ok(permit) = Arc::clone(&capacity).acquire_many_owned(bytes as u32).await else {
+            return;
+        };
+        if frames.send(Ok((bytes, body, permit))).await.is_err() {
+            return;
+        }
+    }
+}
+
+struct Budget {
+    frames: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    const ZERO: Self = Self {
+        frames: 0,
+        bytes: 0,
+    };
+
+    fn charge(&mut self, bytes: usize) -> Result<(), ProtocolError> {
+        self.frames = self.frames.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.frames > FRAME_LIMIT {
+            return Err(ProtocolError::FrameCountBound);
+        }
+        if self.bytes > INPUT_LIMIT {
+            return Err(ProtocolError::BodyEmptyOrOverBudget);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReceiveMode {
+    Idle,
+    Control,
+    Diagnostics,
+}
+
+pub(super) struct RequestWait<'a> {
+    pub deadline: Instant,
+    pub cancelled: Pin<&'a mut (dyn Future<Output = ()> + Send)>,
+}
+
+enum Arrival {
+    Message(Value),
+    Fallback,
+    Interrupted(RequestError),
+}
+
+impl RequestWait<'_> {
+    async fn interruption(&mut self) -> Option<RequestError> {
+        if Instant::now() >= self.deadline {
+            return Some(RequestError::TimedOut);
+        }
+        tokio::select! {
+            biased;
+            () = self.cancelled.as_mut() => Some(RequestError::Cancelled),
+            () = std::future::ready(()) => None,
+        }
+    }
+
+    async fn receive(
+        &mut self,
+        connection: &mut Connection<'_>,
+        mode: ReceiveMode,
+        fallback: Option<Instant>,
+    ) -> Result<Arrival, ProtocolError> {
+        let cutoff = fallback.map_or(self.deadline, |fallback| self.deadline.min(fallback));
+        tokio::select! {
+            biased;
+            () = self.cancelled.as_mut() => Ok(Arrival::Interrupted(RequestError::Cancelled)),
+            result = tokio::time::timeout_at(cutoff, connection.receive(mode)) => match result {
+                Ok(message) => message.map(Arrival::Message),
+                Err(_) if cutoff < self.deadline => Ok(Arrival::Fallback),
+                Err(_) => Ok(Arrival::Interrupted(RequestError::TimedOut)),
+            },
+        }
     }
 }
 
@@ -90,9 +175,13 @@ pub(super) struct Connection<'a> {
     initialization: &'a Value,
     save_text: bool,
     next_id: i64,
-    frames: usize,
-    bytes: usize,
-    seen: BTreeSet<Url>,
+    job_budget: Budget,
+    background_budget: Budget,
+    background_since: Instant,
+    versioned: VecDeque<Url>,
+    abandoned: VecDeque<i64>,
+    retired_through: i64,
+    close_error: Option<ProtocolError>,
 }
 
 impl<'a> Connection<'a> {
@@ -112,9 +201,13 @@ impl<'a> Connection<'a> {
             initialization,
             save_text: false,
             next_id: 3,
-            bytes: 0,
-            frames: 0,
-            seen: BTreeSet::new(),
+            job_budget: Budget::ZERO,
+            background_budget: Budget::ZERO,
+            background_since: Instant::now(),
+            versioned: VecDeque::new(),
+            abandoned: VecDeque::new(),
+            retired_through: 0,
+            close_error: None,
         })
     }
 
@@ -136,127 +229,259 @@ impl<'a> Connection<'a> {
     }
 
     pub(super) fn reset_budget(&mut self) {
-        self.bytes = 0;
-        self.frames = 0;
+        self.job_budget = Budget::ZERO;
     }
 
-    pub(super) async fn receive(&mut self) -> Result<Value, ProtocolError> {
-        let (bytes, body, _permit) = self
-            .incoming
-            .0
-            .recv()
-            .await
-            .ok_or(ProtocolError::ReaderClosed)?;
-        self.frames += 1;
-        self.bytes += bytes;
-        if self.frames > FRAME_LIMIT {
-            return Err(ProtocolError::FrameCountBound);
+    async fn receive(&mut self, mode: ReceiveMode) -> Result<Value, ProtocolError> {
+        loop {
+            let (bytes, body, _permit) = self
+                .incoming
+                .0
+                .recv()
+                .await
+                .ok_or(ProtocolError::ReaderClosed)??;
+            let message = decode(&body)?;
+            let notification = message.get("id").is_none() && message.get("method").is_some();
+            let method = message.get("method").and_then(Value::as_str);
+            let ignored = notification
+                && (matches!(mode, ReceiveMode::Idle)
+                    || method == Some("$/progress")
+                    || method == Some("textDocument/publishDiagnostics")
+                        && !matches!(mode, ReceiveMode::Diagnostics));
+            if ignored {
+                if self.background_since.elapsed() >= BACKGROUND_WINDOW {
+                    self.background_since = Instant::now();
+                    self.background_budget = Budget::ZERO;
+                }
+                if self.background_budget.charge(bytes).is_err() {
+                    tokio::task::yield_now().await;
+                }
+                continue;
+            }
+            if !matches!(mode, ReceiveMode::Idle) {
+                self.job_budget.charge(bytes)?;
+            }
+            return Ok(message);
         }
-        if self.bytes > INPUT_LIMIT {
-            return Err(ProtocolError::BodyEmptyOrOverBudget);
-        }
-        decode(&body)
+    }
+
+    pub(super) async fn receive_idle(&mut self) -> Result<Value, ProtocolError> {
+        self.receive(ReceiveMode::Idle).await
     }
 
     pub(super) async fn unsolicited(&mut self, message: &Value) -> Result<(), ProtocolError> {
-        if self.serve_request(message).await? || message.get("method").is_some() {
+        if self.discard_abandoned(message)
+            || self.serve_request(message).await?
+            || message.get("method").is_some()
+        {
             return Ok(());
         }
         Err(ProtocolError::UnexpectedResponseId)
     }
 
-    pub(super) async fn execute(&mut self, operation: Operation) -> Result<Value, ProtocolError> {
-        let result = match operation {
-            Operation::Diagnostics(documents) => self.diagnostics(&documents).await?,
+    fn discard_abandoned(&mut self, message: &Value) -> bool {
+        if message.get("method").is_some() {
+            return false;
+        }
+        let Some(id) = message.get("id").and_then(Value::as_i64) else {
+            return false;
+        };
+        if (3..=self.retired_through).contains(&id) {
+            return true;
+        }
+        self.abandoned
+            .iter()
+            .position(|abandoned| *abandoned == id)
+            .and_then(|index| self.abandoned.remove(index))
+            .is_some()
+    }
+
+    async fn abandon(&mut self, id: i64) -> Result<(), ProtocolError> {
+        if self.abandoned.len() == ABANDONED_LIMIT {
+            // Request IDs increase and only one request is active. A late
+            // reply older than the bounded history cannot match an active ID.
+            if let Some(retired) = self.abandoned.pop_front() {
+                self.retired_through = retired;
+            }
+        }
+        self.abandoned.push_back(id);
+        self.notify("$/cancelRequest", json!({"id":id})).await
+    }
+
+    pub(super) async fn execute(
+        &mut self,
+        operation: Operation,
+        mut wait: RequestWait<'_>,
+    ) -> Result<Reply, ProtocolError> {
+        let reply = match operation {
+            Operation::Diagnostics(documents) => self.diagnostics(&documents, &mut wait).await?,
             Operation::Navigation {
                 document,
                 method,
                 position,
             } => {
-                self.open(&document).await?;
-                let mut params = json!({"textDocument":{"uri":document.uri.as_str()}});
-                if let Some((line, character)) = position {
-                    params["position"] = json!({"line":line,"character":character});
-                }
-                if method == "textDocument/references" {
-                    params["context"] = json!({"includeDeclaration":true});
-                }
-                let id = self.next_id;
-                self.next_id = id.checked_add(1).ok_or(ProtocolError::RequestIdExhausted)?;
-                self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-                    .await?;
-                let value = self.response(id).await?;
-                self.close(&document).await?;
-                value
+                self.navigation(&document, method, position, &mut wait)
+                    .await?
             }
+        };
+        let Ok(result) = reply else {
+            return Ok(reply);
         };
         if serde_json::to_vec(&result)
             .map_err(ProtocolError::Encode)?
             .len()
             > OUTPUT_LIMIT
         {
-            return Err(ProtocolError::DiagnosticsOutputBound);
+            return Ok(Err(RequestError::OutputBound));
         }
-        Ok(result)
+        Ok(Ok(result))
     }
 
-    async fn diagnostics(&mut self, documents: &[Document]) -> Result<Value, ProtocolError> {
-        let mut first_open = Vec::with_capacity(documents.len());
-        for document in documents {
-            first_open.push(self.open(document).await?);
+    async fn navigation(
+        &mut self,
+        document: &Document,
+        method: &str,
+        position: Option<(u64, u64)>,
+        wait: &mut RequestWait<'_>,
+    ) -> Result<Reply, ProtocolError> {
+        if let Some(reason) = wait.interruption().await {
+            return Ok(Err(reason));
+        }
+        self.open(document).await?;
+        let mut params = json!({"textDocument":{"uri":document.uri.as_str()}});
+        if let Some((line, character)) = position {
+            params["position"] = json!({"line":line,"character":character});
+        }
+        if method == "textDocument/references" {
+            params["context"] = json!({"includeDeclaration":true});
+        }
+        if let Some(reason) = wait.interruption().await {
+            self.close_completed(std::slice::from_ref(document)).await;
+            return Ok(Err(reason));
+        }
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(ProtocolError::RequestIdExhausted)?;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await?;
+        let reply = loop {
+            match wait.receive(self, ReceiveMode::Control, None).await? {
+                Arrival::Interrupted(reason) => {
+                    self.abandon(id).await?;
+                    break Err(reason);
+                }
+                Arrival::Fallback => continue,
+                Arrival::Message(message) => {
+                    if self.discard_abandoned(&message) {
+                        continue;
+                    }
+                    if message.get("method").is_some() {
+                        self.serve_request(&message).await?;
+                        continue;
+                    }
+                    match response_result(&message, id) {
+                        Ok(value) => break Ok(value),
+                        Err(error @ ProtocolError::RequestFailed { .. }) => {
+                            break Err(RequestError::Server(error))
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        };
+        self.close_completed(std::slice::from_ref(document)).await;
+        Ok(reply)
+    }
+
+    async fn diagnostics(
+        &mut self,
+        documents: &[Document],
+        wait: &mut RequestWait<'_>,
+    ) -> Result<Reply, ProtocolError> {
+        for (opened, document) in documents.iter().enumerate() {
+            if let Some(reason) = wait.interruption().await {
+                self.close_completed(&documents[..opened]).await;
+                return Ok(Err(reason));
+            }
+            self.open(document).await?;
             let mut save = json!({"textDocument":{"uri":document.uri.as_str()}});
             if self.save_text {
                 save["text"] = json!(&document.text);
             }
             self.notify("textDocument/didSave", save).await?;
         }
-        let mut results = vec![None; documents.len()];
-        while results.iter().any(Option::is_none) {
-            let message = self.receive().await?;
-            if message.get("method").and_then(Value::as_str)
-                != Some("textDocument/publishDiagnostics")
-                || message.get("id").is_some()
-            {
-                self.unsolicited(&message).await?;
-                continue;
-            }
-            let (uri, version, items) = publication(&message)
-                .map_err(|error| ProtocolError::IncompleteExchange(Box::new(error)))?;
-            let Some(index) = documents.iter().position(|document| document.uri == uri) else {
-                continue;
-            };
-            let document = &documents[index];
-            if results[index].is_some()
-                || version.is_some_and(|number| number != document.version.0)
-            {
-                continue;
-            }
-            let path = document
-                .path
-                .to_str()
-                .ok_or(ProtocolError::DocumentPathNotUtf8)?;
-            results[index] = Some(if version.is_none() && !first_open[index] {
-                json!({"path":path,"status":"unavailable","reason":"unversioned diagnostics cannot be matched to this edit on a warm server"})
-            } else {
-                json!({"path":path,"status":if items.is_empty() {"clean"} else {"reported"},
-                    "version":version,"versioned":version.is_some(),"items":items})
-            });
-        }
-        for document in documents {
-            self.close(document).await?;
-        }
-        results
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array)
-            .ok_or(ProtocolError::DiagnosticsMissing)
+        let reply = self.wait_for_diagnostics(documents, wait).await?;
+        self.close_completed(documents).await;
+        Ok(reply)
     }
 
-    async fn open(&mut self, document: &Document) -> Result<bool, ProtocolError> {
-        // Open only for the current request. Remember prior opens without
-        // retaining worktree text, so stale unversioned feedback is never
-        // reported as belonging to a newer edit.
-        let first = self.seen.len() < SEEN_LIMIT && self.seen.insert(document.uri.clone());
+    async fn wait_for_diagnostics(
+        &mut self,
+        documents: &[Document],
+        wait: &mut RequestWait<'_>,
+    ) -> Result<Reply, ProtocolError> {
+        let mut results = vec![None; documents.len()];
+        let mut fallback: Vec<Option<(Instant, Value)>> = vec![None; documents.len()];
+        while results.iter().any(Option::is_none) {
+            let next = fallback.iter().flatten().map(|(at, _)| *at).min();
+            match wait.receive(self, ReceiveMode::Diagnostics, next).await? {
+                Arrival::Interrupted(reason) => return Ok(Err(reason)),
+                Arrival::Fallback => {
+                    let now = Instant::now();
+                    for (result, candidate) in results.iter_mut().zip(&mut fallback) {
+                        if candidate.as_ref().is_some_and(|(at, _)| *at <= now) {
+                            *result = candidate.take().map(|(_, value)| value);
+                        }
+                    }
+                }
+                Arrival::Message(message) => {
+                    let method = message.get("method").and_then(Value::as_str);
+                    if method != Some("textDocument/publishDiagnostics")
+                        || message.get("id").is_some()
+                    {
+                        self.unsolicited(&message).await?;
+                        continue;
+                    }
+                    let (uri, version, items) = publication(&message)
+                        .map_err(|error| ProtocolError::IncompleteExchange(Box::new(error)))?;
+                    let Some(index) = documents.iter().position(|document| document.uri == uri)
+                    else {
+                        continue;
+                    };
+                    if results[index].is_some() {
+                        continue;
+                    }
+                    let document = &documents[index];
+                    if let Some(version) = version {
+                        self.remember_versioned(uri);
+                        fallback[index] = None;
+                        if version == document.version.0 {
+                            results[index] =
+                                Some(diagnostic_result(document, Some(version), items)?);
+                        }
+                    } else if !self.versioned.contains(&uri) && fallback[index].is_none() {
+                        let at = Instant::now() + UNVERSIONED_GRACE;
+                        fallback[index] = Some((at, diagnostic_result(document, None, items)?));
+                    }
+                }
+            }
+        }
+        let results = results
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(ProtocolError::DiagnosticsMissing)?;
+        Ok(Ok(Value::Array(results)))
+    }
+
+    fn remember_versioned(&mut self, uri: Url) {
+        if let Some(index) = self.versioned.iter().position(|known| *known == uri) {
+            self.versioned.remove(index);
+        } else if self.versioned.len() == SEEN_LIMIT {
+            self.versioned.pop_front();
+        }
+        self.versioned.push_back(uri);
+    }
+
+    async fn open(&mut self, document: &Document) -> Result<(), ProtocolError> {
         self.notify(
             "textDocument/didOpen",
             json!({"textDocument":{
@@ -264,8 +489,22 @@ impl<'a> Connection<'a> {
                 "text":document.text, "version":document.version.0
             }}),
         )
-        .await?;
-        Ok(first)
+        .await
+    }
+
+    async fn close_completed(&mut self, documents: &[Document]) {
+        for document in documents {
+            if let Err(error) = self.close(document).await {
+                // Deliver a fully received reply even when the server exited
+                // before accepting the document-close notification.
+                self.close_error = Some(error);
+                break;
+            }
+        }
+    }
+
+    pub(super) fn take_close_error(&mut self) -> Option<ProtocolError> {
+        self.close_error.take()
     }
 
     async fn close(&mut self, document: &Document) -> Result<(), ProtocolError> {
@@ -278,7 +517,10 @@ impl<'a> Connection<'a> {
 
     async fn response(&mut self, id: i64) -> Result<Value, ProtocolError> {
         loop {
-            let message = self.receive().await?;
+            let message = self.receive(ReceiveMode::Control).await?;
+            if self.discard_abandoned(&message) {
+                continue;
+            }
             if message.get("method").is_none() {
                 return response_result(&message, id);
             }
@@ -295,7 +537,9 @@ impl<'a> Connection<'a> {
     }
 
     async fn send(&mut self, message: Value) -> Result<(), ProtocolError> {
-        send(&mut self.stdin, message).await
+        tokio::time::timeout(WRITE_BOUND, send(&mut self.stdin, message))
+            .await
+            .map_err(ProtocolError::WriteTimeout)?
     }
 
     async fn notify(&mut self, method: &str, params: Value) -> Result<(), ProtocolError> {
@@ -311,6 +555,33 @@ impl<'a> Connection<'a> {
         }
         self.send(json!({"jsonrpc":"2.0","method":"exit"})).await
     }
+}
+
+fn diagnostic_result(
+    document: &Document,
+    version: Option<i32>,
+    items: &[Value],
+) -> Result<Value, ProtocolError> {
+    let path = document
+        .path
+        .to_str()
+        .ok_or(ProtocolError::DocumentPathNotUtf8)?;
+    Ok(
+        json!({"path":path,"status":if items.is_empty() {"clean"} else {"reported"},
+        "version":version,"versioned":version.is_some(),"items":items}),
+    )
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum RequestError {
+    #[error("LSP request was cancelled")]
+    Cancelled,
+    #[error("LSP request timed out")]
+    TimedOut,
+    #[error("LSP result exceeds the 64 KiB output limit")]
+    OutputBound,
+    #[error("{0}")]
+    Server(#[source] ProtocolError),
 }
 
 fn frame(message: Value) -> Result<String, ProtocolError> {
@@ -458,7 +729,7 @@ fn request(
             Value::Array(vec![initialization.clone(); items.len()])
         }
         "workspace/workspaceFolders" => folders.clone(),
-        "client/registerCapability" | "window/workDoneProgress/create" => Value::Null,
+        "window/workDoneProgress/create" => Value::Null,
         "workspace/applyEdit" => {
             json!({"applied":false, "failureReason":"Grapt LSP observations cannot apply edits"})
         }
@@ -529,16 +800,12 @@ fn position(value: Option<&Value>) -> Result<(u64, u64), ProtocolError> {
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood::tools) enum ProtocolError {
-    #[error("LSP frame queue exceeded its bounded capacity")]
-    FrameQueueBound,
     #[error("LSP reader closed")]
     ReaderClosed,
     #[error("LSP request identity exhausted")]
     RequestIdExhausted,
     #[error("LSP workspace root must be an absolute directory path")]
     InvalidRoot,
-    #[error("LSP result exceeds the 64 KiB output limit")]
-    DiagnosticsOutputBound,
     #[error("LSP initialize result must contain a capabilities object")]
     CapabilitiesNotObject,
     #[error("LSP shutdown result must be null")]
@@ -615,6 +882,8 @@ pub(in crate::dogfood::tools) enum ProtocolError {
     InvalidLength(#[source] std::num::ParseIntError),
     #[error("invalid LSP diagnostics URI: {0}")]
     InvalidDiagnosticsUri(#[source] url::ParseError),
+    #[error("LSP frame write timed out")]
+    WriteTimeout(#[source] tokio::time::error::Elapsed),
     #[error("write LSP frame: {0}")]
     FrameWrite(#[source] std::io::Error),
     #[error("flush LSP input: {0}")]

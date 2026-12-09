@@ -1,6 +1,7 @@
 //! One governed workspace tool for the language server's read-side operations.
-use super::{config, document, process, protocol, Settings};
+use super::{config, document_from_bytes, process, protocol, Settings};
 use crate::dogfood::tools::*;
+use crate::tools_local::filesystem::WorkspaceRead;
 use serde_json::Value;
 
 pub(in crate::dogfood::tools) const TOOL: &str = "lsp";
@@ -48,6 +49,8 @@ tool_arguments! {
 #[derive(Clone)]
 pub(in crate::dogfood::tools) struct Query {
     path: PathBuf,
+    relative: PathBuf,
+    workspace: Arc<WorkspaceRead>,
     operation: Action,
     position: Option<(u64, u64)>,
     launch: process::Launch,
@@ -89,6 +92,10 @@ pub(in crate::dogfood::tools) fn prepare(
         _ => return Err(NavigationError::PositionArguments),
     };
     let path = paths::resolve_existing_typed(root, args.path.as_str(), false)?;
+    let relative = crate::dogfood::authority_path::relative_checked(root, &path)
+        .map_err(NavigationError::WorkspaceRelative)?
+        .to_path_buf();
+    let workspace = Arc::new(WorkspaceRead::open(root).map_err(NavigationError::WorkspaceOpen)?);
     let settings = Settings::load(root, service)?;
     let (_, entry) = server(&settings, &path)?;
     let launch = process::Launch::resolve(root, service, credentials, entry)?;
@@ -108,6 +115,8 @@ pub(in crate::dogfood::tools) fn prepare(
     Ok(PreparedEffect {
         target: EffectTarget::Lsp(Query {
             path,
+            relative,
+            workspace,
             operation: args.operation,
             position,
             launch,
@@ -131,20 +140,21 @@ pub(in crate::dogfood::tools) async fn run(
     let service = service.to_path_buf();
     let credentials = credentials.to_vec();
     let (name, operation, launch, method) = tokio::task::spawn_blocking(move || {
-        let actual = paths::resolve_existing_typed(&check_root, &path_text(&query.path), false)?;
-        if actual != query.path {
+        if !query
+            .workspace
+            .still_at(&check_root)
+            .map_err(NavigationError::WorkspaceOpen)?
+        {
             return Err(NavigationError::AuthorityChanged);
         }
         let settings = Settings::load(&check_root, &service)?;
-        let (name, entry) = server(&settings, &actual)?;
+        let (name, entry) = server(&settings, &query.path)?;
         let launch = process::Launch::resolve(&check_root, &service, &credentials, entry)?;
         if launch != query.launch {
             return Err(NavigationError::AuthorityChanged);
         }
-        let bytes = crate::tools_local::filesystem::read_bounded_typed(&actual, DOCUMENT_BYTES)?;
-        let relative = crate::dogfood::authority_path::relative_checked(&check_root, &actual)
-            .map_err(NavigationError::WorkspaceRelative)?;
-        let source = document(&check_root, relative, &bytes, entry)?;
+        let bytes = query.workspace.read(&query.relative, DOCUMENT_BYTES)?;
+        let source = document_from_bytes(&check_root, &query.relative, &bytes, entry)?;
         if let Some((line, character)) = query.position {
             if !position_in_document(&source.text, line, character) {
                 return Err(NavigationError::PositionOutsideDocument);
@@ -243,6 +253,8 @@ pub(in crate::dogfood::tools) enum NavigationError {
     Resolve(#[from] paths::ResolveError),
     #[error("{0}")]
     WorkspaceRelative(#[source] crate::dogfood::authority_path::RelativePathError),
+    #[error("LSP workspace directory could not be opened")]
+    WorkspaceOpen(#[source] std::io::Error),
     #[error("{0}")]
     Read(#[from] crate::tools_local::filesystem::BoundedReadError),
     #[error("{0}")]

@@ -69,7 +69,12 @@ impl Launch {
         )
     }
 
-    async fn run(self, jobs: mpsc::Receiver<Job>, idle: Duration) -> Result<(), ProcessError> {
+    async fn run(
+        self,
+        jobs: mpsc::Receiver<Job>,
+        stop: watch::Receiver<bool>,
+        idle: Duration,
+    ) -> Result<(), ProcessError> {
         let mut command = tokio::process::Command::new(&self.program);
         #[cfg(unix)]
         if let Some(program) = self
@@ -102,8 +107,11 @@ impl Launch {
                 let (frames, receiver) = protocol::inbox();
                 tokio::select! {
                     biased;
-                    result = serve(stdin, receiver, &self, jobs, idle) => result,
-                    result = protocol::read_frames(stdout, frames) => result.map_err(SessionError::from),
+                    result = serve(stdin, receiver, &self, jobs, stop, idle) => result,
+                    result = async {
+                        protocol::read_frames(stdout, frames).await;
+                        std::future::pending().await
+                    } => result,
                     result = drain(stderr) => result,
                 }
             },
@@ -119,22 +127,28 @@ impl Launch {
 #[derive(Clone)]
 struct Worker {
     jobs: mpsc::Sender<Job>,
+    stop: watch::Sender<bool>,
     finished: watch::Receiver<Option<Arc<ProcessError>>>,
 }
 
 impl Worker {
     fn start(launch: Launch, idle: Duration) -> Self {
         let (jobs, incoming) = mpsc::channel(1);
+        let (stop, stopping) = watch::channel(false);
         let (completion, finished) = watch::channel(None);
         tokio::spawn(async move {
             let error = launch
-                .run(incoming, idle)
+                .run(incoming, stopping, idle)
                 .await
                 .err()
                 .unwrap_or(ProcessError::Closed);
             completion.send_replace(Some(Arc::new(error)));
         });
-        Self { jobs, finished }
+        Self {
+            jobs,
+            stop,
+            finished,
+        }
     }
 
     async fn outcome(&mut self) -> ProcessError {
@@ -152,7 +166,7 @@ impl Worker {
 struct Job {
     operation: protocol::Operation,
     deadline: Instant,
-    reply: oneshot::Sender<Value>,
+    reply: oneshot::Sender<protocol::Reply>,
 }
 
 impl Pool {
@@ -187,19 +201,22 @@ impl Pool {
         let workers = self
             .workers
             .lock()
-            .map_err(|_| ShutdownError::Lock)?
+            .map_err(|_| ShutdownCause::Lock)?
             .take()
             .unwrap_or_default();
         let completions: Vec<_> = workers
             .into_iter()
-            .map(|(_, worker)| worker.finished)
+            .map(|(_, worker)| {
+                worker.stop.send_replace(true);
+                worker.finished
+            })
             .collect();
         tokio::time::timeout(Duration::from_secs(9), async {
             let mut failure = None;
             for mut finished in completions {
                 while finished.borrow().is_none() {
                     if let Err(error) = finished.changed().await {
-                        failure.get_or_insert(ShutdownError::MissingReceipt(error));
+                        failure.get_or_insert(ShutdownCause::MissingReceipt(error));
                         break;
                     }
                 }
@@ -208,13 +225,14 @@ impl Pool {
                     .as_deref()
                     .and_then(ProcessError::unconfirmed_cleanup)
                 {
-                    failure.get_or_insert_with(|| ShutdownError::Cleanup(Arc::clone(cleanup)));
+                    failure.get_or_insert_with(|| ShutdownCause::Cleanup(Arc::clone(cleanup)));
                 }
             }
             failure.map_or(Ok(()), Err)
         })
         .await
-        .map_err(ShutdownError::Timeout)?
+        .map_err(ShutdownCause::Timeout)?
+        .map_err(ShutdownError::from)
     }
 
     pub(super) async fn request(
@@ -247,7 +265,7 @@ impl Pool {
                 }
             }
             match response.await {
-                Ok(value) => Ok(value),
+                Ok(result) => result.map_err(ProcessError::Request),
                 Err(_) => Err(worker.outcome().await),
             }
         };
@@ -268,45 +286,56 @@ async fn serve(
     frames: protocol::Inbox,
     launch: &Launch,
     mut jobs: mpsc::Receiver<Job>,
+    mut stop: watch::Receiver<bool>,
     idle_bound: Duration,
 ) -> Result<(), SessionError> {
     let mut connection =
         protocol::Connection::new(stdin, frames, &launch.root, &launch.initialization)?;
-    let mut first = true;
-    loop {
-        connection.reset_budget();
-        let idle = Instant::now() + idle_bound;
-        let mut job = loop {
-            let next = tokio::select! {
-                biased;
-                job = jobs.recv() => break job,
-                message = tokio::time::timeout_at(idle, connection.receive()) => message,
-            };
-            let Ok(message) = next else { break None };
-            tokio::time::timeout_at(idle, connection.unsolicited(&message?))
-                .await
-                .map_err(SessionError::TimedOut)??;
-        };
-        let Some(mut job) = job.take() else { break };
+    let mut initialized = false;
+    while let Some(mut job) = next_job(&mut connection, &mut jobs, &mut stop, idle_bound).await? {
         if job.reply.is_closed() || job.deadline <= Instant::now() {
             continue;
         }
-        let dialogue = async {
-            if first {
-                connection.initialize().await?;
-                first = false;
-            }
-            connection.execute(job.operation).await
+        connection.reset_budget();
+        if !initialized {
+            // Once begun, handshake bytes must be fully written or the
+            // connection cannot be reused. A caller's cancellation is local.
+            tokio::time::timeout(Duration::from_secs(8), connection.initialize())
+                .await
+                .map_err(SessionError::TimedOut)??;
+            initialized = true;
+        }
+        if job.reply.is_closed() || job.deadline <= Instant::now() {
+            continue;
+        }
+        let reply = {
+            let cancelled = async {
+                tokio::select! {
+                    () = job.reply.closed() => {}
+                    _ = stop.wait_for(|closed| *closed) => {}
+                }
+            };
+            tokio::pin!(cancelled);
+            connection
+                .execute(
+                    job.operation,
+                    protocol::RequestWait {
+                        deadline: job.deadline,
+                        cancelled: cancelled.as_mut(),
+                    },
+                )
+                .await?
         };
-        let value = tokio::select! {
-            result = tokio::time::timeout_at(job.deadline, dialogue) =>
-                result.map_err(SessionError::TimedOut)??,
-            _ = job.reply.closed() => return Err(SessionError::Abandoned),
-        };
-        let _abandoned = job.reply.send(value);
+        let _closed = job.reply.send(reply);
+        if let Some(error) = connection.take_close_error() {
+            return Err(error.into());
+        }
     }
     jobs.close();
-    if !first {
+    while let Ok(job) = jobs.try_recv() {
+        let _closed = job.reply.send(Err(protocol::RequestError::Cancelled));
+    }
+    if initialized {
         connection.reset_budget();
         tokio::time::timeout(SHUTDOWN, connection.shutdown())
             .await
@@ -315,10 +344,31 @@ async fn serve(
     Ok(())
 }
 
+async fn next_job(
+    connection: &mut protocol::Connection<'_>,
+    jobs: &mut mpsc::Receiver<Job>,
+    stop: &mut watch::Receiver<bool>,
+    idle_bound: Duration,
+) -> Result<Option<Job>, SessionError> {
+    let idle = Instant::now() + idle_bound;
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = stop.wait_for(|closed| *closed) => return Ok(None),
+            job = jobs.recv() => return Ok(job),
+            message = tokio::time::timeout_at(idle, connection.receive_idle()) => message,
+        };
+        let Ok(message) = next else {
+            return Ok(None);
+        };
+        tokio::time::timeout_at(idle, connection.unsolicited(&message?))
+            .await
+            .map_err(SessionError::TimedOut)??;
+    }
+}
+
 async fn drain(mut stream: impl AsyncRead + Unpin) -> Result<(), SessionError> {
     let mut buffer = [0; 4096];
-    let mut start = Instant::now();
-    let mut total = 0;
     loop {
         let count = stream
             .read(&mut buffer)
@@ -327,14 +377,9 @@ async fn drain(mut stream: impl AsyncRead + Unpin) -> Result<(), SessionError> {
         if count == 0 {
             return std::future::pending().await;
         }
-        if start.elapsed() >= Duration::from_secs(1) {
-            start = Instant::now();
-            total = 0;
-        }
-        total += count;
-        if total > 64 * 1024 {
-            return Err(SessionError::StderrBound);
-        }
+        // Server stderr is never retained or surfaced; noisy indexing
+        // cannot consume memory or terminate an otherwise healthy session.
+        tokio::task::yield_now().await;
     }
 }
 
@@ -385,6 +430,8 @@ pub(in crate::dogfood::tools) enum ProcessError {
     Cancelled,
     #[error("LSP request timed out")]
     Deadline(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Request(#[source] protocol::RequestError),
     #[error("LSP executable resolution task failed")]
     ResolveTask(#[source] tokio::task::JoinError),
     #[error("LSP returned an invalid diagnostics result")]
@@ -418,20 +465,20 @@ impl ProcessError {
 pub(in crate::dogfood::tools) enum SessionError {
     #[error("LSP stderr read failed")]
     StderrRead(#[source] std::io::Error),
-    #[error("LSP stderr exceeds 64 KiB per second; configure a quieter server")]
-    StderrBound,
     #[error("LSP request timed out")]
     TimedOut(#[source] tokio::time::error::Elapsed),
     #[error("LSP shutdown did not complete")]
     ShutdownTimeout(#[source] tokio::time::error::Elapsed),
-    #[error("LSP request receiver closed")]
-    Abandoned,
     #[error("{0}")]
     Protocol(#[from] protocol::ProtocolError),
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(in crate::dogfood) enum ShutdownError {
+#[error("{0}")]
+pub(crate) struct ShutdownError(#[from] ShutdownCause);
+
+#[derive(Debug, thiserror::Error)]
+enum ShutdownCause {
     #[error("LSP registry unavailable during shutdown")]
     Lock,
     #[error("LSP daemon did not report its shutdown outcome")]

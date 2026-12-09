@@ -288,6 +288,7 @@ mod codemode;
 mod description;
 mod diagnostics;
 use description::ToolDescription;
+pub(crate) use diagnostics::ShutdownError as LanguageServerShutdownError;
 pub(in crate::dogfood) mod coding;
 pub(super) mod image;
 mod terminal;

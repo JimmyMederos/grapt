@@ -13,10 +13,14 @@ def publish(document, items, version):
         params['version'] = version
     send(dict(method='textDocument/publishDiagnostics', params=params))
 def record(name, obj):
-    with open(os.environ[name], 'a', encoding='utf-8') as marker:
+    path = os.environ.get(name)
+    if path is None:
+        return
+    with open(path, 'a', encoding='utf-8') as marker:
         marker.write(json.dumps(dict(pid=os.getpid(), **obj)) + '\n')
 document = None
 saw_graceful = False
+pending = None
 while True:
     headers = {}
     while True:
@@ -29,7 +33,9 @@ while True:
         headers[key.lower()] = value.strip()
     message = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
     method = message.get('method')
-    if method == 'initialize':
+    if method is None and message.get('id') == 'fixture-registration':
+        record('LSP_EVENTS', dict(event='registration', response=message))
+    elif method == 'initialize':
         assert message['id'] == 1
         record('LSP_STARTS', {})
         send(dict(id=1, result=dict(capabilities=dict(textDocumentSync=1))))
@@ -50,12 +56,31 @@ while True:
             start=dict(line=0, character=0), end=dict(line=0, character=1)))
         if text.startswith('invalid'):
             item['range']['start']['character'] = 2
+        if text == 'register':
+            send(dict(id='fixture-registration', method='client/registerCapability',
+                      params=dict(registrations=[dict(id='ignored', method='textDocument/hover')])))
+        if text == 'mixed':
+            publish(document, [dict(item, message='unversioned distractor')], None)
         if text.startswith('stale'):
             publish(document, [dict(item, message='must-not-surface')], version - 1)
         publish(document, [] if text.startswith('clean') else [item],
                 None if text.startswith('unversioned') else version)
+    elif method == '$/cancelRequest':
+        cancelled = message['params']['id']
+        assert pending == cancelled
+        record('LSP_EVENTS', dict(event='cancel', id=cancelled))
+        send(dict(id=cancelled, result=dict(contents='late response')))
+        pending = None
     elif method in ('textDocument/definition', 'textDocument/references',
                     'textDocument/hover', 'textDocument/documentSymbol'):
+        text = document['text']
+        if text == 'wait-for-cancel':
+            pending = message['id']
+            record('LSP_EVENTS', dict(event='waiting', id=pending))
+            continue
+        if text == 'rpc-error':
+            send(dict(id=message['id'], error=dict(code=-32601, message='fixture refuses method')))
+            continue
         point = dict(line=0, character=0)
         span = dict(start=point, end=point)
         location = dict(uri=document['uri'], range=span)
@@ -69,6 +94,14 @@ while True:
         else:
             result = [dict(name='probe', kind=13, range=span, selectionRange=span)]
         send(dict(id=message['id'], result=result))
+        if text == 'reply-and-eof':
+            os._exit(0)
+        if text == 'idle-flood':
+            for index in range(1024):
+                send(dict(method='$/progress', params=dict(token=1, value=dict(kind='report', message=str(index)))))
+            sys.stderr.buffer.write(b'fixture noise\n' * 6000)
+            sys.stderr.buffer.flush()
+            record('LSP_EVENTS', dict(event='flood', frames=1024))
     elif method == 'shutdown':
         assert message['id'] == 2
         send(dict(id=2, result=None))

@@ -19,6 +19,7 @@ fn fixture(root: &Path) -> Result<config::Entry, Box<dyn Error>> {
         environment: [
             ("LSP_STARTS", "starts"),
             ("LSP_OPENS", "opens"),
+            ("LSP_EVENTS", "events"),
             ("LSP_EXIT_MARKER", "exits"),
         ]
         .into_iter()
@@ -199,4 +200,121 @@ async fn rust_analyzer_document_symbols_when_installed() -> Result<(), Box<dyn E
     assert!(symbols.to_string().contains("visible_symbol"), "{symbols}");
     pool.shutdown().await?;
     Ok(())
+}
+
+fn hover(
+    root: &Path,
+    entry: &config::Entry,
+    text: &[u8],
+) -> Result<protocol::Operation, Box<dyn Error>> {
+    let path = Path::new("unit.lsp");
+    std::fs::write(root.join(path), text)?;
+    Ok(protocol::Operation::Navigation {
+        document: document(root, path, text, entry)?,
+        method: "textDocument/hover",
+        position: Some((0, 0)),
+    })
+}
+
+#[tokio::test]
+async fn drains_idle_progress_and_delivers_complete_reply_before_eof() -> Result<(), Box<dyn Error>>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let pool = Pool::default();
+    let first = call(&pool, &launch, hover(&root, &entry, b"idle-flood")?).await?;
+    assert_eq!(first["contents"]["value"], "idle-flood");
+    wait_for_server_event(&root).await?;
+    let result = call(&pool, &launch, hover(&root, &entry, b"reply-and-eof")?).await?;
+    assert_eq!(result["contents"]["value"], "reply-and-eof");
+    pool.shutdown().await?;
+    assert_eq!(
+        std::fs::read_to_string(root.join("starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    assert_absent(&root, 0)
+}
+
+#[tokio::test]
+async fn diagnostics_prefer_matching_versions_and_keep_unversioned_repeats(
+) -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let pool = Pool::default();
+    for text in [
+        "unversioned first",
+        "unversioned again",
+        "mixed",
+        "stale",
+        "register",
+    ] {
+        let results = call(&pool, &launch, diagnostic(&root, &entry, text.as_bytes())?).await?;
+        assert_eq!(results[0]["items"][0]["message"], text, "{results}");
+        assert_eq!(results[0]["versioned"], !text.starts_with("unversioned"));
+    }
+    pool.shutdown().await?;
+    let event: Value = serde_json::from_str(std::fs::read_to_string(root.join("events"))?.trim())?;
+    assert_eq!(event["response"]["error"]["code"], -32601);
+    assert_eq!(
+        std::fs::read_to_string(root.join("starts"))?
+            .lines()
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+async fn wait_for_server_event(root: &Path) -> Result<(), Box<dyn Error>> {
+    let events = root.join("events");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !events.try_exists()? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::io::Result::Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_cancels_active_and_queued_jobs() -> Result<(), Box<dyn Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let entry = fixture(&root)?;
+    let launch = Launch::resolve(&root, &root, &[], &entry)?;
+    let pool = Pool::default();
+    let worker = pool.worker(launch)?;
+    let submit = |text| -> Result<_, Box<dyn Error>> {
+        let (reply, response) = oneshot::channel();
+        worker
+            .jobs
+            .try_send(Job {
+                operation: hover(&root, &entry, text)?,
+                deadline: Instant::now() + Duration::from_secs(8),
+                reply,
+            })
+            .map_err(|_| "could not queue fixture job")?;
+        Ok(response)
+    };
+    let active = submit(b"wait-for-cancel")?;
+    wait_for_server_event(&root).await?;
+    let queued = submit(b"queued")?;
+    pool.shutdown().await?;
+    for response in [active, queued] {
+        assert!(matches!(
+            response.await?,
+            Err(protocol::RequestError::Cancelled)
+        ));
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("opens"))?.lines().count(),
+        1
+    );
+    assert_absent(&root, 0)
 }
