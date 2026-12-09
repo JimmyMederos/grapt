@@ -225,17 +225,9 @@ impl InspectionLayout {
         Ok(resolved)
     }
 
-    /// Snapshot the index through the same guarded file access as the checkout
-    /// registration. A newly initialized checkout may have no index.
-    pub fn read_index(&self) -> Result<Option<Vec<u8>>, WorktreeError> {
-        let index = Path::new("index");
-        match std::fs::symlink_metadata(self.git_dir.join(index)) {
-            Ok(_) => crate::guarded::read(&self.git_dir, index, 64 * 1024 * 1024).map(Some),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(WorktreeError::NotStarted(format!(
-                "cannot inspect Git index: {error}"
-            ))),
-        }
+    /// Read the bounded, inert Git metadata needed by an isolated inspection.
+    pub fn read_inspection_data(&self) -> Result<Vec<(PathBuf, Vec<u8>)>, WorktreeError> {
+        crate::guarded::read_inspection_data(&self.git_dir, &self.common_dir)
     }
 }
 

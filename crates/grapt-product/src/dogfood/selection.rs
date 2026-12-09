@@ -273,17 +273,34 @@ pub(crate) fn preset(
     })
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Wait for the Session to finish its current work before changing mode: {0}")]
-struct ModeChangeRefusal(#[source] super::wake_custody::WakeError);
+fn mode_change_refusal(
+    error: super::wake_custody::IdleReservationError,
+) -> SessionLookupApplicationError {
+    use super::wake_custody::IdleReservationError;
+    use super::wire_dto::static_dto;
+    use grapt_api::u3a::{SESSION_MODE_BUSY_KIND, SESSION_MODE_CAPACITY_KIND};
+    use tokio::sync::TryAcquireError;
 
-fn mode_change_refusal(error: super::wake_custody::WakeError) -> SessionLookupApplicationError {
-    use super::wire_dto::{bounded_message, static_dto};
+    let (kind, message) = match error {
+        IdleReservationError::ServiceCapacity => (
+            SESSION_MODE_CAPACITY_KIND,
+            "The service is at Session capacity. Retry the mode change shortly.",
+        ),
+        IdleReservationError::Stopping
+        | IdleReservationError::AdmittedWork
+        | IdleReservationError::Permits(TryAcquireError::NoPermits) => (
+            SESSION_MODE_BUSY_KIND,
+            "Wait for the Session to finish its current work before changing mode.",
+        ),
+        IdleReservationError::Permits(TryAcquireError::Closed) => {
+            return SessionLookupApplicationError::InvalidRequest(invalid(error));
+        }
+    };
     SessionLookupApplicationError::InvalidRequest(static_dto(json!({
         "_tag": "InvalidRequestError",
-        "kind": grapt_api::u3a::SESSION_MODE_BUSY_KIND,
+        "kind": kind,
         "field": "mode",
-        "message": bounded_message(ModeChangeRefusal(error)),
+        "message": message,
     })))
 }
 
@@ -366,4 +383,42 @@ mod agent_inventory_tests {
             "the witness agent must be present exactly in test-kit builds"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mode_refusal_distinguishes_service_capacity_from_session_activity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use super::wake_custody::{IdleReservationError, WakeSlots, MAX_ACTIVE_EXECUTIONS};
+
+    let slots = WakeSlots::default();
+    let mut reservations = Vec::new();
+    for index in 0..2 * MAX_ACTIVE_EXECUTIONS {
+        let session = format!("ses_mode_capacity_{index}").parse()?;
+        reservations.push(slots.reserve_idle(&session)?);
+    }
+    let idle = "ses_mode_capacity_idle".parse()?;
+    let Err(error @ IdleReservationError::ServiceCapacity) = slots.reserve_idle(&idle) else {
+        return Err("the idle session should hit service capacity".into());
+    };
+    let SessionLookupApplicationError::InvalidRequest(body) = mode_change_refusal(error) else {
+        return Err("mode refusal should use the invalid request envelope".into());
+    };
+    assert_eq!(
+        body.kind().as_value().map(|kind| kind.as_str()),
+        Some("session-mode-capacity")
+    );
+    drop(reservations);
+    let _admitted = slots.reserve(&idle)?;
+    let Err(error @ IdleReservationError::AdmittedWork) = slots.reserve_idle(&idle) else {
+        return Err("the session should now have admitted work".into());
+    };
+    let SessionLookupApplicationError::InvalidRequest(body) = mode_change_refusal(error) else {
+        return Err("mode refusal should use the invalid request envelope".into());
+    };
+    assert_eq!(
+        body.kind().as_value().map(|kind| kind.as_str()),
+        Some("session-mode-busy")
+    );
+    Ok(())
 }

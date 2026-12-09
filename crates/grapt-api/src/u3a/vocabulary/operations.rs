@@ -129,6 +129,9 @@ closed_object! { pub struct SessionPresetResponseDto => "inline:session-preset-r
 /// The Session has admitted work and its execution mode cannot change yet.
 pub const SESSION_MODE_BUSY_KIND: &str = "session-mode-busy";
 
+/// The service cannot reserve custody to change the Session mode.
+pub const SESSION_MODE_CAPACITY_KIND: &str = "session-mode-capacity";
+
 closed_object! { pub struct SessionPresetSelectDto => "inline:session-preset-select" {
     required preset: DtoString => "preset",
 }}

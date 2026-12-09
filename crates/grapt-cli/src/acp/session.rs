@@ -705,21 +705,22 @@ fn nullable_string<'a>(value: &'a Value, key: &'static str) -> Result<Option<&'a
 }
 
 fn mode_remote(error: crate::ApiClientError) -> RpcFault {
-    let busy = matches!(
-        &error,
+    let body = match &error {
         crate::ApiClientError::StatusDetail { status, detail }
-            if *status == http::StatusCode::BAD_REQUEST
-                && serde_json::from_str::<grapt_api::u3a::InvalidRequestErrorDto>(detail)
-                    .is_ok_and(|body| {
-                        body.kind().as_value().is_some_and(|kind| {
-                            kind.as_str() == grapt_api::u3a::SESSION_MODE_BUSY_KIND
-                        })
-                    })
-    );
-    if busy {
-        RpcFault::session_mode_busy()
-    } else {
-        remote(error)
+            if *status == http::StatusCode::BAD_REQUEST =>
+        {
+            serde_json::from_str::<grapt_api::u3a::InvalidRequestErrorDto>(detail).ok()
+        }
+        _ => None,
+    };
+    let kind = body
+        .as_ref()
+        .and_then(|body| body.kind().as_value())
+        .map(|kind| kind.as_str());
+    match kind {
+        Some(grapt_api::u3a::SESSION_MODE_BUSY_KIND) => RpcFault::session_mode_busy(),
+        Some(grapt_api::u3a::SESSION_MODE_CAPACITY_KIND) => RpcFault::session_mode_capacity(),
+        Some(_) | None => remote(error),
     }
 }
 
@@ -733,6 +734,24 @@ mod tests {
     use crate::client::route;
     use grapt_client::contract::Operation;
     use serde_json::json;
+
+    #[test]
+    fn mode_refusal_maps_service_capacity_to_its_own_wire_reason() {
+        let fault = super::mode_remote(crate::ApiClientError::StatusDetail {
+            status: http::StatusCode::BAD_REQUEST,
+            detail: json!({
+                "_tag": "InvalidRequestError",
+                "kind": "session-mode-capacity",
+                "field": "mode",
+                "message": "Retry the mode change shortly.",
+            })
+            .to_string(),
+        });
+        let value = fault.value();
+        assert_eq!(value["code"], -32000);
+        assert_eq!(value["data"]["reason"], "session-mode-capacity");
+        assert!(fault.message.contains("Retry"));
+    }
 
     #[test]
     fn acp_mcp_servers_translate_both_supported_shapes_and_escape_names() {

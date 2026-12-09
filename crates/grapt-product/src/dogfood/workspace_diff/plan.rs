@@ -213,8 +213,9 @@ impl Head {
             (None, None) => return Err(GitInspectionError::Head),
         };
         std::fs::write(root.join("HEAD"), head)?;
-        if let Some(index) = layout.read_index()? {
-            std::fs::write(root.join("index"), index)?;
+        std::fs::create_dir(root.join("info"))?;
+        for (path, bytes) in layout.read_inspection_data()? {
+            std::fs::write(root.join(path), bytes)?;
         }
         Ok(scratch)
     }
