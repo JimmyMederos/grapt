@@ -581,20 +581,3 @@ fn retired_catalog_text_waits_through_stale_and_failed_barriers() -> Result {
     }
     Ok(())
 }
-
-#[test]
-fn a_refused_attachment_reaches_the_backend_with_its_typed_cause() {
-    use std::error::Error as _;
-
-    let refusal = ReplacementError::Attach(crate::service::AttachError::OtherProduct);
-    assert_eq!(
-        refusal.to_string(),
-        "transport temporarily unavailable: ready service differs from the launcher-selected product"
-    );
-    assert!(matches!(
-        refusal
-            .source()
-            .and_then(|source| source.downcast_ref::<crate::service::AttachError>()),
-        Some(crate::service::AttachError::OtherProduct)
-    ));
-}

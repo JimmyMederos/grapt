@@ -14,6 +14,10 @@ struct State {
     dropped: Vec<Operation>,
     /// Operations whose next request is refused with a 503, never applied.
     refused: Vec<Operation>,
+    /// Refusals the client read to the end and closed.
+    refusals_read: usize,
+    /// Every request the service received, by operation and path.
+    seen: Vec<(Operation, String)>,
     calls: [usize; 17],
 }
 #[derive(Default)]
@@ -87,6 +91,28 @@ impl Gate {
             .iter()
             .position(|refused| *refused == operation);
         Ok(at.map(|at| state.refused.remove(at)).is_some())
+    }
+    pub fn refusal_read(&self) -> Result {
+        self.state.lock().map_err(|_| "gate lock")?.refusals_read += 1;
+        Ok(())
+    }
+    pub fn refusals_read(&self) -> Result<usize> {
+        Ok(self.state.lock().map_err(|_| "gate lock")?.refusals_read)
+    }
+    pub fn saw(&self, operation: Operation, path: &str) -> Result {
+        let mut state = self.state.lock().map_err(|_| "gate lock")?;
+        if state.seen.len() < 4096 {
+            state.seen.push((operation, path.to_owned()));
+        }
+        Ok(())
+    }
+    /// Whether the service received a request `accept` matches.
+    pub fn requested(&self, accept: impl Fn(Operation, &str) -> bool) -> Result<bool> {
+        let state = self.state.lock().map_err(|_| "gate lock")?;
+        Ok(state
+            .seen
+            .iter()
+            .any(|(operation, path)| accept(*operation, path)))
     }
     pub fn permit_timed_out_answer(&self) -> Result {
         self.state.lock().map_err(|_| "gate lock")?.allow_expired = true;

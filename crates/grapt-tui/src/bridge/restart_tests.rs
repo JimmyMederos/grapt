@@ -328,3 +328,39 @@ fn installation_fences_a_stop_peer_taken_before_a_gap_driven_replacement() -> Re
     bridge.stop_peer()?.verify()?;
     Ok(())
 }
+
+#[test]
+fn a_refused_replacement_reaches_the_backend_with_its_typed_attach_error() -> Result {
+    use std::error::Error as _;
+
+    let profile = Profile::new()?;
+    let mut old = Peer::start("old")?;
+    profile.publish(&old, false)?;
+    let mut bridge = opened(&profile)?;
+    old.close()?;
+    closed(&mut bridge);
+    // The reader's next attachment cannot read the readiness record.
+    fs::remove_file(profile.0.join("serve-ready.json"))?;
+    bridge.request_replacement()?;
+    let mut barrier = None;
+    until(|| match bridge.frames.try_recv() {
+        Ok(Delivery::Replacement(result, _)) => {
+            barrier = Some(result);
+            true
+        }
+        Ok(Delivery::Frame(_) | Delivery::Stale) | Err(_) => false,
+    });
+    let Some(Err(refusal)) = barrier else {
+        return Err("the reader delivered no refused replacement".into());
+    };
+    assert!(matches!(refusal, ReplacementError::Attach(_)));
+    assert!(refusal
+        .to_string()
+        .starts_with("transport temporarily unavailable: "));
+    let cause = refusal
+        .source()
+        .and_then(|source| source.downcast_ref::<crate::service::AttachError>())
+        .ok_or("the barrier lost its attach error")?;
+    assert!(matches!(cause, crate::service::AttachError::Record(_)));
+    Ok(())
+}
