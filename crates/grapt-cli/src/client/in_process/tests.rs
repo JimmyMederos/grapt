@@ -1,6 +1,6 @@
 //! A call's own read limit holds in process, and a refusal past it keeps its
 //! status.
-use std::sync::Arc;
+use std::{error::Error, sync::Arc};
 
 use grapt_api::auth::{AuthenticationPolicyVersion, SubjectId};
 use grapt_api::auth_basic::BasicAuthVerifier;
@@ -90,4 +90,20 @@ async fn a_reply_past_its_limit_is_refused_and_a_refusal_keeps_its_status() -> T
         Err(ApiClientError::Status(StatusCode::BAD_GATEWAY))
     ));
     Ok(())
+}
+
+#[test]
+fn an_unreadable_refusal_keeps_its_cli_status_and_cause() {
+    let old = ApiClientError::Status(StatusCode::UNAUTHORIZED);
+    let err = super::refused(grapt_api::LocalError::RefusalUnread {
+        status: 401,
+        source: Box::new(grapt_api::LocalError::TimedOut),
+    });
+    assert_eq!(err.to_string(), old.to_string());
+    assert_eq!(err.exit_class(), old.exit_class());
+    assert_eq!(
+        err.source()
+            .and_then(|cause| cause.downcast_ref::<grapt_api::LocalError>()),
+        Some(&grapt_api::LocalError::TimedOut)
+    );
 }

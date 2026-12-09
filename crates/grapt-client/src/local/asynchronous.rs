@@ -130,7 +130,7 @@ impl LocalEvents {
             }
             Ok(StreamRead::Failed(reason)) => {
                 self.stream = None;
-                Err(LocalError::Failed(reason))
+                Err(LocalError::StreamFailed(Box::new(reason)))
             }
             Err(_) => {
                 self.stream = None;

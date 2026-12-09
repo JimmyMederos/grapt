@@ -3,7 +3,7 @@
 use grapt_types::{MessageId, SessionId, ToolCallId};
 use serde_json::{json, Value};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AgentMessageError {
     #[error("agent message has no input")]
     MissingInput,
@@ -27,12 +27,6 @@ pub enum AgentMessageError {
     SenderIdentity(#[source] grapt_types::IdError),
 }
 
-impl From<AgentMessageError> for String {
-    fn from(error: AgentMessageError) -> Self {
-        error.to_string()
-    }
-}
-
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SOURCE_BYTES: usize = MAX_TEXT_BYTES * 6 + 4096;
 
@@ -53,11 +47,7 @@ impl AgentMessage {
                     "callID":self.call.as_str(), "text":self.text}}})
     }
 
-    pub fn decode(data: &Value) -> Result<Self, String> {
-        Self::decode_typed(data).map_err(String::from)
-    }
-
-    pub fn decode_typed(data: &Value) -> Result<Self, AgentMessageError> {
+    pub fn decode(data: &Value) -> Result<Self, AgentMessageError> {
         let closed = |value: &Value, fields: &[&str]| {
             value.as_object().is_some_and(|object| {
                 object.len() == fields.len()
@@ -117,23 +107,32 @@ mod tests {
         let data = json!({"sessionID":"ses_target", "inputID":"msg_mail",
             "input":{"type":"agent-message", "rustAuthorized":true,
                 "data":{"senderSessionID":"ses_sender", "callID":"call_mail", "text":"quoted mail"}}});
-        assert_eq!(AgentMessage::decode_typed(&data)?.encode(), data);
-        for field in ["senderSessionID", "callID", "text"] {
+        assert_eq!(AgentMessage::decode(&data)?.encode(), data);
+        let mut bad_identity = data.clone();
+        bad_identity["sessionID"] = json!("msg_foreign");
+        let error = AgentMessage::decode(&bad_identity)
+            .err()
+            .ok_or("accepted foreign identity")?;
+        assert!(std::error::Error::source(&error)
+            .is_some_and(|cause| cause.is::<grapt_types::IdError>()));
+        for (field, value) in [
+            ("senderSessionID", Value::Null),
+            ("callID", Value::Null),
+            ("text", Value::Null),
+            ("role", json!("user")),
+            ("text", json!(" ")),
+            ("text", json!("x".repeat(MAX_TEXT_BYTES + 1))),
+        ] {
             let mut bad = data.clone();
-            bad["input"]["data"][field] = Value::Null;
-            assert!(AgentMessage::decode_typed(&bad).is_err());
+            bad["input"]["data"][field] = value;
+            assert!(
+                AgentMessage::decode(&bad).is_err(),
+                "accepted invalid {field}"
+            );
         }
-        let mut unsigned = data.clone();
+        let mut unsigned = data;
         unsigned["input"]["rustAuthorized"] = json!(false);
-        assert!(AgentMessage::decode_typed(&unsigned).is_err());
-        let mut unknown = data.clone();
-        unknown["input"]["data"]["role"] = json!("user");
-        assert!(AgentMessage::decode_typed(&unknown).is_err());
-        for text in [" ".to_owned(), "x".repeat(MAX_TEXT_BYTES + 1)] {
-            let mut bad = data.clone();
-            bad["input"]["data"]["text"] = json!(text);
-            assert!(AgentMessage::decode_typed(&bad).is_err());
-        }
+        assert!(AgentMessage::decode(&unsigned).is_err());
         Ok(())
     }
 }

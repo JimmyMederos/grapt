@@ -166,8 +166,8 @@ impl PluginHost for NoopHost {
         _context: &PluginHostContext,
         _operation: HostOperation,
         _payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        Err("the envelope witness performs no host calls".to_owned())
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err("the envelope witness performs no host calls".into())
     }
 }
 

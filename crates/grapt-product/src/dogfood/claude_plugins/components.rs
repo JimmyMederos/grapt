@@ -505,7 +505,7 @@ pub(super) fn activate_skill_from_sources(
                     .as_str()
                     .ok_or(CatalogError::ProjectAbsent)?,
             };
-            return grapt_plugin::claude::prompt::expand(&prompt.body, arguments, &context)
+            return grapt_plugin::claude::prompt::expand_typed(&prompt.body, arguments, &context)
                 .map(Some)
                 .map_err(CatalogError::PromptExpansion);
         }

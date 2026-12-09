@@ -115,6 +115,8 @@ pub enum CodexError {
     ClientBuild { reason: String },
     #[error("the request could not be serialized: {reason}")]
     RequestBuild { reason: String },
+    #[error("the request could not be serialized: {0}")]
+    RequestProjection(#[source] crate::RequestEncodingError),
     /// Contract rule 1: one PhysicalAttempt performs exactly one provider
     /// stream call. An id that is **currently streaming** is refused rather
     /// than silently opening a second socket under one identity.

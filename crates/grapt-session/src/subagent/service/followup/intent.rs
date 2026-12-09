@@ -92,7 +92,7 @@ pub(super) fn read(
             context: "followup mail: ",
             source,
         })?;
-    let mail = AgentMessage::decode(&data).map_err(refused)?;
+    let mail = AgentMessage::decode(&data).map_err(SubagentError::FollowupMessageDecode)?;
     let source = crate::subagent::service::message::source(conn, &sender, &call, "followup_task")?;
     if mail.session != child
         || mail.sender != sender
@@ -264,8 +264,8 @@ pub(super) fn captured(
         &raw.ok_or_else(|| refused("followup capture exceeds its read bound"))?,
     )
     .map_err(|error| refused(format!("followup capture: {error}")))?;
-    let capture =
-        grapt_store::operation_mail::OperationMailPresented::decode(&value).map_err(refused)?;
+    let capture = grapt_store::operation_mail::OperationMailPresented::decode(&value)
+        .map_err(SubagentError::FollowupPresentationDecode)?;
     if capture.session != intent.child
         || capture.input != intent.receipt.message
         || capture.source_seq.value() != intent.receipt.seq

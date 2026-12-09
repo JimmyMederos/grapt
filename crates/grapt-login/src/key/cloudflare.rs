@@ -57,7 +57,9 @@ pub async fn verify(
     if listing.is_empty() || listing.len() > 4 * 1024 * 1024 {
         return Err(KeyError::Invalid);
     }
-    let model = scope.wire_model(&model).map_err(|_| KeyError::Invalid)?;
+    let model = scope
+        .wire_model(&model)
+        .map_err(KeyError::CloudflareModel)?;
     let binding =
         DestinationBinding::key(ApiDestination::parse(base).map_err(|_| KeyError::Invalid)?);
     let url = format!("{base}{}", scope.request_path());

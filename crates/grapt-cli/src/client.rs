@@ -796,6 +796,7 @@ fn transport_failure(error: &ApiClientError) -> Option<(String, bool, bool)> {
             local @ (grapt_api::LocalError::TimedOut
             | grapt_api::LocalError::Dropped
             | grapt_api::LocalError::Failed(_)
+            | grapt_api::LocalError::StreamFailed(_)
             | grapt_api::LocalError::Releasing),
         ) => Some((
             local.to_string(),

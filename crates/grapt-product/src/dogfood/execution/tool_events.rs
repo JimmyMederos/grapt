@@ -35,7 +35,7 @@ pub(super) enum ToolPublicationError {
     #[error("{0}")]
     Dto(&'static str),
     #[error("{0}")]
-    Called(String),
+    Called(#[source] grapt_api::u3a::ToolCalledError),
     #[error("{0}")]
     Publish(#[from] grapt_api::SseError),
     #[error("{0}")]

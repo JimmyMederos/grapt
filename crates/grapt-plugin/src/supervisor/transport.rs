@@ -14,6 +14,20 @@ use super::*;
 use crate::error::BridgeError;
 use crate::protocol::{HostRequest, Response};
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HostRequestError {
+    #[error("{0}")]
+    Network(#[source] crate::error::NetworkError),
+    #[error("{0}")]
+    Context(#[source] BridgeError),
+    #[error("{0}")]
+    Operation(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("plugin host request queue bound is exhausted")]
+    QueueBound,
+    #[error("plugin host response exceeds the frame bound")]
+    ResponseBound,
+}
+
 type Reply = Result<Response, PluginError>;
 const WRITE_BUDGET: Duration = Duration::from_secs(5);
 
@@ -243,16 +257,11 @@ impl Channel {
         Ok(())
     }
 
-    /// The host-error `outcome` is wire payload: its `Err` text is
-    /// serialized verbatim (bounded to 4096 bytes) into the bridge's
-    /// host-response frame, so this seam is deliberately a plain string.
-    /// Typed broker and host-context failures render to their exact
-    /// diagnostics at `serve_host_request`, the one place the wire shape
-    /// is decided.
+    /// Render host failures into the bounded host-response wire diagnostic.
     pub(super) fn write_host_response(
         &self,
         correlation: u64,
-        outcome: Result<Value, String>,
+        outcome: Result<Value, HostRequestError>,
     ) -> Result<(), PluginError> {
         let payload = match outcome {
             Ok(payload) => HostResponsePayload {
@@ -263,7 +272,7 @@ impl Channel {
             Err(error) => HostResponsePayload {
                 outcome: "error",
                 payload: Value::Null,
-                error: Some(error.chars().take(4096).collect()),
+                error: Some(error.to_string().chars().take(4096).collect()),
             },
         };
         let response = HostResponse {
@@ -276,10 +285,7 @@ impl Channel {
         let bytes = serde_json::to_vec(&response)
             .map_err(|error| PluginError::Protocol(error.to_string()))?;
         if response.payload.outcome == "ok" && bytes.len().saturating_add(1) > self.frame_bytes {
-            return self.write_host_response(
-                correlation,
-                Err("plugin host response exceeds the frame bound".to_owned()),
-            );
+            return self.write_host_response(correlation, Err(HostRequestError::ResponseBound));
         }
         let stage = "plugin host response";
         let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
@@ -516,12 +522,7 @@ impl PluginProcess {
         };
         if let Some(request) = refused {
             self.channel()
-                .write_host_response(
-                    request.correlation,
-                    // The queue bound is wire payload: the bridge learns its
-                    // host request was refused by this exact text.
-                    Err("plugin host request queue bound is exhausted".to_owned()),
-                )
+                .write_host_response(request.correlation, Err(HostRequestError::QueueBound))
                 .map_err(|error| BridgeError::HostResponse(Box::new(error)))?;
         }
         Ok(())

@@ -737,6 +737,10 @@ impl AcpService {
             // approver): the reply has nothing left to decide.
             Err(
                 ApiClientError::Status(StatusCode::CONFLICT)
+                | ApiClientError::LocalStatus {
+                    status: StatusCode::CONFLICT,
+                    ..
+                }
                 | ApiClientError::StatusDetail {
                     status: StatusCode::CONFLICT,
                     ..

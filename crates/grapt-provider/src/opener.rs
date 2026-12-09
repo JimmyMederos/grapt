@@ -99,6 +99,7 @@ pub enum AttemptOpenRefusal {
     #[error("staging refused: {error}")]
     Staging {
         custody: Box<AttemptCustody>,
+        #[source]
         error: CodexError,
     },
     /// The injected credential's placement cannot authenticate this family —

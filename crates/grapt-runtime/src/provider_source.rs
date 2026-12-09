@@ -333,9 +333,9 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
                 })
             }
             Err(refusal) => {
-                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenRefused {
-                    detail: refusal.to_string(),
-                })
+                return AttemptPreparation::refused(AttemptAdmissionRefusal::OpenFailure(
+                    refusal.into(),
+                ))
             }
         };
 
