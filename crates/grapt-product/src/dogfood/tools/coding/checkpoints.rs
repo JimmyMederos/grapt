@@ -51,12 +51,14 @@ pub(in crate::dogfood::tools) fn without_undo(output: Vec<u8>) -> Result<Vec<u8>
             );
         serde_json::to_vec(&value).map_err(|error| error.to_string())
     };
-    annotate().map_err(|error| EffectFailure {
-        reason: ToolFailureReason::EffectUnknown,
-        detail: format!(
-            "File effect completed, but its undo-unavailable annotation failed: {error}. \
-             Inspect files before retrying; file undo is unavailable in ephemeral sessions."
-        ),
+    annotate().map_err(|error| {
+        EffectFailure::new(
+            ToolFailureReason::EffectUnknown,
+            format!(
+                "File effect completed, but its undo-unavailable annotation failed: {error}. \
+                 Inspect files before retrying; file undo is unavailable in ephemeral sessions."
+            ),
+        )
     })
 }
 
@@ -362,8 +364,10 @@ async fn finish(
     };
     // The original receipt commits before any plugin presentation hook runs.
     if let Err(error) = receipts::record(&context, &receipt, publication).await {
-        return Err(EffectFailure { reason:ToolFailureReason::EffectUnknown,
-            detail:format!("File effects may have applied, but their original receipt could not commit: {error}. Inspect files before continuing.") });
+        return Err(EffectFailure::new(
+            ToolFailureReason::EffectUnknown,
+            format!("File effects may have applied, but their original receipt could not commit: {error}. Inspect files before continuing."),
+        ));
     }
     let output = execution.output.map_err(EffectFailure::from)?;
     match receipt.unavailable {

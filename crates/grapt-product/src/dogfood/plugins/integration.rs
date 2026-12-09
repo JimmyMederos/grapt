@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use grapt_platform::{IntegrationCredentialAuthority, IntegrationCredentialOwner};
-use grapt_plugin::{CallAuthority, HostOperation, PluginGenerationId, PluginHostContext};
+use grapt_plugin::{CallAuthority, PluginGenerationId, PluginHostContext};
 use grapt_types::{ClockAuthority as _, IdAuthority as _, Secret};
 use serde_json::{json, Value};
 
@@ -49,7 +49,7 @@ enum OauthState {
     PendingCode { callback: u64 },
     Completing,
     Complete,
-    Failed { message: String },
+    Failed { message: Box<str> },
     Expired,
 }
 
@@ -68,7 +68,7 @@ struct CommandAttempt {
 enum CommandState {
     Pending,
     Complete,
-    Failed { message: String },
+    Failed { error: IntegrationError },
     Expired,
 }
 
@@ -95,13 +95,13 @@ fn now(application: &ServerApplication) -> i64 {
     application.clock.now().as_millis()
 }
 
-fn expiry(created: i64, requested: Option<i64>) -> Result<i64, String> {
+fn expiry(created: i64, requested: Option<i64>) -> Result<i64, IntegrationError> {
     let default = created
         .checked_add(ATTEMPT_LIFETIME_MS)
-        .ok_or_else(|| "integration attempt expiry overflowed".to_owned())?;
+        .ok_or(IntegrationError::ExpiryOverflow)?;
     let maximum = created
         .checked_add(MAX_PROVIDER_LIFETIME_MS)
-        .ok_or_else(|| "integration attempt expiry overflowed".to_owned())?;
+        .ok_or(IntegrationError::ExpiryOverflow)?;
     Ok(requested
         .filter(|value| *value > created && *value <= maximum)
         .unwrap_or(default))
@@ -111,36 +111,39 @@ fn mint(application: &ServerApplication, prefix: &str) -> String {
     format!("{prefix}_{}", application.ids.mint().as_str())
 }
 
-fn coordinates(payload: &Value) -> Result<(&str, &str), String> {
+fn coordinates(payload: &Value) -> Result<(&str, &str), IntegrationError> {
     let integration = payload
         .get("integrationID")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty() && value.len() <= 256)
-        .ok_or_else(|| "integration attempt requires a bounded integrationID".to_owned())?;
+        .ok_or(IntegrationError::IntegrationId)?;
     let method = payload
         .get("methodID")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty() && value.len() <= 256)
-        .ok_or_else(|| "integration attempt requires a bounded methodID".to_owned())?;
+        .ok_or(IntegrationError::MethodId)?;
     Ok((integration, method))
 }
 
-fn label(payload: &Value, fallback: &str) -> Result<String, String> {
+fn label(payload: &Value, fallback: &str) -> Result<String, IntegrationError> {
     let label = payload
         .get("label")
         .and_then(Value::as_str)
         .unwrap_or(fallback);
     if label.is_empty() || label.len() > 512 {
-        return Err("integration label must contain 1..=512 UTF-8 bytes".to_owned());
+        return Err(IntegrationError::LabelBound);
     }
     Ok(label.to_owned())
 }
 
-fn attempt_id<'a>(payload: &'a Value, operation: &str) -> Result<&'a str, String> {
+fn attempt_id<'a>(
+    payload: &'a Value,
+    operation: &'static str,
+) -> Result<&'a str, IntegrationError> {
     payload
         .get("attemptID")
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("{operation} requires attemptID"))
+        .ok_or_else(|| IntegrationError::AttemptRequired(operation))
 }
 
 /// The plugin and authorize callback of a registered OAuth method.
@@ -148,7 +151,7 @@ fn oauth_method(
     application: &ServerApplication,
     integration_id: &str,
     method_id: &str,
-) -> Result<(String, u64), String> {
+) -> Result<(String, u64), IntegrationError> {
     application
         .plugins
         .integration_registry()?
@@ -163,9 +166,14 @@ fn oauth_method(
             } if held_integration == integration_id && held_method == method_id => {
                 Some((plugin_id.clone(), *authorize))
             }
-            _ => None,
+            IntegrationMethod::Key { .. }
+            | IntegrationMethod::Command { .. }
+            | IntegrationMethod::Oauth { .. } => None,
         })
-        .ok_or_else(|| format!("OAuth method not found: {integration_id}/{method_id}"))
+        .ok_or_else(|| IntegrationError::OauthMethodMissing {
+            integration_id: integration_id.to_owned(),
+            method_id: method_id.to_owned(),
+        })
 }
 
 /// The argv of a registered command method.
@@ -173,7 +181,7 @@ fn command_method(
     application: &ServerApplication,
     integration_id: &str,
     method_id: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, IntegrationError> {
     application
         .plugins
         .integration_registry()?
@@ -187,22 +195,25 @@ fn command_method(
             } if held_integration == integration_id && held_method == method_id => {
                 Some(command.clone())
             }
-            _ => None,
+            IntegrationMethod::Key { .. }
+            | IntegrationMethod::Oauth { .. }
+            | IntegrationMethod::Command { .. } => None,
         })
-        .ok_or_else(|| format!("Command method not found: {integration_id}/{method_id}"))
+        .ok_or_else(|| IntegrationError::CommandMethodMissing {
+            integration_id: integration_id.to_owned(),
+            method_id: method_id.to_owned(),
+        })
 }
 
 /// The OAuth authorize inputs, refused above the input bound.
-fn bounded_inputs(payload: &Value) -> Result<Value, String> {
+fn bounded_inputs(payload: &Value) -> Result<Value, IntegrationError> {
     let inputs = payload.get("inputs").cloned().unwrap_or_else(|| json!({}));
     if serde_json::to_vec(&inputs)
-        .map_err(|_| "OAuth inputs could not be encoded".to_owned())?
+        .map_err(IntegrationError::InputJson)?
         .len()
         > MAX_INPUT_BYTES
     {
-        return Err(format!(
-            "OAuth inputs exceed the {MAX_INPUT_BYTES}-byte bound"
-        ));
+        return Err(IntegrationError::InputBound);
     }
     Ok(inputs)
 }
@@ -214,7 +225,7 @@ fn store_key_credential(
     integration: String,
     label: String,
     credential: &str,
-) -> Result<(), String> {
+) -> Result<(), IntegrationError> {
     let owner = owner.to_owned();
     let credential = Secret::new(credential.to_owned());
     let now_ms = now(application);
@@ -235,9 +246,9 @@ fn store_key_credential(
                     credential,
                 )
                 .map(|_| ())
-                .map_err(bounded_error)
+                .map_err(IntegrationError::CredentialWrite)
         })
-        .map_err(bounded_error)?
+        .map_err(IntegrationError::Gateway)?
 }
 
 fn owned_by<'a>(
@@ -245,12 +256,12 @@ fn owned_by<'a>(
     context: &PluginHostContext,
     requester: &str,
     attempt_id: &str,
-) -> Result<&'a mut OauthAttempt, String> {
+) -> Result<&'a mut OauthAttempt, IntegrationError> {
     attempt
         .filter(|attempt| {
             attempt.generation == context.generation() && attempt.requester == requester
         })
-        .ok_or_else(|| format!("OAuth attempt not found: {attempt_id}"))
+        .ok_or_else(|| IntegrationError::OauthAttemptMissing(attempt_id.to_owned()))
 }
 
 impl IntegrationRuntime {
@@ -269,29 +280,29 @@ impl IntegrationRuntime {
 }
 
 impl ProductPluginHost {
-    pub(crate) fn integration_credentials(
+    pub(super) fn integration_credentials(
         &self,
-        operation: HostOperation,
+        operation: CredentialOperation,
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         match operation {
-            HostOperation::IntegrationConnectKey => {
+            CredentialOperation::ConnectKey => {
                 authorized.call()?;
                 let integration_id = payload
                     .get("integrationID")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "integration.connect.key requires integrationID".to_owned())?;
+                    .ok_or(IntegrationError::ConnectIntegrationId)?;
                 let key = payload
                     .get("key")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "integration.connect.key requires key".to_owned())?;
+                    .ok_or(IntegrationError::KeyRequired)?;
                 let registry = application.plugins.integration_registry()?;
                 if !registry.methods.iter().any(|method| {
                     matches!(method, IntegrationMethod::Key { integration_id: held } if held == integration_id)
                 }) {
-                    return Err(format!("key method is unavailable: {integration_id}"));
+                    return Err(IntegrationError::KeyUnavailable(integration_id.to_owned()));
                 }
                 store_key_credential(
                     application,
@@ -302,14 +313,12 @@ impl ProductPluginHost {
                 )?;
                 Ok(Value::Null)
             }
-            HostOperation::IntegrationConnectionActive => {
+            CredentialOperation::Active => {
                 let integration_id = payload
                     .get("id")
                     .or_else(|| payload.get("integrationID"))
                     .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        "integration.connection.active requires integration id".to_owned()
-                    })?;
+                    .ok_or(IntegrationError::ActiveIntegrationId)?;
                 let integration_id = integration_id.to_owned();
                 let owner = authorized.owner.to_owned();
                 application
@@ -317,25 +326,25 @@ impl ProductPluginHost {
                     .exclusive_blocking(move |inbox| {
                         Ok(IntegrationCredentialAuthority::new()
                             .active(inbox.store(), &owner, &integration_id)
-                            .map_err(|error| error.to_string())?
+                            .map_err(IntegrationError::CredentialLookup)?
                             .map(|connection| {
                                 json!({"type":"credential","id":connection.id(),"label":connection.label()})
                             })
                             .unwrap_or(Value::Null))
                     })
-                    .map_err(bounded_error)?
+                    .map_err(IntegrationError::Gateway)?
             }
-            HostOperation::IntegrationConnectionResolve => {
-                let connection = payload.get("connection").ok_or_else(|| {
-                    "integration.connection.resolve requires connection".to_owned()
-                })?;
+            CredentialOperation::Resolve => {
+                let connection = payload
+                    .get("connection")
+                    .ok_or(IntegrationError::ConnectionRequired)?;
                 if connection.get("type").and_then(Value::as_str) != Some("credential") {
                     return Ok(Value::Null);
                 }
                 let id = connection
                     .get("id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "integration credential connection requires id".to_owned())?;
+                    .ok_or(IntegrationError::CredentialId)?;
                 let id = id.to_owned();
                 let owner = authorized.owner.to_owned();
                 application
@@ -343,35 +352,32 @@ impl ProductPluginHost {
                     .exclusive_blocking(move |inbox| {
                         Ok(IntegrationCredentialAuthority::new()
                             .resolve(inbox.store(), &owner, &id)
-                            .map_err(|error| error.to_string())?
+                            .map_err(IntegrationError::CredentialLookup)?
                             .map(|credential| credential.into_secret().into_inner())
                             .unwrap_or(Value::Null))
                     })
-                    .map_err(bounded_error)?
+                    .map_err(IntegrationError::Gateway)?
             }
-            _ => Err("integration credential dispatch changed".to_owned()),
         }
     }
 
-    pub(crate) fn integration_oauth(
+    pub(super) fn integration_oauth(
         &self,
         context: &PluginHostContext,
-        operation: HostOperation,
+        operation: OauthOperation,
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         match operation {
-            HostOperation::IntegrationOauthConnect => {
+            OauthOperation::Connect => {
                 self.oauth_connect(context, application, authorized, payload)
             }
-            HostOperation::IntegrationOauthStatus => {
-                self.oauth_status(context, application, authorized, payload)
-            }
-            HostOperation::IntegrationOauthComplete => {
+            OauthOperation::Status => self.oauth_status(context, application, authorized, payload),
+            OauthOperation::Complete => {
                 self.oauth_complete(context, application, authorized, payload)
             }
-            HostOperation::IntegrationOauthCancel => {
+            OauthOperation::Cancel => {
                 let attempt_id = attempt_id(payload, "OAuth cancel")?;
                 let mut attempts = lock(&self.integration.oauth);
                 owned_by(
@@ -383,7 +389,6 @@ impl ProductPluginHost {
                 attempts.remove(attempt_id);
                 Ok(Value::Null)
             }
-            _ => Err("OAuth integration dispatch changed".to_owned()),
         }
     }
 
@@ -393,15 +398,13 @@ impl ProductPluginHost {
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         let call = authorized.call()?;
         let (integration_id, method_id) = coordinates(payload)?;
         let (method_owner, authorize) = oauth_method(application, integration_id, method_id)?;
         let inputs = bounded_inputs(payload)?;
         if lock(&self.integration.oauth).len() >= MAX_ATTEMPTS {
-            return Err(format!(
-                "OAuth attempts exceed the {MAX_ATTEMPTS}-attempt bound"
-            ));
+            return Err(IntegrationError::OauthAttemptBound);
         }
         let attempt_id = mint(application, "oauth");
         let authorization = application
@@ -417,7 +420,7 @@ impl ProductPluginHost {
                     call: attempt_id.clone(),
                 },
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(IntegrationError::Callback)?;
         let created = now(application);
         let expires = expiry(
             created,
@@ -426,7 +429,7 @@ impl ProductPluginHost {
         let mode = authorization
             .get("mode")
             .and_then(Value::as_str)
-            .ok_or_else(|| "OAuth authorization mode is absent".to_owned())?;
+            .ok_or(IntegrationError::MissingOauthMode)?;
         let public = json!({
             "attemptID": attempt_id,
             "url": authorization.get("url").cloned().unwrap_or(Value::Null),
@@ -451,26 +454,26 @@ impl ProductPluginHost {
                     .get("credentialCallback")
                     .and_then(Value::as_u64)
                     .filter(|callback| *callback > 0)
-                    .ok_or_else(|| "OAuth credential callback is absent".to_owned())?;
+                    .ok_or(IntegrationError::MissingCredentialCallback)?;
                 attempt.state = OauthState::PendingCode { callback };
             }
             "auto" => {
                 let credential = authorization
                     .get("credential")
                     .cloned()
-                    .ok_or_else(|| "auto OAuth authorization omitted its credential".to_owned())?;
+                    .ok_or(IntegrationError::MissingAutoCredential)?;
                 attempt.state = match self.persist_oauth(application, &attempt, credential) {
                     Ok(()) => OauthState::Complete,
-                    Err(message) => OauthState::Failed { message },
+                    Err(error) => OauthState::Failed {
+                        message: bounded_error(error).into_boxed_str(),
+                    },
                 };
             }
-            other => return Err(format!("unsupported OAuth authorization mode: {other}")),
+            other => return Err(IntegrationError::UnsupportedOauthMode(other.to_owned())),
         }
         let mut attempts = lock(&self.integration.oauth);
         if attempts.len() >= MAX_ATTEMPTS {
-            return Err(format!(
-                "OAuth attempts exceed the {MAX_ATTEMPTS}-attempt bound"
-            ));
+            return Err(IntegrationError::OauthAttemptBound);
         }
         attempts.insert(attempt_id, attempt);
         Ok(public)
@@ -482,14 +485,14 @@ impl ProductPluginHost {
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         let call = authorized.call()?;
         let attempt_id = attempt_id(payload, "OAuth completion")?.to_owned();
         let code = payload
             .get("code")
             .and_then(Value::as_str)
             .filter(|code| !code.is_empty() && code.len() <= 16 * 1_024)
-            .ok_or_else(|| format!("OAuth code required: {attempt_id}"))?
+            .ok_or_else(|| IntegrationError::CodeRequired(attempt_id.to_owned()))?
             .to_owned();
         let (owner, callback) = {
             let mut attempts = lock(&self.integration.oauth);
@@ -501,10 +504,10 @@ impl ProductPluginHost {
             )?;
             if now(application) >= attempt.expires {
                 attempt.state = OauthState::Expired;
-                return Err(format!("OAuth attempt expired: {attempt_id}"));
+                return Err(IntegrationError::OauthExpired(attempt_id.to_owned()));
             }
             let OauthState::PendingCode { callback } = attempt.state else {
-                return Err(format!("OAuth attempt is not pending: {attempt_id}"));
+                return Err(IntegrationError::OauthNotPending(attempt_id.to_owned()));
             };
             attempt.state = OauthState::Completing;
             (attempt.method_owner.clone(), callback)
@@ -522,11 +525,11 @@ impl ProductPluginHost {
                     call: attempt_id.clone(),
                 },
             )
-            .map_err(|error| error.to_string());
+            .map_err(IntegrationError::Callback);
         let mut attempts = lock(&self.integration.oauth);
         let attempt = attempts
             .get_mut(&attempt_id)
-            .ok_or_else(|| format!("OAuth attempt disappeared during completion: {attempt_id}"))?;
+            .ok_or_else(|| IntegrationError::OauthDisappeared(attempt_id.to_owned()))?;
         let outcome =
             credential.and_then(|credential| self.persist_oauth(application, attempt, credential));
         match outcome {
@@ -534,12 +537,15 @@ impl ProductPluginHost {
                 attempt.state = OauthState::Complete;
                 Ok(Value::Null)
             }
-            Err(message) => {
-                let message = bounded_error(message);
+            Err(error) => {
+                let message = bounded_error(&error).into_boxed_str();
                 attempt.state = OauthState::Failed {
                     message: message.clone(),
                 };
-                Err(message)
+                Err(IntegrationError::Completion {
+                    message,
+                    source: Box::new(error),
+                })
             }
         }
     }
@@ -549,13 +555,10 @@ impl ProductPluginHost {
         application: &ServerApplication,
         attempt: &OauthAttempt,
         credential: Value,
-    ) -> Result<(), String> {
-        let encoded = serde_json::to_vec(&credential)
-            .map_err(|_| "OAuth credential could not be encoded".to_owned())?;
+    ) -> Result<(), IntegrationError> {
+        let encoded = serde_json::to_vec(&credential).map_err(IntegrationError::CredentialJson)?;
         if encoded.len() > MAX_CREDENTIAL_BYTES {
-            return Err(format!(
-                "OAuth credential exceeds the {MAX_CREDENTIAL_BYTES}-byte bound"
-            ));
+            return Err(IntegrationError::CredentialBound);
         }
         let requester = attempt.requester.clone();
         let now_ms = now(application);
@@ -579,9 +582,9 @@ impl ProductPluginHost {
                         write,
                     )
                     .map(|_| ())
-                    .map_err(bounded_error)
+                    .map_err(IntegrationError::CredentialWrite)
             })
-            .map_err(bounded_error)?
+            .map_err(IntegrationError::Gateway)?
     }
 
     fn oauth_status(
@@ -590,7 +593,7 @@ impl ProductPluginHost {
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         let attempt_id = attempt_id(payload, "OAuth status")?;
         let mut attempts = lock(&self.integration.oauth);
         let attempt = owned_by(
@@ -607,7 +610,7 @@ impl ProductPluginHost {
         let (status, message) = match &attempt.state {
             OauthState::PendingCode { .. } | OauthState::Completing => ("pending", None),
             OauthState::Complete => ("complete", None),
-            OauthState::Failed { message } => ("failed", Some(message.clone())),
+            OauthState::Failed { message } => ("failed", Some(message)),
             OauthState::Expired => ("expired", None),
         };
         let mut value = json!({
@@ -620,19 +623,19 @@ impl ProductPluginHost {
         Ok(value)
     }
 
-    pub(crate) fn integration_command(
+    pub(super) fn integration_command(
         &self,
         context: &PluginHostContext,
-        operation: HostOperation,
+        operation: CommandOperation,
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         match operation {
-            HostOperation::IntegrationCommandConnect => {
+            CommandOperation::Connect => {
                 self.command_connect(context, application, authorized, payload)
             }
-            HostOperation::IntegrationCommandStatus => {
+            CommandOperation::Status => {
                 let attempt_id = attempt_id(payload, "command status")?;
                 let mut attempts = lock(&self.integration.commands);
                 let attempt = attempts
@@ -641,7 +644,9 @@ impl ProductPluginHost {
                         attempt.generation == context.generation()
                             && attempt.requester == authorized.owner
                     })
-                    .ok_or_else(|| format!("command attempt not found: {attempt_id}"))?;
+                    .ok_or_else(|| {
+                        IntegrationError::CommandAttemptMissing(attempt_id.to_owned())
+                    })?;
                 if now(application) >= attempt.expires
                     && matches!(attempt.state, CommandState::Pending)
                 {
@@ -653,7 +658,7 @@ impl ProductPluginHost {
                 let (status, message) = match &attempt.state {
                     CommandState::Pending => ("pending", None),
                     CommandState::Complete => ("complete", None),
-                    CommandState::Failed { message } => ("failed", Some(message.clone())),
+                    CommandState::Failed { error } => ("failed", Some(error.to_string())),
                     CommandState::Expired => ("expired", None),
                 };
                 let mut value = json!({
@@ -666,7 +671,7 @@ impl ProductPluginHost {
                 }
                 Ok(value)
             }
-            HostOperation::IntegrationCommandCancel => {
+            CommandOperation::Cancel => {
                 let attempt_id = attempt_id(payload, "command cancel")?;
                 let mut attempts = lock(&self.integration.commands);
                 let owned = attempts.get(attempt_id).is_some_and(|attempt| {
@@ -674,7 +679,9 @@ impl ProductPluginHost {
                         && attempt.requester == authorized.owner
                 });
                 if !owned {
-                    return Err(format!("command attempt not found: {attempt_id}"));
+                    return Err(IntegrationError::CommandAttemptMissing(
+                        attempt_id.to_owned(),
+                    ));
                 }
                 if let Some(attempt) = attempts.remove(attempt_id) {
                     if let Some(abort) = attempt.abort {
@@ -683,7 +690,6 @@ impl ProductPluginHost {
                 }
                 Ok(Value::Null)
             }
-            _ => Err("command integration dispatch changed".to_owned()),
         }
     }
 
@@ -693,12 +699,9 @@ impl ProductPluginHost {
         application: &ServerApplication,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, IntegrationError> {
         let scope = authorized.call()?.scope;
-        let message = scope.message.clone().ok_or_else(|| {
-            "integration.command.connect requires a plugin tool call to attribute its effect"
-                .to_owned()
-        })?;
+        let message = scope.message.clone().ok_or(IntegrationError::Attribution)?;
         let (integration_id, method_id) = coordinates(payload)?;
         let argv = command_method(application, integration_id, method_id)?;
         let created = now(application);
@@ -708,9 +711,7 @@ impl ProductPluginHost {
         {
             let mut attempts = lock(&self.integration.commands);
             if attempts.len() >= MAX_ATTEMPTS {
-                return Err(format!(
-                    "command attempts exceed the {MAX_ATTEMPTS}-attempt bound"
-                ));
+                return Err(IntegrationError::CommandAttemptBound);
             }
             attempts.insert(
                 attempt_id.clone(),
@@ -738,16 +739,15 @@ impl ProductPluginHost {
             let _completion = wake.completion();
             let outcome = wake
                 .run_activity(async move {
-                    let application = weak.upgrade().ok_or_else(|| {
-                        "integration command application is unavailable".to_owned()
-                    })?;
+                    let application = weak.upgrade().ok_or(IntegrationError::CommandApplication)?;
                     let credential = application
                         .executor
                         .plugin_integration_command(session, message, agent, principal, argv)
-                        .await?;
+                        .await
+                        .map_err(IntegrationError::CommandExecution)?;
                     let credential = credential.trim();
                     if credential.is_empty() || credential.len() > MAX_CREDENTIAL_BYTES {
-                        return Err("integration command returned no bounded credential".to_owned());
+                        return Err(IntegrationError::CommandCredential);
                     }
                     store_key_credential(
                         &application,
@@ -768,7 +768,7 @@ impl ProductPluginHost {
             attempt.abort = None;
             attempt.state = match outcome {
                 Ok(()) => CommandState::Complete,
-                Err(message) => CommandState::Failed { message },
+                Err(error) => CommandState::Failed { error },
             };
         });
         if let Some(attempt) = lock(&self.integration.commands).get_mut(&attempt_id) {
@@ -777,5 +777,150 @@ impl ProductPluginHost {
             }
         }
         Ok(json!({"attemptID": attempt_id, "time": {"created": created, "expires": expires}}))
+    }
+}
+
+pub(super) enum CredentialOperation {
+    ConnectKey,
+    Active,
+    Resolve,
+}
+
+pub(super) enum OauthOperation {
+    Connect,
+    Status,
+    Complete,
+    Cancel,
+}
+
+pub(super) enum CommandOperation {
+    Connect,
+    Status,
+    Cancel,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum IntegrationError {
+    #[error("{0}")]
+    Authority(#[from] super::authority::AuthorityError),
+    #[error("{0}")]
+    Application(#[from] super::host::ApplicationUnavailable),
+    #[error("{0}")]
+    Runtime(#[from] super::PluginRuntimeError),
+    #[error("{0}")]
+    Wake(#[from] crate::dogfood::wake_custody::WakeError),
+    #[error("{0}")]
+    Callback(#[from] grapt_plugin::PluginError),
+    #[error("OAuth inputs could not be encoded")]
+    InputJson(#[source] serde_json::Error),
+    #[error("OAuth credential could not be encoded")]
+    CredentialJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    CredentialLookup(#[source] grapt_platform::IntegrationCredentialRefusal),
+    #[error("{}", bounded_error(.0))]
+    Gateway(#[source] grapt_store::gateway::GatewayError),
+    #[error("{}", bounded_error(.0))]
+    CredentialWrite(#[source] grapt_platform::IntegrationCredentialRefusal),
+    #[error("{message}")]
+    Completion {
+        message: Box<str>,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error("{0}")]
+    CommandExecution(String),
+    #[error("integration attempt expiry overflowed")]
+    ExpiryOverflow,
+    #[error("integration attempt requires a bounded integrationID")]
+    IntegrationId,
+    #[error("integration attempt requires a bounded methodID")]
+    MethodId,
+    #[error("integration label must contain 1..=512 UTF-8 bytes")]
+    LabelBound,
+    #[error("integration.connect.key requires integrationID")]
+    ConnectIntegrationId,
+    #[error("integration.connect.key requires key")]
+    KeyRequired,
+    #[error("integration.connection.active requires integration id")]
+    ActiveIntegrationId,
+    #[error("integration.connection.resolve requires connection")]
+    ConnectionRequired,
+    #[error("integration credential connection requires id")]
+    CredentialId,
+    #[error("OAuth authorization mode is absent")]
+    MissingOauthMode,
+    #[error("OAuth credential callback is absent")]
+    MissingCredentialCallback,
+    #[error("auto OAuth authorization omitted its credential")]
+    MissingAutoCredential,
+    #[error("integration.command.connect requires a plugin tool call to attribute its effect")]
+    Attribution,
+    #[error("integration command application is unavailable")]
+    CommandApplication,
+    #[error("integration command returned no bounded credential")]
+    CommandCredential,
+    #[error("{0} requires attemptID")]
+    AttemptRequired(&'static str),
+    #[error("OAuth attempt not found: {0}")]
+    OauthAttemptMissing(String),
+    #[error("key method is unavailable: {0}")]
+    KeyUnavailable(String),
+    #[error("unsupported OAuth authorization mode: {0}")]
+    UnsupportedOauthMode(String),
+    #[error("OAuth code required: {0}")]
+    CodeRequired(String),
+    #[error("OAuth attempt expired: {0}")]
+    OauthExpired(String),
+    #[error("OAuth attempt is not pending: {0}")]
+    OauthNotPending(String),
+    #[error("OAuth attempt disappeared during completion: {0}")]
+    OauthDisappeared(String),
+    #[error("command attempt not found: {0}")]
+    CommandAttemptMissing(String),
+    #[error("OAuth method not found: {integration_id}/{method_id}")]
+    OauthMethodMissing {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("Command method not found: {integration_id}/{method_id}")]
+    CommandMethodMissing {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("OAuth inputs exceed the {MAX_INPUT_BYTES}-byte bound")]
+    InputBound,
+    #[error("OAuth attempts exceed the {MAX_ATTEMPTS}-attempt bound")]
+    OauthAttemptBound,
+    #[error("OAuth credential exceeds the {MAX_CREDENTIAL_BYTES}-byte bound")]
+    CredentialBound,
+    #[error("command attempts exceed the {MAX_ATTEMPTS}-attempt bound")]
+    CommandAttemptBound,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error as _;
+
+    #[test]
+    fn oauth_completion_source_exposes_the_callback_error() {
+        let callback =
+            grapt_plugin::PluginError::Invocation(format!("x{}", "é".repeat(MAX_ERROR_BYTES)));
+        let error = IntegrationError::from(callback);
+        let message = bounded_error(&error).into_boxed_str();
+        let completion = IntegrationError::Completion {
+            message: message.clone(),
+            source: Box::new(error),
+        };
+        assert_eq!(completion.to_string(), message.as_ref());
+        assert_eq!(message.len(), MAX_ERROR_BYTES - 1);
+        let callback = completion
+            .source()
+            .and_then(|source| source.downcast_ref::<IntegrationError>())
+            .and_then(std::error::Error::source);
+        assert!(matches!(
+            callback.and_then(|source| source.downcast_ref::<grapt_plugin::PluginError>()),
+            Some(grapt_plugin::PluginError::Invocation(detail)) if detail.len() == MAX_ERROR_BYTES * 2 + 1
+        ));
     }
 }

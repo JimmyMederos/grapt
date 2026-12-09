@@ -8,7 +8,7 @@ mod host;
 mod integration;
 mod materialize;
 mod websearch;
-pub(crate) use callback_chain::OnCallbackFailure;
+pub(crate) use callback_chain::{CallbackCheckError, OnCallbackFailure};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ use grapt_api::u3a::ApplicationPort as _;
 use super::catalog_config::{CatalogEnvironment, CatalogSources};
 use super::mcp::{PublishedTools, WithheldTool};
 use super::{
-    catalogs, model_inventory, selection, support, DeterministicAuthorities, ServerApplication,
+    catalogs, model_inventory, selection, DeterministicAuthorities, ServerApplication,
     SessionPorts, SessionSeed,
 };
 pub(crate) use authority::{PluginCallScope, SESSION_CALL_OPERATIONS};
@@ -40,7 +40,7 @@ use materialize::{materialize_commands, materialize_integrations, materialize_we
 /// document's origin.
 pub(in crate::dogfood) fn resolve_sources(
     sources: &CatalogSources,
-) -> Result<grapt_plugin::ResolvedDeclarations, String> {
+) -> Result<grapt_plugin::ResolvedDeclarations, PluginRuntimeError> {
     let documents = sources
         .documents
         .iter()
@@ -49,11 +49,12 @@ pub(in crate::dogfood) fn resolve_sources(
                 directory: document.directory.clone(),
                 source: document.source.clone(),
                 origin: document.origin,
-                value: super::catalog_config::config_json(&document.value)?,
+                value: super::catalog_config::config_json(&document.value)
+                    .map_err(PluginRuntimeError::Configuration)?,
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    resolve_declarations(&documents).map_err(|error| error.to_string())
+        .collect::<Result<Vec<_>, PluginRuntimeError>>()?;
+    resolve_declarations(&documents).map_err(PluginRuntimeError::Declarations)
 }
 
 /// The blocked declarations a project adds to the service's own `listed`
@@ -61,14 +62,12 @@ pub(in crate::dogfood) fn resolve_sources(
 pub(crate) fn project_blocked(
     resolved: &grapt_plugin::ResolvedDeclarations,
     listed: &[Value],
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, PluginRuntimeError> {
     resolved
         .blocked
         .iter()
         .filter(|entry| !super::catalog_config::user_owned(entry.origin))
-        .map(|entry| {
-            serde_json::to_value(entry).map_err(|error| format!("plugin provenance: {error}"))
-        })
+        .map(|entry| serde_json::to_value(entry).map_err(PluginRuntimeError::Provenance))
         .filter(|entry| entry.as_ref().map_or(true, |entry| !listed.contains(entry)))
         .collect()
 }
@@ -121,15 +120,17 @@ pub(crate) fn list(
     })
 }
 
-pub(crate) fn catalog_draft(application: &super::ServerApplication) -> Result<Value, String> {
+pub(crate) fn catalog_draft(
+    application: &super::ServerApplication,
+) -> Result<Value, PluginRuntimeError> {
     let providers = super::model_inventory::providers(&application.catalog_snapshot())
         .as_array()
         .cloned()
-        .ok_or_else(|| "provider inventory is malformed".to_owned())?;
+        .ok_or(PluginRuntimeError::ProviderInventory)?;
     let models = super::model_inventory::models(&application.catalog_snapshot())
         .as_array()
         .cloned()
-        .ok_or_else(|| "model inventory is malformed".to_owned())?;
+        .ok_or(PluginRuntimeError::ModelInventory)?;
     let records = providers
         .into_iter()
         .map(|provider| {
@@ -247,14 +248,14 @@ impl PluginRuntime {
         })
     }
 
-    pub(crate) fn compose(service_root: &Path) -> Result<Arc<Self>, String> {
-        Ok(Arc::new(Self {
+    pub(crate) fn compose(service_root: &Path) -> Arc<Self> {
+        Arc::new(Self {
             service_root: service_root.to_path_buf(),
             ephemeral: false,
             state: RwLock::new(PluginState::default()),
             refresh: Mutex::new(()),
             application: RwLock::new(Weak::new()),
-        }))
+        })
     }
 
     pub(crate) fn compose_ephemeral(service_root: &Path) -> Arc<Self> {
@@ -267,11 +268,14 @@ impl PluginRuntime {
         })
     }
 
-    pub(crate) fn bind(&self, application: &Arc<super::ServerApplication>) -> Result<(), String> {
+    pub(crate) fn bind(
+        &self,
+        application: &Arc<super::ServerApplication>,
+    ) -> Result<(), crate::product_refusal::PluginBindingError> {
         let mut bound = self
             .application
             .write()
-            .map_err(|_| "plugin application binding is poisoned".to_owned())?;
+            .map_err(|_| crate::product_refusal::PluginBindingError)?;
         *bound = Arc::downgrade(application);
         Ok(())
     }
@@ -282,7 +286,7 @@ impl PluginRuntime {
         &self.service_root
     }
 
-    fn declarations(&self) -> Result<grapt_plugin::ResolvedDeclarations, String> {
+    fn declarations(&self) -> Result<grapt_plugin::ResolvedDeclarations, PluginRuntimeError> {
         self.declarations_at(&self.service_root)
     }
 
@@ -290,43 +294,48 @@ impl PluginRuntime {
     fn declarations_at(
         &self,
         directory: &Path,
-    ) -> Result<grapt_plugin::ResolvedDeclarations, String> {
-        let environment = CatalogEnvironment::read(&self.service_root)?;
-        resolve_sources(&CatalogSources::read(directory, environment)?)
+    ) -> Result<grapt_plugin::ResolvedDeclarations, PluginRuntimeError> {
+        let environment = CatalogEnvironment::read(&self.service_root)
+            .map_err(PluginRuntimeError::Configuration)?;
+        resolve_sources(
+            &CatalogSources::read(directory, environment)
+                .map_err(PluginRuntimeError::Configuration)?,
+        )
     }
 
-    fn state(&self) -> Result<std::sync::RwLockReadGuard<'_, PluginState>, String> {
+    fn state(&self) -> Result<std::sync::RwLockReadGuard<'_, PluginState>, PluginRuntimeError> {
         self.state
             .read()
-            .map_err(|_| "plugin runtime state is poisoned".to_owned())
+            .map_err(|_| PluginRuntimeError::StatePoisoned)
     }
 
-    fn supervisor(&self) -> Result<Arc<PluginSupervisor>, String> {
+    fn supervisor(&self) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
         self.state()?
             .supervisor
             .as_ref()
             .map(Arc::clone)
-            .ok_or_else(|| "plugin generation is no longer active".to_owned())
+            .ok_or(PluginRuntimeError::GenerationInactive)
     }
 
     /// Reconcile declarations with the running generation. Refreshes are
     /// serialized; a candidate that fails to start or materialize is retired
     /// and the published predecessor keeps serving unchanged.
-    pub(crate) fn refresh_blocking(&self, handle: tokio::runtime::Handle) -> Result<bool, String> {
+    pub(crate) fn refresh_blocking(
+        &self,
+        handle: tokio::runtime::Handle,
+    ) -> Result<bool, PluginRuntimeError> {
         let _serial = self
             .refresh
             .lock()
-            .map_err(|_| "plugin refresh is poisoned".to_owned())?;
+            .map_err(|_| PluginRuntimeError::RefreshPoisoned)?;
         let resolved = self.declarations()?;
         if self.ephemeral && (!resolved.active.is_empty() || !resolved.blocked.is_empty()) {
-            return Err("ephemeral runs do not support configured plugins".into());
+            return Err(PluginRuntimeError::Ephemeral);
         }
         let blocked = resolved
             .blocked
             .iter()
-            .map(|entry| {
-                serde_json::to_value(entry).map_err(|error| format!("plugin provenance: {error}"))
-            })
+            .map(|entry| serde_json::to_value(entry).map_err(PluginRuntimeError::Provenance))
             .collect::<Result<Vec<_>, _>>()?;
         let existing = {
             let state = self.state()?;
@@ -335,7 +344,7 @@ impl PluginRuntime {
                     (_, None) => resolved.active.is_empty(),
                     (Some(supervisor), Some(generation)) => supervisor
                         .current_is_serviceable(generation.id())
-                        .map_err(|error| error.to_string())?,
+                        .map_err(PluginRuntimeError::Supervisor)?,
                     (None, Some(_)) => false,
                 };
                 if healthy {
@@ -351,7 +360,7 @@ impl PluginRuntime {
         let application = self
             .application
             .read()
-            .map_err(|_| "plugin application binding is poisoned".to_owned())?
+            .map_err(|_| PluginRuntimeError::BindingPoisoned)?
             .clone();
         let supervisor = match existing {
             Some(supervisor) => supervisor,
@@ -362,10 +371,10 @@ impl PluginRuntime {
                 resolved.active.clone(),
                 json!({"name":"Grapt", "version":env!("CARGO_PKG_VERSION")}),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(PluginRuntimeError::Supervisor)?;
         let materialized = application
             .upgrade()
-            .ok_or_else(|| "plugin application is unavailable".to_owned())
+            .ok_or(PluginRuntimeError::ApplicationUnavailable)
             .and_then(|application| Self::materialize(&candidate, &application));
         let materialized = match materialized {
             Ok(materialized) => materialized,
@@ -376,11 +385,11 @@ impl PluginRuntime {
         };
         let generation = supervisor
             .publish(candidate)
-            .map_err(|error| error.to_string())?;
+            .map_err(PluginRuntimeError::Supervisor)?;
         let mut state = self
             .state
             .write()
-            .map_err(|_| "plugin runtime state is poisoned".to_owned())?;
+            .map_err(|_| PluginRuntimeError::StatePoisoned)?;
         state.generation = Some(generation);
         state.declarations = resolved.active;
         state.blocked = blocked;
@@ -396,14 +405,16 @@ impl PluginRuntime {
         &self,
         existing: Option<&Arc<PluginSupervisor>>,
         blocked: Vec<Value>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PluginRuntimeError> {
         if let Some(supervisor) = existing {
-            supervisor.shutdown().map_err(|error| error.to_string())?;
+            supervisor
+                .shutdown()
+                .map_err(PluginRuntimeError::Supervisor)?;
         }
         let mut state = self
             .state
             .write()
-            .map_err(|_| "plugin runtime state is poisoned".to_owned())?;
+            .map_err(|_| PluginRuntimeError::StatePoisoned)?;
         state.generation = None;
         state.declarations = Vec::new();
         state.blocked = blocked;
@@ -420,18 +431,18 @@ impl PluginRuntime {
         &self,
         application: &Weak<super::ServerApplication>,
         handle: tokio::runtime::Handle,
-    ) -> Result<Arc<PluginSupervisor>, String> {
+    ) -> Result<Arc<PluginSupervisor>, PluginRuntimeError> {
         let supervisor = Arc::new(
             PluginSupervisor::with_host(
                 runtime(&self.service_root)?,
                 DEFAULT_BRIDGE_LIMITS,
                 Arc::new(ProductPluginHost::new(application.clone(), handle)),
             )
-            .map_err(|error| error.to_string())?,
+            .map_err(PluginRuntimeError::Supervisor)?,
         );
         self.state
             .write()
-            .map_err(|_| "plugin runtime state is poisoned".to_owned())?
+            .map_err(|_| PluginRuntimeError::StatePoisoned)?
             .supervisor = Some(Arc::clone(&supervisor));
         Ok(supervisor)
     }
@@ -439,24 +450,25 @@ impl PluginRuntime {
     fn materialize(
         candidate: &CandidateGeneration,
         application: &super::ServerApplication,
-    ) -> Result<Materialized, String> {
+    ) -> Result<Materialized, PluginRuntimeError> {
         Ok(Materialized {
             skipped: candidate.skipped().to_vec(),
             websearch: materialize_websearch(candidate)?,
             integrations: materialize_integrations(candidate)?,
             commands: materialize_commands(
                 candidate,
-                super::catalogs::command_draft(&application.catalog_snapshot())?,
+                super::catalogs::command_draft(&application.catalog_snapshot())
+                    .map_err(PluginRuntimeError::CommandCatalog)?,
             )?,
         })
     }
 
-    pub(crate) async fn refresh(self: &Arc<Self>) -> Result<bool, String> {
+    pub(crate) async fn refresh(self: &Arc<Self>) -> Result<bool, PluginRuntimeError> {
         let runtime = Arc::clone(self);
         let handle = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || runtime.refresh_blocking(handle))
             .await
-            .map_err(|error| format!("plugin reload task was lost: {error}"))?
+            .map_err(PluginRuntimeError::ReloadTask)?
     }
 
     pub(crate) fn active(&self) -> Vec<ActivePlugin> {
@@ -467,7 +479,7 @@ impl PluginRuntime {
     /// The plugins a project at `directory` declares and may not run: the
     /// service's own list never sees a Session's project, so a plugin
     /// declared there is reported here instead of silently never loading.
-    pub(crate) fn blocked_at(&self, directory: &Path) -> Result<Vec<Value>, String> {
+    pub(crate) fn blocked_at(&self, directory: &Path) -> Result<Vec<Value>, PluginRuntimeError> {
         project_blocked(&self.declarations_at(directory)?, &self.blocked())
     }
 
@@ -489,15 +501,15 @@ impl PluginRuntime {
             .and_then(|state| state.generation.as_ref().map(Arc::clone))
     }
 
-    fn websearch_registry(&self) -> Result<WebSearchRegistry, String> {
+    fn websearch_registry(&self) -> Result<WebSearchRegistry, PluginRuntimeError> {
         self.state().map(|state| state.websearch.clone())
     }
 
-    fn integration_registry(&self) -> Result<IntegrationRegistry, String> {
+    fn integration_registry(&self) -> Result<IntegrationRegistry, PluginRuntimeError> {
         self.state().map(|state| state.integrations.clone())
     }
 
-    fn command_registry(&self) -> Result<CommandRegistry, String> {
+    fn command_registry(&self) -> Result<CommandRegistry, PluginRuntimeError> {
         self.state().map(|state| state.commands.clone())
     }
 
@@ -510,7 +522,10 @@ impl PluginRuntime {
         })
     }
 
-    pub(crate) fn contribute_tools(&self, published: &mut PublishedTools) -> Result<(), String> {
+    pub(crate) fn contribute_tools(
+        &self,
+        published: &mut PublishedTools,
+    ) -> Result<(), PluginRuntimeError> {
         let Some(generation) = self.generation() else {
             return Ok(());
         };
@@ -538,7 +553,7 @@ impl PluginRuntime {
                     continue;
                 }
                 let input_schema = serde_json::to_string(&tool.input_schema)
-                    .map_err(|error| format!("plugin tool schema: {error}"))?;
+                    .map_err(PluginRuntimeError::ToolSchema)?;
                 additions.push(ToolDefinition {
                     input_format: grapt_provider::ToolInputFormat::Json,
                     name: tool.name.clone(),
@@ -587,29 +602,24 @@ impl PluginRuntime {
         context: Value,
         scope: PluginCallScope,
         call: String,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, PluginRuntimeError> {
         let supervisor = self.supervisor()?;
         tokio::task::spawn_blocking(move || {
-            supervisor
-                .invoke(
-                    route.generation,
-                    &route.plugin_id,
-                    route.callback,
-                    input,
-                    context,
-                    CallAuthority::Scoped {
-                        scope: Arc::new(scope),
-                        call,
-                    },
-                )
-                .and_then(|value| {
-                    serde_json::to_vec(&value)
-                        .map_err(|error| grapt_plugin::PluginError::Invocation(error.to_string()))
-                })
-                .map_err(|error| error.to_string())
+            let value = supervisor.invoke(
+                route.generation,
+                &route.plugin_id,
+                route.callback,
+                input,
+                context,
+                CallAuthority::Scoped {
+                    scope: Arc::new(scope),
+                    call,
+                },
+            )?;
+            serde_json::to_vec(&value).map_err(PluginRuntimeError::ToolOutput)
         })
         .await
-        .map_err(|error| format!("plugin bridge task was lost: {error}"))?
+        .map_err(PluginRuntimeError::BridgeTask)?
     }
 
     fn callbacks(generation: &PluginGeneration, domain: &str, name: &str) -> Vec<(String, u64)> {
@@ -632,7 +642,7 @@ impl PluginRuntime {
         value: Value,
         authority: CallAuthority,
         on_failure: OnCallbackFailure,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, PluginRuntimeError> {
         if Self::callbacks(generation, domain, name).is_empty() {
             return Ok(None);
         }
@@ -643,7 +653,7 @@ impl PluginRuntime {
             let generation = runtime
                 .generation()
                 .filter(|current| current.id() == generation)
-                .ok_or_else(|| "plugin generation is no longer active".to_owned())?;
+                .ok_or(PluginRuntimeError::GenerationInactive)?;
             let mut skipped = Vec::new();
             runtime.apply_callbacks_blocking(
                 (&generation, &domain, &name),
@@ -653,7 +663,7 @@ impl PluginRuntime {
             )
         })
         .await
-        .map_err(|error| format!("plugin callback task was lost: {error}"))?
+        .map_err(PluginRuntimeError::CallbackTask)?
     }
 
     /// Chain every plugin's `domain.name` callback over `value`. Under
@@ -667,7 +677,7 @@ impl PluginRuntime {
         value: Value,
         authority: CallAuthority,
         failures: (OnCallbackFailure, &mut Vec<String>),
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, PluginRuntimeError> {
         self.apply_checked_callbacks_blocking(callbacks, value, authority, failures, &|_| Ok(()))
     }
 
@@ -679,32 +689,36 @@ impl PluginRuntime {
         value: Value,
         authority: CallAuthority,
         failures: (OnCallbackFailure, &mut Vec<String>),
-        check: &dyn Fn(&Value) -> Result<(), String>,
-    ) -> Result<Option<Value>, String> {
+        check: &dyn Fn(&Value) -> Result<(), CallbackCheckError>,
+    ) -> Result<Option<Value>, PluginRuntimeError> {
         let callbacks = Self::callbacks(generation, domain, name);
         if callbacks.is_empty() {
             return Ok(None);
         }
         let supervisor = self.supervisor()?;
-        callback_chain::run(
+        Ok(callback_chain::run(
             callbacks,
             (domain, name),
             value,
             failures,
             check,
             |plugin, callback, value| {
-                supervisor
-                    .invoke_callback(generation.id(), plugin, callback, value, authority.clone())
-                    .map_err(|error| error.to_string())
+                supervisor.invoke_callback(
+                    generation.id(),
+                    plugin,
+                    callback,
+                    value,
+                    authority.clone(),
+                )
             },
-        )
+        )?)
     }
 
     pub(crate) async fn transform_current(
         self: &Arc<Self>,
         domain: &str,
         value: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, PluginRuntimeError> {
         let Some(generation) = self.generation() else {
             return Ok(value);
         };
@@ -724,12 +738,60 @@ impl PluginRuntime {
         generation: PluginGenerationId,
         plugin: String,
         call: String,
-    ) -> Result<(), String> {
+    ) -> Result<(), PluginRuntimeError> {
         let supervisor = self.supervisor()?;
         tokio::task::spawn_blocking(move || supervisor.cancel_call(generation, &plugin, &call))
             .await
-            .map_err(|error| format!("plugin cancellation task was lost: {error}"))?
+            .map_err(PluginRuntimeError::CancellationTask)?
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(PluginRuntimeError::Supervisor)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PluginRuntimeError {
+    #[error("{0}")]
+    Declarations(#[from] grapt_plugin::DeclarationError),
+    #[error("{0}")]
+    Supervisor(#[from] grapt_plugin::PluginError),
+    #[error("{0}")]
+    Materialize(#[from] materialize::MaterializeError),
+    #[error("{0}")]
+    BridgeRuntime(#[from] materialize::BridgeRuntimeError),
+    #[error("{0}")]
+    Callback(#[from] callback_chain::CallbackError),
+    #[error("plugin provenance: {0}")]
+    Provenance(#[source] serde_json::Error),
+    #[error("plugin tool schema: {0}")]
+    ToolSchema(#[source] serde_json::Error),
+    #[error("plugin invocation failed: {0}")]
+    ToolOutput(#[source] serde_json::Error),
+    #[error("plugin reload task was lost: {0}")]
+    ReloadTask(#[source] tokio::task::JoinError),
+    #[error("plugin bridge task was lost: {0}")]
+    BridgeTask(#[source] tokio::task::JoinError),
+    #[error("plugin callback task was lost: {0}")]
+    CallbackTask(#[source] tokio::task::JoinError),
+    #[error("plugin cancellation task was lost: {0}")]
+    CancellationTask(#[source] tokio::task::JoinError),
+    #[error("{0}")]
+    Configuration(String),
+    #[error("{0}")]
+    CommandCatalog(#[source] super::claude_plugins::CatalogError),
+    #[error("provider inventory is malformed")]
+    ProviderInventory,
+    #[error("model inventory is malformed")]
+    ModelInventory,
+    #[error("plugin application binding is poisoned")]
+    BindingPoisoned,
+    #[error("plugin runtime state is poisoned")]
+    StatePoisoned,
+    #[error("plugin generation is no longer active")]
+    GenerationInactive,
+    #[error("plugin refresh is poisoned")]
+    RefreshPoisoned,
+    #[error("ephemeral runs do not support configured plugins")]
+    Ephemeral,
+    #[error("plugin application is unavailable")]
+    ApplicationUnavailable,
 }

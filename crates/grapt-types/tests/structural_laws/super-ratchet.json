@@ -62,10 +62,10 @@
       "super::super": 5
     },
     "crates/grapt-product/src/dogfood/claude_plugins/agents.rs": {
-      "super::super": 4
+      "super::super": 3
     },
     "crates/grapt-product/src/dogfood/claude_plugins/components.rs": {
-      "super::super": 5
+      "super::super": 4
     },
     "crates/grapt-product/src/dogfood/claude_plugins/hooks.rs": {
       "super::super": 2
@@ -175,9 +175,6 @@
     "crates/grapt-product/src/dogfood/hooks/inline.rs": {
       "super::super": 3
     },
-    "crates/grapt-product/src/dogfood/instructions/rules.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/dogfood/mcp/auth/login.rs": {
       "super::super": 1
     },
@@ -200,13 +197,13 @@
       "super::super": 2
     },
     "crates/grapt-product/src/dogfood/plugins/command.rs": {
-      "super::super": 7
+      "super::super": 4
     },
     "crates/grapt-product/src/dogfood/plugins/generate.rs": {
       "super::super": 3
     },
     "crates/grapt-product/src/dogfood/plugins/host.rs": {
-      "super::super": 3
+      "super::super": 2
     },
     "crates/grapt-product/src/dogfood/plugins/materialize.rs": {
       "super::super": 1

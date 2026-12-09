@@ -84,7 +84,8 @@ impl LiveLocation {
         if !mcp.declared.is_empty() || !mcp.blocked.is_empty() || !mcp.codemode_servers.is_empty() {
             return Err("ephemeral sessions do not support configured MCP servers".into());
         }
-        let plugins = super::super::plugins::resolve_sources(&sources)?;
+        let plugins =
+            super::super::plugins::resolve_sources(&sources).map_err(|error| error.to_string())?;
         if !plugins.active.is_empty()
             || !plugins.blocked.is_empty()
             || self.plugins.generation().is_some()

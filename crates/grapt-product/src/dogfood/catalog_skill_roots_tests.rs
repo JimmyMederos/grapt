@@ -131,7 +131,7 @@ fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::e
         let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
         let refused = skills(&sources, &project);
         assert!(
-            matches!(&refused, Err(error) if error.contains("outside its repository")),
+            matches!(&refused, Err(error) if error.to_string().contains("outside its repository")),
             "{label}: {refused:?}"
         );
         std::fs::remove_dir_all(project.join(".claude"))?;
@@ -166,7 +166,7 @@ fn repository_skill_links_cannot_reach_host_files() -> Result<(), Box<dyn std::e
             .collect();
         assert_eq!(ids, ["inside"]);
     } else {
-        assert!(matches!(skills, Err(error) if error.contains("cannot follow safely")));
+        assert!(matches!(skills, Err(error) if error.to_string().contains("cannot follow safely")));
     }
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -201,7 +201,9 @@ fn assert_refused_sources(
     directory: &Path,
     expected: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let warnings = skill_source_warnings(&skill_sources(sources, directory)?)?;
+    let warnings = skill_source_warnings(
+        &skill_sources(sources, directory).map_err(|error| error.to_string())?,
+    )?;
     let refused = warnings
         .iter()
         .filter(|warning| warning.contains("inside this workspace"))
@@ -221,7 +223,7 @@ fn contained_reads_are_bound_and_containment_stays_host_owned(
     // The state a link swapped in after the scan leaves behind.
     std::os::unix::fs::symlink(root.join("secret.md"), repository.join("SKILL.md"))?;
     let read = catalog_markdown::read(&repository.join("SKILL.md"), Some(&repository));
-    assert!(matches!(&read, Err(error) if error.contains("outside its repository")));
+    assert!(matches!(&read, Err(error) if error.to_string().contains("outside its repository")));
     let host = [
         json!({"type":"directory","path":"/repo/.claude/skills","containment":"/repo"}),
         json!({"type":"refused","path":"/project-refused"}),

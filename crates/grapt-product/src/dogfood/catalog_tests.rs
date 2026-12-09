@@ -269,7 +269,8 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
         b"---\ndescription: '  '\nargument-hint: topic\n---\nBlank model description.\n",
     );
     let sources = CatalogSources::read(&directory, CatalogEnvironment::isolated(&root))?;
-    let rows = command::commands_with_source(&sources, project.to_str().ok_or("project UTF-8")?)?;
+    let rows = command::commands_with_source(&sources, project.to_str().ok_or("project UTF-8")?)
+        .map_err(|error| error.to_string())?;
     let release = rows
         .iter()
         .find(|row| row["name"] == "draft-release")
@@ -290,8 +291,10 @@ fn file_skills_join_commands_with_standard_invocation_flags_and_provenance(
     serde_json::from_value::<grapt_api::u3a::CommandInfoDto>(command::strip_source(
         release.clone(),
     ))?;
-    let loaded = skills(&sources, &directory)?;
-    let warnings = skill_source_warnings(&skill_sources(&sources, &directory)?)?;
+    let loaded = skills(&sources, &directory).map_err(|error| error.to_string())?;
+    let warnings = skill_source_warnings(
+        &skill_sources(&sources, &directory).map_err(|error| error.to_string())?,
+    )?;
     assert_eq!(warnings.len(), 2);
     assert!(warnings.iter().all(
         |warning| warning.contains("local directory") && !warning.contains("synthetic-secret")

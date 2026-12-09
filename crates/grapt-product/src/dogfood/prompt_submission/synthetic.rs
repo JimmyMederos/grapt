@@ -1,7 +1,9 @@
 //! Synthetic input: admitted on the Session's writer and, when it asks to
 //! resume, scheduled as an execution the Session starts at its next boundary.
 use super::*;
-use crate::dogfood::synthetic_input::{Scheduled, Synthetic, SyntheticAdmission, SyntheticRefusal};
+use crate::dogfood::synthetic_input::{
+    Scheduled, Synthetic, SyntheticAdmission, SyntheticRefusal, SyntheticSubmitError,
+};
 use grapt_session::inbox::{InboxError, SeatMailWake};
 
 impl ServerApplication {
@@ -9,7 +11,7 @@ impl ServerApplication {
         clippy::too_many_arguments,
         reason = "typed synthetic admission coordinates"
     )]
-    pub(crate) async fn submit_synthetic(
+    pub(in crate::dogfood) async fn submit_synthetic(
         &self,
         principal: SealedPrincipal,
         session: SessionId,
@@ -19,7 +21,7 @@ impl ServerApplication {
         metadata: Option<Value>,
         delivery: DeliveryMode,
         resume: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SyntheticSubmitError> {
         let synthetic = Synthetic {
             session,
             input,
@@ -30,14 +32,12 @@ impl ServerApplication {
             resume,
             admission: SyntheticAdmission::Ordinary,
         };
-        let (response, started) = self
-            .schedule_synthetic(principal, synthetic)
-            .await
-            .map_err(SyntheticRefusal::reason)?;
+        let (response, started) = self.schedule_synthetic(principal, synthetic).await?;
         if let Some(Scheduled { started, .. }) = started {
             started
                 .await
-                .map_err(|_| "execution owner closed before accepting custody".to_owned())??;
+                .map_err(SyntheticSubmitError::Custody)?
+                .map_err(SyntheticSubmitError::Start)?;
         }
         Ok(response)
     }

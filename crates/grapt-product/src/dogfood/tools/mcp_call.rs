@@ -1,16 +1,38 @@
 use super::*;
+use crate::dogfood::plugins::PluginRuntimeError;
 use grapt_tools::codemode;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{detail}")]
 pub(super) struct EffectFailure {
     pub reason: ToolFailureReason,
     pub detail: String,
+    #[source]
+    source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl EffectFailure {
+    pub(super) fn new(reason: ToolFailureReason, detail: String) -> Self {
+        Self {
+            reason,
+            detail,
+            source: None,
+        }
+    }
 }
 
 impl From<String> for EffectFailure {
     fn from(detail: String) -> Self {
+        Self::new(ToolFailureReason::EffectFailed, detail)
+    }
+}
+
+impl From<PluginRuntimeError> for EffectFailure {
+    fn from(error: PluginRuntimeError) -> Self {
         Self {
             reason: ToolFailureReason::EffectFailed,
-            detail,
+            detail: error.to_string(),
+            source: Some(Box::new(error)),
         }
     }
 }
@@ -82,10 +104,7 @@ fn refusal(
         McpCallRefusal::NotConnected(grapt_mcp::session::Unusable::Failed(detail)) if machine => format!("MCP not connected: {detail}"),
         other => format!("{other:?}"),
     };
-    EffectFailure {
-        reason,
-        detail: super::mcp_failure::capture(cause, &detail, machine),
-    }
+    EffectFailure::new(reason, super::mcp_failure::capture(cause, &detail, machine))
 }
 
 pub(super) struct McpCallContext<'a> {
@@ -178,13 +197,12 @@ pub(super) async fn run_mcp(
     } = call_binding(&gateway, custody, session, location, &route.server, call).await?;
     let mut forms = forms
         .connect(placement.directory(), &route.server)
-        .map_err(|detail| EffectFailure {
-            reason: ToolFailureReason::EffectFailed,
-            detail: super::mcp_failure::capture(
+        .map_err(|detail| {
+            EffectFailure::from(super::mcp_failure::capture(
                 codemode::HostFailure::InvalidPlacement,
                 &detail,
                 machine.is_some(),
-            ),
+            ))
         })?;
     if let Some((display_call, message)) = progress_call.as_ref() {
         forms.observe_progress(session, message, display_call, call, tool);
@@ -239,12 +257,14 @@ pub(super) async fn run_mcp(
             Err(error) => Err(error),
         };
     }
-    forms.suspend().map_err(|error| EffectFailure {
-        reason: ToolFailureReason::EffectUnknown,
-        detail: format!(
-            "MCP form settlement failed: {error}; call refusal: {:?}",
-            outcome.as_ref().err()
-        ),
+    forms.suspend().map_err(|error| {
+        EffectFailure::new(
+            ToolFailureReason::EffectUnknown,
+            format!(
+                "MCP form settlement failed: {error}; call refusal: {:?}",
+                outcome.as_ref().err()
+            ),
+        )
     })?;
     terminal_output(
         outcome,

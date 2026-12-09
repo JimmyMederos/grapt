@@ -53,7 +53,7 @@ pub(super) fn open_in_mode(
 ) -> Result<(Arc<ServerApplication>, prompt_driver::PromptDriver), ServerRefusal> {
     let failure = |error: String| ServerRefusal::Compose(error);
     let plugins = if plugins.service_root().as_os_str().is_empty() {
-        plugins::PluginRuntime::compose(root).map_err(failure)?
+        plugins::PluginRuntime::compose(root)
     } else {
         plugins
     };
@@ -109,7 +109,9 @@ pub(super) fn open_in_mode(
         plugins,
         mode,
     )?;
-    binding.bind(&app).map_err(failure)?;
+    binding
+        .bind(&app)
+        .map_err(|error| failure(error.to_string()))?;
     app._test_provider
         .set(server)
         .map_err(|_| failure("fixture server already attached".into()))?;

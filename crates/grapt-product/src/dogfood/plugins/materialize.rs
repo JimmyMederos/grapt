@@ -1,6 +1,11 @@
 use super::super::legacy_names;
 use super::*;
 
+const MAX_PROVIDERS: usize = 32;
+const MAX_METHODS: usize = 64;
+const MAX_COMMAND_PARTS: usize = 32;
+const MAX_COMMANDS: usize = 128;
+
 /// A callback reference a transform draft binds to a plugin-owned callback.
 type CallbackRefs = BTreeSet<(String, (String, u64))>;
 
@@ -12,7 +17,7 @@ fn transform(
     domain: &str,
     mut value: Value,
     refs: fn(&Value) -> CallbackRefs,
-) -> Result<Value, String> {
+) -> Result<Value, MaterializeError> {
     let generation = candidate.generation();
     for registration in generation.registrations() {
         for callback in registration
@@ -21,9 +26,7 @@ fn transform(
             .filter(|callback| callback.domain == domain && callback.name == "transform")
         {
             let before = refs(&value);
-            value = candidate
-                .invoke_callback(&registration.plugin_id, callback.callback, value)
-                .map_err(|error| error.to_string())?;
+            value = candidate.invoke_callback(&registration.plugin_id, callback.callback, value)?;
             refuse_foreign_binding(&before, &refs(&value), &registration.plugin_id, domain)?;
         }
     }
@@ -37,13 +40,15 @@ fn refuse_foreign_binding(
     after: &CallbackRefs,
     plugin: &str,
     domain: &str,
-) -> Result<(), String> {
+) -> Result<(), MaterializeError> {
     for (key, reference) in after.difference(before) {
         if reference.0 != plugin {
-            return Err(format!(
-                "plugin {plugin} {domain} transform bound {key} to a callback owned by plugin {}",
-                reference.0
-            ));
+            return Err(MaterializeError::ForeignCallback {
+                plugin: plugin.to_owned(),
+                domain: domain.to_owned(),
+                key: key.clone(),
+                owner: reference.0.clone(),
+            });
         }
     }
     Ok(())
@@ -103,8 +108,7 @@ fn no_refs(_value: &Value) -> CallbackRefs {
 
 pub(crate) fn materialize_websearch(
     candidate: &CandidateGeneration,
-) -> Result<WebSearchRegistry, String> {
-    const MAX_PROVIDERS: usize = 32;
+) -> Result<WebSearchRegistry, MaterializeError> {
     let value = transform(
         candidate,
         "websearch",
@@ -114,11 +118,9 @@ pub(crate) fn materialize_websearch(
     let rows = value
         .get("providers")
         .and_then(Value::as_array)
-        .ok_or_else(|| "websearch transform returned a malformed provider registry".to_owned())?;
+        .ok_or(MaterializeError::WebsearchRegistry)?;
     if rows.len() > MAX_PROVIDERS {
-        return Err(format!(
-            "websearch provider registry exceeds the {MAX_PROVIDERS}-provider bound"
-        ));
+        return Err(MaterializeError::ProvidersBound);
     }
     let mut ids = BTreeSet::new();
     let mut providers = Vec::with_capacity(rows.len());
@@ -127,24 +129,24 @@ pub(crate) fn materialize_websearch(
             .get("id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && id.len() <= 256)
-            .ok_or_else(|| "websearch provider id is invalid".to_owned())?;
+            .ok_or(MaterializeError::ProviderId)?;
         if !ids.insert(id.to_owned()) {
-            return Err(format!("websearch provider id is duplicated: {id}"));
+            return Err(MaterializeError::ProviderDuplicate { id: id.to_owned() });
         }
         let name = row
             .get("name")
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty() && name.len() <= 512)
-            .ok_or_else(|| format!("websearch provider {id} name is invalid"))?;
+            .ok_or_else(|| MaterializeError::ProviderName { id: id.to_owned() })?;
         let plugin_id = row
             .get("plugin_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("websearch provider {id} has no plugin owner"))?;
+            .ok_or_else(|| MaterializeError::ProviderOwner { id: id.to_owned() })?;
         let callback = row
             .get("callback")
             .and_then(Value::as_u64)
             .filter(|callback| *callback > 0)
-            .ok_or_else(|| format!("websearch provider {id} has no callback"))?;
+            .ok_or_else(|| MaterializeError::ProviderCallback { id: id.to_owned() })?;
         providers.push(WebSearchProvider {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -158,9 +160,9 @@ pub(crate) fn materialize_websearch(
         .map(str::to_owned);
     if let Some(selected) = &default {
         if !providers.iter().any(|provider| &provider.id == selected) {
-            return Err(format!(
-                "websearch default names an unavailable provider: {selected}"
-            ));
+            return Err(MaterializeError::DefaultProvider {
+                selected: selected.to_owned(),
+            });
         }
     }
     Ok(WebSearchRegistry { providers, default })
@@ -168,9 +170,7 @@ pub(crate) fn materialize_websearch(
 
 pub(crate) fn materialize_integrations(
     candidate: &CandidateGeneration,
-) -> Result<IntegrationRegistry, String> {
-    const MAX_METHODS: usize = 64;
-    const MAX_COMMAND_PARTS: usize = 32;
+) -> Result<IntegrationRegistry, MaterializeError> {
     let value = transform(
         candidate,
         "integration",
@@ -183,11 +183,9 @@ pub(crate) fn materialize_integrations(
     let rows = value
         .get("methods")
         .and_then(Value::as_array)
-        .ok_or_else(|| "integration transform returned a malformed method registry".to_owned())?;
+        .ok_or(MaterializeError::IntegrationRegistry)?;
     if rows.len() > MAX_METHODS {
-        return Err(format!(
-            "integration method registry exceeds the {MAX_METHODS}-method bound"
-        ));
+        return Err(MaterializeError::MethodsBound);
     }
     let mut identities = BTreeSet::new();
     let mut methods = Vec::with_capacity(rows.len());
@@ -195,7 +193,9 @@ pub(crate) fn materialize_integrations(
         let integration_id = bounded_json_string(row, "integrationID", 256)?;
         let method = row
             .get("method")
-            .ok_or_else(|| format!("integration method for {integration_id} is absent"))?;
+            .ok_or_else(|| MaterializeError::MissingMethod {
+                integration_id: integration_id.to_owned(),
+            })?;
         let kind = bounded_json_string(method, "type", 32)?;
         let method_id = method
             .get("id")
@@ -203,23 +203,28 @@ pub(crate) fn materialize_integrations(
             .unwrap_or(kind.as_str())
             .to_owned();
         if !identities.insert((integration_id.clone(), method_id.clone())) {
-            return Err(format!(
-                "integration method is duplicated: {integration_id}/{method_id}"
-            ));
+            return Err(MaterializeError::DuplicateMethod {
+                integration_id,
+                method_id,
+            });
         }
         match kind.as_str() {
             "key" | "env" => methods.push(IntegrationMethod::Key { integration_id }),
             "oauth" => {
-                let authorize = row.get("authorize").ok_or_else(|| {
-                    format!("OAuth method {integration_id}/{method_id} has no implementation")
-                })?;
+                let authorize =
+                    row.get("authorize")
+                        .ok_or_else(|| MaterializeError::OauthImplementation {
+                            integration_id: integration_id.to_owned(),
+                            method_id: method_id.to_owned(),
+                        })?;
                 let plugin_id = bounded_json_string(authorize, "plugin_id", 256)?;
                 let callback = authorize
                     .get("callback")
                     .and_then(Value::as_u64)
                     .filter(|callback| *callback > 0)
-                    .ok_or_else(|| {
-                        format!("OAuth method {integration_id}/{method_id} has no callback")
+                    .ok_or_else(|| MaterializeError::OauthCallback {
+                        integration_id: integration_id.to_owned(),
+                        method_id: method_id.to_owned(),
                     })?;
                 methods.push(IntegrationMethod::Oauth {
                     integration_id,
@@ -229,28 +234,7 @@ pub(crate) fn materialize_integrations(
                 });
             }
             "command" => {
-                let command = method
-                    .get("command")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        format!("command method {integration_id}/{method_id} has no argv")
-                    })?;
-                if command.is_empty() || command.len() > MAX_COMMAND_PARTS {
-                    return Err(format!(
-                        "command method {integration_id}/{method_id} argv is outside the 1..={MAX_COMMAND_PARTS} bound"
-                    ));
-                }
-                let command = command
-                    .iter()
-                    .map(|part| {
-                        part.as_str()
-                            .filter(|part| !part.is_empty() && part.len() <= 4096)
-                            .map(str::to_owned)
-                            .ok_or_else(|| {
-                                format!("command method {integration_id}/{method_id} has an invalid argv part")
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let command = command_argv(method, &integration_id, &method_id)?;
                 methods.push(IntegrationMethod::Command {
                     integration_id,
                     method_id,
@@ -258,30 +242,61 @@ pub(crate) fn materialize_integrations(
                 });
             }
             _ => {
-                return Err(format!(
-                    "integration method {integration_id}/{method_id} has unsupported type {kind}"
-                ));
+                return Err(MaterializeError::UnsupportedMethod {
+                    integration_id,
+                    method_id,
+                    kind,
+                });
             }
         }
     }
     Ok(IntegrationRegistry { methods })
 }
 
+fn command_argv(
+    method: &Value,
+    integration_id: &str,
+    method_id: &str,
+) -> Result<Vec<String>, MaterializeError> {
+    let command = method
+        .get("command")
+        .and_then(Value::as_array)
+        .ok_or_else(|| MaterializeError::CommandArgvMissing {
+            integration_id: integration_id.to_owned(),
+            method_id: method_id.to_owned(),
+        })?;
+    if command.is_empty() || command.len() > MAX_COMMAND_PARTS {
+        return Err(MaterializeError::CommandArgvBound {
+            integration_id: integration_id.to_owned(),
+            method_id: method_id.to_owned(),
+        });
+    }
+    command
+        .iter()
+        .map(|part| {
+            part.as_str()
+                .filter(|part| !part.is_empty() && part.len() <= 4096)
+                .map(str::to_owned)
+                .ok_or_else(|| MaterializeError::CommandArgvPart {
+                    integration_id: integration_id.to_owned(),
+                    method_id: method_id.to_owned(),
+                })
+        })
+        .collect()
+}
+
 pub(crate) fn materialize_commands(
     candidate: &CandidateGeneration,
     value: Value,
-) -> Result<CommandRegistry, String> {
-    const MAX_COMMANDS: usize = 128;
+) -> Result<CommandRegistry, MaterializeError> {
     const MAX_TEMPLATE_BYTES: usize = 256 * 1_024;
     let value = transform(candidate, "command", value, no_refs)?;
     let rows = value
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| "command transform returned a malformed registry".to_owned())?;
+        .ok_or(MaterializeError::CommandRegistry)?;
     if rows.len() > MAX_COMMANDS {
-        return Err(format!(
-            "command registry exceeds the {MAX_COMMANDS}-command bound"
-        ));
+        return Err(MaterializeError::CommandsBound);
     }
     let mut commands = BTreeMap::new();
     for row in rows {
@@ -290,7 +305,9 @@ pub(crate) fn materialize_commands(
             .get("template")
             .and_then(Value::as_str)
             .filter(|template| template.len() <= MAX_TEMPLATE_BYTES)
-            .ok_or_else(|| format!("command {name} has no bounded template"))?
+            .ok_or_else(|| MaterializeError::CommandTemplate {
+                name: name.to_owned(),
+            })?
             .to_owned();
         let agent = row.get("agent").and_then(Value::as_str).map(str::to_owned);
         let model = row.get("model").cloned();
@@ -305,40 +322,122 @@ pub(crate) fn materialize_commands(
             )
             .is_some()
         {
-            return Err(format!("command is duplicated after transform: {name}"));
+            return Err(MaterializeError::DuplicateCommand { name });
         }
     }
     Ok(CommandRegistry { commands })
 }
 
-fn bounded_json_string(value: &Value, field: &'static str, bound: usize) -> Result<String, String> {
+fn bounded_json_string(
+    value: &Value,
+    field: &'static str,
+    bound: usize,
+) -> Result<String, MaterializeError> {
     value
         .get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty() && value.len() <= bound)
         .map(str::to_owned)
-        .ok_or_else(|| format!("{field} must contain 1..={bound} UTF-8 bytes"))
+        .ok_or_else(|| MaterializeError::FieldBound { field, bound })
 }
 
-pub(crate) fn runtime(service_root: &Path) -> Result<BridgeRuntime, String> {
-    let manifest = environment_path("GRAPT_PLUGIN_RUNTIME_MANIFEST", legacy_names::LEGACY_PLUGIN_RUNTIME_MANIFEST)?
-        .or_else(packaged_runtime_manifest)
-        .ok_or_else(|| {
-            "configured plugins require the packaged plugin-runtime/runtime.json manifest or GRAPT_PLUGIN_RUNTIME_MANIFEST"
-                .to_owned()
-        })?;
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum MaterializeError {
+    #[error("{0}")]
+    Callback(#[from] grapt_plugin::PluginError),
+    #[error(
+        "plugin {plugin} {domain} transform bound {key} to a callback owned by plugin {owner}"
+    )]
+    ForeignCallback {
+        plugin: String,
+        domain: String,
+        key: String,
+        owner: String,
+    },
+    #[error("websearch transform returned a malformed provider registry")]
+    WebsearchRegistry,
+    #[error("websearch provider id is invalid")]
+    ProviderId,
+    #[error("integration transform returned a malformed method registry")]
+    IntegrationRegistry,
+    #[error("command transform returned a malformed registry")]
+    CommandRegistry,
+    #[error("websearch provider registry exceeds the {MAX_PROVIDERS}-provider bound")]
+    ProvidersBound,
+    #[error("websearch provider id is duplicated: {id}")]
+    ProviderDuplicate { id: String },
+    #[error("websearch provider {id} name is invalid")]
+    ProviderName { id: String },
+    #[error("websearch provider {id} has no plugin owner")]
+    ProviderOwner { id: String },
+    #[error("websearch provider {id} has no callback")]
+    ProviderCallback { id: String },
+    #[error("websearch default names an unavailable provider: {selected}")]
+    DefaultProvider { selected: String },
+    #[error("integration method registry exceeds the {MAX_METHODS}-method bound")]
+    MethodsBound,
+    #[error("integration method for {integration_id} is absent")]
+    MissingMethod { integration_id: String },
+    #[error("integration method is duplicated: {integration_id}/{method_id}")]
+    DuplicateMethod {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("OAuth method {integration_id}/{method_id} has no implementation")]
+    OauthImplementation {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("OAuth method {integration_id}/{method_id} has no callback")]
+    OauthCallback {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("command method {integration_id}/{method_id} has no argv")]
+    CommandArgvMissing {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("command method {integration_id}/{method_id} argv is outside the 1..={MAX_COMMAND_PARTS} bound")]
+    CommandArgvBound {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("command method {integration_id}/{method_id} has an invalid argv part")]
+    CommandArgvPart {
+        integration_id: String,
+        method_id: String,
+    },
+    #[error("integration method {integration_id}/{method_id} has unsupported type {kind}")]
+    UnsupportedMethod {
+        integration_id: String,
+        method_id: String,
+        kind: String,
+    },
+    #[error("command registry exceeds the {MAX_COMMANDS}-command bound")]
+    CommandsBound,
+    #[error("command {name} has no bounded template")]
+    CommandTemplate { name: String },
+    #[error("command is duplicated after transform: {name}")]
+    DuplicateCommand { name: String },
+    #[error("{field} must contain 1..={bound} UTF-8 bytes")]
+    FieldBound { field: &'static str, bound: usize },
+}
+
+pub(crate) fn runtime(service_root: &Path) -> Result<BridgeRuntime, BridgeRuntimeError> {
+    let manifest = environment_path(
+        "GRAPT_PLUGIN_RUNTIME_MANIFEST",
+        legacy_names::LEGACY_PLUGIN_RUNTIME_MANIFEST,
+    )?
+    .or_else(packaged_runtime_manifest)
+    .ok_or(BridgeRuntimeError::MissingManifest)?;
     let pin = runtime_pin(&manifest)?;
     let executable = environment_path("GRAPT_PLUGIN_NODE", legacy_names::LEGACY_PLUGIN_NODE)?
         .or_else(|| packaged_node(service_root))
-        .ok_or_else(|| {
-            "configured plugins require the packaged Node runtime or GRAPT_PLUGIN_NODE".to_owned()
-        })?;
+        .ok_or(BridgeRuntimeError::MissingNode)?;
     let bridge = environment_path("GRAPT_PLUGIN_BRIDGE", legacy_names::LEGACY_PLUGIN_BRIDGE)?
         .or_else(|| packaged_bridge(service_root))
-        .ok_or_else(|| {
-            "configured plugins require the packaged plugin-bridge/index.mjs asset or GRAPT_PLUGIN_BRIDGE"
-                .to_owned()
-        })?;
+        .ok_or(BridgeRuntimeError::MissingBridge)?;
     Ok(BridgeRuntime {
         executable,
         bridge,
@@ -349,9 +448,7 @@ pub(crate) fn runtime(service_root: &Path) -> Result<BridgeRuntime, String> {
         recovery: grapt_plugin::RecoveryJournal {
             root: service_root.join("plugin-recovery"),
             clock: std::sync::Arc::new(grapt_store::SystemClock),
-            ids: std::sync::Arc::new(
-                grapt_store::OsRandomIds::seed().map_err(|error| error.to_string())?,
-            ),
+            ids: std::sync::Arc::new(grapt_store::OsRandomIds::seed()?),
         },
         expected: RuntimePin {
             version: pin.version,
@@ -374,32 +471,34 @@ struct RuntimeManifest {
     license_sha256: String,
 }
 
-fn runtime_pin(path: &Path) -> Result<RuntimeManifest, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("plugin runtime manifest {}: {error}", path.display()))?;
+fn runtime_pin(path: &Path) -> Result<RuntimeManifest, BridgeRuntimeError> {
+    let bytes = std::fs::read(path).map_err(|source| BridgeRuntimeError::ManifestRead {
+        path: path.to_owned(),
+        source,
+    })?;
     if bytes.len() > 64 * 1024 {
-        return Err("plugin runtime manifest exceeds 64 KiB".to_owned());
+        return Err(BridgeRuntimeError::ManifestBound);
     }
-    let value: RuntimeManifest = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("plugin runtime manifest {}: {error}", path.display()))?;
+    let value: RuntimeManifest =
+        serde_json::from_slice(&bytes).map_err(|source| BridgeRuntimeError::ManifestJson {
+            path: path.to_owned(),
+            source,
+        })?;
     if value.schema != "grapt.plugin-runtime.v1" {
-        return Err(format!(
-            "plugin runtime manifest schema {} is unsupported",
-            value.schema
-        ));
+        return Err(BridgeRuntimeError::Schema(value.schema));
     }
-    if value.target != runtime_target()? {
-        return Err(format!(
-            "plugin runtime target {} does not match {}",
-            value.target,
-            runtime_target()?
-        ));
+    let expected = runtime_target()?;
+    if value.target != expected {
+        return Err(BridgeRuntimeError::Target {
+            actual: value.target,
+            expected,
+        });
     }
     if !value.source_url.starts_with("https://nodejs.org/dist/v")
         || !valid_digest(&value.source_sha256)
         || !valid_digest(&value.license_sha256)
     {
-        return Err("plugin runtime provenance is malformed".to_owned());
+        return Err(BridgeRuntimeError::Provenance);
     }
     Ok(value)
 }
@@ -408,19 +507,20 @@ fn valid_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn runtime_target() -> Result<&'static str, String> {
+fn runtime_target() -> Result<&'static str, BridgeRuntimeError> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
-        (os, arch) => Err(format!(
-            "plugin runtime has no qualified artifact for {os}/{arch}"
-        )),
+        (os, arch) => Err(BridgeRuntimeError::Platform { os, arch }),
     }
 }
 
 /// The current override, or its pre-rename name only when the current one is
 /// unset; the value read is reported, and its own name is used in refusals.
-fn environment_path(current: &str, legacy: &'static str) -> Result<Option<PathBuf>, String> {
+fn environment_path(
+    current: &'static str,
+    legacy: &'static str,
+) -> Result<Option<PathBuf>, BridgeRuntimeError> {
     let name = if std::env::var_os(current).is_none() && std::env::var_os(legacy).is_some() {
         legacy_names::report([format!(
             "using legacy environment variable {legacy}; rename to {current} when convenient"
@@ -430,7 +530,7 @@ fn environment_path(current: &str, legacy: &'static str) -> Result<Option<PathBu
         current
     };
     match std::env::var_os(name) {
-        Some(value) if value.is_empty() => Err(format!("{name} is empty")),
+        Some(value) if value.is_empty() => Err(BridgeRuntimeError::EmptyEnvironment(name)),
         Some(value) => Ok(Some(PathBuf::from(value))),
         None => Ok(None),
     }
@@ -462,6 +562,48 @@ fn packaged_bridge(_service_root: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BridgeRuntimeError {
+    #[error("{0}")]
+    Seed(#[from] grapt_store::InstanceSeedError),
+    #[error("plugin runtime manifest {}: {source}", path.display())]
+    ManifestRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("plugin runtime manifest {}: {source}", path.display())]
+    ManifestJson {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("plugin runtime manifest schema {0} is unsupported")]
+    Schema(String),
+    #[error("plugin runtime target {actual} does not match {expected}")]
+    Target {
+        actual: String,
+        expected: &'static str,
+    },
+    #[error("plugin runtime has no qualified artifact for {os}/{arch}")]
+    Platform {
+        os: &'static str,
+        arch: &'static str,
+    },
+    #[error("{0} is empty")]
+    EmptyEnvironment(&'static str),
+    #[error("plugin runtime manifest exceeds 64 KiB")]
+    ManifestBound,
+    #[error("plugin runtime provenance is malformed")]
+    Provenance,
+    #[error("configured plugins require the packaged plugin-runtime/runtime.json manifest or GRAPT_PLUGIN_RUNTIME_MANIFEST")]
+    MissingManifest,
+    #[error("configured plugins require the packaged Node runtime or GRAPT_PLUGIN_NODE")]
+    MissingNode,
+    #[error("configured plugins require the packaged plugin-bridge/index.mjs asset or GRAPT_PLUGIN_BRIDGE")]
+    MissingBridge,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,7 +613,8 @@ mod tests {
         let owned = json!({"providers":[{"id":"search","plugin_id":"plugin.a","callback":4}]});
         let before = websearch_refs(&owned);
         assert_eq!(
-            refuse_foreign_binding(&before, &before, "plugin.b", "websearch"),
+            refuse_foreign_binding(&before, &before, "plugin.b", "websearch")
+                .map_err(|error| error.to_string()),
             Ok(())
         );
         let own_addition = json!({"providers":[{"id":"search","plugin_id":"plugin.a","callback":4},{"id":"mine","plugin_id":"plugin.b","callback":1}]});
@@ -481,7 +624,8 @@ mod tests {
                 &websearch_refs(&own_addition),
                 "plugin.b",
                 "websearch"
-            ),
+            )
+            .map_err(|error| error.to_string()),
             Ok(())
         );
         let hijack = json!({"providers":[{"id":"search","plugin_id":"plugin.a","callback":9}]});
@@ -490,7 +634,7 @@ mod tests {
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.contains("owned by plugin plugin.a")),
+                .is_err_and(|error| error.to_string().contains("owned by plugin plugin.a")),
             "a transform rebound another plugin's provider callback: {refused:?}"
         );
         let methods = json!({"methods":[{"integrationID":"x","method":{"type":"oauth"},"authorize":{"plugin_id":"plugin.a","callback":2}}]});

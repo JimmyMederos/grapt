@@ -713,9 +713,11 @@ impl TerminalRegistry {
             delivery.cancel_on_drop = true;
             tokio::task::spawn_blocking(move || lock(&control).interrupt())
                 .await
-                .map_err(|error| mcp_call::EffectFailure {
-                    reason: ToolFailureReason::EffectUnknown,
-                    detail: format!("terminal interrupt delivery could not be observed: {error}"),
+                .map_err(|error| {
+                    mcp_call::EffectFailure::new(
+                        ToolFailureReason::EffectUnknown,
+                        format!("terminal interrupt delivery could not be observed: {error}"),
+                    )
                 })?
                 .map_err(mcp_call::EffectFailure::from)?;
         } else if !spec.chars.is_empty() {
@@ -752,7 +754,10 @@ impl TerminalRegistry {
             entry.record_input(spec.line.as_ref(), matches!(written, Ok(Ok(()))));
             match written {
                 Ok(Ok(())) => (),
-                _ => return Err(mcp_call::EffectFailure { reason: ToolFailureReason::EffectUnknown, detail: "terminal stdin delivery is uncertain; process cleanup was requested; do not replay this input".into() }),
+                _ => return Err(mcp_call::EffectFailure::new(
+                    ToolFailureReason::EffectUnknown,
+                    "terminal stdin delivery is uncertain; process cleanup was requested; do not replay this input".into(),
+                )),
             }
             #[cfg(windows)]
             if entry.spec.tty && spec.chars.contains('\u{3}') {
@@ -893,10 +898,7 @@ async fn settle_spawn_failure(
     lock(&entry.observation).startup_settled = true;
     entry.changed.notify_waiters();
     if uncertain {
-        mcp_call::EffectFailure {
-            reason: ToolFailureReason::EffectUnknown,
-            detail,
-        }
+        mcp_call::EffectFailure::new(ToolFailureReason::EffectUnknown, detail)
     } else {
         mcp_call::EffectFailure::from(detail)
     }

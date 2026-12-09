@@ -40,26 +40,32 @@ pub(in crate::dogfood) enum SyntheticAdmission {
     SeatMail,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum SyntheticSubmitError {
+    #[error("{0}")]
+    Admission(#[from] SyntheticRefusal),
+    #[error("execution owner closed before accepting custody")]
+    Custody(#[source] tokio::sync::oneshot::error::RecvError),
+    #[error("{0}")]
+    Start(String),
+}
+
 /// Why a synthetic input was not admitted or scheduled.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum SyntheticRefusal {
     /// The Session cannot take this input: it is absent, or refuses it.
+    #[error("{0}")]
     Session(String),
     /// A stop holds the Session; only its user restarts it.
+    #[error("{}", InboxError::NativeWakeHeld)]
     Held,
     /// Capacity, storage or the writer is unavailable for now; a retry can
     /// succeed.
+    #[error("{0}")]
     Unavailable(String),
 }
 
 impl SyntheticRefusal {
-    pub(in crate::dogfood) fn reason(self) -> String {
-        match self {
-            Self::Session(reason) | Self::Unavailable(reason) => reason,
-            Self::Held => InboxError::NativeWakeHeld.to_string(),
-        }
-    }
-
     pub(in crate::dogfood) fn lookup(error: SessionLookupApplicationError) -> Self {
         match error {
             SessionLookupApplicationError::Unavailable => {

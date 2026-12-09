@@ -751,33 +751,36 @@ impl ServerApplication {
     /// item/byte limits instead of materializing a lifetime transcript first.
     /// Each page is read and rendered on its own read, which ends before
     /// `visit` runs, so no read transaction spans the walk.
-    pub(crate) fn visit_history_rows(
+    pub(crate) fn visit_history_rows<E: Send + 'static>(
         &self,
         session: &SessionId,
-        mut visit: impl FnMut(String) -> Result<(), String>,
-    ) -> Result<(), String> {
+        read_error: impl Fn(String) -> E,
+        mut visit: impl FnMut(String) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut after: Option<String> = None;
         loop {
             let (owner, from) = (session.clone(), after.take());
-            let (rendered, last) = self.read_blocking(
-                move |reader| {
-                    let cursor = match from {
-                        Some(last) => Some(Cursor {
-                            id: WireId::parse(last).ok_or("history identity")?,
+            let (rendered, last) = self
+                .read_blocking(
+                    move |reader| {
+                        let cursor = match from {
+                            Some(last) => Some(Cursor {
+                                id: WireId::parse(last).ok_or("history identity")?,
+                                order: Order::Asc,
+                                direction: Direction::Next,
+                            }),
+                            None => None,
+                        };
+                        let page = MessagePage {
+                            limit: 128,
                             order: Order::Asc,
-                            direction: Direction::Next,
-                        }),
-                        None => None,
-                    };
-                    let page = MessagePage {
-                        limit: 128,
-                        order: Order::Asc,
-                        cursor,
-                    };
-                    History::from_read(*reader).rendered_page(&owner, &page)
-                },
-                |detail| detail,
-            )?;
+                            cursor,
+                        };
+                        History::from_read(*reader).rendered_page(&owner, &page)
+                    },
+                    |detail| detail,
+                )
+                .map_err(&read_error)?;
             let Some(last) = last else {
                 return Ok(());
             };

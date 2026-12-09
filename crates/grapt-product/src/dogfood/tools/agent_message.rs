@@ -109,26 +109,30 @@ pub(super) async fn run(
                 activity.send_replace(());
                 serde_json::to_vec(&serde_json::json!({"agent_id":target.as_str(),
                     "message_id":receipt.input.as_str(), "queued":true}))
-                .map_err(|error| mcp_call::EffectFailure {
-                    reason: ToolFailureReason::EffectUnknown,
-                    detail: format!(
-                        "agent message queued but its receipt could not be encoded: {error}"
-                    ),
+                .map_err(|error| {
+                    mcp_call::EffectFailure::new(
+                        ToolFailureReason::EffectUnknown,
+                        format!(
+                            "agent message queued but its receipt could not be encoded: {error}"
+                        ),
+                    )
                 })
             })
-            .map_err(|error| mcp_call::EffectFailure {
-                reason: if error.nothing_committed() {
+            .map_err(|error| {
+                let reason = if error.nothing_committed() {
                     ToolFailureReason::EffectFailed
                 } else {
                     ToolFailureReason::EffectUnknown
-                },
-                detail: error.to_string(),
+                };
+                mcp_call::EffectFailure::new(reason, error.to_string())
             })?
     })
     .await
-    .map_err(|error| mcp_call::EffectFailure {
-        reason: ToolFailureReason::EffectUnknown,
-        detail: format!("agent message writer task failed: {error}"),
+    .map_err(|error| {
+        mcp_call::EffectFailure::new(
+            ToolFailureReason::EffectUnknown,
+            format!("agent message writer task failed: {error}"),
+        )
     })?
 }
 

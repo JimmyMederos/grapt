@@ -216,7 +216,7 @@ async fn a_history_walk_holds_no_reader_while_its_consumer_runs() -> Result<(), 
     let pool = pool(&app)?;
     let mut rows = 0usize;
     let mut leased_rows = 0usize;
-    app.visit_history_rows(&fixture.session, |_| {
+    app.visit_history_rows(&fixture.session, std::convert::identity, |_| {
         rows += 1;
         match every_reader(&pool) {
             Some(leases) => leases

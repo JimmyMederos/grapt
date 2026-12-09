@@ -9,16 +9,16 @@ use super::*;
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 
 impl ProductPluginHost {
-    pub(crate) fn websearch(
+    pub(super) fn websearch(
         &self,
-        operation: HostOperation,
+        operation: Operation,
         application: &Arc<super::ServerApplication>,
         authorized: &Authorized<'_>,
         payload: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, WebsearchError> {
         let registry = application.plugins.websearch_registry()?;
         match operation {
-            HostOperation::WebsearchProviders => Ok(Self::located(
+            Operation::Providers => Ok(Self::located(
                 application,
                 Value::Array(
                     registry
@@ -28,11 +28,11 @@ impl ProductPluginHost {
                         .collect(),
                 ),
             )),
-            HostOperation::WebsearchSelectionGet => Ok(Self::located(
+            Operation::GetSelection => Ok(Self::located(
                 application,
                 selection(application, registry)?,
             )),
-            HostOperation::WebsearchSelectionPut => {
+            Operation::SetSelection => {
                 let requested = payload.get("payload").unwrap_or(payload).clone();
                 let now_ms = application.clock.now().as_millis();
                 let value = application
@@ -41,36 +41,34 @@ impl ProductPluginHost {
                         put_selection(inbox.store_mut(), &registry, &requested, now_ms)?;
                         selected(inbox.store(), &registry)
                     })
-                    .map_err(|error| error.to_string())?;
+                    .map_err(WebsearchError::Gateway)?;
                 publish_updated(application)?;
                 Ok(Self::located(application, value?))
             }
-            HostOperation::WebsearchQuery => {
+            Operation::Query => {
                 let call = authorized.call()?;
                 let query = payload
                     .get("query")
                     .and_then(Value::as_str)
                     .filter(|query| !query.is_empty() && query.len() <= MAX_QUERY_BYTES)
-                    .ok_or_else(|| {
-                        format!("websearch query must contain 1..={MAX_QUERY_BYTES} UTF-8 bytes")
-                    })?;
+                    .ok_or(WebsearchError::QueryBound)?;
                 let selected = match payload.get("providerID").and_then(Value::as_str) {
                     Some(provider) => provider.to_owned(),
                     None => selection(application, registry.clone())?
                         .get("providerID")
                         .and_then(Value::as_str)
                         .map(str::to_owned)
-                        .ok_or_else(|| "websearch is disabled".to_owned())?,
+                        .ok_or(WebsearchError::Disabled)?,
                 };
                 let provider = registry
                     .providers
                     .iter()
                     .find(|provider| provider.id == selected)
-                    .ok_or_else(|| format!("websearch provider is unavailable: {selected}"))?;
+                    .ok_or_else(|| WebsearchError::Unavailable(selected.clone()))?;
                 let generation = application
                     .plugins
                     .generation()
-                    .ok_or_else(|| "plugin generation is no longer active".to_owned())?;
+                    .ok_or(WebsearchError::InactiveGeneration)?;
                 let results = application
                     .plugins
                     .supervisor()?
@@ -84,17 +82,13 @@ impl ProductPluginHost {
                             call: format!("websearch:{}", call.grant.id()),
                         },
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(WebsearchError::Callback)?;
                 if !results.is_array() {
-                    return Err(format!(
-                        "websearch provider {} returned a malformed result list",
-                        provider.id
-                    ));
+                    return Err(WebsearchError::MalformedResults(provider.id.clone()));
                 }
                 Ok(json!({"providerID": provider.id, "results": results}))
             }
-            HostOperation::WebsearchReload => Ok(Value::Null),
-            _ => Err("websearch dispatch changed".to_owned()),
+            Operation::Reload => Ok(Value::Null),
         }
     }
 }
@@ -102,21 +96,21 @@ impl ProductPluginHost {
 fn selection(
     application: &super::ServerApplication,
     registry: WebSearchRegistry,
-) -> Result<Value, String> {
+) -> Result<Value, WebsearchError> {
     application
         .inbox_gateway()
         .exclusive_blocking(move |inbox| selected(inbox.store(), &registry))
-        .map_err(|error| error.to_string())?
+        .map_err(WebsearchError::Gateway)?
 }
 
 fn selected(
     store: &grapt_store::EventStore,
     registry: &WebSearchRegistry,
-) -> Result<Value, String> {
+) -> Result<Value, WebsearchError> {
     use grapt_store::plugin_compatibility::WebsearchProviderSelection;
     let provider = match store
         .websearch_provider_selection()
-        .map_err(|error| error.to_string())?
+        .map_err(WebsearchError::Store)?
     {
         Some(WebsearchProviderSelection::Disabled) => None,
         Some(WebsearchProviderSelection::Provider(provider)) => Some(provider),
@@ -133,36 +127,36 @@ fn put_selection(
     registry: &WebSearchRegistry,
     requested: &Value,
     now_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), WebsearchError> {
     match requested.get("status").and_then(Value::as_str) {
         Some("disabled") => store
             .disable_websearch_provider_selection(now_ms)
-            .map_err(|error| error.to_string()),
+            .map_err(WebsearchError::Store),
         Some("enabled") => {
             let provider_id = requested
                 .get("providerID")
                 .and_then(Value::as_str)
-                .ok_or_else(|| "websearch selection requires providerID".to_owned())?;
+                .ok_or(WebsearchError::MissingProvider)?;
             if !registry
                 .providers
                 .iter()
                 .any(|provider| provider.id == provider_id)
             {
-                return Err(format!("websearch provider is unavailable: {provider_id}"));
+                return Err(WebsearchError::Unavailable(provider_id.to_owned()));
             }
             store
                 .put_websearch_provider_selection(provider_id, now_ms)
-                .map_err(|error| error.to_string())
+                .map_err(WebsearchError::Store)
         }
-        _ => Err("websearch selection status is invalid".to_owned()),
+        _ => Err(WebsearchError::InvalidStatus),
     }
 }
 
-fn publish_updated(application: &super::ServerApplication) -> Result<(), String> {
+fn publish_updated(application: &super::ServerApplication) -> Result<(), WebsearchError> {
     let id = grapt_api::u3a::WireId::parse(format!("evt_{}", application.ids.mint().as_str()))
-        .ok_or_else(|| "websearch update event identity is invalid".to_owned())?;
+        .ok_or(WebsearchError::EventId)?;
     let created = grapt_api::u3a::FiniteF64::try_new(application.clock.now().as_millis() as f64)
-        .map_err(str::to_owned)?;
+        .map_err(WebsearchError::EventTime)?;
     application
         .hub
         .publish(&grapt_api::u3a::DogfoodEvent::WebSearchUpdated(
@@ -173,7 +167,49 @@ fn publish_updated(application: &super::ServerApplication) -> Result<(), String>
             ),
         ))
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(WebsearchError::Event)
+}
+
+pub(super) enum Operation {
+    Providers,
+    GetSelection,
+    SetSelection,
+    Query,
+    Reload,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WebsearchError {
+    #[error("{0}")]
+    Authority(#[from] super::authority::AuthorityError),
+    #[error("{0}")]
+    Runtime(#[from] PluginRuntimeError),
+    #[error("{0}")]
+    Callback(#[from] grapt_plugin::PluginError),
+    #[error("{0}")]
+    Gateway(#[from] grapt_store::gateway::GatewayError),
+    #[error("{0}")]
+    Store(#[from] grapt_store::write::WriteError),
+    #[error("{0}")]
+    Event(#[from] grapt_api::SseError),
+    #[error("{0}")]
+    EventTime(&'static str),
+    #[error("websearch provider is unavailable: {0}")]
+    Unavailable(String),
+    #[error("websearch query must contain 1..={MAX_QUERY_BYTES} UTF-8 bytes")]
+    QueryBound,
+    #[error("websearch provider {0} returned a malformed result list")]
+    MalformedResults(String),
+    #[error("websearch is disabled")]
+    Disabled,
+    #[error("plugin generation is no longer active")]
+    InactiveGeneration,
+    #[error("websearch selection requires providerID")]
+    MissingProvider,
+    #[error("websearch selection status is invalid")]
+    InvalidStatus,
+    #[error("websearch update event identity is invalid")]
+    EventId,
 }
 
 #[cfg(test)]
