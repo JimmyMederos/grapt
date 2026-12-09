@@ -53,9 +53,20 @@ pub(super) struct SeatSession {
 
 /// The StateEngine side of a seat. Errors are reasons, never panics.
 pub(super) trait SeatHost {
+    type Error: std::error::Error;
     /// Report the seat's state; the receipt names its agent and session.
-    async fn activity(&mut self, state: Activity) -> Result<SeatSession, String>;
-    async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), String>;
+    async fn activity(&mut self, state: Activity) -> Result<SeatSession, Self::Error>;
+    async fn turn(&mut self, seat: &SeatSession, turn: &SeatTurn) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PublishError<E: std::error::Error> {
+    #[error("{0}")]
+    Host(#[source] E),
+    #[error("no StateEngine seat session is known; the turn was not published")]
+    NoSession,
+    #[error("StateEngine refused recently; this report was skipped")]
+    Backoff,
 }
 
 /// The state the seat should show, as the observer last saw it.
@@ -118,7 +129,7 @@ impl<H: SeatHost> Publisher<H> {
             Ok(()) => {}
             Err(reason) if !self.degraded => {
                 self.degraded = true;
-                super::warn("host-unavailable", &reason);
+                super::warn("host-unavailable", &reason.to_string());
             }
             Err(_) => {}
         }
@@ -139,13 +150,13 @@ impl<H: SeatHost> Publisher<H> {
     }
 
     /// Confirm Idle even if a canceled activity exchange may have changed it.
-    pub(super) async fn finish(&mut self) -> Result<(), String> {
+    pub(super) async fn finish(&mut self) -> Result<(), H::Error> {
         self.host.activity(Activity::Idle).await.map(drop)
     }
 
     /// Report the desired state unless the host already holds it, and name
     /// the session it belongs to.
-    async fn sync_activity(&mut self) -> Result<Option<SeatSession>, String> {
+    async fn sync_activity(&mut self) -> Result<Option<SeatSession>, PublishError<H::Error>> {
         let Some(desired) = self.desired.get() else {
             return Ok(None);
         };
@@ -164,13 +175,11 @@ impl<H: SeatHost> Publisher<H> {
     /// A failed publication may have lost its connection and session, so it
     /// is tried once more on a freshly reported one; its key makes a repeat
     /// safe.
-    async fn publish(&mut self, turn: &SeatTurn) -> Result<(), String> {
+    async fn publish(&mut self, turn: &SeatTurn) -> Result<(), PublishError<H::Error>> {
         let mut attempts = 0;
         loop {
             attempts += 1;
-            let session = self.sync_activity().await?.ok_or(
-                "no StateEngine seat session is known; the turn was not published".to_owned(),
-            )?;
+            let session = self.sync_activity().await?.ok_or(PublishError::NoSession)?;
             self.waited()?;
             let outcome = self.host.turn(&session, turn).await;
             match self.settle(outcome) {
@@ -181,17 +190,15 @@ impl<H: SeatHost> Publisher<H> {
         }
     }
 
-    fn waited(&self) -> Result<(), String> {
+    fn waited(&self) -> Result<(), PublishError<H::Error>> {
         match self.retry {
-            Some((at, _)) if at > Instant::now() => {
-                Err("StateEngine refused recently; this report was skipped".to_owned())
-            }
+            Some((at, _)) if at > Instant::now() => Err(PublishError::Backoff),
             _ => Ok(()),
         }
     }
 
     /// Record a call's outcome: a failure forgets the session and backs off.
-    fn settle<T>(&mut self, outcome: Result<T, String>) -> Result<T, String> {
+    fn settle<T>(&mut self, outcome: Result<T, H::Error>) -> Result<T, PublishError<H::Error>> {
         match outcome {
             Ok(value) => {
                 self.retry = None;
@@ -203,7 +210,7 @@ impl<H: SeatHost> Publisher<H> {
                     .retry
                     .map_or(FIRST_RETRY, |(_, wait)| (wait * 2).min(LAST_RETRY));
                 self.retry = Some((Instant::now() + wait, wait));
-                Err(reason)
+                Err(PublishError::Host(reason))
             }
         }
     }

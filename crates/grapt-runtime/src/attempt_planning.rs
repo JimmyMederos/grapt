@@ -38,6 +38,8 @@ pub enum PlanRefusalCause {
 pub struct PlanRefusal {
     pub cause: PlanRefusalCause,
     pub detail: String,
+    #[source]
+    source: Option<crate::SharedError<dyn std::error::Error + Send + Sync>>,
     /// A recoverable history refusal that must enter the ordinary compactor.
     pub compaction: Option<grapt_types::CompactionTrigger>,
 }
@@ -47,7 +49,17 @@ impl PlanRefusal {
         Self {
             cause: PlanRefusalCause::Terminal,
             detail,
+            source: None,
             compaction,
+        }
+    }
+
+    pub fn from_source(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self {
+            cause: PlanRefusalCause::Terminal,
+            detail: source.to_string(),
+            source: Some(crate::SharedError::erased(source)),
+            compaction: None,
         }
     }
 
@@ -55,6 +67,7 @@ impl PlanRefusal {
         Self {
             cause: PlanRefusalCause::CapacityBusy,
             detail: "waiting for capacity".into(),
+            source: None,
             compaction: None,
         }
     }

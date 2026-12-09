@@ -30,13 +30,31 @@ use super::elicitation;
 
 pub(in crate::dogfood) mod auto_resume;
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum StartupRecoveryError {
+    #[error("{0}")]
+    Resume(#[from] auto_resume::ResumeError),
+    #[error("{0}")]
+    Attempts(#[from] grapt_runtime::ProcessLossRecoveryError),
+    #[error("{0}")]
+    Forms(#[from] elicitation::RecoveryError),
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LostToolRunsError {
+    #[error("its lost tool runs could not be read: {0}")]
+    Unreadable(#[source] super::continuation::OrphanScan),
+    #[error("its lost tool runs could not be recorded: {0}")]
+    Reconcile(#[from] grapt_runtime::NestedReconcileError),
+}
+
 pub(super) fn recover(
     service_root: &Path,
     store: &mut grapt_store::EventStore,
     ids: &Arc<OsRandomIds>,
     clock: &Arc<SystemClock>,
     receipt_bytes: NonZeroU32,
-) -> Result<(), String> {
+) -> Result<(), StartupRecoveryError> {
     auto_resume::ensure_schema_if_missing(store)?;
     let runtime_ids = super::execution::RuntimeEventIds(Arc::clone(ids));
     let runtime_clock = super::execution::RuntimeClock(Arc::clone(clock));
@@ -48,8 +66,7 @@ pub(super) fn recover(
         clock.as_ref(),
         AttemptRecordCeiling::new(receipt_bytes),
         &mut attempt_first,
-    )
-    .map_err(|error| error.to_string())?;
+    )?;
     for warning in &attempts.warnings {
         crate::server_log::warn(format_args!(
             "startup warning reason=attempt-recovery-skipped detail={warning}"
@@ -69,26 +86,18 @@ pub(super) fn recover(
         ));
     }
     let mut status_first = |store: &mut grapt_store::EventStore, session: &SessionId| {
-        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)
-            .map_err(|error| error.to_string())?;
+        settle_lost_tool_runs(service_root, store, session, &runtime_ids, &runtime_clock)?;
         auto_resume::enqueue_if_eligible(
             store,
             session,
             &pre_recovery_forms,
             clock.as_ref(),
             ids.as_ref(),
-        )
+        )?;
+        Ok(())
     };
     super::session_status::SessionStatusEmitter::recover(store, clock, ids, &mut status_first);
     Ok(())
-}
-
-#[derive(Debug, thiserror::Error)]
-enum LostToolRunsError {
-    #[error("its lost tool runs could not be read: {0}")]
-    Scan(String),
-    #[error("its lost tool runs could not be recorded: {0}")]
-    Reconcile(#[from] grapt_runtime::NestedReconcileError),
 }
 
 /// Record one interrupted Session's lost tool runs as unknown, in one
@@ -112,8 +121,8 @@ fn settle_lost_tool_runs(
             ));
             return Ok(());
         }
-        Err(super::continuation::OrphanScan::Unreadable(reason)) => {
-            return Err(LostToolRunsError::Scan(reason))
+        Err(error @ super::continuation::OrphanScan::Unreadable(_)) => {
+            return Err(LostToolRunsError::Unreadable(error));
         }
     };
     if orphans.is_empty() {

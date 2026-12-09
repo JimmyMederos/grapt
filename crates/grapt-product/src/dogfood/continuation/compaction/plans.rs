@@ -63,7 +63,11 @@ impl ProductCompactor {
             ProviderRequest::CohereChat(request) => {
                 request.messages.push(task);
                 request.tool_choice = Some(grapt_provider::ToolChoice::None);
-                request.max_tokens = Some(self.targets.output_bound(8192)?);
+                request.max_tokens = Some(
+                    self.targets
+                        .output_bound(8192)
+                        .map_err(|error| error.to_string())?,
+                );
             }
             ProviderRequest::OpenAiCompatible(request) | ProviderRequest::WatsonxChat(request) => {
                 request.messages.push(task);
@@ -81,7 +85,11 @@ impl ProductCompactor {
                 request.messages.push(CodexInputItem::UserTurnStart);
                 request.messages.push(task);
                 request.max_tokens = grapt_provider::MaxOutputTokens::new(
-                    self.targets.anthropic_max_tokens()?.value().min(8192),
+                    self.targets
+                        .anthropic_max_tokens()
+                        .map_err(|error| error.to_string())?
+                        .value()
+                        .min(8192),
                 )
                 .ok_or("summary output token bound invalid")?;
                 if let Some(grapt_provider::ThinkingConfig::Enabled { budget_tokens }) =
@@ -100,11 +108,11 @@ impl ProductCompactor {
         &self,
         request: ProviderRequest,
     ) -> Result<Result<PlannedAttempt, SummaryPlan>, String> {
-        let target = self.targets.issue()?;
+        let target = self.targets.issue().map_err(|error| error.to_string())?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
         for visibility in super::super::super::production::tool_visibilities(request.tools())
-            .map_err(|error| format!("{error:?}"))?
+            .map_err(|error| format!("{:?}", error.to_string()))?
         {
             builder
                 .tool(visibility)
@@ -133,7 +141,7 @@ impl ProductCompactor {
     }
 
     pub(super) fn plan(&self, text: &str) -> Result<PlannedAttempt, String> {
-        let target = self.targets.issue()?;
+        let target = self.targets.issue().map_err(|error| error.to_string())?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
         builder.model(target).map_err(|error| error.to_string())?;
         let authority = builder.build().map_err(|error| error.to_string())?;
@@ -190,7 +198,11 @@ impl ProductCompactor {
             }
             family @ (ProtocolFamily::AnthropicMessages | ProtocolFamily::VertexAnthropic) => {
                 let max_tokens = grapt_provider::MaxOutputTokens::new(
-                    self.targets.anthropic_max_tokens()?.value().min(8192),
+                    self.targets
+                        .anthropic_max_tokens()
+                        .map_err(|error| error.to_string())?
+                        .value()
+                        .min(8192),
                 )
                 .ok_or("summary output token bound invalid")?;
                 anthropic_summary_request(family, model, input, max_tokens)
@@ -220,7 +232,11 @@ impl ProductCompactor {
                 ProviderRequest::CohereChat(grapt_provider::CohereChatRequest {
                     model,
                     messages: input,
-                    max_tokens: Some(self.targets.output_bound(8192)?),
+                    max_tokens: Some(
+                        self.targets
+                            .output_bound(8192)
+                            .map_err(|error| error.to_string())?,
+                    ),
                     tools: Vec::new(),
                     tool_choice: None,
                 })

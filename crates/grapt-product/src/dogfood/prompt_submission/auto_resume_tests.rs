@@ -37,9 +37,7 @@ async fn an_aborted_driver_cannot_join_before_its_recovery_write_lands() -> Test
     let mut task = tokio::spawn(async move {
         let _ = started.send(());
         on_writer(&writer, move |inbox| {
-            inbox
-                .hold_native_mail_wakes(&target, 1)
-                .map_err(|error| error.to_string())
+            inbox.hold_native_mail_wakes(&target, 1)
         })
     });
     running.await?;
@@ -113,5 +111,65 @@ async fn an_admission_whose_answer_is_lost_stays_unconfirmed() -> TestResult {
     // It did commit: the next claim finds it rather than retiring it blind.
     app.inbox_gateway()
         .exclusive_blocking(move |inbox| inbox.admission_coordinates_in(&session, &input))??;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_writer_preserves_sqlite_resume_scan_and_claim_errors() -> TestResult {
+    use std::error::Error;
+
+    let root = tempfile::tempdir()?;
+    let store = EventStore::open(&root.path().join("malformed-resume.sqlite3"), "resume")?;
+    let (app, _driver) = crate::dogfood::test_provider::open(
+        root.path(),
+        store,
+        &crate::dogfood::production::tests::projection_target()?,
+        crate::dogfood::event_hub()?,
+        crate::dogfood::plugins::PluginRuntime::empty(),
+    )?;
+    app.inbox_gateway().exclusive_blocking(|inbox| {
+        let tx = inbox.store_mut().governed_transaction()?;
+        tx.execute(
+            "ALTER TABLE pending_resume RENAME COLUMN turn_origin_seq TO damaged_origin",
+            [],
+        )?;
+        tx.commit()?.discard();
+        Ok::<_, grapt_store::WriteError>(())
+    })??;
+    let claimant = Arc::clone(&app);
+    let row = PendingRow {
+        session: "ses_resume_claim_error".parse()?,
+        turn_origin_seq: 1,
+        interrupted_execution_id: "exe_resume_claim_error".to_owned(),
+        attempts: 0,
+    };
+    let scan = on_writer(&app, |inbox| {
+        recovery::list_runnable_after(inbox.store().connection(), "", AUTO_RESUME_PAGE_SIZE)
+    })
+    .err()
+    .ok_or("scan accepted malformed pending_resume schema")?;
+    let claim = on_writer(&app, move |inbox| {
+        claim_row(&claimant, inbox.store_mut(), &row)
+    })
+    .err()
+    .ok_or("claim accepted malformed pending_resume schema")?;
+    assert!(matches!(
+        scan,
+        ResumeWriterError::Recovery(ResumeError::ResumeListPrepare(_))
+    ));
+    assert!(matches!(
+        claim,
+        ResumeWriterError::Recovery(ResumeError::ResumeReadPrepare(_))
+    ));
+    for refusal in [&scan, &claim] {
+        let sqlite = refusal
+            .source()
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref::<rusqlite::Error>())
+            .ok_or("SQLite cause was lost")?;
+        assert!(sqlite
+            .to_string()
+            .contains("no such column: turn_origin_seq"));
+    }
     Ok(())
 }

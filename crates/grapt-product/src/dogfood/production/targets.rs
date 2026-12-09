@@ -1,5 +1,5 @@
 //! Platform-owned target selection and read-only generation policy.
-use super::{thinking, ProductTargetAuthority};
+use super::{thinking, OutputLimitError, ProductTargetAuthority};
 use crate::dogfood::provider_generation::PlatformTargets;
 use grapt_provider::ProtocolFamily;
 use grapt_types::ResolvedModelTarget;
@@ -30,7 +30,13 @@ fn effort_policy(
             grapt_provider::supports_anthropic_effort_updates(row.provider(), row.id())
                 && !row.variants().is_empty()
         }
-        _ => false,
+        ProtocolFamily::GoogleGemini
+        | ProtocolFamily::CohereChat
+        | ProtocolFamily::VertexGemini
+        | ProtocolFamily::OpenAiResponses
+        | ProtocolFamily::OpenAiCompatible
+        | ProtocolFamily::BedrockConverse
+        | ProtocolFamily::WatsonxChat => false,
     };
     let mode = if updates {
         grapt_provider::EffortMode::Chronological
@@ -57,6 +63,28 @@ fn effort_policy(
             .default_variant()
             .and_then(|value| grapt_provider::ReasoningEffort::parse(value.as_str())),
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum TargetError {
+    #[error("{0}")]
+    Issue(#[from] grapt_platform::ConfigPublicationError),
+    #[error("selected provider identity is invalid")]
+    ProviderId,
+    #[error("selected provider has no matching connection authority")]
+    Connection,
+    #[error("selected model identity is invalid")]
+    ModelId,
+    #[error("selected variant identity is invalid")]
+    VariantId,
+    #[error("{}", missing_context(.provider.as_str(), .model.as_str()))]
+    Context {
+        provider: grapt_types::ProviderId,
+        model: grapt_types::ModelId,
+    },
+    #[cfg(test)]
+    #[error("{0}")]
+    Fixture(String),
 }
 
 fn missing_context(provider: &str, model: &str) -> String {
@@ -125,7 +153,7 @@ impl ProductTargetAuthority for SelectedTargets {
             .and_then(|row| row.context())
     }
 
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, String> {
+    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.platform.0.inventory();
         thinking::output_limit(inventory.as_ref().and_then(|inventory| {
             inventory
@@ -135,7 +163,10 @@ impl ProductTargetAuthority for SelectedTargets {
         }))
     }
 
-    fn output_bound(&self, requested: u32) -> Result<grapt_provider::MaxOutputTokens, String> {
+    fn output_bound(
+        &self,
+        requested: u32,
+    ) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.platform.0.inventory();
         thinking::output_bound(
             inventory.as_ref().and_then(|inventory| {
@@ -193,23 +224,23 @@ impl ProductTargetAuthority for SelectedTargets {
     fn protocol_family(&self) -> ProtocolFamily {
         self.protocol_family
     }
-    fn issue(&self) -> Result<ResolvedModelTarget, String> {
+    fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
         self.platform
             .0
             .issue_selected(&self.provider, &self.model, self.variant.as_ref())
-            .map_err(|error| error.to_string())
+            .map_err(TargetError::from)
     }
 }
 
 impl PlatformTargets {
-    pub(crate) fn require_context(&self) -> Result<(), String> {
+    pub(crate) fn require_context(&self) -> Result<(), TargetError> {
         if self.context_tokens().is_some() {
             return Ok(());
         }
-        Err(missing_context(
-            self.0.provider().as_str(),
-            self.0.model().as_str(),
-        ))
+        Err(TargetError::Context {
+            provider: self.0.provider().clone(),
+            model: self.0.model().clone(),
+        })
     }
 
     /// A Step chain captures its selection once. A later picker change cannot
@@ -217,12 +248,12 @@ impl PlatformTargets {
     pub(in crate::dogfood) fn selected(
         self: &Arc<Self>,
         selection: &serde_json::Value,
-    ) -> Result<Arc<dyn ProductTargetAuthority>, String> {
+    ) -> Result<Arc<dyn ProductTargetAuthority>, TargetError> {
         let provider = selection
             .get("providerID")
             .and_then(serde_json::Value::as_str)
             .and_then(grapt_types::ProviderId::new)
-            .ok_or("selected provider identity is invalid")?;
+            .ok_or(TargetError::ProviderId)?;
         // An unconfigured provider is refused by name. It is never served by
         // the default connection: that substitution would be a silent
         // cross-account swap, and it would also make "unconfigured" look
@@ -230,20 +261,17 @@ impl PlatformTargets {
         let protocol_family = self
             .0
             .protocol_family_for(&provider)
-            .ok_or("selected provider has no matching connection authority")?;
+            .ok_or(TargetError::Connection)?;
         let model = selection
             .get("id")
             .and_then(serde_json::Value::as_str)
             .and_then(grapt_types::ModelId::new)
-            .ok_or("selected model identity is invalid")?;
+            .ok_or(TargetError::ModelId)?;
         let variant = selection
             .get("variant")
             .and_then(serde_json::Value::as_str)
             .filter(|value| *value != "default")
-            .map(|value| {
-                grapt_types::ModelVariantId::new(value)
-                    .ok_or("selected variant identity is invalid")
-            })
+            .map(|value| grapt_types::ModelVariantId::new(value).ok_or(TargetError::VariantId))
             .transpose()?;
         let selected = SelectedTargets {
             platform: Arc::clone(self),
@@ -253,10 +281,10 @@ impl PlatformTargets {
             variant,
         };
         if selected.context_tokens().is_none() {
-            return Err(missing_context(
-                selected.provider.as_str(),
-                selected.model.as_str(),
-            ));
+            return Err(TargetError::Context {
+                provider: selected.provider,
+                model: selected.model,
+            });
         }
         Ok(Arc::new(selected))
     }
@@ -301,7 +329,7 @@ impl ProductTargetAuthority for PlatformTargets {
             .and_then(|row| row.context())
     }
 
-    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, String> {
+    fn anthropic_max_tokens(&self) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.0.inventory();
         thinking::output_limit(inventory.as_ref().and_then(|inventory| {
             inventory
@@ -311,7 +339,10 @@ impl ProductTargetAuthority for PlatformTargets {
         }))
     }
 
-    fn output_bound(&self, requested: u32) -> Result<grapt_provider::MaxOutputTokens, String> {
+    fn output_bound(
+        &self,
+        requested: u32,
+    ) -> Result<grapt_provider::MaxOutputTokens, OutputLimitError> {
         let inventory = self.0.inventory();
         thinking::output_bound(
             inventory.as_ref().and_then(|inventory| {
@@ -362,8 +393,8 @@ impl ProductTargetAuthority for PlatformTargets {
         self.0.protocol_family()
     }
 
-    fn issue(&self) -> Result<ResolvedModelTarget, String> {
-        self.0.issue().map_err(|error| error.to_string())
+    fn issue(&self) -> Result<ResolvedModelTarget, TargetError> {
+        self.0.issue().map_err(TargetError::from)
     }
 }
 

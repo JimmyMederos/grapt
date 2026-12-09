@@ -38,16 +38,136 @@ pub(in crate::dogfood) use self::store::{
     upsert_row_with_input, PendingRow, ResumeState, StoredRow, SyntheticProgress,
 };
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ResumeError {
+    #[error("pending_resume schema failed: {0}")]
+    ResumeSchema(#[source] rusqlite::Error),
+    #[error("inbox schema setup failed: {0}")]
+    InboxSchemaSetup(#[source] grapt_session::inbox::InboxError),
+    #[error("pending_resume schema transaction refused: {0}")]
+    ResumeSchemaTransaction(#[source] rusqlite::Error),
+    #[error("pending_resume schema commit failed: {0}")]
+    ResumeSchemaCommit(#[source] rusqlite::Error),
+    #[error("sqlite_master probe for {table} failed: {source}")]
+    TableProbeForTable {
+        table: String,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("pre-recovery form scan prepare failed: {0}")]
+    PreRecoveryFormScanPrepare(#[source] rusqlite::Error),
+    #[error("pre-recovery form scan failed: {0}")]
+    PreRecoveryFormScan(#[source] rusqlite::Error),
+    #[error("pre-recovery form row failed: {0}")]
+    PreRecoveryFormRow(#[source] rusqlite::Error),
+    #[error("pre-recovery form session id invalid: {0}")]
+    PreRecoveryFormSessionId(#[source] grapt_types::IdError),
+    #[error("pending_resume read prepare failed: {0}")]
+    ResumeReadPrepare(#[source] rusqlite::Error),
+    #[error("pending_resume read failed: {0}")]
+    ResumeRead(#[source] rusqlite::Error),
+    #[error("pending_resume writer fence failed: {0}")]
+    ResumeWriterFence(#[source] grapt_store::WriteError),
+    #[error("pending_resume upsert failed: {0}")]
+    ResumeUpsert(#[source] rusqlite::Error),
+    #[error("resume input registration failed: {0}")]
+    ResumeInputRegistration(#[source] grapt_session::inbox::InboxError),
+    #[error("resume input retirement failed: {0}")]
+    ResumeInputRetirement(#[source] grapt_session::inbox::InboxError),
+    #[error("human input ownership check failed: {0}")]
+    HumanInputOwnershipCheck(#[source] rusqlite::Error),
+    #[error("pending_resume writer election failed: {0}")]
+    ResumeWriterElection(#[source] grapt_store::WriteError),
+    #[error("pending_resume writer token failed: {0}")]
+    ResumeWriterToken(#[source] grapt_store::WriteError),
+    #[error("pending_resume transaction refused: {0}")]
+    ResumeTransaction(#[source] rusqlite::Error),
+    #[error("pending_resume commit failed: {0}")]
+    ResumeCommit(#[source] rusqlite::Error),
+    #[error("pending_resume list prepare failed: {0}")]
+    ResumeListPrepare(#[source] rusqlite::Error),
+    #[error("pending_resume list failed: {0}")]
+    ResumeList(#[source] rusqlite::Error),
+    #[error("pending_resume list row failed: {0}")]
+    ResumeListRow(#[source] rusqlite::Error),
+    #[error("pending_resume session id invalid: {0}")]
+    ResumeSessionId(#[source] grapt_types::IdError),
+    #[error("admitted input lookup failed: {0}")]
+    AdmittedInputLookup(#[source] rusqlite::Error),
+    #[error("execution start lookup failed: {0}")]
+    ExecutionStartLookup(#[source] rusqlite::Error),
+    #[error("previous execution terminal lookup failed: {0}")]
+    PreviousExecutionTerminalLookup(#[source] rusqlite::Error),
+    #[error("promoted input lookup failed: {0}")]
+    PromotedInputLookup(#[source] rusqlite::Error),
+    #[error("resume input lineage lookup failed: {0}")]
+    ResumeInputLineageLookup(#[source] grapt_session::inbox::InboxError),
+    #[error("human input lookup failed: {0}")]
+    HumanInputLookup(#[source] rusqlite::Error),
+    #[error("child session lookup failed: {0}")]
+    ChildSessionLookup(#[source] rusqlite::Error),
+    #[error("{table} lookup failed: {source}")]
+    TableLookup {
+        table: String,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error("process-loss step lookup failed: {0}")]
+    ProcessLossStepLookup(#[source] rusqlite::Error),
+    #[error("step boundary lookup failed: {0}")]
+    StepBoundaryLookup(#[source] rusqlite::Error),
+    #[error("step terminal usage lookup failed: {0}")]
+    StepTerminalUsageLookup(#[source] rusqlite::Error),
+    #[error("permission_request lookup failed: {0}")]
+    PermissionRequestLookup(#[source] rusqlite::Error),
+    #[error("form_request lookup failed: {0}")]
+    FormRequestLookup(#[source] rusqlite::Error),
+    #[error("subagent_operation lookup failed: {0}")]
+    SubagentOperationLookup(#[source] rusqlite::Error),
+    #[error("synthetic promotion lookup failed: {0}")]
+    SyntheticPromotionLookup(#[source] rusqlite::Error),
+    #[error("next promotion lookup failed: {0}")]
+    NextPromotionLookup(#[source] rusqlite::Error),
+    #[error("synthetic execution start lookup failed: {0}")]
+    SyntheticExecutionStartLookup(#[source] rusqlite::Error),
+    #[error("auto-resume message id invalid: {0}")]
+    AutoResumeMessageId(#[source] grapt_types::IdError),
+    #[error("pending_resume turn_origin_seq negative")]
+    OriginNegative(#[source] std::num::TryFromIntError),
+    #[error("pending_resume attempts negative")]
+    AttemptsInvalid(#[source] std::num::TryFromIntError),
+    #[error("turn_origin_seq overflows SQLite INTEGER")]
+    OriginOverflow(#[source] std::num::TryFromIntError),
+    #[error("execution start seq negative")]
+    ExecutionStartNegative(#[source] std::num::TryFromIntError),
+    #[error("turn origin seq negative")]
+    PromotedOriginNegative(#[source] std::num::TryFromIntError),
+    #[error("human input seq negative")]
+    HumanInputNegative(#[source] std::num::TryFromIntError),
+    #[error("since_seq overflow")]
+    SinceOverflow(#[source] std::num::TryFromIntError),
+    #[error("pending_resume state invalid: {0}")]
+    StateInvalid(String),
+    #[error("{0}")]
+    Limit(#[from] std::num::TryFromIntError),
+    #[error("{0}")]
+    ServiceState(#[from] grapt_session::service_state::ServiceStateError),
+    #[error("cap status writer election failed: {0}")]
+    CapStatusElection(#[source] grapt_store::WriteError),
+}
+
 /// Maximum automatic resume attempts for a single user turn (`turn_origin_seq`).
 pub(crate) const MAX_AUTO_RESUME_ATTEMPTS: u32 = 2;
 /// Sessions loaded per page during post-readiness automatic resume.
 pub(crate) const AUTO_RESUME_PAGE_SIZE: usize = 32;
 
-pub(in crate::dogfood) fn ensure_schema_within(tx: &GovernedTransaction<'_>) -> Result<(), String> {
+pub(in crate::dogfood) fn ensure_schema_within(
+    tx: &GovernedTransaction<'_>,
+) -> Result<(), ResumeError> {
     store::ensure_schema_within(tx)
 }
 
-pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), String> {
+pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), ResumeError> {
     store::ensure_schema_if_missing(store)
 }
 
@@ -58,15 +178,14 @@ pub(super) fn ensure_schema_if_missing(store: &mut EventStore) -> Result<(), Str
 pub(super) fn fence_pre_recovery_form_sessions(
     store: &mut EventStore,
     clock: &SystemClock,
-) -> Result<HashSet<SessionId>, String> {
+) -> Result<HashSet<SessionId>, ResumeError> {
     let sessions = store::collect_pre_recovery_form_sessions(store.connection())?;
     if sessions.is_empty() {
         return Ok(sessions);
     }
     let now_ms = clock.now().as_millis();
     for session in &sessions {
-        let snapshot =
-            service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
+        let snapshot = service_state::read(store.connection(), session)?;
         let Some(execution) = snapshot.execution else {
             continue;
         };
@@ -102,9 +221,8 @@ pub(super) fn enqueue_if_eligible(
     pre_recovery_forms: &HashSet<SessionId>,
     clock: &SystemClock,
     ids: &OsRandomIds,
-) -> Result<(), String> {
-    let snapshot =
-        service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
+) -> Result<(), ResumeError> {
+    let snapshot = service_state::read(store.connection(), session)?;
     if !snapshot.state.active() {
         return Ok(());
     }
@@ -201,7 +319,7 @@ fn ineligible_reason(
     session: &SessionId,
     execution_start_seq: u64,
     pre_recovery_forms: &HashSet<SessionId>,
-) -> Result<Option<&'static str>, String> {
+) -> Result<Option<&'static str>, ResumeError> {
     if has_unresolved_or_quarantined_attempt(conn, session)? {
         return Ok(Some("unresolved_or_quarantined_attempt"));
     }
@@ -224,8 +342,8 @@ pub(in crate::dogfood) fn verify_before_admission(
     conn: &rusqlite::Connection,
     session: &SessionId,
     turn_origin_seq: u64,
-) -> Result<Option<&'static str>, String> {
-    let status = service_state::read(conn, session).map_err(|error| error.to_string())?;
+) -> Result<Option<&'static str>, ResumeError> {
+    let status = service_state::read(conn, session)?;
     if status.state.active() {
         return Ok(Some("superseded_by_active_execution"));
     }
@@ -256,7 +374,7 @@ pub(in crate::dogfood) fn settle_for_execution_within(
     input: Option<&grapt_types::MessageId>,
     outcome: grapt_session::execution::Outcome,
     now_ms: i64,
-) -> Result<usize, String> {
+) -> Result<usize, ResumeError> {
     let Some(input) = input else {
         return Ok(0);
     };
@@ -311,9 +429,8 @@ pub(in crate::dogfood) fn record_cap_status(
     clock: &SystemClock,
     ids: &OsRandomIds,
     session: &SessionId,
-) -> Result<(), String> {
-    let snapshot =
-        service_state::read(store.connection(), session).map_err(|error| error.to_string())?;
+) -> Result<(), ResumeError> {
+    let snapshot = service_state::read(store.connection(), session)?;
     let Some(execution) = snapshot.execution else {
         return Ok(());
     };
@@ -322,7 +439,7 @@ pub(in crate::dogfood) fn record_cap_status(
     if !held {
         store
             .elect_writer(&aggregate)
-            .map_err(|error| format!("cap status writer election failed: {error}"))?;
+            .map_err(ResumeError::CapStatusElection)?;
     }
     let authorities = DeterministicAuthorities::new(clock, ids);
     let message = format!(
@@ -344,5 +461,5 @@ pub(in crate::dogfood) fn record_cap_status(
     if !held {
         store.release_held_writer(&aggregate);
     }
-    result.map(|_| ()).map_err(|error| error.to_string())
+    result.map(|_| ()).map_err(ResumeError::from)
 }

@@ -13,7 +13,7 @@ fn plan_for(
     let targets = crate::dogfood::production::tests::projection_targets(
         grapt_provider::ProtocolFamily::ChatGptCodex,
     )?;
-    let first = targets.issue()?;
+    let first = targets.issue().map_err(|error| error.to_string())?;
     Ok(crate::dogfood::production::ProductPlan::new(
         grapt_provider::ProtocolFamily::ChatGptCodex,
         "do the work".to_owned(),

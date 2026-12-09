@@ -23,6 +23,65 @@ use crate::dogfood::production::ProductTargetAuthority;
 const IDLE_BUDGET: Duration = Duration::from_secs(60);
 const TOTAL_BUDGET: Duration = Duration::from_secs(180);
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum TransientGenerationError {
+    #[error("ephemeral sessions do not support plugin execution")]
+    Ephemeral,
+    #[error("{0}")]
+    Session(#[from] super::inbox_access::InboxAccessError<grapt_runtime::SessionPortError>),
+    #[error("{0}")]
+    Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
+    #[error("{0}")]
+    Provider(#[from] super::location::NoProvider),
+    #[error("{0}")]
+    Target(#[from] crate::dogfood::production::TargetError),
+    #[error("selected provider opener absent")]
+    NoOpener,
+    #[error("transient Step identity is invalid")]
+    StepId,
+    #[error("{0}")]
+    Cache(String),
+    #[error("{0}")]
+    Location(String),
+    #[error("{0}")]
+    Patch(String),
+    #[error("{0}")]
+    SideContext(#[from] super::side_context::SideContextError),
+    #[error("{0}")]
+    Instructions(String),
+    #[error("{0}")]
+    Shell(#[from] super::plugin::ShellDescriptionError),
+    #[error("transient generation exceeded its {TOTAL_BUDGET:?} deadline")]
+    Deadline(#[source] tokio::time::error::Elapsed),
+    #[error("{0}")]
+    Plan(#[from] grapt_runtime::provider_source::PlanRefusal),
+    #[error("transient generation admission failed: {0:?}")]
+    Admission(#[source] grapt_runtime::provider_source::ContextAdmissionRefusal),
+    #[error("transient generation exceeds the selected model context")]
+    ContextBound,
+    #[error("transient provider attempt identity is invalid")]
+    AttemptId,
+    #[error("{0}")]
+    Open(#[from] grapt_provider::AttemptOpenRefusal),
+    #[error("transient provider stream made no progress within {IDLE_BUDGET:?}")]
+    NoProgress(#[source] tokio::time::error::Elapsed),
+    #[error("transient provider output is invalid: {0}")]
+    InvalidStream(#[source] grapt_provider::StreamViolation),
+    #[error("transient generation exceeds the {0}-byte output bound")]
+    OutputBound(usize),
+    #[error("provider generation failed ({class:?}): {message}")]
+    ProviderFailure {
+        class: grapt_provider::ProviderFailureClass,
+        message: String,
+    },
+    #[error("The side question requested a tool; no tool was run.")]
+    SideTool,
+    #[error("transient provider stream ended without a terminal")]
+    MissingTerminal,
+    #[error("The model returned no text for this side question.")]
+    EmptySideAnswer,
+}
+
 impl LiveExecutor {
     /// Generate one bounded text result against a Session snapshot without
     /// admitting a new conversation message. Provider target issuance, route
@@ -34,11 +93,11 @@ impl LiveExecutor {
         session: SessionId,
         prompt: String,
         source: TransientContext,
-    ) -> Result<String, String> {
+    ) -> Result<String, TransientGenerationError> {
         let side_question = matches!(&source, TransientContext::SideQuestion);
         if !side_question {
             if self.location.ephemeral {
-                return Err("ephemeral sessions do not support plugin execution".to_owned());
+                return Err(TransientGenerationError::Ephemeral);
             }
             self.refresh_published_tools(&session).await;
         }
@@ -46,8 +105,14 @@ impl LiveExecutor {
         let policy = super::super::permission_preset::effective(
             &self.location.service_root,
             &record,
-            |id| self.location.access.record_blocking(id),
-        )?;
+            |id| {
+                self.location
+                    .access
+                    .record_blocking(id)
+                    .map_err(crate::dogfood::permission_preset::EffectivePolicyError::ancestor)
+            },
+        )
+        .map_err(TransientGenerationError::Policy)?;
         let providers = self.location.provider_snapshot()?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({
@@ -60,21 +125,22 @@ impl LiveExecutor {
         let opener = providers
             .openers
             .get(first_target.provider())
-            .ok_or_else(|| "selected provider opener absent".to_owned())?;
-        let step =
-            StepNumber::new(1).ok_or_else(|| "transient Step identity is invalid".to_owned())?;
+            .ok_or(TransientGenerationError::NoOpener)?;
+        let step = StepNumber::new(1).ok_or(TransientGenerationError::StepId)?;
         let cache = super::super::cache_scope::session_cache_key_via_gateway(
             &self.location.service_root,
             &self.location.access.gateway(),
             &session,
             &record.project,
             &first_target,
-        )?;
+        )
+        .map_err(TransientGenerationError::Cache)?;
         let location = self
             .location
             .locations
             .resolve(&session, record.placement.directory())
-            .await?;
+            .await
+            .map_err(TransientGenerationError::Location)?;
         let (context, published) =
             self.transient_context(&session, source, &first_target, &targets)?;
         let mut plan = ProductPlan::transient(
@@ -102,8 +168,7 @@ impl LiveExecutor {
         )
         .await;
         self.report_dispatch_samples();
-        result
-            .map_err(|_| format!("transient generation exceeded its {TOTAL_BUDGET:?} deadline"))?
+        result.map_err(TransientGenerationError::Deadline)?
     }
 
     async fn generate_with_refresh(
@@ -112,24 +177,20 @@ impl LiveExecutor {
         plan: &mut ProductPlan,
         step: StepNumber,
         side_question: bool,
-    ) -> Result<String, String> {
+    ) -> Result<String, TransientGenerationError> {
         let mut ordinal = 1;
         loop {
-            let planned = plan
-                .plan(step, ordinal, HistoryGeneration::new(0))
-                .map_err(|error| error.detail)?;
+            let planned = plan.plan(step, ordinal, HistoryGeneration::new(0))?;
             if plan
                 .context_admission(&planned)
-                .map_err(|error| format!("transient generation admission failed: {error:?}"))?
+                .map_err(TransientGenerationError::Admission)?
                 .is_some()
             {
-                return Err("transient generation exceeds the selected model context".into());
+                return Err(TransientGenerationError::ContextBound);
             }
             let attempt = PhysicalAttemptId::new(format!("pat_{}", self.ids.mint().as_str()))
-                .ok_or_else(|| "transient provider attempt identity is invalid".to_owned())?;
-            let opened = opener
-                .open(attempt, planned.authority, planned.request)
-                .map_err(|error| error.to_string())?;
+                .ok_or(TransientGenerationError::AttemptId)?;
+            let opened = opener.open(attempt, planned.authority, planned.request)?;
             let (_custody, mut reader) = opened.into_parts();
             let streamed = StreamedText::read(&mut reader, side_question).await?;
             if ordinal == 1 && streamed.credential_refreshed {
@@ -150,7 +211,7 @@ impl LiveExecutor {
         source: TransientContext,
         first_target: &ResolvedModelTarget,
         targets: &Arc<dyn ProductTargetAuthority>,
-    ) -> Result<(Vec<CodexInputItem>, PublishedTools), String> {
+    ) -> Result<(Vec<CodexInputItem>, PublishedTools), TransientGenerationError> {
         match source {
             TransientContext::Plugin { history, hook } => {
                 let mut context = history;
@@ -160,7 +221,8 @@ impl LiveExecutor {
                         &context_hook,
                         &mut context,
                         &mut published.definitions,
-                    )?;
+                    )
+                    .map_err(TransientGenerationError::Patch)?;
                 }
                 Ok((context, published))
             }
@@ -179,13 +241,14 @@ impl LiveExecutor {
         session: &SessionId,
         record: &grapt_session::SessionRecord,
         location: &ResolvedLocation,
-    ) -> Result<ProductPlan, String> {
+    ) -> Result<ProductPlan, TransientGenerationError> {
         let roots = InstructionRoots::discover(
             location,
             &self.plugins,
             record.agent.as_deref().unwrap_or("default"),
         )
-        .await?;
+        .await
+        .map_err(TransientGenerationError::Instructions)?;
         Ok(plan
             .with_shell_description(
                 self.location
@@ -205,14 +268,17 @@ impl LiveExecutor {
 struct StreamedText {
     text: String,
     terminal: bool,
-    failure: Option<String>,
+    failure: Option<TransientGenerationError>,
     credential_refreshed: bool,
 }
 
 impl StreamedText {
     /// Read and validate the stream, refusing output over the bound and, for a
     /// side question, any tool call.
-    async fn read(reader: &mut AttemptReader, side_question: bool) -> Result<Self, String> {
+    async fn read(
+        reader: &mut AttemptReader,
+        side_question: bool,
+    ) -> Result<Self, TransientGenerationError> {
         let mut validator = StreamValidator::new();
         let mut streamed = Self {
             text: String::new(),
@@ -222,13 +288,11 @@ impl StreamedText {
         };
         while let Some(fragment) = tokio::time::timeout(IDLE_BUDGET, reader.next_fragment())
             .await
-            .map_err(|_| {
-                format!("transient provider stream made no progress within {IDLE_BUDGET:?}")
-            })?
+            .map_err(TransientGenerationError::NoProgress)?
         {
             let accepted = validator
                 .accept(&fragment)
-                .map_err(|error| format!("transient provider output is invalid: {error}"))?;
+                .map_err(TransientGenerationError::InvalidStream)?;
             match fragment {
                 AttemptFragment::TextDelta { text: delta, .. } => {
                     let output_bound = if side_question {
@@ -237,9 +301,7 @@ impl StreamedText {
                         MAX_TRANSIENT_GENERATION_BYTES
                     };
                     if streamed.text.len().saturating_add(delta.len()) > output_bound {
-                        return Err(format!(
-                            "transient generation exceeds the {output_bound}-byte output bound"
-                        ));
+                        return Err(TransientGenerationError::OutputBound(output_bound));
                     }
                     streamed.text.push_str(&delta);
                 }
@@ -252,10 +314,10 @@ impl StreamedText {
                     streamed.credential_refreshed =
                         classification == Some(FailureClassification::CredentialRefreshed);
                     streamed.failure =
-                        Some(format!("provider generation failed ({class:?}): {message}"));
+                        Some(TransientGenerationError::ProviderFailure { class, message });
                 }
                 AttemptFragment::ToolCalled { .. } if side_question => {
-                    return Err("The side question requested a tool; no tool was run.".into());
+                    return Err(TransientGenerationError::SideTool);
                 }
                 _ => {}
             }
@@ -264,15 +326,15 @@ impl StreamedText {
         Ok(streamed)
     }
 
-    fn into_text(self, side_question: bool) -> Result<String, String> {
+    fn into_text(self, side_question: bool) -> Result<String, TransientGenerationError> {
         if !self.terminal {
-            return Err("transient provider stream ended without a terminal".to_owned());
+            return Err(TransientGenerationError::MissingTerminal);
         }
         if let Some(failure) = self.failure {
             return Err(failure);
         }
         if side_question && self.text.trim().is_empty() {
-            return Err("The model returned no text for this side question.".into());
+            return Err(TransientGenerationError::EmptySideAnswer);
         }
         Ok(self.text)
     }

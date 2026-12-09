@@ -1,46 +1,61 @@
 //! A published failure needs no fallback invalidation; its public text is unchanged.
 use super::execution_types::ExecutionRefusal;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(super) enum ExecutionFailure {
-    Published(String),
-    Unpublished(String),
+    #[error("{0}")]
+    Published(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}")]
+    Unpublished(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl From<ExecutionRefusal> for ExecutionFailure {
     fn from(error: ExecutionRefusal) -> Self {
-        let reason = error.to_string();
         match error {
-            ExecutionRefusal::PublishedFailure(_) => Self::Published(reason),
-            _ => Self::Unpublished(reason),
+            ExecutionRefusal::PublishedFailure(_) => Self::Published(Box::new(error)),
+            ExecutionRefusal::Compose(_)
+            | ExecutionRefusal::ComposeSource(_)
+            | ExecutionRefusal::Run(_)
+            | ExecutionRefusal::RunSource(_) => Self::Unpublished(Box::new(error)),
         }
     }
 }
 
 impl ExecutionFailure {
     pub(super) fn into_reason(self) -> String {
-        match self {
-            Self::Published(reason) | Self::Unpublished(reason) => reason,
-        }
+        self.to_string()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ExecutionFailure, ExecutionRefusal};
+    use std::error::Error;
 
     #[test]
-    fn publication_status_preserves_the_public_started_error_text() {
-        let original = ExecutionRefusal::Run("provider refused".to_owned());
-        let published = ExecutionRefusal::PublishedFailure("provider refused".to_owned());
-        let expected = "live provider execution refused: provider refused";
-        assert_eq!(original.to_string(), expected);
-        assert_eq!(published.to_string(), expected);
-        let original = ExecutionFailure::from(original);
-        let published = ExecutionFailure::from(published);
-        assert!(matches!(&original, ExecutionFailure::Unpublished(_)));
-        assert!(matches!(&published, ExecutionFailure::Published(_)));
-        assert_eq!(original.into_reason(), expected);
-        assert_eq!(published.into_reason(), expected);
+    fn publication_status_preserves_the_started_error_text_and_source() -> Result<(), Box<dyn Error>>
+    {
+        let session: grapt_types::SessionId = "ses_published_failure".parse()?;
+        let coordinator = grapt_runtime::CoordinatorError::Run {
+            session: session.to_string(),
+            reason: "provider refused".into(),
+        };
+        for published in [false, true] {
+            let refusal = ExecutionRefusal::settled_run(coordinator.clone(), published);
+            let failure = ExecutionFailure::from(refusal);
+            assert_eq!(matches!(failure, ExecutionFailure::Published(_)), published);
+            assert_eq!(
+                failure
+                    .source()
+                    .and_then(Error::source)
+                    .and_then(|cause| cause.downcast_ref()),
+                Some(&coordinator),
+            );
+            assert_eq!(
+                failure.into_reason(),
+                "live provider execution refused: run failed for ses_published_failure: provider refused",
+            );
+        }
+        Ok(())
     }
 }

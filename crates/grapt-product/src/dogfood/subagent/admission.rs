@@ -85,12 +85,12 @@ pub(in crate::dogfood) fn admit_with_options(
     let directory = options.directory(parent, record.placement.directory())?;
     let provider_catalog = application.catalog_snapshot();
     let service_root = std::path::Path::new(&provider_catalog.directory);
-    let parent_policy =
-        crate::dogfood::permission_preset::effective(service_root, &record, |id| {
-            application
-                .control_record(id)
-                .map_err(|error| format!("{error:?}"))
-        })?;
+    let parent_policy = crate::dogfood::permission_preset::effective(service_root, &record, |id| {
+        application
+            .control_record(id)
+            .map_err(crate::dogfood::permission_preset::EffectivePolicyError::AncestorLookup)
+    })
+    .map_err(|error| error.to_string())?;
     let routing = admission_routing(application, parent, agent, &record, directory, service_root)?;
     let seed = SessionSeed::new(record.project.clone(), directory.to_owned(), description)
         .map_err(|error| error.to_string())?
