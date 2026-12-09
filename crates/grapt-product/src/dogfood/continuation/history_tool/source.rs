@@ -14,7 +14,7 @@ pub(in crate::dogfood) fn history(
     call: Option<&ToolCallId>,
     cursor: Option<u64>,
     offset: Option<u64>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HistoryPageError> {
     history_on(store, artifacts, session, call, cursor, offset)
 }
 
@@ -25,13 +25,13 @@ pub(in crate::dogfood) async fn history_snapshot(
     call: Option<ToolCallId>,
     cursor: Option<u64>,
     offset: Option<u64>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HistoryPageError> {
     gateway
         .read_store(move |store| {
             history_on(store, &artifacts, &session, call.as_ref(), cursor, offset)
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(HistoryPageError::GatewayFailed)?
 }
 
 fn history_on(
@@ -41,13 +41,13 @@ fn history_on(
     call: Option<&ToolCallId>,
     cursor: Option<u64>,
     offset: Option<u64>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, HistoryPageError> {
     let source = SessionHistory {
         store,
         artifacts,
         session,
     };
-    crate::context::history::page(&source, call, cursor, offset)
+    crate::context::history::page(&source, call, cursor, offset).map_err(HistoryPageError::from)
 }
 
 struct SessionHistory<'a> {
@@ -57,7 +57,9 @@ struct SessionHistory<'a> {
 }
 
 impl Source for SessionHistory<'_> {
-    fn output(&self, call: &ToolCallId) -> Result<String, String> {
+    type Error = HistorySourceError;
+
+    fn output(&self, call: &ToolCallId) -> Result<String, HistorySourceError> {
         let Self {
             store,
             artifacts,
@@ -84,27 +86,27 @@ impl Source for SessionHistory<'_> {
             if names_unreadable_terminal(store, session, call)? {
                 return Ok(UNREADABLE_OUTCOME.to_owned());
             }
-            Err(format!("tool {call} has no settled outcome"))
+            Err(HistorySourceError::UnsettledCall(call.clone()))
         } else {
-            super::super::background::nested_output(store, artifacts, session, call)?.ok_or_else(
-                || {
-                    format!(
-                        "no settled call {call} in this session; list calls with {{}} to find one"
-                    )
-                },
-            )
+            crate::dogfood::continuation::background::nested_output(
+                store, artifacts, session, call,
+            )?
+            .ok_or_else(|| HistorySourceError::UnknownCall(call.clone()))
         }
     }
 
-    fn calls_after(&self, cursor: EventSeq, limit: usize) -> Result<Vec<CallRow>, String> {
-        let cursor = i64::try_from(cursor.value())
-            .map_err(|_| "history cursor exceeds SQLite range".to_owned())?;
-        let limit = i64::try_from(limit).map_err(|_| "history list bound invalid")?;
+    fn calls_after(
+        &self,
+        cursor: EventSeq,
+        limit: usize,
+    ) -> Result<Vec<CallRow>, HistorySourceError> {
+        let cursor = i64::try_from(cursor.value()).map_err(HistorySourceError::CursorOutOfRange)?;
+        let limit = i64::try_from(limit).map_err(HistorySourceError::ListBoundOutOfRange)?;
         let visible = grapt_store::history_visibility::HistoryVisibility::read(
             self.store.connection(),
             self.session,
         )
-        .map_err(|error| error.to_string())?
+        .map_err(HistorySourceError::UnreadableVisibility)?
         .sql("e.seq");
         let mut statement = self
             .store
@@ -121,16 +123,16 @@ impl Source for SessionHistory<'_> {
                        END = 1
                  ORDER BY e.seq LIMIT ?3",
             ))
-            .map_err(|error| format!("history list query failed: {error}"))?;
+            .map_err(HistorySourceError::ListQueryFailed)?;
         let mapped = statement
             .query_map((self.session.as_str(), cursor, limit), |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
-            .map_err(|error| format!("history list query failed: {error}"))?;
+            .map_err(HistorySourceError::ListQueryFailed)?;
         let mut rows = Vec::new();
         for row in mapped {
-            let (seq, data) = row.map_err(|error| format!("history list row failed: {error}"))?;
-            let seq = u64::try_from(seq).map_err(|_| "history call has negative sequence")?;
+            let (seq, data) = row.map_err(HistorySourceError::ListRowFailed)?;
+            let seq = u64::try_from(seq).map_err(HistorySourceError::NegativeCallSequence)?;
             rows.push(CallRow {
                 seq: EventSeq::new(seq),
                 data,
@@ -146,7 +148,7 @@ impl Source for SessionHistory<'_> {
         seq: EventSeq,
         message: &MessageId,
         target: &ToolCallId,
-    ) -> Result<Option<ListMetadata>, String> {
+    ) -> Result<Option<ListMetadata>, HistorySourceError> {
         let session = self.session;
         let call_seq = seq.value();
         let rows = model_terminals(
@@ -169,12 +171,10 @@ impl Source for SessionHistory<'_> {
                 }
             };
             if fact.call() != target {
-                return Err("history list selected a terminal for another tool".to_owned());
+                return Err(HistorySourceError::ForeignTerminal);
             }
             if terminal.is_some() {
-                return Err(format!(
-                    "tool {target} has duplicate durable terminal outputs"
-                ));
+                return Err(ToolHistoryError::DuplicateTerminal(target.clone()).into());
             }
             terminal = Some(list_terminal(fact.outcome())?);
         }
@@ -203,7 +203,7 @@ impl Source for SessionHistory<'_> {
         )?;
         let identity = identities.iter().find(|held| held.call == *target);
         if identity.is_some_and(|held| held.message != *message || held.seq >= call_seq) {
-            return Err("tool identity does not precede its own assistant call".to_owned());
+            return Err(ToolHistoryError::IdentityOutOfOrder.into());
         }
         let permission = permissions.iter().find(|held| held.call == *target);
         if identity
@@ -212,7 +212,7 @@ impl Source for SessionHistory<'_> {
                 !tool_matches_permission(&identity.tool, &permission.tool)
             })
         {
-            return Err("tool identity conflicts with its permission action".to_owned());
+            return Err(ToolHistoryError::IdentityPermissionConflict.into());
         }
         let name = identity
             .map(|held| held.tool.as_str())
@@ -238,7 +238,7 @@ fn names_unreadable_terminal(
     store: &EventStore,
     session: &SessionId,
     target: &ToolCallId,
-) -> Result<bool, String> {
+) -> Result<bool, HistorySourceError> {
     let rows = model_terminals(
         store,
         session,
@@ -251,15 +251,15 @@ fn names_unreadable_terminal(
         .any(|row| row.names_target && matches!(row.terminal, StoredTerminal::Unreadable { .. })))
 }
 
-fn list_terminal(outcome: &ToolTerminalOutcome) -> Result<(Outcome, u64), String> {
+fn list_terminal(outcome: &ToolTerminalOutcome) -> Result<(Outcome, u64), HistorySourceError> {
     let rendered = |prefix: String, artifact: Option<&grapt_types::ToolTerminalArtifact>| {
-        let prefix = u64::try_from(prefix.len())
-            .map_err(|_| "history terminal prefix exceeds u64".to_owned())?;
+        let prefix =
+            u64::try_from(prefix.len()).map_err(HistorySourceError::TerminalPrefixOutOfRange)?;
         match artifact {
             Some(artifact) if artifact.reference().length() > 0 => prefix
                 .checked_add(1)
                 .and_then(|bytes| bytes.checked_add(artifact.reference().length()))
-                .ok_or_else(|| "history terminal byte count overflowed".to_owned()),
+                .ok_or(HistorySourceError::TerminalBytesOverflow),
             _ => Ok(prefix),
         }
     };
@@ -277,12 +277,72 @@ fn list_terminal(outcome: &ToolTerminalOutcome) -> Result<(Outcome, u64), String
         ToolTerminalOutcome::Cancelled { by } => Ok((
             Outcome::Failed,
             u64::try_from(format!("Tool cancelled: {by:?}").len())
-                .map_err(|_| "history cancellation text exceeds u64".to_owned())?,
+                .map_err(HistorySourceError::CancellationTextOutOfRange)?,
         )),
         ToolTerminalOutcome::ResultMissing => Ok((
             Outcome::Failed,
             u64::try_from("The tool result is missing".len())
-                .map_err(|_| "history missing-result text exceeds u64".to_owned())?,
+                .map_err(HistorySourceError::MissingResultTextOutOfRange)?,
         )),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HistoryPageError {
+    #[error("{0}")]
+    ReadFailed(#[from] crate::context::history::PageError<HistorySourceError>),
+    #[error("{0}")]
+    GatewayFailed(#[source] grapt_store::gateway::GatewayError),
+}
+
+#[cfg(test)]
+impl From<HistoryPageError> for String {
+    fn from(error: HistoryPageError) -> Self {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum HistorySourceError {
+    #[error("{0}")]
+    UnreadableVisibility(#[source] grapt_store::history_visibility::VisibilityError),
+    #[error("history list query failed: {0}")]
+    ListQueryFailed(#[source] rusqlite::Error),
+    #[error("history list row failed: {0}")]
+    ListRowFailed(#[source] rusqlite::Error),
+    #[error("history cursor exceeds SQLite range")]
+    CursorOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history list bound invalid")]
+    ListBoundOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history call has negative sequence")]
+    NegativeCallSequence(#[source] std::num::TryFromIntError),
+    #[error("history terminal prefix exceeds u64")]
+    TerminalPrefixOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history cancellation text exceeds u64")]
+    CancellationTextOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history missing-result text exceeds u64")]
+    MissingResultTextOutOfRange(#[source] std::num::TryFromIntError),
+    #[error("history list selected a terminal for another tool")]
+    ForeignTerminal,
+    #[error("history terminal byte count overflowed")]
+    TerminalBytesOverflow,
+    #[error("tool {0} has no settled outcome")]
+    UnsettledCall(ToolCallId),
+    #[error("no settled call {0} in this session; list calls with {{}} to find one")]
+    UnknownCall(ToolCallId),
+    #[error("{0}")]
+    ToolHistoryUnreadable(#[from] ToolHistoryError),
+    #[error("{0}")]
+    WindowUnreadable(#[from] recent::WindowError),
+    #[error("{0}")]
+    NestedOutputUnreadable(
+        #[from] crate::dogfood::continuation::background::BackgroundRecoveryError,
+    ),
+}
+
+#[cfg(test)]
+impl From<HistorySourceError> for String {
+    fn from(error: HistorySourceError) -> Self {
+        error.to_string()
     }
 }

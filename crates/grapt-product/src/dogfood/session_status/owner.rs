@@ -1,13 +1,17 @@
 //! Bind journaled status observations to the registry's current execution.
-use super::LiveActiveExecutions;
+use super::{LiveActiveExecutions, StatusError};
 use crate::dogfood::execution_types::StatusInputs;
 use crate::dogfood::human_input;
 use grapt_session::service_state::{Action, Change, Kind, Reason, Snapshot, State};
 use grapt_types::{ExecutionId, SessionId};
 
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfirmationError {
+    #[error("session status owner is unconfirmed")]
     OwnerChanged,
+    #[error("session status owner is unconfirmed")]
     OwnerGone,
+    #[error("session status owner is unconfirmed")]
     CommitUnavailable,
 }
 
@@ -44,8 +48,7 @@ impl LiveActiveExecutions {
                 let (session, input) = (session.clone(), input.clone());
                 move |inbox| {
                     Ok(inbox
-                        .pending_inputs(&session)
-                        .map_err(|error| error.to_string())?
+                        .pending_inputs(&session)?
                         .iter()
                         .any(|pending| pending.input == input))
                 }
@@ -53,11 +56,11 @@ impl LiveActiveExecutions {
             |_| {},
             |snapshot| {
                 self.status_presentation(session, snapshot)
-                    .map_err(|_| "session status owner is unconfirmed".to_owned())
+                    .map_err(StatusError::Confirmation)
             },
         );
         if let Err(error) = result {
-            emitter.observation_unavailable(session, &error);
+            emitter.observation_unavailable(session, &error.to_string());
         }
     }
 
@@ -88,10 +91,10 @@ impl LiveActiveExecutions {
                 };
                 Ok(Some(state))
             }, |_| Ok(true), |_| {},
-            |snapshot| self.status_presentation(session, snapshot).map_err(|_| "session status owner is unconfirmed".to_owned()),
+            |snapshot| self.status_presentation(session, snapshot).map_err(StatusError::Confirmation),
         );
         if let Err(error) = result {
-            emitter.observation_unavailable(session, &error);
+            emitter.observation_unavailable(session, &error.to_string());
         }
     }
 
@@ -145,11 +148,11 @@ impl LiveActiveExecutions {
             },
             |snapshot| {
                 self.status_presentation(session, snapshot)
-                    .map_err(|_| "session status owner is unconfirmed".to_owned())
+                    .map_err(StatusError::Confirmation)
             },
         );
         if let Err(error) = result {
-            emitter.observation_unavailable(session, &error);
+            emitter.observation_unavailable(session, &error.to_string());
         }
     }
 

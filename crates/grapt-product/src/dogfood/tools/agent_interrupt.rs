@@ -51,7 +51,8 @@ pub(super) fn run(
         .ok_or("the child execution seam was never bound")?
         .upgrade()
         .ok_or("the application is gone; the child cannot be interrupted")?;
-    let context = crate::dogfood::subagent::interrupt_target_context(&application, parent, child)?;
+    let context = crate::dogfood::subagent::interrupt_target_context(&application, parent, child)
+        .map_err(|error| error.to_string())?;
     application.agent_activity.send_replace(());
     let previous_status = match &context.status {
         OperationStatus::Admitted => "admitted",

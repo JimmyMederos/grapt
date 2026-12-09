@@ -48,7 +48,7 @@ pub(in crate::dogfood) fn tool_projection(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     target: &ToolCallId,
-) -> Result<ToolProjection, String> {
+) -> Result<ToolProjection, ToolHistoryError> {
     project_tool(store, artifacts, session, target)
 }
 
@@ -67,7 +67,7 @@ pub(in crate::dogfood) fn project_tool(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     target: &ToolCallId,
-) -> Result<ToolProjection, String> {
+) -> Result<ToolProjection, ToolHistoryError> {
     let window = BoundedWindow {
         from: None,
         until: None,
@@ -96,22 +96,18 @@ fn finish_projection(
     target: &ToolCallId,
     calls: Vec<StoredCall>,
     outputs: Vec<RawStoredOutput>,
-) -> Result<ToolProjection, String> {
+) -> Result<ToolProjection, ToolHistoryError> {
     let mut matching_calls = calls.iter().filter(|entry| entry.call == *target);
     let call = matching_calls
         .next()
-        .ok_or_else(|| format!("tool {target} has no durable ToolCalled content"))?;
+        .ok_or_else(|| ToolHistoryError::MissingCall(target.clone()))?;
     if matching_calls.next().is_some() {
-        return Err(format!(
-            "tool {target} has duplicate durable ToolCalled content"
-        ));
+        return Err(ToolHistoryError::DuplicateCall(target.clone()));
     }
     let mut matching_outputs = outputs.iter().filter(|entry| entry.call == *target);
     let output = matching_outputs.next();
     if matching_outputs.next().is_some() {
-        return Err(format!(
-            "tool {target} has duplicate durable terminal outputs"
-        ));
+        return Err(ToolHistoryError::DuplicateTerminal(target.clone()));
     }
     // A receipt that does not parse is a lost output, as one failing its
     // digest is, so every history view shows the same failed outcome.
@@ -172,7 +168,10 @@ fn finish_projection(
 }
 
 /// Why a settled local image read's receipt does not parse, when it does not.
-fn corrupt_image_receipt(call: &StoredCall, output: &RawStoredOutput) -> Option<String> {
+fn corrupt_image_receipt(
+    call: &StoredCall,
+    output: &RawStoredOutput,
+) -> Option<crate::dogfood::tools::image::ImageReplayError> {
     use crate::dogfood::tools::image;
     let receipt = output.output.as_str();
     let image_read = call.execution == grapt_types::ToolExecution::Local
@@ -195,7 +194,7 @@ pub(super) fn stored_calls(
     artifacts: &FilesystemArtifactStore,
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
-) -> Result<Vec<StoredCall>, String> {
+) -> Result<Vec<StoredCall>, ToolHistoryError> {
     stored_calls_for(
         store,
         session,
@@ -208,7 +207,7 @@ pub(super) fn stored_calls(
         None,
         None,
     )
-    .map_err(String::from)
+    .map_err(ToolHistoryError::from)
 }
 
 pub(super) fn stored_calls_for(
@@ -243,14 +242,9 @@ pub(super) fn stored_calls_for(
         (None, None, Some(until)) => history.tool_call_page_window(session, until),
         (None, None, None) => history.tool_call_page(session),
     }
-    .map_err(|error| {
-        let text = format!("tool continuation history is unreadable: {error}");
-        match error {
-            grapt_session::HistoryReadError::WindowDataTooLong { .. } => {
-                recent::WindowError::Capacity(text)
-            }
-            _ => recent::WindowError::Failed(text),
-        }
+    .map_err(|source| recent::WindowError::History {
+        prefix: "tool continuation history is unreadable",
+        source,
     })?;
     let permissions = permission_calls_for(
         store,
@@ -300,13 +294,13 @@ fn assemble_calls(
         .collect();
     for (row, call) in page.rows().iter().zip(&labels) {
         if !seen.insert(call) {
-            return Err(format!("tool {call} has duplicate durable ToolCalled content").into());
+            return Err(ToolHistoryError::DuplicateCall(call.clone()).into());
         }
         let identity = identities_by_call.get(call).copied();
         if identity
             .is_some_and(|held| held.message != *row.message() || held.seq >= row.committed().seq)
         {
-            return Err("tool identity does not precede its own assistant call".into());
+            return Err(ToolHistoryError::IdentityOutOfOrder.into());
         }
         let permission = permissions_by_call.get(call).copied();
         if identity
@@ -315,7 +309,7 @@ fn assemble_calls(
                 !tool_matches_permission(&identity.tool, &permission.tool)
             })
         {
-            return Err("tool identity conflicts with its permission action".into());
+            return Err(ToolHistoryError::IdentityPermissionConflict.into());
         }
         let tool = identity
             .map(|held| held.tool.clone())
@@ -334,7 +328,7 @@ fn assemble_calls(
                 "recent tool calls exceed the request context bound",
             )?;
         }
-        let arguments = read_text(
+        let arguments = read_artifact_text(
             artifacts,
             row.payload(),
             row.disposition(),
@@ -383,7 +377,7 @@ pub(super) fn stored_outputs(
     artifacts: &FilesystemArtifactStore,
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
-) -> Result<Vec<StoredOutput>, String> {
+) -> Result<Vec<StoredOutput>, ToolHistoryError> {
     stored_outputs_for(
         store,
         session,
@@ -396,7 +390,7 @@ pub(super) fn stored_outputs(
         None,
         None,
     )
-    .map_err(String::from)
+    .map_err(ToolHistoryError::from)
 }
 
 pub(super) fn stored_outputs_projected(
@@ -406,12 +400,12 @@ pub(super) fn stored_outputs_projected(
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
     calls: &[StoredCall],
-) -> Result<Vec<StoredOutput>, String> {
+) -> Result<Vec<StoredOutput>, ToolHistoryError> {
     let rows = model_terminals(store, session, (from, until), None, MAX_CONTINUATION_ROWS)?
         .into_iter()
         .map(|row| (row.seq, row.terminal))
         .collect();
-    assemble_outputs(rows, artifacts, None, Some(calls), true).map_err(String::from)
+    assemble_outputs(rows, artifacts, None, Some(calls), true).map_err(ToolHistoryError::from)
 }
 
 pub(super) fn stored_outputs_for(
@@ -456,7 +450,8 @@ fn assemble_outputs(
             Ok(StoredOutput {
                 seq: raw.seq,
                 call: raw.call,
-                output: CodexToolText::try_new(raw.output).map_err(|error| error.to_string())?,
+                output: CodexToolText::try_new(raw.output)
+                    .map_err(ToolHistoryError::OutputTooLarge)?,
                 error: raw.error,
             })
         })
@@ -586,11 +581,12 @@ fn codemode_public_cause(
     artifacts: &FilesystemArtifactStore,
     artifact: Option<&grapt_types::ToolTerminalArtifact>,
     failure_reason: Option<grapt_types::ToolFailureReason>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ToolHistoryError> {
     match (artifact, failure_reason) {
         (Some(artifact), Some(reason)) => {
             // Artifact reads verify a whole chunk before exposing a prefix.
-            let bound = ReadBudget::new(65_536).ok_or("CodeMode cause read bound invalid")?;
+            let bound =
+                ReadBudget::new(65_536).ok_or(ToolHistoryError::InvalidCodeModeReadBudget)?;
             // An unreadable cause loses its detail, never the turn.
             let prefix = artifacts.fetch(artifact.reference(), 0, bound);
             let prefix = prefix.as_ref().map_or(&[][..], |page| page.bytes());
@@ -704,8 +700,8 @@ fn resolve_budgeted_success(
         "recent tool outputs exceed the request context bound",
     )?;
     let bytes = read_first_chunk(reads, reference, artifact.disposition(), "tool output")?;
-    let text =
-        String::from_utf8(bytes).map_err(|_| "tool output artifact is not UTF-8".to_owned())?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| ToolHistoryError::InvalidOutputUtf8(error.utf8_error()))?;
     // A notice standing in for an unreadable output is no receipt.
     if !reads.unreadable()
         && image_calls
@@ -802,7 +798,8 @@ fn assemble_raw_outputs(
             text
         };
         let output_text = if let Some(tool) = index.previewed_calls.get(fact.call()) {
-            shell_preview::project_str(tool, fact.call(), &text)?
+            shell_preview::project_str(tool, fact.call(), &text)
+                .map_err(ToolHistoryError::from)?
                 .as_str()
                 .to_owned()
         } else {
@@ -834,13 +831,19 @@ fn read_first_chunk(
     reference: &grapt_types::ArtifactRef,
     disposition: CaptureDisposition,
     label: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ToolHistoryError> {
     if !disposition.is_complete() {
-        return Err(format!("{label} artifact is truncated"));
+        return Err(artifact_reads::ArtifactReadError::Truncated {
+            label: label.to_owned(),
+        }
+        .into());
     }
     let max_bytes = tool_artifact_read_bound();
     if reference.length() > max_bytes as u64 {
-        return Err(format!("{label} artifact exceeds the continuation bound"));
+        return Err(artifact_reads::ArtifactReadError::DeclaredTooLarge {
+            label: label.to_owned(),
+        }
+        .into());
     }
     const FIRST_CHUNK_BYTES: u64 = 65_536;
     let (artifacts, unreadable) = (reads.artifacts, || reads.notice(label).into_bytes());
@@ -850,16 +853,23 @@ fn read_first_chunk(
                 .unwrap_or_else(|_| unreadable()),
         );
     }
-    let budget = ReadBudget::new(FIRST_CHUNK_BYTES)
-        .ok_or_else(|| format!("{label} artifact read bound is zero"))?;
+    let budget =
+        ReadBudget::new(FIRST_CHUNK_BYTES).ok_or_else(|| ToolHistoryError::ZeroArtifactBudget {
+            label: label.to_owned(),
+        })?;
     let page = match artifacts.fetch(reference, 0, budget) {
         Ok(page) => page,
         Err(grapt_store::artifact::FetchError::BudgetTooSmall { minimum }) => {
             if minimum > max_bytes as u64 {
-                return Err(format!("{label} artifact exceeds the continuation bound"));
+                return Err(artifact_reads::ArtifactReadError::DeclaredTooLarge {
+                    label: label.to_owned(),
+                }
+                .into());
             }
-            let retry = ReadBudget::new(minimum)
-                .ok_or_else(|| format!("{label} artifact read bound is zero"))?;
+            let retry =
+                ReadBudget::new(minimum).ok_or_else(|| ToolHistoryError::ZeroArtifactBudget {
+                    label: label.to_owned(),
+                })?;
             match artifacts.fetch(reference, 0, retry) {
                 Ok(page) => page,
                 Err(_) => return Ok(unreadable()),
@@ -871,6 +881,107 @@ fn read_first_chunk(
     match std::str::from_utf8(&bytes) {
         Ok(_) => Ok(bytes),
         Err(error) => Ok(bytes[..error.valid_up_to()].to_vec()),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ToolHistoryError {
+    #[error("tool {0} has no durable ToolCalled content")]
+    MissingCall(ToolCallId),
+    #[error("tool {0} has duplicate durable ToolCalled content")]
+    DuplicateCall(ToolCallId),
+    #[error("tool {0} has duplicate durable terminal outputs")]
+    DuplicateTerminal(ToolCallId),
+    #[error("tool identity does not precede its own assistant call")]
+    IdentityOutOfOrder,
+    #[error("tool identity conflicts with its permission action")]
+    IdentityPermissionConflict,
+    #[error("{0}")]
+    OutputTooLarge(#[source] grapt_provider::CodexToolTextTooLarge),
+    #[error("{0}")]
+    ProgressUnreadable(#[from] super::progress::ProgressError),
+    #[error("{0}")]
+    AttachmentsUnreadable(#[from] super::files::AttachmentError),
+    #[error("{0}")]
+    WindowUnreadable(#[from] recent::WindowError),
+    #[error("{0}")]
+    QueryFailed(#[from] grapt_store::session_event_queries::SessionQueryError),
+    #[error("{0}")]
+    ArtifactUnreadable(#[from] crate::dogfood::continuation::artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    PreviewTooLarge(#[from] super::shell_preview::ShellPreviewError),
+    #[error("reused tool call identities are unreadable: {0}")]
+    ReusedIdentities(#[source] grapt_session::HistoryReadError),
+    #[error("tool continuation history is unreadable: {0}")]
+    UnreadablePage(#[source] grapt_session::HistoryReadError),
+    #[error("{0}")]
+    SharedReadFailed(#[from] page::BatchFault),
+    #[error("CodeMode cause read bound invalid")]
+    InvalidCodeModeReadBudget,
+    #[error("{label} artifact read bound is zero")]
+    ZeroArtifactBudget { label: String },
+    #[error("tool output artifact is not UTF-8")]
+    InvalidOutputUtf8(#[source] std::str::Utf8Error),
+    #[error("permission ask is not JSON: {0}")]
+    AskJson(#[source] serde_json::Error),
+    #[error("permission ask is corrupt: {0}")]
+    AskDecode(#[source] grapt_permission::event::PermissionEventError),
+    #[error("permission reply is not JSON: {0}")]
+    ReplyJson(#[source] serde_json::Error),
+    #[error("permission reply is corrupt: {0}")]
+    ReplyDecode(#[source] grapt_permission::event::PermissionEventError),
+    #[error("tool identity is not JSON: {0}")]
+    IdentityJson(#[source] serde_json::Error),
+    #[error("{0}")]
+    IdentityDecode(#[source] grapt_store::event::session_tool_identity::IdentityError),
+    #[error("tool execution input is unreadable: {0}")]
+    UnreadableExecutionInput(#[source] grapt_session::inbox::InboxError),
+    #[error("permission source messageID is invalid")]
+    InvalidSourceMessage(#[source] grapt_types::IdError),
+    #[error("permission.asked.2 was not decoded")]
+    UndecodedAsk,
+    #[error("tool identity belongs to another Session")]
+    ForeignIdentity,
+    #[error("duplicate recorded tool identity")]
+    DuplicateIdentity,
+    #[error("recorded tool name is invalid")]
+    InvalidToolName,
+    #[error("tool identities exceed the history row bound")]
+    IdentityRowBound,
+    #[error("duplicate recorded tool identity across versions")]
+    DuplicateVersionedIdentity,
+    #[error("permission source is not an object")]
+    SourceNotObject,
+    #[error("permission source type is absent")]
+    MissingSourceType,
+    #[error("tool permission source has unknown or missing fields")]
+    InvalidSourceFields,
+    #[error("permission source messageID is absent")]
+    MissingSourceMessage,
+    #[error("permission source callID is absent")]
+    MissingSourceCall,
+    #[error("permission source callID is invalid")]
+    InvalidSourceCall,
+    #[error("selected tool-call page is absent")]
+    MissingCallPage,
+    #[error("selected permission page is absent")]
+    MissingPermissionPage,
+    #[error("selected identity page is absent")]
+    MissingIdentityPage,
+    #[error("selected hosted identity page is absent")]
+    MissingHostedPage,
+    #[error("selected output page is absent")]
+    MissingOutputPage,
+    #[error("tool {0} has duplicate permission asks")]
+    DuplicateAsk(ToolCallId),
+    #[error("tool {call} has unusable durable action {action:?}")]
+    InvalidAction { call: ToolCallId, action: String },
+}
+
+#[cfg(test)]
+impl From<ToolHistoryError> for String {
+    fn from(error: ToolHistoryError) -> Self {
+        error.to_string()
     }
 }
 

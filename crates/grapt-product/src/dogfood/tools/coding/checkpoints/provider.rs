@@ -1,4 +1,5 @@
 //! Scoped patch checkpoints implement the existing provider/restore protocol.
+use super::error::{FileUndoError, LoadError};
 use super::manifest::{self, FileState, Manifest};
 use crate::checkpoint::*;
 use grapt_store::artifact::FilesystemArtifactStore;
@@ -29,19 +30,18 @@ pub(super) fn lane() -> Result<CheckpointLaneId, ProviderRefusal> {
 }
 
 impl Provider {
-    fn load(&self, checkpoint: &WorkspaceCheckpointId) -> Result<Manifest, ProviderRefusal> {
-        let manifest = manifest::load(&self.artifacts, checkpoint)
-            .map_err(|_| ProviderRefusal::CheckpointUnknown)?;
+    fn load(&self, checkpoint: &WorkspaceCheckpointId) -> Result<Manifest, LoadError> {
+        let manifest = manifest::load(&self.artifacts, checkpoint).map_err(LoadError::Manifest)?;
         if manifest.root != self.root {
-            return Err(ProviderRefusal::WrongRoot);
+            return Err(LoadError::WrongRoot);
         }
         Ok(manifest)
     }
 
-    fn current_matches(&self, files: &[FileState]) -> Result<bool, ProviderRefusal> {
+    fn current_matches(&self, files: &[FileState]) -> Result<bool, FileUndoError> {
         for file in files {
             let current = manifest::read_file(&self.root, &file.path)
-                .map_err(|_| ProviderRefusal::Unavailable)?;
+                .map_err(|error| FileUndoError::ProviderFilesUnreadable(Box::new(error)))?;
             match (&current, &file.hash) {
                 (None, None) => {}
                 (Some((bytes, mode)), Some(hash))
@@ -76,19 +76,16 @@ impl Provider {
         Ok(RestoreConsequences::new(writes, deletes, bytes))
     }
 
-    fn apply(&self, plan: &SettledRestorePlan) -> Result<(), String> {
+    fn apply(&self, plan: &SettledRestorePlan) -> Result<(), ApplyError> {
         let manifest = self
             .load(plan.checkpoint().checkpoint())
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(FileUndoError::from)?;
         let expected = manifest
             .expected
             .as_ref()
-            .ok_or("undo target has no post-patch preconditions")?;
-        if !self
-            .current_matches(expected)
-            .map_err(|error| format!("{error:?}"))?
-        {
-            return Err("files changed after the undo preview".into());
+            .ok_or(FileUndoError::MissingUndoPreconditions)?;
+        if !self.current_matches(expected)? {
+            return Err(FileUndoError::FilesChangedSincePreview.into());
         }
         // Verify every before-image before the first filesystem effect.
         let payloads = manifest
@@ -105,7 +102,7 @@ impl Provider {
             .collect::<Result<Vec<_>, _>>()?;
         for (file, bytes) in manifest.files.iter().zip(&payloads) {
             if bytes.as_ref().map(|bytes| manifest::hash(bytes)) != file.hash {
-                return Err("checkpoint before-image hash differs from its receipt".into());
+                return Err(FileUndoError::BeforeImageMismatch.into());
             }
         }
         for (index, ((before, expected), bytes)) in manifest
@@ -119,14 +116,11 @@ impl Provider {
                 continue;
             }
             let path = manifest::safe_path(&self.root, &before.path)?;
-            let check = || -> Result<(), String> {
-                if self
-                    .current_matches(std::slice::from_ref(expected))
-                    .map_err(|error| format!("{error:?}"))?
-                {
+            let check = || -> Result<(), ApplyError> {
+                if self.current_matches(std::slice::from_ref(expected))? {
                     Ok(())
                 } else {
-                    Err("file changed while undo was applying".into())
+                    Err(FileUndoError::FileChangedDuringRestore.into())
                 }
             };
             match bytes {
@@ -148,16 +142,19 @@ impl Provider {
                             plan.operation().as_str(),
                             before.mode,
                         )?;
-                        staged.commit(&check)?;
+                        staged.commit_checked(check)?;
                     }
                 }
                 None => {
                     check()?;
                     manifest::safe_path(&self.root, &before.path)?;
-                    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+                    std::fs::remove_file(&path).map_err(FileUndoError::from)?;
                 }
             }
-            sync_parent(path.parent().ok_or("undo target has no parent")?)?;
+            sync_parent(
+                path.parent()
+                    .ok_or(FileUndoError::UndoTargetWithoutParent)?,
+            )?;
             #[cfg(feature = "loopback-provider-testkit")]
             pause_after_first(&self.root, index)?;
             #[cfg(not(feature = "loopback-provider-testkit"))]
@@ -167,12 +164,12 @@ impl Provider {
     }
 }
 
-fn sync_parent(parent: &std::path::Path) -> Result<(), String> {
+fn sync_parent(parent: &std::path::Path) -> Result<(), FileUndoError> {
     #[cfg(unix)]
     {
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
-            .map_err(|error| error.to_string())
+            .map_err(FileUndoError::from)
     }
     #[cfg(windows)]
     {
@@ -182,7 +179,7 @@ fn sync_parent(parent: &std::path::Path) -> Result<(), String> {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = parent;
-        Err("undo durability is unsupported on this platform".into())
+        Err(FileUndoError::UnsupportedDurability)
     }
 }
 
@@ -207,31 +204,27 @@ impl CheckpointProvider for Provider {
         root: &WorktreeIdentity,
         lanes: &[CheckpointLaneId],
     ) -> ProviderCaptureOutcome {
-        let captured = (|| -> Result<WorkspaceCheckpointId, String> {
+        let captured = (|| -> Result<WorkspaceCheckpointId, FileUndoError> {
             if root.root().as_canonical() != self.root.to_str()
-                || lanes != [lane().map_err(|error| format!("{error:?}"))?]
+                || lanes != [lane().map_err(FileUndoError::Provider)?]
             {
-                return Err("checkpoint capture has a different root or lane".into());
+                return Err(FileUndoError::CaptureRootOrLaneMismatch);
             }
             if let Some(id) = operation
                 .as_str()
                 .strip_prefix("capture_")
                 .and_then(WorkspaceCheckpointId::new)
             {
-                let manifest = self.load(&id).map_err(|error| format!("{error:?}"))?;
-                if manifest.expected.is_some()
-                    || !self
-                        .current_matches(&manifest.files)
-                        .map_err(|error| format!("{error:?}"))?
-                {
-                    return Err("files changed during checkpoint capture".into());
+                let manifest = self.load(&id)?;
+                if manifest.expected.is_some() || !self.current_matches(&manifest.files)? {
+                    return Err(FileUndoError::ChangedFilesOrRestoreTarget);
                 }
                 return Ok(id);
             }
             let (_, target) = self
                 .planned
                 .as_ref()
-                .ok_or("rescue capture has no exact restore target")?;
+                .ok_or(FileUndoError::MissingRescueTarget)?;
             let paths = target
                 .files
                 .iter()
@@ -263,7 +256,9 @@ impl CheckpointProvider for Provider {
                 Ok(_) => ProviderResolveOutcome::Resolved {
                     checkpoint: reference.checkpoint().clone(),
                 },
-                Err(reason) => ProviderResolveOutcome::Refused { reason },
+                Err(error) => ProviderResolveOutcome::Refused {
+                    reason: error.refusal(),
+                },
             },
             CheckpointSelector::Head { .. } => ProviderResolveOutcome::Refused {
                 reason: ProviderRefusal::HeadUnknown,
@@ -275,7 +270,8 @@ impl CheckpointProvider for Provider {
         &mut self,
         checkpoint: &WorkspaceCheckpointRef,
     ) -> Result<ProviderInspection, ProviderRefusal> {
-        self.load(checkpoint.checkpoint())?;
+        self.load(checkpoint.checkpoint())
+            .map_err(LoadError::refusal)?;
         Ok(ProviderInspection::new(
             checkpoint.checkpoint().clone(),
             vec![lane()?],
@@ -308,13 +304,18 @@ impl CheckpointProvider for Provider {
         if operation.as_str().strip_prefix("undo_") != Some(checkpoint.checkpoint().as_str()) {
             return Err(ProviderRefusal::Conflict);
         }
-        let manifest = self.load(checkpoint.checkpoint())?;
-        if !self.current_matches(
-            manifest
-                .expected
-                .as_ref()
-                .ok_or(ProviderRefusal::Conflict)?,
-        )? {
+        let manifest = self
+            .load(checkpoint.checkpoint())
+            .map_err(LoadError::refusal)?;
+        if !self
+            .current_matches(
+                manifest
+                    .expected
+                    .as_ref()
+                    .ok_or(ProviderRefusal::Conflict)?,
+            )
+            .map_err(|_| ProviderRefusal::Unavailable)?
+        {
             return Err(ProviderRefusal::PreconditionsChanged);
         }
         let origin = manifest
@@ -342,12 +343,15 @@ impl CheckpointProvider for Provider {
             .as_ref()
             .filter(|(checkpoint, _)| checkpoint == plan.checkpoint().checkpoint())
             .ok_or(ProviderRefusal::Conflict)?;
-        if !self.current_matches(
-            manifest
-                .expected
-                .as_ref()
-                .ok_or(ProviderRefusal::Conflict)?,
-        )? {
+        if !self
+            .current_matches(
+                manifest
+                    .expected
+                    .as_ref()
+                    .ok_or(ProviderRefusal::Conflict)?,
+            )
+            .map_err(|_| ProviderRefusal::Unavailable)?
+        {
             return Err(ProviderRefusal::PreconditionsChanged);
         }
         let _ = checkpoint;
@@ -383,7 +387,7 @@ impl CheckpointProvider for Provider {
 
 // Hold after an actual file effect, before the engine can settle its journal.
 #[cfg(feature = "loopback-provider-testkit")]
-fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), String> {
+fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), FileUndoError> {
     use std::io::Write;
     if index != 0 || std::env::var_os("GRAPT_PU_UNDO_PAUSE") != Some("1".into()) {
         return Ok(());
@@ -391,21 +395,23 @@ fn pause_after_first(root: &std::path::Path, index: usize) -> Result<(), String>
     let mut marker = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
-        .open(root.join(".grapt-pu-undo-entered"))
-        .map_err(|error| error.to_string())?;
+        .open(root.join(".grapt-pu-undo-entered"))?;
     marker
         .write_all(b"first-file-restored\n")
-        .and_then(|()| marker.sync_all())
-        .map_err(|error| error.to_string())?;
+        .and_then(|()| marker.sync_all())?;
     for _ in 0..3_000 {
-        if root
-            .join(".grapt-pu-undo-release")
-            .try_exists()
-            .map_err(|error| error.to_string())?
-        {
+        if root.join(".grapt-pu-undo-release").try_exists()? {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    Err("undo fixture exceeded 3000 polls of 10ms".into())
+    Err(FileUndoError::UndoFixturePollsExhausted)
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ApplyError {
+    #[error("{0}")]
+    Checkpoint(#[from] FileUndoError),
+    #[error("{0}")]
+    Patch(#[from] crate::dogfood::tools::coding::patch::PatchError),
 }

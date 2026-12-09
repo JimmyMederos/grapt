@@ -231,7 +231,7 @@ impl PluginHost for OwnerHost {
         context: &PluginHostContext,
         _operation: HostOperation,
         _payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         self.seen
             .lock()
             .map_err(|_| "owner host poisoned".to_owned())?

@@ -19,6 +19,17 @@ impl EffectFailure {
             source: None,
         }
     }
+
+    pub(super) fn from_source(
+        reason: ToolFailureReason,
+        error: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            reason,
+            detail: error.to_string(),
+            source: Some(Box::new(error)),
+        }
+    }
 }
 
 impl From<String> for EffectFailure {
@@ -29,11 +40,7 @@ impl From<String> for EffectFailure {
 
 impl From<PluginRuntimeError> for EffectFailure {
     fn from(error: PluginRuntimeError) -> Self {
-        Self {
-            reason: ToolFailureReason::EffectFailed,
-            detail: error.to_string(),
-            source: Some(Box::new(error)),
-        }
+        Self::from_source(ToolFailureReason::EffectFailed, error)
     }
 }
 impl From<&str> for EffectFailure {

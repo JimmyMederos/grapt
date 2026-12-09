@@ -50,6 +50,97 @@ const FILE_ATTRIBUTE_READONLY: u64 = 0x0001;
 const FILE_ATTRIBUTE_DIRECTORY: u64 = 0x0010;
 const FILE_ATTRIBUTE_REPARSE_POINT: u64 = 0x0400;
 
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools::sandbox) enum WindowsScratchError {
+    #[error("sandbox private temp directory unavailable: {0}")]
+    TempDirUnavailable(#[source] std::io::Error),
+    #[error("sandbox private temp root rmdir failed: {0}")]
+    RootRmdirFailed(#[source] std::io::Error),
+    #[error("{0}")]
+    Compound(#[source] super::Compound),
+    #[error("sandbox private temp canonical verify open failed at {}: {source}", path.display())]
+    CanonicalVerifyOpenFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp directory handle open failed at {}: {source}", path.display())]
+    DirectoryHandleOpenFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp directory handle info failed at {}: {source}", path.display())]
+    DirectoryHandleInfoFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp directory is a reparse point or non-directory: {}", path.display())]
+    DirectoryIsReparsePointOrNonDirectory { path: PathBuf },
+    #[error("sandbox private temp handle verify failed at {}: {source}", path.display())]
+    HandleVerifyFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp handle identity mismatch at {}", path.display())]
+    HandleIdentityMismatch { path: PathBuf },
+    #[error("sandbox private temp directory scan failed at {}: {source}", path.display())]
+    DirectoryScanFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp entry scan failed at {}: {source}", path.display())]
+    EntryScanFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp handle metadata failed at {}: {source}", path.display())]
+    HandleMetadataFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp handle readonly clear failed at {}: {source}", path.display())]
+    ReadonlyClearFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp child handle open failed for {}: {source}", name.display())]
+    ChildHandleOpenFailed {
+        name: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp child directory handle open failed for {}: {source}", name.display())]
+    ChildDirectoryHandleOpenFailed {
+        name: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp file re-verify info failed at {}: {source}", path.display())]
+    FileReverifyInfoFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp file identity or link count changed before readonly clear at {}", path.display())]
+    FileIdentityOrLinkCountChanged { path: PathBuf },
+    #[error("sandbox private temp file handle delete failed at {}: {source}", path.display())]
+    FileHandleDeleteFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp child handle info failed at {}: {source}", path.display())]
+    ChildHandleInfoFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp reparse handle delete failed at {}: {source}", path.display())]
+    ReparseHandleDeleteFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("sandbox private temp directory handle delete failed at {}: {source}", path.display())]
+    DirectoryHandleDeleteFailed {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WinFileId {
     volume: u64,
@@ -63,26 +154,29 @@ pub(super) struct PinnedScratch {
 }
 
 impl PinnedScratch {
-    pub(super) fn create(parent: &Path) -> Result<Self, String> {
+    pub(super) fn create(parent: &Path) -> Result<Self, WindowsScratchError> {
         // Disarm TempDir::drop immediately via `.keep()` so neither attach
         // errors nor unwinds can ever trigger recursive pathname remove_dir_all.
         let path = tempfile::Builder::new()
             .prefix("grapt-sandbox-tmp-")
             .tempdir_in(parent)
-            .map_err(|error| format!("sandbox private temp directory unavailable: {error}"))?
+            .map_err(WindowsScratchError::TempDirUnavailable)?
             .keep();
         match Self::pin(path.clone()) {
             Ok(pinned) => Ok(pinned),
-            Err(reason) => {
-                let cleanup_err = std::fs::remove_dir(&path)
-                    .err()
-                    .map(|error| format!("sandbox private temp root rmdir failed: {error}"));
-                Err(combine_errors(reason, [cleanup_err]))
-            }
+            Err(reason) => match std::fs::remove_dir(&path) {
+                Ok(()) => Err(reason),
+                Err(error) => Err(WindowsScratchError::Compound(combine_errors(
+                    reason,
+                    [Some(super::Cause::from(
+                        WindowsScratchError::RootRmdirFailed(error),
+                    ))],
+                ))),
+            },
         }
     }
 
-    fn pin(path: PathBuf) -> Result<Self, String> {
+    fn pin(path: PathBuf) -> Result<Self, WindowsScratchError> {
         let (root_handle, root_id) = open_pinned_dir_handle(&path)?;
         Ok(Self {
             root_handle,
@@ -95,28 +189,29 @@ impl PinnedScratch {
         &self.path
     }
 
-    pub(super) fn verify_canonical_path(&self, canonical: &Path) -> Result<(), String> {
+    pub(super) fn verify_canonical_path(
+        &self,
+        canonical: &Path,
+    ) -> Result<(), WindowsScratchError> {
         let probe = std::fs::OpenOptions::new()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(canonical)
-            .map_err(|error| {
-                format!(
-                    "sandbox private temp canonical verify open failed at {}: {error}",
-                    canonical.display()
-                )
+            .map_err(|source| WindowsScratchError::CanonicalVerifyOpenFailed {
+                path: canonical.to_path_buf(),
+                source,
             })?;
         verify_handle_identity(&probe, self.root_id, canonical)
     }
 
-    pub(super) fn cleanup(self) -> Result<(), String> {
+    pub(super) fn cleanup(self) -> Result<(), WindowsScratchError> {
         verify_handle_identity(&self.root_handle, self.root_id, &self.path)?;
         clean_tree_iterative(self.root_handle, &self.path)
     }
 }
 
-fn open_pinned_dir_handle(path: &Path) -> Result<(std::fs::File, WinFileId), String> {
+fn open_pinned_dir_handle(path: &Path) -> Result<(std::fs::File, WinFileId), WindowsScratchError> {
     // Request FILE_LIST_DIRECTORY (non-attribute access) with no
     // FILE_SHARE_DELETE so Windows pins the directory name against rename or
     // reparse replacement while this handle is held. Never arm
@@ -130,24 +225,21 @@ fn open_pinned_dir_handle(path: &Path) -> Result<(std::fs::File, WinFileId), Str
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(flags)
         .open(path)
-        .map_err(|error| {
-            format!(
-                "sandbox private temp directory handle open failed at {}: {error}",
-                path.display()
-            )
+        .map_err(|source| WindowsScratchError::DirectoryHandleOpenFailed {
+            path: path.to_path_buf(),
+            source,
         })?;
-    let info = winapi_util::file::information(&file).map_err(|error| {
-        format!(
-            "sandbox private temp directory handle info failed at {}: {error}",
-            path.display()
-        )
+    let info = winapi_util::file::information(&file).map_err(|source| {
+        WindowsScratchError::DirectoryHandleInfoFailed {
+            path: path.to_path_buf(),
+            source,
+        }
     })?;
     let attrs = info.file_attributes();
     if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 {
-        return Err(format!(
-            "sandbox private temp directory is a reparse point or non-directory: {}",
-            path.display()
-        ));
+        return Err(WindowsScratchError::DirectoryIsReparsePointOrNonDirectory {
+            path: path.to_path_buf(),
+        });
     }
     let id = WinFileId {
         volume: info.volume_serial_number(),
@@ -160,12 +252,12 @@ fn verify_handle_identity(
     handle: &std::fs::File,
     expected: WinFileId,
     path: &Path,
-) -> Result<(), String> {
-    let info = winapi_util::file::information(handle).map_err(|error| {
-        format!(
-            "sandbox private temp handle verify failed at {}: {error}",
-            path.display()
-        )
+) -> Result<(), WindowsScratchError> {
+    let info = winapi_util::file::information(handle).map_err(|source| {
+        WindowsScratchError::HandleVerifyFailed {
+            path: path.to_path_buf(),
+            source,
+        }
     })?;
     let attrs = info.file_attributes();
     let actual = WinFileId {
@@ -176,28 +268,27 @@ fn verify_handle_identity(
         || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0
         || actual != expected
     {
-        return Err(format!(
-            "sandbox private temp handle identity mismatch at {}",
-            path.display()
-        ));
+        return Err(WindowsScratchError::HandleIdentityMismatch {
+            path: path.to_path_buf(),
+        });
     }
     Ok(())
 }
 
-fn read_dir_names(dir: &mut std::fs::File, label: &Path) -> Result<Vec<OsString>, String> {
-    let entries = fs_at::read_dir(dir).map_err(|error| {
-        format!(
-            "sandbox private temp directory scan failed at {}: {error}",
-            label.display()
-        )
-    })?;
+fn read_dir_names(
+    dir: &mut std::fs::File,
+    label: &Path,
+) -> Result<Vec<OsString>, WindowsScratchError> {
+    let entries =
+        fs_at::read_dir(dir).map_err(|source| WindowsScratchError::DirectoryScanFailed {
+            path: label.to_path_buf(),
+            source,
+        })?;
     let mut names = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!(
-                "sandbox private temp entry scan failed at {}: {error}",
-                label.display()
-            )
+        let entry = entry.map_err(|source| WindowsScratchError::EntryScanFailed {
+            path: label.to_path_buf(),
+            source,
         })?;
         let name = entry.name();
         if name == "." || name == ".." {
@@ -209,40 +300,41 @@ fn read_dir_names(dir: &mut std::fs::File, label: &Path) -> Result<Vec<OsString>
 }
 
 #[allow(clippy::permissions_set_readonly_false)]
-fn clear_readonly_on_handle(handle: &std::fs::File, label: &Path) -> Result<(), String> {
+fn clear_readonly_on_handle(
+    handle: &std::fs::File,
+    label: &Path,
+) -> Result<(), WindowsScratchError> {
     let mut perms = handle
         .metadata()
-        .map_err(|error| {
-            format!(
-                "sandbox private temp handle metadata failed at {}: {error}",
-                label.display()
-            )
+        .map_err(|source| WindowsScratchError::HandleMetadataFailed {
+            path: label.to_path_buf(),
+            source,
         })?
         .permissions();
     perms.set_readonly(false);
-    handle.set_permissions(perms).map_err(|error| {
-        format!(
-            "sandbox private temp handle readonly clear failed at {}: {error}",
-            label.display()
-        )
-    })
+    handle
+        .set_permissions(perms)
+        .map_err(|source| WindowsScratchError::ReadonlyClearFailed {
+            path: label.to_path_buf(),
+            source,
+        })
 }
 
 fn open_child_with_access(
     parent: &std::fs::File,
     name: &OsString,
     access: u32,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<Option<std::fs::File>, WindowsScratchError> {
     let mut opts = fs_at::OpenOptions::default();
     opts.desired_access(access);
     opts.follow(false);
     match opts.open_path_at(parent, name) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "sandbox private temp child handle open failed for {}: {error}",
-            Path::new(name).display()
-        )),
+        Err(source) => Err(WindowsScratchError::ChildHandleOpenFailed {
+            name: PathBuf::from(name),
+            source,
+        }),
     }
 }
 
@@ -250,7 +342,7 @@ fn open_child_dir_with_access(
     parent: &std::fs::File,
     name: &OsString,
     access: u32,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<Option<std::fs::File>, WindowsScratchError> {
     let mut opts = fs_at::OpenOptions::default();
     opts.desired_access(access);
     // Pass FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT to NtCreateFile so a
@@ -260,10 +352,10 @@ fn open_child_dir_with_access(
     match opts.open_path_at(parent, name) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "sandbox private temp child directory handle open failed for {}: {error}",
-            Path::new(name).display()
-        )),
+        Err(source) => Err(WindowsScratchError::ChildDirectoryHandleOpenFailed {
+            name: PathBuf::from(name),
+            source,
+        }),
     }
 }
 
@@ -272,7 +364,7 @@ fn delete_readonly_single_link_file(
     name: &OsString,
     expected_id: WinFileId,
     child_label: &Path,
-) -> Result<(), String> {
+) -> Result<(), WindowsScratchError> {
     // Cleanup runs only after child exit is confirmed on a child-owned scratch
     // directory; we keep the verified (volume, index) + nlink == 1 guard before
     // clearing readonly rather than adding workspace unsafe for share_access.
@@ -284,11 +376,11 @@ fn delete_readonly_single_link_file(
     else {
         return Ok(());
     };
-    let info = winapi_util::file::information(&writable).map_err(|error| {
-        format!(
-            "sandbox private temp file re-verify info failed at {}: {error}",
-            child_label.display()
-        )
+    let info = winapi_util::file::information(&writable).map_err(|source| {
+        WindowsScratchError::FileReverifyInfoFailed {
+            path: child_label.to_path_buf(),
+            source,
+        }
     })?;
     let attrs = info.file_attributes();
     let actual = WinFileId {
@@ -300,23 +392,25 @@ fn delete_readonly_single_link_file(
         || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
         || info.number_of_links() != 1
     {
-        return Err(format!(
-            "sandbox private temp file identity or link count changed before readonly clear at {}",
-            child_label.display()
-        ));
+        return Err(WindowsScratchError::FileIdentityOrLinkCountChanged {
+            path: child_label.to_path_buf(),
+        });
     }
     if (attrs & FILE_ATTRIBUTE_READONLY) != 0 {
         clear_readonly_on_handle(&writable, child_label)?;
     }
-    writable.delete_by_handle().map_err(|(_handle, error)| {
-        format!(
-            "sandbox private temp file handle delete failed at {}: {error}",
-            child_label.display()
-        )
+    writable.delete_by_handle().map_err(|(_handle, source)| {
+        WindowsScratchError::FileHandleDeleteFailed {
+            path: child_label.to_path_buf(),
+            source,
+        }
     })
 }
 
-fn clean_tree_iterative(mut root_handle: std::fs::File, root_path: &Path) -> Result<(), String> {
+fn clean_tree_iterative(
+    mut root_handle: std::fs::File,
+    root_path: &Path,
+) -> Result<(), WindowsScratchError> {
     struct Frame {
         handle: std::fs::File,
         label: PathBuf,
@@ -343,11 +437,11 @@ fn clean_tree_iterative(mut root_handle: std::fs::File, root_path: &Path) -> Res
             else {
                 continue;
             };
-            let info = winapi_util::file::information(&child).map_err(|error| {
-                format!(
-                    "sandbox private temp child handle info failed at {}: {error}",
-                    child_label.display()
-                )
+            let info = winapi_util::file::information(&child).map_err(|source| {
+                WindowsScratchError::ChildHandleInfoFailed {
+                    path: child_label.clone(),
+                    source,
+                }
             })?;
             let attrs = info.file_attributes();
             let id = WinFileId {
@@ -357,11 +451,11 @@ fn clean_tree_iterative(mut root_handle: std::fs::File, root_path: &Path) -> Res
             if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
                 // Treat every reparse point as a leaf and delete on the minimal
                 // handle without descending.
-                child.delete_by_handle().map_err(|(_handle, error)| {
-                    format!(
-                        "sandbox private temp reparse handle delete failed at {}: {error}",
-                        child_label.display()
-                    )
+                child.delete_by_handle().map_err(|(_handle, source)| {
+                    WindowsScratchError::ReparseHandleDeleteFailed {
+                        path: child_label.clone(),
+                        source,
+                    }
                 })?;
             } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
                 let mut dir_access =
@@ -394,11 +488,11 @@ fn clean_tree_iterative(mut root_handle: std::fs::File, root_path: &Path) -> Res
                 // Ordinary file or multiply-linked file (nlink > 1): delete
                 // directly on the minimal handle without FILE_WRITE_ATTRIBUTES
                 // so fs_at cannot clear attributes on a hard-linked file.
-                child.delete_by_handle().map_err(|(_handle, error)| {
-                    format!(
-                        "sandbox private temp file handle delete failed at {}: {error}",
-                        child_label.display()
-                    )
+                child.delete_by_handle().map_err(|(_handle, source)| {
+                    WindowsScratchError::FileHandleDeleteFailed {
+                        path: child_label.clone(),
+                        source,
+                    }
                 })?;
             }
             continue;
@@ -406,21 +500,23 @@ fn clean_tree_iterative(mut root_handle: std::fs::File, root_path: &Path) -> Res
         let Some(done) = stack.pop() else {
             break;
         };
-        let info = winapi_util::file::information(&done.handle).map_err(|error| {
-            format!(
-                "sandbox private temp directory handle info failed at {}: {error}",
-                done.label.display()
-            )
+        let info = winapi_util::file::information(&done.handle).map_err(|source| {
+            WindowsScratchError::DirectoryHandleInfoFailed {
+                path: done.label.clone(),
+                source,
+            }
         })?;
         if (info.file_attributes() & FILE_ATTRIBUTE_READONLY) != 0 {
             clear_readonly_on_handle(&done.handle, &done.label)?;
         }
-        done.handle.delete_by_handle().map_err(|(_handle, error)| {
-            format!(
-                "sandbox private temp directory handle delete failed at {}: {error}",
-                done.label.display()
-            )
-        })?;
+        done.handle
+            .delete_by_handle()
+            .map_err(
+                |(_handle, source)| WindowsScratchError::DirectoryHandleDeleteFailed {
+                    path: done.label,
+                    source,
+                },
+            )?;
     }
     Ok(())
 }

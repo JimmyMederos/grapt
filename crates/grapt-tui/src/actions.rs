@@ -1,53 +1,10 @@
 //! Fixed native actions own their displayed bindings and key dispatch together.
-pub use crate::action_spec::{canonical, command_name, key, slash, Action, Spec, ALIASES, SPECS};
+pub use crate::action_spec::{canonical, command_name, key, slash, Action, ALIASES, SPECS};
 use crate::{
-    backend::{send, Backend, Command},
+    backend::{send, Backend, Command, SendError},
     ui::{self, Ui},
 };
 
-pub fn reason(action: Action, ui: &Ui) -> Option<&'static str> {
-    match action {
-        Action::SessionSlot(slot) if ui.session_pins.slot(slot).is_none() => {
-            Some("Pin a session to fill this slot")
-        }
-        Action::Models | Action::Agents if ui.pending.is_some() => {
-            Some("Wait for the submitted prompt")
-        }
-        Action::Models | Action::Agents if !ui.launch.readiness.attached() => {
-            Some("Wait for session setup")
-        }
-        Action::Questions if ui.forms.count() == 0 => Some("No outstanding questions"),
-        _ => None,
-    }
-}
-pub fn names(spec: &Spec) -> String {
-    let mut names = spec
-        .slash
-        .into_iter()
-        .map(|s| format!("/{s}"))
-        .collect::<Vec<_>>();
-    if spec.action == Action::Models {
-        names.push("/effort".into());
-    }
-    names.extend(
-        ALIASES
-            .iter()
-            .filter(|(_, target)| {
-                spec.slash == Some(*target)
-                    || (spec.action == Action::Models && *target == "effort")
-            })
-            .map(|(alias, _)| format!("/{alias}")),
-    );
-    names.join(" ")
-}
-pub fn group(action: Action) -> &'static str {
-    match action {
-        Action::Sessions | Action::SessionSlot(_) | Action::Usage | Action::Questions => "Session",
-        Action::Models | Action::Agents => "Agent",
-        Action::Connect => "Integrations",
-        _ => "System",
-    }
-}
 pub fn help(bindings: &crate::keybindings::Bindings) -> Vec<String> {
     let mut rows = vec!["ACTIONS AND SHORTCUTS".into()];
     rows.extend(SPECS.iter().map(|s| {
@@ -77,14 +34,14 @@ pub fn activate(action: Action, ui: &mut Ui, backend: &Backend) -> bool {
     match run(action, ui, backend) {
         Ok(exit) => exit,
         Err(error) => {
-            ui.status = error;
+            ui.status = error.to_string();
             false
         }
     }
 }
 
-pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, String> {
-    if let Some(reason) = reason(action, ui) {
+pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendError> {
+    if let Some(reason) = ui.action_unavailable(action) {
         ui.status = reason.into();
         return Ok(false);
     }
@@ -101,7 +58,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, Strin
                 crate::command_palette::Picker::default(),
             ));
             if let Err(error) = send(backend, Command::Commands) {
-                ui.status = error;
+                ui.status = error.to_string();
             }
         }
         Action::Connect => {

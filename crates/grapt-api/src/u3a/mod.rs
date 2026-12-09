@@ -56,8 +56,9 @@ mod tool_progress;
 mod utf16_text;
 mod workspace_worktree;
 pub use tool_progress::{
-    ToolCalledData, ToolFailedData, ToolInputStartedData, ToolProgressData, ToolProgressEntry,
-    ToolProgressMetadata, ToolProgressStatus, ToolResultProjection, ToolSuccessData,
+    ToolCalledData, ToolCalledError, ToolFailedData, ToolInputStartedData, ToolProgressData,
+    ToolProgressEntry, ToolProgressMetadata, ToolProgressStatus, ToolResultProjection,
+    ToolSuccessData,
 };
 pub use workspace_worktree::{
     WorkspaceWorktreeDataDto, WorkspaceWorktreeEffectDto, WorkspaceWorktreeRequestDto,

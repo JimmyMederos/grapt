@@ -64,7 +64,11 @@ fn dispatch_profile_independent(args: &[String]) -> Option<i32> {
                 println!("{report}");
                 0
             }
-            Err(reason) => refuse_as("grapt.sandbox-policy.v1", "sandbox policy", &reason),
+            Err(reason) => refuse_as(
+                "grapt.sandbox-policy.v1",
+                "sandbox policy",
+                &reason.to_string(),
+            ),
         };
         return Some(code);
     }

@@ -303,7 +303,8 @@ fn the_modal_painted_is_the_one_keys_reach_and_closing_it_leaves_no_ghost(
     let session = grapt_client::wire::session_id("ses_overlay")?;
     let grants = || {
         let (policy, notice) = (String::new(), String::new());
-        let rows = Err("GRANTS".into());
+        let refusal = grapt_client::ClientError::InvalidInput("GRANTS");
+        let rows = Err(std::sync::Arc::new(refusal.into()));
         let snapshot = crate::grants::Snapshot {
             session: session.clone(),
             rows,

@@ -86,7 +86,7 @@ impl ProductCompactor {
             Ok(ran) => ran,
             Err(error) => {
                 self.failure_cause = Cause::of_refusal(&error);
-                return Err(failed(error).into());
+                return Err(CompactionFailure::failed_source(error).into());
             }
         };
         let answered = owner.rejection.is_some()

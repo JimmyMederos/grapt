@@ -2,14 +2,14 @@
 
 use super::*;
 
-pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, String> {
+pub(super) fn read_target(root: &Path, requested: &str) -> Result<PathBuf, ReadLinesError> {
     let relative = relative_path(root, requested)?;
-    reject_links(root, relative)?;
-    let path = resolve_existing(root, requested, false)?;
-    let metadata = std::fs::symlink_metadata(&path)
-        .map_err(|error| format!("read_lines metadata unavailable: {error}"))?;
+    crate::tools_local::filesystem::reject_links_typed(root, relative)?;
+    let path = crate::dogfood::tools::paths::resolve_existing_typed(root, requested, false)?;
+    let metadata =
+        std::fs::symlink_metadata(&path).map_err(source_pages::SourcePageError::Metadata)?;
     if !metadata.is_file() || is_link(&metadata) {
-        return Err("read_lines requires a regular file without linked components".into());
+        return Err(source_pages::SourcePageError::NonregularOrLinkedFile.into());
     }
     Ok(path)
 }
@@ -21,7 +21,7 @@ pub(super) fn read_lines(
     start_column: u64,
     line_count: u64,
     structured: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, ReadLinesError> {
     let mut output = source_pages::page(root, path, start_line, start_column, line_count)?;
     // Scoped instructions ride on the read that opens a file, not on every page.
     if start_line == 1 && start_column == 1 {
@@ -57,4 +57,17 @@ pub(super) fn read_lines(
         }
     }
     source_pages::encode_page(&output, structured, start_line, start_column)
+        .map_err(ReadLinesError::Page)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum ReadLinesError {
+    #[error("{0}")]
+    RelativePath(#[from] RelativePathError),
+    #[error("{0}")]
+    PathWalk(#[from] crate::tools_local::filesystem::PathWalkError),
+    #[error("{0}")]
+    Resolve(#[from] crate::dogfood::tools::paths::ResolveError),
+    #[error("{0}")]
+    Page(#[from] source_pages::SourcePageError),
 }

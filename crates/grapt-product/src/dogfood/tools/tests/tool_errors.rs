@@ -40,7 +40,8 @@ fn tool01b_missing_reads_report_the_nearest_parent_after_list_authorization() ->
         };
         let error = coding::run(root, &target, &args)
             .err()
-            .ok_or("missing read succeeded")?;
+            .ok_or("missing read succeeded")?
+            .to_string();
         assert!(
             error.contains("not found") && error.contains("nearest existing parent: docs"),
             "{tool}: {error}"
@@ -72,7 +73,8 @@ fn tool01b_a_replaced_parent_cannot_disclose_outside_entries() -> Result<(), Str
         .map_err(|error| error.to_string())?;
     let error = coding::run(&scratch.0, &target, &args)
         .err()
-        .ok_or("replaced parent was read")?;
+        .ok_or("replaced parent was read")?
+        .to_string();
     assert!(
         !error.contains("outside-secret-name"),
         "outside entry disclosed: {error}"

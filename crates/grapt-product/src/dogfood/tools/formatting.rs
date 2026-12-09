@@ -13,7 +13,7 @@ pub(super) struct Context<'a> {
     pub root: &'a Path,
     pub service: &'a Path,
     pub credentials: &'a [String],
-    pub settings: Result<Settings, String>,
+    pub settings: Result<Settings, config::SettingsError>,
     pub cancellation: &'a ToolCancellation,
     pub process_owner: Option<(&'a Arc<TerminalRegistry>, &'a SessionId)>,
 }
@@ -35,7 +35,7 @@ impl Context<'_> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut attempts = 0;
         match &self.settings {
-            Err(reason) => prepared.feedback.push(json!({"error":reason})),
+            Err(reason) => prepared.feedback.push(json!({"error":reason.to_string()})),
             Ok(settings) => {
                 'files: for (relative, content) in planned.postimages(usize::MAX, &[]) {
                     let Some(before) = content else { continue };
@@ -61,7 +61,7 @@ impl Context<'_> {
                                 break;
                             }
                             Err(reason) => prepared.feedback.push(
-                                json!({"path":relative,"formatter":name.as_str(),"error":reason}),
+                                json!({"path":relative,"formatter":name.as_str(),"error":reason.to_string()}),
                             ),
                         }
                     }
@@ -90,7 +90,7 @@ impl Prepared {
             let result = edited
                 .get(relative.as_path())
                 .and_then(|bytes| *bytes)
-                .ok_or_else(|| "formatter planned postimage absent".to_owned())
+                .ok_or(PublicationError::MissingPlannedPostimage)
                 .and_then(|before| publish(root, &relative, before, &after));
             match result {
                 Ok(()) => {
@@ -105,9 +105,9 @@ impl Prepared {
                     self.feedback.push(json!({"path":relative,"formatter":name.as_str(),"formatted":true,"changed":edited.get(relative.as_path()).and_then(|bytes| *bytes) != Some(after.as_slice()),"file":file}));
                     images.insert(relative, after);
                 }
-                Err(reason) => self
-                    .feedback
-                    .push(json!({"path":relative,"formatter":name.as_str(),"error":reason})),
+                Err(reason) => self.feedback.push(
+                    json!({"path":relative,"formatter":name.as_str(),"error":reason.to_string()}),
+                ),
             }
         }
         if !self.feedback.is_empty() {
@@ -125,8 +125,13 @@ impl Prepared {
     }
 }
 
-fn publish(root: &Path, relative: &Path, before: &[u8], after: &[u8]) -> Result<(), String> {
-    let path = relative.to_str().ok_or("formatter path is not UTF-8")?;
+fn publish(
+    root: &Path,
+    relative: &Path,
+    before: &[u8],
+    after: &[u8],
+) -> Result<(), PublicationError> {
+    let path = relative.to_str().ok_or(PublicationError::PathNotUtf8)?;
     coding::file_effects::PreparedFile::edit(
         root.join(relative),
         path.into(),
@@ -148,4 +153,14 @@ fn matches_extension(path: &Path, entry: &config::Entry) -> bool {
                 .iter()
                 .any(|extension| name.ends_with(extension))
         })
+}
+
+#[derive(Debug, thiserror::Error)]
+enum PublicationError {
+    #[error("formatter planned postimage absent")]
+    MissingPlannedPostimage,
+    #[error("formatter path is not UTF-8")]
+    PathNotUtf8,
+    #[error("{0}")]
+    FileEffect(#[from] coding::patch::PatchError),
 }

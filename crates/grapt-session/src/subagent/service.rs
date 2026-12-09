@@ -54,6 +54,12 @@ use message::admit_message_within;
 pub enum SubagentError {
     #[error("agent followup: {reason}")]
     Followup { reason: String },
+    #[error("agent followup: {0}")]
+    FollowupMessageDecode(#[source] grapt_store::agent_message::AgentMessageError),
+    #[error("agent followup: {0}")]
+    FollowupPresentationDecode(#[source] grapt_store::operation_mail::OperationMailDecodeError),
+    #[error("agent message: {0}")]
+    AgentMessageDecode(#[source] grapt_store::agent_message::AgentMessageError),
     #[error("agent message: {reason}")]
     AgentMessage { reason: String },
     #[error("agent message: agent message exceeds its text, identity or time bounds")]

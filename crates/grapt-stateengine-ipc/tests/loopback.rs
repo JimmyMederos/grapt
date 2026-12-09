@@ -10,6 +10,7 @@ use grapt_stateengine_ipc::{
     StreamFrame, SubscribeRequest, TurnModel, TurnRole, VerifiedPeer,
 };
 use serde_json::{json, Value};
+use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tokio::net::{UnixListener, UnixStream};
@@ -442,6 +443,28 @@ async fn an_answer_from_another_generation_breaks_the_connection() -> TestResult
     Ok(())
 }
 
+#[tokio::test]
+async fn a_malformed_wire_challenge_retains_the_json_cause() -> TestResult {
+    let fixture = Fixture::new("bad-challenge")?;
+    let (peer, mut host) = fixture.pair().await?;
+    let malformed = json!({});
+    let (sent, opened) = tokio::join!(
+        send(&mut host, &malformed),
+        fixture.open(peer, options(Capabilities::Omit, None)),
+    );
+    sent?;
+    let error = opened.err().ok_or("a malformed challenge was accepted")?;
+    assert_eq!(
+        error.to_string(),
+        "a frame does not match its schema: missing field `version`"
+    );
+    assert!(error
+        .source()
+        .and_then(Error::source)
+        .is_some_and(|cause| cause.is::<serde_json::Error>()));
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_host_times_out_the_handshake() -> TestResult {
     let fixture = Fixture::new("silent")?;
@@ -481,6 +504,25 @@ async fn an_endpoint_outside_its_rules_is_refused() -> TestResult {
     std::fs::remove_file(&path)?;
     std::os::unix::fs::symlink(state.join("credential"), &path)?;
     assert!(discover(state, &fixture.principal).is_err());
+    std::fs::remove_file(path)?;
+    let absent = discover(state, &fixture.principal)
+        .err()
+        .ok_or("discovery accepted an absent endpoint")?;
+    assert_eq!(
+        absent.to_string(),
+        format!(
+            "endpoint.json is unusable: endpoint.json: {}",
+            rustix::io::Errno::NOENT
+        )
+    );
+    assert_eq!(
+        absent
+            .source()
+            .and_then(Error::source)
+            .and_then(Error::source)
+            .and_then(|cause| cause.downcast_ref::<rustix::io::Errno>()),
+        Some(&rustix::io::Errno::NOENT),
+    );
     Ok(())
 }
 

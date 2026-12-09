@@ -103,9 +103,9 @@ impl CaptureApplicationPort for ServerApplication {
     }
 }
 
-fn unavailable(detail: String) -> CapturePageError {
+fn unavailable(error: read_projection::InboxDispatchError) -> CapturePageError {
     CapturePageError::UnreadableStore {
-        detail: bounded_detail(&detail),
+        detail: bounded_detail(&error.to_string()),
     }
 }
 

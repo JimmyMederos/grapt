@@ -252,6 +252,12 @@ pub enum TransportError {
     Unavailable { reason: String },
     #[error("HTTP response answered {status}")]
     Status { status: u16 },
+    #[error("HTTP response answered {status}")]
+    LocalStatus {
+        status: u16,
+        #[source]
+        source: grapt_api::LocalError,
+    },
     #[error("request could not be addressed: {0}")]
     Contract(#[from] crate::contract::ContractError),
     #[error("transport is not connected")]
@@ -267,6 +273,8 @@ pub enum TransportError {
     AfterSend { reason: String },
     #[error("no reply after the request was sent: {0}")]
     AfterSendHttp(#[source] HttpError),
+    #[error("no reply after the request was sent: {0}")]
+    AfterSendLocal(#[source] grapt_api::LocalError),
     #[error("no reply after the request was sent: {0}")]
     AfterSendFraming(#[from] ResponseFramingError),
     #[error("transport temporarily unavailable: {0}")]
@@ -290,12 +298,15 @@ impl TransportError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Unavailable { .. } | Self::UnavailableFraming(_) | Self::NotConnected => true,
-            Self::Status { status } => matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+            Self::Status { status } | Self::LocalStatus { status, .. } => {
+                matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+            }
             Self::Contract(_)
             | Self::Io { .. }
             | Self::Http(_)
             | Self::AfterSend { .. }
             | Self::AfterSendHttp(_)
+            | Self::AfterSendLocal(_)
             | Self::AfterSendFraming(_)
             | Self::ResponseTooLarge { .. }
             | Self::FrameTooLarge { .. }
@@ -307,10 +318,14 @@ impl TransportError {
     /// The request was sent, but no complete reply arrived.
     pub fn is_after_send(&self) -> bool {
         match self {
-            Self::AfterSend { .. } | Self::AfterSendHttp(_) | Self::AfterSendFraming(_) => true,
+            Self::AfterSend { .. }
+            | Self::AfterSendHttp(_)
+            | Self::AfterSendLocal(_)
+            | Self::AfterSendFraming(_) => true,
             Self::Unavailable { .. }
             | Self::UnavailableFraming(_)
             | Self::Status { .. }
+            | Self::LocalStatus { .. }
             | Self::Contract(_)
             | Self::NotConnected
             | Self::Io { .. }

@@ -43,7 +43,7 @@ pub enum StreamRead {
     /// The route ended its stream.
     Ended,
     /// The route's body failed; the stream is over.
-    Failed(String),
+    Failed(LocalError),
 }
 
 /// The streams one host's routes may still hold.
@@ -146,7 +146,7 @@ impl Drop for LocalStreamCancel {
 /// route's stream, and its host opens no other until the route lets go.
 #[derive(Debug)]
 pub struct LocalStream {
-    chunks: mpsc::Receiver<Result<Vec<u8>, String>>,
+    chunks: mpsc::Receiver<Result<Vec<u8>, LocalError>>,
     life: Life,
     /// The media type the route answered with, if it named one.
     content_type: Option<String>,
@@ -340,11 +340,9 @@ pub(super) fn open(
 }
 
 /// Forward a stream's chunks until it ends, fails, or its reader is gone.
-async fn pump(mut body: LocalBody, sender: mpsc::Sender<Result<Vec<u8>, String>>) {
+async fn pump(mut body: LocalBody, sender: mpsc::Sender<Result<Vec<u8>, LocalError>>) {
     while let Some(chunk) = next_chunk(&mut body).await {
-        let item = chunk
-            .map(|data| data.to_vec())
-            .map_err(|error| error.to_string());
+        let item = chunk.map(|data| data.to_vec());
         let failed = item.is_err();
         if sender.send(item).await.is_err() || failed {
             return;

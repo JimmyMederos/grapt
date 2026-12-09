@@ -1,4 +1,5 @@
 //! Live checkpoint composition uses the existing product owner and journal.
+use super::FileUndoError;
 use crate::checkpoint::{
     AuthorityEvidence, CheckpointEngine, FileRestoreJournal, RestoreApplyOutcome,
     RestoreAuthorityDecision, RestoreAuthorityPort, RestorePlanRequest, RestoreRecoveryOutcome,
@@ -93,17 +94,17 @@ impl core::fmt::Debug for Workspace {
 #[derive(Debug, thiserror::Error)]
 pub(in crate::dogfood) enum RestoreFailure {
     #[error("{0}")]
-    Refused(String),
+    Refused(#[source] FileUndoError),
     #[error("{0}")]
-    Unknown(String),
+    Unknown(#[source] FileUndoError),
 }
 
-fn restore_error_message(error: &CheckpointProductError) -> String {
+fn preview_failure(error: CheckpointProductError) -> FileUndoError {
     match error {
         CheckpointProductError::Checkpoint(crate::checkpoint::CheckpointError::Provider(
             crate::checkpoint::ProviderRefusal::PreconditionsChanged,
-        )) => "File undo refused: files changed after the recorded tool call. Inspect your edits before retrying.".into(),
-        _ => error.to_string(),
+        )) => FileUndoError::UndoPreconditionsChanged(error),
+        _ => FileUndoError::Product(error),
     }
 }
 
@@ -114,18 +115,18 @@ impl Workspace {
         artifacts: Arc<FilesystemArtifactStore>,
         clock: Arc<dyn ClockAuthority + Send + Sync>,
         ids: Arc<dyn IdAuthority + Send + Sync>,
-    ) -> Result<Self, String> {
-        let root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-        let service = std::fs::canonicalize(service).map_err(|error| error.to_string())?;
+    ) -> Result<Self, FileUndoError> {
+        let root = std::fs::canonicalize(root)?;
+        let service = std::fs::canonicalize(service)?;
         if service.starts_with(&root) {
-            return Err("file undo requires its service profile outside the workspace".into());
+            return Err(FileUndoError::ServiceInsideWorkspace);
         }
-        let root_text = root.to_str().ok_or("checkpoint root is not UTF-8")?;
+        let root_text = root.to_str().ok_or(FileUndoError::RootNotUtf8)?;
         let journal_root = service
             .join("restore-journal")
             .join(manifest::hash(root_text.as_bytes()));
-        std::fs::create_dir_all(&journal_root).map_err(|error| error.to_string())?;
-        let journal = FileRestoreJournal::open(journal_root).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&journal_root)?;
+        let journal = FileRestoreJournal::open(journal_root)?;
         let authority = HumanAuthority(Arc::new(Mutex::new(None)));
         let engine = CheckpointEngine::new(
             Box::new(provider::Provider {
@@ -138,8 +139,7 @@ impl Workspace {
             Box::new(authority.clone()),
             Arc::clone(&clock),
             ids,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(Self {
             root,
             artifacts,
@@ -153,7 +153,7 @@ impl Workspace {
         &self,
         store: &grapt_store::EventStore,
         session: &SessionId,
-    ) -> Result<UndoSelection, String> {
+    ) -> Result<UndoSelection, FileUndoError> {
         super::receipts::select(store, &self.artifacts, &self.root, session)
     }
 
@@ -166,7 +166,9 @@ impl Workspace {
         target: &WorkspaceCheckpointId,
         principal: SealedPrincipal,
     ) -> Result<(UndoSelection, ApprovedUndo), RestoreFailure> {
-        require_resolved_effects(store, session).map_err(RestoreFailure::Refused)?;
+        require_resolved_effects(store, session)
+            .map_err(FileUndoError::UnsettledEffects)
+            .map_err(RestoreFailure::Refused)?;
         let pending: bool = store
             .connection()
             .query_row(
@@ -174,19 +176,15 @@ impl Workspace {
                 [session.as_str()],
                 |row| row.get(0),
             )
-            .map_err(|error| RestoreFailure::Unknown(error.to_string()))?;
+            .map_err(|error| RestoreFailure::Unknown(error.into()))?;
         if pending {
-            return Err(RestoreFailure::Refused(
-                "settle pending input before file undo".into(),
-            ));
+            return Err(RestoreFailure::Refused(FileUndoError::PendingInput));
         }
         let selection =
             super::receipts::select_input(store, &self.artifacts, &self.root, session, input)
                 .map_err(RestoreFailure::Refused)?;
         if &selection.target != target || &selection.input != input {
-            return Err(RestoreFailure::Refused(
-                "patch files changed since the undo preview; preview again".into(),
-            ));
+            return Err(RestoreFailure::Refused(FileUndoError::SelectionChanged));
         }
         let approval = ApprovedUndo {
             root: self.root.clone(),
@@ -201,39 +199,44 @@ impl Workspace {
         &self,
         input: &MessageId,
         paths: &[PathBuf],
-    ) -> Result<(WorkspaceCheckpointRef, super::origin::Origin), String> {
+    ) -> Result<(WorkspaceCheckpointRef, super::origin::Origin), FileUndoError> {
         let manifest =
             manifest::capture_files(&self.artifacts, self.root.clone(), input.clone(), paths)?;
         let checkpoint = manifest::save(&self.artifacts, &manifest)?;
         let operation = CheckpointOperationId::new(format!("capture_{}", checkpoint.as_str()))
-            .ok_or("checkpoint capture identity is invalid")?;
-        let receipt = self
-            .product
-            .capture(
-                operation,
-                self.root_identity()?,
-                vec![provider::lane().map_err(|error| format!("{error:?}"))?],
-            )
-            .map_err(|error| error.to_string())?;
+            .ok_or(FileUndoError::InvalidCaptureIdentity)?;
+        let receipt = self.product.capture(
+            operation,
+            self.root_identity()?,
+            vec![provider::lane().map_err(FileUndoError::Provider)?],
+        )?;
         match receipt.outcome() {
-            CheckpointCaptureOutcome::Captured { anchor, .. } if anchor.fidelity().is_exact() => Ok((anchor.checkpoint().clone(), super::origin::Origin::anchor(anchor.as_ref()))),
-            _ => Err("automatic patch checkpoint could not capture this workspace exactly; file undo is unavailable for this call".into()),
+            CheckpointCaptureOutcome::Captured { anchor, .. } if anchor.fidelity().is_exact() => {
+                Ok((
+                    anchor.checkpoint().clone(),
+                    super::origin::Origin::anchor(anchor.as_ref()),
+                ))
+            }
+            CheckpointCaptureOutcome::Captured { .. }
+            | CheckpointCaptureOutcome::Skipped { .. }
+            | CheckpointCaptureOutcome::Refused { .. } => Err(FileUndoError::NoExactCapture),
         }
     }
 
-    fn root_identity(&self) -> Result<PathIdentity, String> {
+    fn root_identity(&self) -> Result<PathIdentity, FileUndoError> {
         self.root
             .to_str()
             .map(PathIdentity::canonical)
-            .ok_or_else(|| "checkpoint root is not UTF-8".into())
+            .ok_or(FileUndoError::RootNotUtf8)
     }
 
-    fn request(&self, selection: &UndoSelection) -> Result<RestorePlanRequest, String> {
+    fn request(&self, selection: &UndoSelection) -> Result<RestorePlanRequest, FileUndoError> {
         let operation = CheckpointOperationId::new(format!("undo_{}", selection.target.as_str()))
-            .ok_or("undo identity is invalid")?;
+            .ok_or(FileUndoError::InvalidUndoIdentity)?;
         let reference = WorkspaceCheckpointRef::new(
-            CheckpointProviderId::new("native-patch-artifacts").ok_or("provider identity")?,
-            CheckpointProviderVersion::new("1").ok_or("provider version")?,
+            CheckpointProviderId::new("native-patch-artifacts")
+                .ok_or(FileUndoError::InvalidProviderIdentity)?,
+            CheckpointProviderVersion::new("1").ok_or(FileUndoError::InvalidProviderVersion)?,
             selection.target.clone(),
         );
         let expires = self
@@ -241,19 +244,22 @@ impl Workspace {
             .now()
             .as_millis()
             .checked_add(60_000)
-            .ok_or("undo expiry exceeds clock range")?;
+            .ok_or(FileUndoError::UndoExpiryOverflow)?;
         RestorePlanRequest::new(
             operation,
             reference,
             self.root_identity()?,
-            vec![provider::lane().map_err(|error| format!("{error:?}"))?],
+            vec![provider::lane().map_err(FileUndoError::Provider)?],
             Timestamp::from_millis(expires),
             RealizedEnforcement::HarnessOnly,
         )
-        .map_err(|error| error.to_string())
+        .map_err(FileUndoError::from)
     }
 
-    fn recover(&self, request: &RestorePlanRequest) -> Result<Option<RestoreApplyOutcome>, String> {
+    fn recover(
+        &self,
+        request: &RestorePlanRequest,
+    ) -> Result<Option<RestoreApplyOutcome>, FileUndoError> {
         match self.product.recover(request.operation()) {
             Ok(RestoreRecoveryOutcome::Applied(receipt)) => {
                 return Ok(Some(RestoreApplyOutcome::Applied(receipt)))
@@ -263,7 +269,7 @@ impl Workspace {
             }
             Ok(RestoreRecoveryOutcome::Refused(receipt)) => {
                 let crate::checkpoint::ReconciledState::Refused(reason) = receipt.state() else {
-                    return Err("restore journal refusal has invalid state".into());
+                    return Err(FileUndoError::JournalRefusalNotTerminal);
                 };
                 return Ok(Some(RestoreApplyOutcome::Refused(
                     crate::checkpoint::RestoreApplicationRefusal::Provider(reason.clone()),
@@ -275,22 +281,24 @@ impl Workspace {
                     | crate::checkpoint::JournalError::Incomplete,
                 ),
             )) => {}
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.into()),
         }
         Ok(None)
     }
 
-    pub fn preview(&self, selection: &UndoSelection) -> Result<RestoreConsequences, String> {
+    pub fn preview(&self, selection: &UndoSelection) -> Result<RestoreConsequences, FileUndoError> {
         match self.recover(&self.request(selection)?)? {
-            Some(RestoreApplyOutcome::Applied(_)) => return Err("This turn’s patch files were already restored. Conversation history is unchanged.".into()),
-            Some(RestoreApplyOutcome::Quarantined(_)) => return Err("File undo has uncertain partial effects; inspect the files. The journal prevents this operation from applying again.".into()),
-            Some(_) => return Err("This file undo was refused; no new restore will run for the same target.".into()),
-            None => {},
+            Some(RestoreApplyOutcome::Applied(_)) => return Err(FileUndoError::AlreadyApplied),
+            Some(RestoreApplyOutcome::Quarantined(_)) => return Err(FileUndoError::Quarantined),
+            Some(RestoreApplyOutcome::Refused(_) | RestoreApplyOutcome::Ambiguous { .. }) => {
+                return Err(FileUndoError::PreviouslyRefusedOrAmbiguous);
+            }
+            None => {}
         }
         self.product
             .plan_restore(self.request(selection)?)
             .map(|plan| plan.consequences().clone())
-            .map_err(|error| restore_error_message(&error))
+            .map_err(preview_failure)
     }
 
     pub fn restore(
@@ -303,7 +311,7 @@ impl Workspace {
             || !approval.permits(&self.root, &selection.target, &selection.input)
         {
             return Err(RestoreFailure::Refused(
-                "file undo lacks exact native approval or workspace custody".into(),
+                FileUndoError::MissingApprovalOrCustody,
             ));
         }
         let request = self.request(selection).map_err(RestoreFailure::Refused)?;
@@ -332,8 +340,8 @@ impl Workspace {
             .map_err(|error| match error {
                 CheckpointProductError::Checkpoint(
                     crate::checkpoint::CheckpointError::Journal(_),
-                ) => RestoreFailure::Unknown(error.to_string()),
-                _ => RestoreFailure::Refused(restore_error_message(&error)),
+                ) => RestoreFailure::Unknown(error.into()),
+                _ => RestoreFailure::Refused(preview_failure(error)),
             })
     }
 }

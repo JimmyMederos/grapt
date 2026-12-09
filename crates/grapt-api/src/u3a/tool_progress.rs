@@ -170,16 +170,23 @@ pub struct ToolCalledData {
     executed: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ToolCalledError {
+    #[error("{0}")]
+    Limits(#[from] grapt_schema::LimitError),
+    #[error("{0}")]
+    Input(#[from] grapt_schema::DecodeError),
+}
+
 impl ToolCalledData {
     pub fn new(
         session: WireId<grapt_types::SessionId>,
         message: WireId<grapt_types::MessageId>,
         call: WireId<grapt_types::ToolCallId>,
         input: &str,
-    ) -> Result<Self, String> {
-        let limits = grapt_schema::DecodeLimits::new(256 * 1024, 32).map_err(|e| e.to_string())?;
-        let input: super::ToolInputObject =
-            grapt_schema::decode_json(input.as_bytes(), limits).map_err(|e| e.to_string())?;
+    ) -> Result<Self, ToolCalledError> {
+        let limits = grapt_schema::DecodeLimits::new(256 * 1024, 32)?;
+        let input: super::ToolInputObject = grapt_schema::decode_json(input.as_bytes(), limits)?;
         Ok(Self {
             session,
             message,

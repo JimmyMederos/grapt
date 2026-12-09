@@ -157,7 +157,7 @@ impl SearchTurn {
                     })
                 })
                 .collect::<Vec<_>>();
-            Ok(json!({"sources":sources}).to_string())
+            crate::decode_sink::HostedToolOutcome::Completed(json!({"sources":sources}).to_string())
         } else {
             let code = content["error_code"]
                 .as_str()
@@ -167,7 +167,9 @@ impl SearchTurn {
                 | "query_too_long" | "request_too_large" | "unavailable" => code,
                 _ => "unrecognized provider search error",
             };
-            Err(format!("Anthropic web search failed: {reason}"))
+            crate::decode_sink::HostedToolOutcome::Failed(format!(
+                "Anthropic web search failed: {reason}"
+            ))
         };
         sink.hosted_tool_terminal(call, "web_search", display, state);
         self.pending = None;

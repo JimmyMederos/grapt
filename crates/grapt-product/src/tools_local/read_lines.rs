@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use super::filesystem::{is_link, read_bounded, reject_links};
+use super::filesystem::{is_link, read_bounded_typed, reject_links_typed};
 use super::search::OUTPUT_BYTES;
 use super::FILE_EFFECT_MAX_BYTES;
 
 mod render;
-pub use render::encode_page;
+pub(crate) use render::encode_page;
 
 #[cfg(test)]
 mod tests;
@@ -20,47 +20,42 @@ const PAGE_BYTES: usize = OUTPUT_BYTES * 3 / 4;
 /// Coordinates are 1-based. This reader refuses zero itself rather than
 /// leaving the bound to the caller: `start_line` and `start_column` are
 /// decremented below, which an unchecked zero would underflow.
-pub fn page(
+pub(crate) fn page(
     root: &Path,
     path: &Path,
     start_line: u64,
     start_column: u64,
     line_count: u64,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SourcePageError> {
     if start_line == 0 || start_column == 0 {
-        return Err("read_lines requires 1-based start coordinates".into());
+        return Err(SourcePageError::ZeroStartCoordinate);
     }
     let relative = path
         .strip_prefix(root)
-        .map_err(|_| "read_lines path escaped workspace".to_owned())?;
-    reject_links(root, relative)?;
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("read_lines metadata unavailable: {error}"))?;
+        .map_err(|_| SourcePageError::PathEscapes)?;
+    reject_links_typed(root, relative)?;
+    let metadata = std::fs::symlink_metadata(path).map_err(SourcePageError::Metadata)?;
     if !metadata.is_file() || is_link(&metadata) {
-        return Err("read_lines requires a regular file without linked components".into());
+        return Err(SourcePageError::NonregularOrLinkedFile);
     }
     if metadata.len() > FILE_EFFECT_MAX_BYTES {
-        return Err("read_lines file byte bound exceeded".into());
+        return Err(SourcePageError::FileByteBound);
     }
-    let bytes = read_bounded(path, FILE_EFFECT_MAX_BYTES)
-        .map_err(|error| format!("read_lines unavailable: {error}"))?;
+    let bytes =
+        read_bounded_typed(path, FILE_EFFECT_MAX_BYTES).map_err(SourcePageError::Contents)?;
     if bytes.len() as u64 > FILE_EFFECT_MAX_BYTES {
-        return Err("read_lines file byte bound exceeded".into());
+        return Err(SourcePageError::FileByteBound);
     }
-    let text = std::str::from_utf8(&bytes).map_err(|error| {
-        format!(
-            "read_lines content is not UTF-8 at byte {}",
-            error.valid_up_to()
-        )
-    })?;
+    let text = std::str::from_utf8(&bytes).map_err(SourcePageError::Utf8)?;
     if text.contains('\0') {
-        return Err("read_lines refuses binary NUL content".into());
+        return Err(SourcePageError::BinaryNul);
     }
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total_lines = u64::try_from(lines.len()).map_err(|_| "read_lines count exceeded u64")?;
+    let total_lines =
+        u64::try_from(lines.len()).map_err(|_| SourcePageError::LineCountExceedsU64)?;
     let start_index =
-        usize::try_from(start_line - 1).map_err(|_| "read_lines start exceeds usize")?;
-    let count = usize::try_from(line_count).map_err(|_| "read_lines count exceeds usize")?;
+        usize::try_from(start_line - 1).map_err(|_| SourcePageError::StartExceedsUsize)?;
+    let count = usize::try_from(line_count).map_err(|_| SourcePageError::LineCountExceedsUsize)?;
     let mut end_index = start_index.saturating_add(count).min(lines.len());
     let mut rows = Vec::new();
     let mut offset = 0_usize;
@@ -109,7 +104,7 @@ pub fn page(
         None
     };
     let output = serde_json::json!({
-        "path":relative.to_str().ok_or("read_lines path is not UTF-8")?.replace('\\', "/"),
+        "path":relative.to_str().ok_or(SourcePageError::PathNotUtf8)?.replace('\\', "/"),
         "lines":rows,
         "sha256":ring::digest::digest(&ring::digest::SHA256, &bytes)
             .as_ref().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
@@ -123,12 +118,12 @@ pub fn page(
 
 /// Convert a character column to a byte boundary without interpreting a UTF-8
 /// continuation byte as a column. One-past-end is a valid empty suffix.
-fn column_byte(text: &str, column: u64) -> Result<usize, String> {
-    let skip = usize::try_from(column - 1).map_err(|_| "read_lines column exceeds usize")?;
+fn column_byte(text: &str, column: u64) -> Result<usize, SourcePageError> {
+    let skip = usize::try_from(column - 1).map_err(|_| SourcePageError::ColumnExceedsUsize)?;
     let mut characters = text.char_indices();
     for _ in 0..skip {
         if characters.next().is_none() {
-            return Err("read_lines start_column is past the end of the selected line".into());
+            return Err(SourcePageError::ColumnPastEnd);
         }
     }
     Ok(characters.next().map_or(text.len(), |(byte, _)| byte))
@@ -140,7 +135,7 @@ fn line_prefix(
     number: usize,
     offset: usize,
     text: &str,
-) -> Result<(serde_json::Value, u64), String> {
+) -> Result<(serde_json::Value, u64), SourcePageError> {
     let row = |end| {
         serde_json::json!({
             "line":number, "byteStart":offset, "byteEnd":offset + end, "text":&text[..end],
@@ -165,9 +160,61 @@ fn line_prefix(
         }
     }
     if low == 0 {
-        return Err("read_lines page cannot hold one source character".into());
+        return Err(SourcePageError::CharacterCannotFit);
     }
     let characters = u64::try_from(text[..low].chars().count())
-        .map_err(|_| "read_lines column count exceeds u64")?;
+        .map_err(|_| SourcePageError::ColumnCountExceedsU64)?;
     Ok((row(low), characters))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SourcePageError {
+    #[error("read_lines requires 1-based start coordinates")]
+    ZeroStartCoordinate,
+    #[error("read_lines path escaped workspace")]
+    PathEscapes,
+    #[error("read_lines requires a regular file without linked components")]
+    NonregularOrLinkedFile,
+    #[error("read_lines file byte bound exceeded")]
+    FileByteBound,
+    #[error("read_lines refuses binary NUL content")]
+    BinaryNul,
+    #[error("read_lines count exceeded u64")]
+    LineCountExceedsU64,
+    #[error("read_lines start exceeds usize")]
+    StartExceedsUsize,
+    #[error("read_lines count exceeds usize")]
+    LineCountExceedsUsize,
+    #[error("read_lines path is not UTF-8")]
+    PathNotUtf8,
+    #[error("read_lines column exceeds usize")]
+    ColumnExceedsUsize,
+    #[error("read_lines start_column is past the end of the selected line")]
+    ColumnPastEnd,
+    #[error("read_lines page cannot hold one source character")]
+    CharacterCannotFit,
+    #[error("read_lines column count exceeds u64")]
+    ColumnCountExceedsU64,
+    #[error("coding output byte bound exceeded")]
+    OutputBound,
+    #[error("read_lines hash absent")]
+    HashAbsentOrInvalid,
+    #[error("read_lines rows absent")]
+    RowsAbsentOrInvalid,
+    #[error("read_lines text absent")]
+    TextAbsentOrInvalid,
+    #[error("read_lines column absent")]
+    ColumnAbsentOrInvalid,
+    #[error("read_lines compact output bound exceeded")]
+    CompactOutputBound,
+    #[error("read_lines metadata unavailable: {0}")]
+    Metadata(#[source] std::io::Error),
+    #[error("read_lines unavailable: {0}")]
+    Contents(#[source] super::filesystem::BoundedReadError),
+    #[error("{0}")]
+    PathWalk(#[from] super::filesystem::PathWalkError),
+    #[error("read_lines content is not UTF-8 at byte {}", .0.valid_up_to())]
+    Utf8(#[source] std::str::Utf8Error),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }

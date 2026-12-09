@@ -1,5 +1,5 @@
 //! A locked, claimable sibling stage; a killed owner cannot block the next write.
-use super::{recheck_parent, set_mode};
+use super::{recheck_parent, set_mode, PatchError};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -13,29 +13,29 @@ struct Claim {
 }
 
 impl Claim {
-    fn lock(file: File, path: &Path) -> Result<Self, String> {
-        let identity = same_file::Handle::from_file(file).map_err(|error| error.to_string())?;
+    fn lock(file: File, path: &Path) -> Result<Self, PatchError> {
+        let identity = same_file::Handle::from_file(file).map_err(PatchError::Io)?;
         identity.as_file().try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => "another writer owns this stage".to_owned(),
-            std::fs::TryLockError::Error(error) => format!("stage lock unavailable: {error}"),
+            std::fs::TryLockError::WouldBlock => PatchError::StageOwned,
+            std::fs::TryLockError::Error(error) => PatchError::StageLock(error),
         })?;
         let claim = Self { identity };
         claim.check_path(path)?;
         Ok(claim)
     }
 
-    fn check_path(&self, path: &Path) -> Result<(), String> {
+    fn check_path(&self, path: &Path) -> Result<(), PatchError> {
         // Validate the opened object, not metadata observed before another
         // path open: a replacement FIFO must never block commit or Drop.
-        let file = open_stage(path).map_err(|error| error.to_string())?;
-        let current = same_file::Handle::from_file(file).map_err(|error| error.to_string())?;
+        let file = open_stage(path).map_err(PatchError::Io)?;
+        let current = same_file::Handle::from_file(file).map_err(PatchError::Io)?;
         if self.identity != current {
-            return Err("stage identity changed; file retained".into());
+            return Err(PatchError::StageIdentityChanged);
         }
         Ok(())
     }
 
-    fn create(path: &Path) -> Result<Self, String> {
+    fn create(path: &Path) -> Result<Self, PatchError> {
         // Competing reclaimers can race an unlink/create. Never wait, scan the
         // directory or retry indefinitely, and never truncate an existing file.
         for _ in 0..16 {
@@ -47,22 +47,22 @@ impl Claim {
             {
                 Ok(file) => return Self::lock(file, path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => Self::reclaim(path)?,
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(PatchError::Io(error)),
             }
         }
-        Err("stage remained contested after 16 claims".into())
+        Err(PatchError::StageContested)
     }
 
-    fn reclaim(path: &Path) -> Result<(), String> {
+    fn reclaim(path: &Path) -> Result<(), PatchError> {
         match std::fs::symlink_metadata(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(PatchError::Io(error)),
             Ok(metadata) => regular_stage(&metadata)?,
         }
         let file = match open_stage(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(PatchError::Io(error)),
         };
         let claim = Self::lock(file, path)?;
         // A live stage holds this lock. A killed owner releases it in the
@@ -72,7 +72,7 @@ impl Claim {
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("stale stage could not be reclaimed: {error}")),
+            Err(error) => Err(PatchError::StaleStageRemove(error)),
         }
     }
 }
@@ -104,7 +104,7 @@ pub(in crate::dogfood::tools) fn open_stage(path: &Path) -> std::io::Result<File
     Ok(file)
 }
 
-fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), String> {
+fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), PatchError> {
     let linked = metadata.file_type().is_symlink();
     #[cfg(windows)]
     let linked = {
@@ -112,13 +112,13 @@ fn regular_stage(metadata: &std::fs::Metadata) -> Result<(), String> {
         linked || metadata.file_attributes() & 0x400 != 0
     };
     if !metadata.is_file() || linked {
-        return Err("stage is not a regular file; entry retained".into());
+        return Err(PatchError::StageNotRegularUnlinked);
     }
     Ok(())
 }
 
 /// Replace `path` with `content` through a temporary file beside it, keeping
-/// the file's permission bits: [`stage`], then [`Staged::commit`]. The rename
+/// the file's permission bits: [`stage`], then [`Staged::commit_checked`]. The rename
 /// swaps the directory entry, so a hard link to the old file keeps the old
 /// content.
 pub(in crate::dogfood::tools) fn atomic_replace(
@@ -127,30 +127,37 @@ pub(in crate::dogfood::tools) fn atomic_replace(
     content: &[u8],
     owner: &str,
     tag: &str,
-    check: &dyn Fn() -> Result<(), String>,
-) -> Result<(), String> {
+    check: &dyn Fn() -> Result<(), PatchError>,
+) -> Result<(), PatchError> {
     check_writable_target(path, owner)?;
-    stage(root, path, content, owner, tag)?.commit(&|| {
+    stage(root, path, content, owner, tag)?.commit_checked(|| {
         check()?;
         check_writable_target(path, owner)
     })
 }
 
-fn check_writable_target(path: &Path, owner: &str) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(path)
-        .map_err(|error| format!("{owner} source metadata unavailable: {error}"))?;
+fn check_writable_target(path: &Path, owner: &str) -> Result<(), PatchError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| {
+        PatchError::OwnerSourceMetadataUnavailable {
+            owner: owner.into(),
+            source,
+        }
+    })?;
     if metadata.permissions().readonly() {
-        return Err(format!("{owner} refuses to replace a read-only file"));
+        return Err(PatchError::ReadOnlySource(owner.into()));
     }
     let opened = crate::tools_local::filesystem::open_regular(path, OpenOptions::new().write(true))
-        .map_err(|error| format!("{owner} source is not writable: {error}"))?;
+        .map_err(|source| PatchError::OwnerSourceNotWritable {
+            owner: owner.into(),
+            source,
+        })?;
     if opened
         .metadata()
-        .map_err(|error| error.to_string())?
+        .map_err(PatchError::Io)?
         .permissions()
         .readonly()
     {
-        return Err(format!("{owner} refuses to replace a read-only file"));
+        return Err(PatchError::ReadOnlySource(owner.into()));
     }
     Ok(())
 }
@@ -173,9 +180,12 @@ pub(in crate::dogfood::tools) fn stage(
     content: &[u8],
     owner: &str,
     tag: &str,
-) -> Result<Staged, String> {
+) -> Result<Staged, PatchError> {
     let permissions = std::fs::metadata(path)
-        .map_err(|error| format!("{owner} source metadata changed: {error}"))?
+        .map_err(|source| PatchError::OwnerSourceMetadataChanged {
+            owner: owner.into(),
+            source,
+        })?
         .permissions();
     stage_permissions(root, path, content, owner, tag, permissions)
 }
@@ -187,9 +197,9 @@ pub(in crate::dogfood::tools) fn stage_with_mode(
     owner: &str,
     tag: &str,
     mode: u32,
-) -> Result<Staged, String> {
+) -> Result<Staged, PatchError> {
     let mut permissions = std::fs::metadata(path)
-        .map_err(|error| error.to_string())?
+        .map_err(PatchError::Io)?
         .permissions();
     set_mode(&mut permissions, mode)?;
     stage_permissions(root, path, content, owner, tag, permissions)
@@ -202,11 +212,11 @@ fn stage_permissions(
     owner: &str,
     tag: &str,
     permissions: std::fs::Permissions,
-) -> Result<Staged, String> {
+) -> Result<Staged, PatchError> {
     recheck_parent(root, path)?;
     let name = path
         .file_name()
-        .ok_or_else(|| format!("{owner} target has no filename"))?
+        .ok_or_else(|| PatchError::OwnerTargetWithoutFilename(owner.into()))?
         .to_string_lossy();
     let legacy = path.with_file_name(format!(".{name}.grapt-{tag}.tmp"));
     // An older writer never checked its stage's identity before renaming.
@@ -218,11 +228,10 @@ fn stage_permissions(
         path.with_file_name(format!(".{name}.{LEGACY_STAGE}-{tag}.tmp")),
         path.with_file_name(format!(".{name}.{LEGACY_STAGE}-{tag}.v2.tmp")),
     ];
-    let claim = Claim::create(&temp).map_err(|error| {
-        format!(
-            "{owner} temporary file unavailable ({}): {error}",
-            temp.display()
-        )
+    let claim = Claim::create(&temp).map_err(|source| PatchError::OwnerStageCreate {
+        owner: owner.into(),
+        path: temp.clone(),
+        source: Box::new(source),
     })?;
     let mut staged = Staged {
         temp,
@@ -239,7 +248,10 @@ fn stage_permissions(
     file.write_all(content)
         .and_then(|()| file.set_permissions(permissions))
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("{owner} temporary write failed: {error}"))?;
+        .map_err(|source| PatchError::OwnerStageWrite {
+            owner: owner.into(),
+            source,
+        })?;
     Ok(staged)
 }
 
@@ -254,17 +266,15 @@ impl Staged {
     /// rename into place. A target changed while staging is refused; only the
     /// rename itself is not covered, as no portable filesystem
     /// compare-and-swap exists. Any failure removes the temporary file.
-    pub(in crate::dogfood::tools) fn commit(
+    pub(in crate::dogfood::tools) fn commit_checked<E: From<PatchError>>(
         mut self,
-        check: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+        check: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
         check()?;
         self.claim.check_path(&self.temp)?;
-        std::fs::rename(&self.temp, &self.path).map_err(|error| {
-            format!(
-                "{} replacement failed; original retained: {error}",
-                self.owner
-            )
+        std::fs::rename(&self.temp, &self.path).map_err(|source| PatchError::OwnerReplace {
+            owner: self.owner.clone(),
+            source,
         })?;
         self.committed = true;
         Ok(())

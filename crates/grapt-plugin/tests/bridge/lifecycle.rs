@@ -300,11 +300,11 @@ impl PluginHost for CancelInvocationStarted {
         _context: &PluginHostContext,
         operation: HostOperation,
         _payload: serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
         if operation != HostOperation::SessionGet {
-            return Err("unexpected cancellation fixture host operation".to_owned());
+            return Err("unexpected cancellation fixture host operation".into());
         }
-        self.0.try_send(()).map_err(|error| error.to_string())?;
+        self.0.try_send(())?;
         Ok(serde_json::Value::Null)
     }
 }

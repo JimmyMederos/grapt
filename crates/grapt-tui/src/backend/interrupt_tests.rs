@@ -217,7 +217,7 @@ fn quit_after_a_resume_stop_requires_a_separate_non_resuming_confirmation() -> R
     ready.recv_timeout(Duration::from_secs(2))?;
     stops.advance();
     assert!(
-        matches!(result.recv_timeout(Duration::from_secs(2))?, Err(error) if error.contains("Final stop refused"))
+        matches!(result.recv_timeout(Duration::from_secs(2))?, Err(error) if error.to_string().contains("Final stop refused"))
     );
     server.join().map_err(|_| "stop fixture panicked")??;
     Ok(())

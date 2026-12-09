@@ -14,13 +14,11 @@ pub struct Mode<'a> {
 }
 
 impl<'a> Mode<'a> {
-    pub fn enter(access: &'a crate::console::Access) -> Result<Self, String> {
-        let handle = Handle::new(HandleType::InputHandle).map_err(|e| e.to_string())?;
+    pub fn enter(access: &'a crate::console::Access) -> Result<Self, std::io::Error> {
+        let handle = Handle::new(HandleType::InputHandle)?;
         let console = ConsoleMode::from(handle);
-        let original = console.mode().map_err(|e| e.to_string())?;
-        console
-            .set_mode((original | 0x0200 | 0x0008 | 0x0010 | 0x0080) & !0x0040)
-            .map_err(|e| e.to_string())?;
+        let original = console.mode()?;
+        console.set_mode((original | 0x0200 | 0x0008 | 0x0010 | 0x0080) & !0x0040)?;
         Ok(Self {
             access,
             console,
@@ -89,7 +87,7 @@ fn read_records(
 pub fn start(
     wake: SyncSender<()>,
     activity: std::sync::Arc<crate::startup_input::State>,
-) -> Result<Receiver<crate::startup_input::batch::Packet>, String> {
+) -> Result<Receiver<crate::startup_input::batch::Packet>, std::io::Error> {
     let (output, receiver) = mpsc::sync_channel(1);
     let (records, input) = mpsc::sync_channel(1);
     let reader_wake = wake.clone();
@@ -102,8 +100,7 @@ pub fn start(
                 let error = Err(error);
                 let _ = records.send(vec![error]);
             }
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
     let _decoder = std::thread::Builder::new()
         .name("tui-r-console-decode".into())
         .spawn(move || {
@@ -112,8 +109,7 @@ pub fn start(
             // The output sender is gone by now, so this wake shows the loop a
             // closed input rather than an empty one.
             let _ = closed.try_send(());
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
     Ok(receiver)
 }
 
@@ -144,14 +140,14 @@ fn decode_console(
         let (record, events) = match polled {
             Ok(value) => value,
             Err(error) => {
-                let _ = output.send(vec![Err(error)]);
+                let _ = output.send(vec![Err(error.into())]);
                 let _ = wake.try_send(());
                 return;
             }
         };
         let mut expired = crate::startup_input::batch::Batch::new(&output, &wake);
         for event in events {
-            if !expired.push(event) {
+            if !expired.push(event.map_err(crate::startup_input::InputError::from)) {
                 return;
             }
         }
@@ -165,7 +161,7 @@ fn decode_console(
                 {
                     Ok(count) => count == 0,
                     Err(error) => {
-                        let _ = output.send(vec![Err(error.to_string())]);
+                        let _ = output.send(vec![Err(error.into())]);
                         let _ = wake.try_send(());
                         return;
                     }
@@ -231,7 +227,7 @@ impl Decoder {
             let mut events = Vec::new();
             match record {
                 Err(error) => {
-                    let _ = batch.push(Err(error.to_string()));
+                    let _ = batch.push(Err(crate::startup_input::InputError::Io(error)));
                     let _ = batch.flush();
                     return false;
                 }
@@ -317,7 +313,7 @@ impl Decoder {
                 char::from_u32(u32::from(unit))
             };
             let Some(ch) = ch else {
-                if !batch.push(Err("Invalid UTF-16 console input; draft kept".into())) {
+                if !batch.push(Err(crate::startup_input::InputError::InvalidUtf16)) {
                     return false;
                 }
                 continue;
@@ -328,7 +324,7 @@ impl Decoder {
                 self.started.elapsed(),
             );
             for event in vt {
-                if !batch.push(event) {
+                if !batch.push(event.map_err(crate::startup_input::InputError::from)) {
                     return false;
                 }
             }
@@ -375,7 +371,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires an interactive Windows input console; native workers redirect stdin"]
-    fn native_mode_restores_original_flags() -> Result<(), String> {
+    fn native_mode_restores_original_flags() -> crate::test_support::Result {
         let console =
             ConsoleMode::from(Handle::new(HandleType::InputHandle).map_err(|e| e.to_string())?);
         let original = console.mode().map_err(|e| e.to_string())?;

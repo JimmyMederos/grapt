@@ -133,7 +133,7 @@ impl ProductPlan {
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
         if let Some(hooks) = &self.lifecycle {
-            let note = hooks.request_context().map_err(PlanRefusal::from)?;
+            let note = hooks.request_context().map_err(PlanRefusal::from_source)?;
             input.splice(boundary.turn_end..boundary.turn_end, note);
         }
         let operation_mail = self.operation_mail(step, &mut input)?;

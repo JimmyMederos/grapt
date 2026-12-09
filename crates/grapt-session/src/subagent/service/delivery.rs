@@ -50,7 +50,10 @@ pub fn reconcile_mail_on(
         Ok(work) => Ok(Some(work)),
         Err(
             error @ (SubagentError::Followup { .. }
+            | SubagentError::FollowupMessageDecode(_)
+            | SubagentError::FollowupPresentationDecode(_)
             | SubagentError::AgentMessage { .. }
+            | SubagentError::AgentMessageDecode(_)
             | SubagentError::InvalidAgentMessage
             | SubagentError::AgentMailboxFull
             | SubagentError::TargetMailJson(_)

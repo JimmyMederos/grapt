@@ -10,7 +10,7 @@ impl ProductPlan {
             PlanContext::Durable(continuation) => continuation.operation_mail(step),
             PlanContext::Transient(_) => Ok(None),
         }
-        .map_err(|detail| PlanRefusal::new(detail, None))?;
+        .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         if let Some(batch) = &batch {
             input.extend(batch.contents().iter().map(|content| {
                 grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {

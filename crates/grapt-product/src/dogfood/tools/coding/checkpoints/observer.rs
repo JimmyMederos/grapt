@@ -12,12 +12,12 @@ pub(super) struct Observer {
     pub root: PathBuf,
 }
 
-fn text(path: &Path, bound: u64) -> Result<Option<String>, String> {
+fn text(path: &Path, bound: u64) -> Result<Option<String>, ObserveError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() && !super::manifest::linked(&metadata) => {}
-        Ok(_) => return Err("Git metadata must be a regular, unlinked file".into()),
+        Ok(_) => return Err(ObserveError::MetadataNotRegularUnlinked),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ObserveError::Io(error)),
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -31,33 +31,31 @@ fn text(path: &Path, bound: u64) -> Result<Option<String>, String> {
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ObserveError::Io(error)),
     };
-    let opened = file.metadata().map_err(|error| error.to_string())?;
+    let opened = file.metadata()?;
     if !opened.is_file() || super::manifest::linked(&opened) {
-        return Err("opened Git metadata is not a regular, unlinked file".into());
+        return Err(ObserveError::OpenedMetadataNotRegularUnlinked);
     }
     if opened.len() > bound {
-        return Err("Git metadata exceeds its read bound".into());
+        return Err(ObserveError::MetadataBound);
     }
     let mut bytes = Vec::new();
-    file.take(bound + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
+    file.take(bound + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > bound {
-        return Err("Git metadata grew beyond its read bound".into());
+        return Err(ObserveError::MetadataGrewBeyondBound);
     }
     String::from_utf8(bytes)
         .map(Some)
-        .map_err(|error| error.to_string())
+        .map_err(ObserveError::Utf8)
 }
 
-fn identity(path: &Path) -> Result<PathIdentity, String> {
-    let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+fn identity(path: &Path) -> Result<PathIdentity, ObserveError> {
+    let path = std::fs::canonicalize(path)?;
     let value = path
         .to_str()
         .filter(|value| value.len() <= 4096)
-        .ok_or("Git metadata path is invalid")?;
+        .ok_or(ObserveError::MetadataPathInvalid)?;
     Ok(PathIdentity::canonical(value))
 }
 
@@ -68,33 +66,32 @@ fn unavailable() -> VcsBaseline {
 }
 
 impl Observer {
-    fn inspect(&self) -> Result<(WorktreeIdentity, VcsBaseline), String> {
+    fn inspect(&self) -> Result<(WorktreeIdentity, VcsBaseline), ObserveError> {
         let root = identity(&self.root)?;
-        let Some(ancestor) = crate::dogfood::locations::repository_root_with_limit(&self.root, 64)?
+        let Some(ancestor) = crate::dogfood::locations::repository_root_with_limit(&self.root, 64)
+            .map_err(ObserveError::RepositoryRoot)?
         else {
             return Ok((WorktreeIdentity::Plain { root }, VcsBaseline::NotVersioned));
         };
         let candidate = ancestor.join(".git");
         let git = match std::fs::symlink_metadata(&candidate) {
             Ok(metadata) if super::manifest::linked(&metadata) => {
-                return Err("Git metadata is linked".into());
+                return Err(ObserveError::LinkedGitEntry);
             }
             Ok(metadata) if metadata.is_dir() => candidate,
             Ok(metadata) if metadata.is_file() => {
-                let pointer = text(&candidate, 4096)?.ok_or("Git pointer disappeared")?;
+                let pointer = text(&candidate, 4096)?.ok_or(ObserveError::PointerDisappeared)?;
                 let directory = pointer
                     .trim()
                     .strip_prefix("gitdir: ")
-                    .ok_or("Git pointer is malformed")?;
-                std::fs::canonicalize(ancestor.join(directory))
-                    .map_err(|error| error.to_string())?
+                    .ok_or(ObserveError::PointerMalformed)?;
+                std::fs::canonicalize(ancestor.join(directory))?
             }
-            Ok(_) => return Err("Git metadata has an unsupported kind".into()),
-            Err(error) => return Err(error.to_string()),
+            Ok(_) => return Err(ObserveError::GitEntryUnsupportedKind),
+            Err(error) => return Err(ObserveError::Io(error)),
         };
         let common = match text(&git.join("commondir"), 4096)? {
-            Some(pointer) => std::fs::canonicalize(git.join(pointer.trim()))
-                .map_err(|error| error.to_string())?,
+            Some(pointer) => std::fs::canonicalize(git.join(pointer.trim()))?,
             None => git.clone(),
         };
         let worktree = WorktreeIdentity::Git {
@@ -102,27 +99,27 @@ impl Observer {
             common_dir: identity(&common)?,
             git_dir: identity(&git)?,
         };
-        let head = text(&git.join("HEAD"), 4096)?.ok_or("Git HEAD is absent")?;
+        let head = text(&git.join("HEAD"), 4096)?.ok_or(ObserveError::HeadMissing)?;
         let head = head.trim();
         let Some(reference) = head.strip_prefix("ref: ") else {
             return Ok((
                 worktree,
                 VcsBaseline::Git {
-                    head: GitCommitId::new(head).ok_or("Git HEAD is malformed")?,
+                    head: GitCommitId::new(head).ok_or(ObserveError::DetachedHeadMalformed)?,
                     branch: BranchState::Detached,
                 },
             ));
         };
         let branch_text = reference
             .strip_prefix("refs/heads/")
-            .ok_or("Git HEAD is not a branch")?;
+            .ok_or(ObserveError::HeadOutsideBranches)?;
         if Path::new(branch_text)
             .components()
             .any(|component| !matches!(component, std::path::Component::Normal(_)))
         {
-            return Err("Git branch reference escapes its namespace".into());
+            return Err(ObserveError::BranchReferenceEscapes);
         }
-        let branch = BranchName::new(branch_text).ok_or("Git branch name is malformed")?;
+        let branch = BranchName::new(branch_text).ok_or(ObserveError::BranchNameMalformed)?;
         let commit = match text(&common.join(reference), 4096)? {
             Some(commit) => Some(commit.trim().to_owned()),
             None => {
@@ -134,10 +131,10 @@ impl Observer {
                         }
                         let (commit, name) = line
                             .split_once(' ')
-                            .ok_or("packed Git reference is malformed")?;
+                            .ok_or(ObserveError::PackedReferenceMalformed)?;
                         if name == reference {
                             if matched.is_some() {
-                                return Err("packed Git reference is duplicated".into());
+                                return Err(ObserveError::PackedReferenceDuplicated);
                             }
                             matched = Some(commit.to_owned());
                         }
@@ -148,7 +145,7 @@ impl Observer {
         };
         let baseline = match commit {
             Some(commit) => VcsBaseline::Git {
-                head: GitCommitId::new(commit).ok_or("Git commit is malformed")?,
+                head: GitCommitId::new(commit).ok_or(ObserveError::CommitMalformed)?,
                 branch: BranchState::Symbolic(branch),
             },
             None => VcsBaseline::GitUnborn { branch },
@@ -169,6 +166,50 @@ impl VcsObserver for Observer {
             ),
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ObserveError {
+    #[error("Git metadata must be a regular, unlinked file")]
+    MetadataNotRegularUnlinked,
+    #[error("opened Git metadata is not a regular, unlinked file")]
+    OpenedMetadataNotRegularUnlinked,
+    #[error("Git metadata exceeds its read bound")]
+    MetadataBound,
+    #[error("Git metadata grew beyond its read bound")]
+    MetadataGrewBeyondBound,
+    #[error("Git metadata path is invalid")]
+    MetadataPathInvalid,
+    #[error("Git metadata is linked")]
+    LinkedGitEntry,
+    #[error("Git metadata has an unsupported kind")]
+    GitEntryUnsupportedKind,
+    #[error("Git pointer disappeared")]
+    PointerDisappeared,
+    #[error("Git pointer is malformed")]
+    PointerMalformed,
+    #[error("Git HEAD is absent")]
+    HeadMissing,
+    #[error("Git HEAD is malformed")]
+    DetachedHeadMalformed,
+    #[error("Git HEAD is not a branch")]
+    HeadOutsideBranches,
+    #[error("Git branch reference escapes its namespace")]
+    BranchReferenceEscapes,
+    #[error("Git branch name is malformed")]
+    BranchNameMalformed,
+    #[error("packed Git reference is malformed")]
+    PackedReferenceMalformed,
+    #[error("packed Git reference is duplicated")]
+    PackedReferenceDuplicated,
+    #[error("Git commit is malformed")]
+    CommitMalformed,
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Utf8(#[source] std::string::FromUtf8Error),
+    #[error("{0}")]
+    RepositoryRoot(String),
 }
 
 #[cfg(test)]
@@ -204,7 +245,7 @@ mod tests {
         observer
             .join()
             .map_err(|_| "Git metadata observer panicked")?;
-        assert!(matches!(observed?, Err(error) if error.contains("regular")));
+        assert!(matches!(observed?, Err(error) if error.to_string().contains("regular")));
         Ok(())
     }
 
@@ -240,7 +281,7 @@ mod tests {
 
     #[test]
     #[ignore = "isolated child of checkpoint_observer_respects_the_repository_ceiling"]
-    fn ceiling_child() -> Result<(), String> {
+    fn ceiling_child() -> Result<(), Box<dyn std::error::Error>> {
         let root = PathBuf::from(
             std::env::var_os("GRAPT_CHECKPOINT_CEILING_FIXTURE")
                 .ok_or("missing ceiling fixture")?,

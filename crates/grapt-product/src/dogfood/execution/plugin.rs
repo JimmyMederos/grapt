@@ -58,9 +58,9 @@ pub(in crate::dogfood) enum PluginEffectError {
     #[error("{0}")]
     Policy(#[source] crate::dogfood::permission_preset::EffectivePolicyError),
     #[error("{0}")]
-    Artifact(String),
+    Artifact(#[source] crate::dogfood::continuation::ArtifactReadError),
     #[error("{0}")]
-    Output(String),
+    Output(#[source] crate::dogfood::tools::sandbox::CommandTextError),
     #[error("shell interpolation failed: {reason:?}: {detail}")]
     InterpolationFailed {
         reason: grapt_types::ToolFailureReason,
@@ -112,7 +112,7 @@ impl LiveLocation {
                 workspace,
                 &self.service_root,
             )
-            .map_err(HookError::Load);
+            .map_err(|error| HookError::Load(error.to_string()));
         }
         let credentials: Vec<String> = self
             .provider_snapshot()?
@@ -123,7 +123,7 @@ impl LiveLocation {
             .collect();
         crate::dogfood::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
             .map(|hooks| hooks.with_process_owner(self.terminals.shell_owners()))
-            .map_err(HookError::Load)
+            .map_err(|error| HookError::Load(error.to_string()))
     }
 }
 
@@ -147,7 +147,7 @@ impl LiveExecutor {
         runtime
             .waiting_for_input(session, None)
             .await
-            .map_err(HookError::Waiting)
+            .map_err(|error| HookError::Waiting(error.to_string()))
     }
 
     fn plugin_hooks(
@@ -218,7 +218,7 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => super::super::continuation::read_text(
+            } => crate::dogfood::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),
@@ -234,7 +234,7 @@ impl LiveExecutor {
                 let detail = detail
                     .as_ref()
                     .map(|output| {
-                        super::super::continuation::read_text(
+                        crate::dogfood::continuation::read_artifact_text(
                             &self.location.tool_artifacts,
                             output.reference(),
                             output.disposition(),
@@ -309,7 +309,7 @@ impl LiveExecutor {
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
-            } => super::super::continuation::read_text(
+            } => crate::dogfood::continuation::read_artifact_text(
                 &self.location.tool_artifacts,
                 output.reference(),
                 output.disposition(),

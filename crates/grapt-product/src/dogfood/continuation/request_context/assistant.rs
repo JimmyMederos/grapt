@@ -93,7 +93,7 @@ impl DurableContinuation {
         if position.seq >= ceiling {
             return Ok(());
         }
-        let text = read_text(
+        let text = read_artifact_text(
             &self.artifacts,
             held.item.payload(),
             held.disposition,
@@ -146,7 +146,7 @@ impl DurableContinuation {
             .selection
             .as_ref()
             .ok_or("provider replay has no durable generating selection")?;
-        let native = read_text(
+        let native = read_artifact_text(
             &self.artifacts,
             next.item.payload(),
             next.disposition,
@@ -157,8 +157,7 @@ impl DurableContinuation {
             selection.model().clone(),
             selection.variant().cloned(),
             native.as_str(),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(replay.anthropic_rendered_text() == Some(text.as_str())
             || replay.gemini_rendered_text() == Some(text.as_str()))
     }
@@ -191,8 +190,7 @@ impl ReplayAdmission<'_> {
             selection.model().clone(),
             selection.variant().cloned(),
             text.as_str(),
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         // Validate even omitted artifacts above; corruption never
         // becomes a silent pass. Leave text and tool exchanges intact.
         if !replay.can_replay_after_prefix_rewrite(

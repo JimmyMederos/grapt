@@ -68,7 +68,7 @@ fn listed(app: &ServerApplication) -> Result<Value, Box<dyn std::error::Error>> 
                 list::response(read, query).map_err(|error| format!("list refused: {error:?}"))?;
             serde_json::to_value(page).map_err(|error| error.to_string())
         },
-        std::convert::identity,
+        |error| error.to_string(),
     )?)
 }
 

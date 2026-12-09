@@ -17,6 +17,54 @@ use grapt_cli::{ExitClass, HostFailure};
 use grapt_client::http::BasicCredential;
 use grapt_product::embed::{self, EmbedError, EmbeddedHost};
 
+#[derive(Debug)]
+pub(crate) enum DrainError {
+    RegistryPoisoned,
+    Failures(Vec<HostDrainFailure>),
+}
+
+#[derive(Debug)]
+pub(crate) enum HostDrainFailure {
+    ThreadPanicked,
+    Shutdown(EmbedError),
+}
+
+impl std::fmt::Display for DrainError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RegistryPoisoned => formatter.write_str(
+                "a panic left the embedded hosts unstoppable; each releases its profile when this process exits, so check its server log before restarting",
+            ),
+            Self::Failures(failures) => {
+                for (index, failure) in failures.iter().enumerate() {
+                    if index != 0 {
+                        formatter.write_str("; ")?;
+                    }
+                    match failure {
+                        HostDrainFailure::ThreadPanicked => {
+                            formatter.write_str("an embedded host thread panicked; see the server log")?;
+                        }
+                        HostDrainFailure::Shutdown(error) => write!(formatter, "{error}")?,
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for DrainError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RegistryPoisoned => None,
+            Self::Failures(failures) => failures.iter().find_map(|failure| match failure {
+                HostDrainFailure::ThreadPanicked => None,
+                HostDrainFailure::Shutdown(error) => Some(error as &dyn std::error::Error),
+            }),
+        }
+    }
+}
+
 /// How long a host may take to drain and release its profile.
 pub(crate) const STOP_ALLOWANCE: Duration = embed::DROP_STOP_ALLOWANCE;
 
@@ -98,10 +146,10 @@ impl Hosts {
 
     /// Join every thread, then stop every kept host. How many hosts it
     /// stopped. Call it off the runtime, once the command has ended.
-    pub(crate) fn drain(&self) -> Result<usize, String> {
+    pub(crate) fn drain(&self) -> Result<usize, DrainError> {
         let unstoppable = || {
             self.detach();
-            "a panic left the embedded hosts unstoppable; each releases its profile when this process exits, so check its server log before restarting".to_owned()
+            DrainError::RegistryPoisoned
         };
         let mut failures = Vec::new();
         loop {
@@ -113,8 +161,7 @@ impl Hosts {
             for thread in threads {
                 if thread.join().is_err() {
                     self.detach();
-                    failures
-                        .push("an embedded host thread panicked; see the server log".to_owned());
+                    failures.push(HostDrainFailure::ThreadPanicked);
                 }
             }
         }
@@ -124,12 +171,12 @@ impl Hosts {
             hosts
                 .into_iter()
                 .filter_map(|(_, host)| self.stopped(host.shutdown(STOP_ALLOWANCE)).err())
-                .map(|error| error.to_string()),
+                .map(HostDrainFailure::Shutdown),
         );
         if failures.is_empty() {
             Ok(stopped)
         } else {
-            Err(failures.join("; "))
+            Err(DrainError::Failures(failures))
         }
     }
 

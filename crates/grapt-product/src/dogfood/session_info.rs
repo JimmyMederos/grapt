@@ -1,9 +1,34 @@
 //! Session information projection, separate from application composition.
 use super::application_read::ApplicationRead;
+use super::read_projection::ReadProjectionError;
 use super::usage::{aggregate_usage, CompleteUsage};
 use super::{session_cost, usage::usage_float, ServerApplication, SessionMetrics};
 use grapt_types::SessionId;
 use serde_json::{json, Value};
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SessionInfoError {
+    #[error("{0}")]
+    Record(#[from] grapt_session::SessionStoreError),
+    #[error("{0}")]
+    Read(#[from] ReadProjectionError),
+    #[error("{0}")]
+    HistoryRead(#[from] grapt_session::history::HistoryReadError),
+    #[error("{0}")]
+    HistoryFold(#[from] grapt_session::history::HistoryError),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+    #[error("session projection is not an object")]
+    NotObject,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Session {session} was committed but its answer could not be read: {source}")]
+pub(crate) struct CommittedSessionError {
+    session: SessionId,
+    #[source]
+    source: SessionInfoError,
+}
 
 /// Keep metadata storage failures typed while refusing structurally incomplete carry.
 pub(crate) fn lookup(
@@ -27,13 +52,13 @@ pub(crate) fn lookup(
     let info = application
         .session_info(&record)
         .map_err(|_| Error::Unavailable)?;
-    super::decode(json!({"data": info})).map_err(|_| Error::Unavailable)
+    serde_json::from_value(json!({"data": info})).map_err(|_| Error::Unavailable)
 }
 
 impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
-    ) -> Result<grapt_api::u3a::SessionActiveResponseDto, String> {
+    ) -> Result<grapt_api::u3a::SessionActiveResponseDto, SessionInfoError> {
         let inbox = self.inbox();
         let data: std::collections::BTreeMap<String, Value> = self
             .app()
@@ -51,7 +76,7 @@ impl ApplicationRead<'_, '_> {
                 )
             })
             .collect();
-        super::decode(json!({"data": data}))
+        Ok(serde_json::from_value(json!({"data": data}))?)
     }
 }
 
@@ -67,7 +92,7 @@ impl CommittedSession {
     pub(crate) fn response(
         &self,
     ) -> Result<grapt_api::u3a::SessionResponseDto, grapt_api::u3a::InvalidRequestErrorDto> {
-        super::decode(json!({"data": &self.info})).map_err(super::invalid)
+        serde_json::from_value(json!({"data": &self.info})).map_err(super::invalid)
     }
 }
 
@@ -78,13 +103,17 @@ impl ServerApplication {
         &self,
         inbox: &mut grapt_session::inbox::LentInbox<'_>,
         session: &SessionId,
-    ) -> Result<CommittedSession, String> {
-        let committed = |error: String| {
-            format!("Session {session} was committed but its answer could not be read: {error}")
+    ) -> Result<CommittedSession, CommittedSessionError> {
+        let committed = |source| CommittedSessionError {
+            session: session.clone(),
+            source,
         };
         let inbox = std::cell::RefCell::new(inbox);
         let read = ApplicationRead::lent(self, &inbox);
-        let record = read.get_record(session).map_err(committed)?;
+        let record = read
+            .get_record_checked(session)
+            .map_err(SessionInfoError::from)
+            .map_err(committed)?;
         let info = read.session_info(&record).map_err(committed)?;
         Ok(CommittedSession { record, info })
     }
@@ -92,16 +121,19 @@ impl ServerApplication {
     pub(crate) fn session_info(
         &self,
         record: &grapt_session::SessionRecord,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SessionInfoError> {
         let record = record.clone();
-        self.read_on_writer_blocking(move |read| read.session_info(&record), |detail| detail)
+        self.read_on_writer_blocking(
+            move |read| read.session_info(&record),
+            SessionInfoError::Read,
+        )
     }
 }
 
 impl ApplicationRead<'_, '_> {
-    fn session_metrics(&self, session: &SessionId) -> Result<SessionMetrics, String> {
+    fn session_metrics(&self, session: &SessionId) -> Result<SessionMetrics, SessionInfoError> {
         use grapt_session::history::HistoryReadError;
-        let record = self.get_record(session)?;
+        let record = self.get_record_checked(session)?;
         // A metrics shortfall never decides whether the row exists: past the
         // bound the totals are unknown, and only corruption refuses.
         let history = {
@@ -115,18 +147,16 @@ impl ApplicationRead<'_, '_> {
                 Ok(history) => history,
                 Err(HistoryReadError::WindowTooLong { .. })
                 | Err(HistoryReadError::WindowDataTooLong { .. }) => {
-                    let newest = store
-                        .newest_commit_ms(session)
-                        .map_err(|error| error.to_string())?;
+                    let newest = store.newest_commit_ms(session)?;
                     return Ok(SessionMetrics::ExceedsBound {
                         updated_ms: newest
                             .map_or(record.created_ms, |newest| newest.max(record.created_ms)),
                     });
                 }
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.into()),
             }
         };
-        let messages = history.messages().map_err(|error| error.to_string())?;
+        let messages = history.messages()?;
         let mut usage = Some(CompleteUsage::ZERO);
         // An unknown contribution makes the total unknown; it never becomes
         // observed zero and never makes the Session unavailable.
@@ -158,16 +188,14 @@ impl ApplicationRead<'_, '_> {
     pub(crate) fn session_info(
         &self,
         record: &grapt_session::SessionRecord,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, SessionInfoError> {
         let metrics = self.session_metrics(&record.session)?;
         let updated_ms = match &metrics {
             SessionMetrics::Known { updated_ms, .. }
             | SessionMetrics::ExceedsBound { updated_ms } => *updated_ms,
         };
         let mut info = metadata(record, updated_ms)?;
-        let object = info
-            .as_object_mut()
-            .ok_or_else(|| "session projection is not an object".to_owned())?;
+        let object = info.as_object_mut().ok_or(SessionInfoError::NotObject)?;
         object.extend({
             let inbox = self.inbox();
             self.app()
@@ -219,7 +247,7 @@ impl ApplicationRead<'_, '_> {
 pub(crate) fn metadata(
     record: &grapt_session::SessionRecord,
     updated_ms: i64,
-) -> Result<Value, String> {
+) -> Result<Value, SessionInfoError> {
     let mut info = json!({
         "id": record.session.as_str(),
         "projectID": record.project.as_str(),
@@ -230,9 +258,7 @@ pub(crate) fn metadata(
         "title": record.title,
         "location": {"directory": record.placement.directory()},
     });
-    let object = info
-        .as_object_mut()
-        .ok_or_else(|| "session projection is not an object".to_owned())?;
+    let object = info.as_object_mut().ok_or(SessionInfoError::NotObject)?;
     if let Some(agent) = &record.agent {
         object.insert("agent".to_owned(), json!(agent));
     }

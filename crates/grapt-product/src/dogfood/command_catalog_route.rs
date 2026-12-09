@@ -35,13 +35,13 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
         let directory = location.directory.clone();
         let watch_warning = tokio::task::spawn_blocking(move || watch.track(&directory, roots))
             .await
-            .map_err(|error| format!("skill watch task did not finish: {error}"))
+            .map_err(super::skills_watch::WatchError::Task)
             .and_then(|result| result)
             .err()
             .map(|error| {
                 format!(
                     "Automatic skill refresh unavailable; /commands reloads: {}",
-                    error.chars().take(512).collect::<String>()
+                    error.to_string().chars().take(512).collect::<String>()
                 )
             });
         let originals =

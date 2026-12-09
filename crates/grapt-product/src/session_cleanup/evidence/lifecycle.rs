@@ -1,3 +1,4 @@
+use crate::session_cleanup::EvidenceError;
 use std::collections::BTreeSet;
 
 use grapt_session::{SessionEvent, SessionSeed};
@@ -27,7 +28,7 @@ impl SessionEvidence {
         let _ = self.retained.get_or_insert(reason);
     }
 
-    pub(super) fn finish(&mut self) -> Result<(), String> {
+    pub(super) fn finish(&mut self) -> Result<(), EvidenceError> {
         // Partial folds cannot certify unfamiliar histories. They also must not
         // turn an already-retained mail/legacy session into a service-wide error.
         if !self.deleted && !self.unfamiliar_work && self.work.unresolved()? {
@@ -43,17 +44,17 @@ impl SessionEvidence {
         kind: &str,
         raw: Option<String>,
         cutoff: i64,
-    ) -> Result<(), String> {
+    ) -> Result<(), EvidenceError> {
         let (seq, created) = position;
         if created < 0 || self.seq.map_or(Some(0), |last| last.checked_add(1)) != Some(seq) {
-            return Err("negative timestamp or incomplete/duplicate session sequence".into());
+            return Err(EvidenceError::NegativeTimestampOrNoncontiguousSequence);
         }
         self.seq = Some(seq);
         self.last_event_ms = self.last_event_ms.max(created);
-        let data: Value = serde_json::from_str(&super::required(raw)?)
-            .map_err(|error| format!("invalid session JSON: {error}"))?;
+        let data: Value =
+            serde_json::from_str(&super::required(raw)?).map_err(EvidenceError::SessionJson)?;
         if self.deleted {
-            return Err("session contains activity after its tombstone".into());
+            return Err(EvidenceError::ActivityAfterTombstone);
         }
         if matches!(kind, "session.deleted.1" | "session.deleted.2") {
             self.deleted = true;
@@ -62,7 +63,7 @@ impl SessionEvidence {
         if kind.starts_with("session.created.") && kind != "session.created.1" {
             // A future seed might describe lineage differently. It can protect
             // any candidate, so refusing only this aggregate would not suffice.
-            return Err("unfamiliar seed version prevents complete lineage inspection".into());
+            return Err(EvidenceError::UnfamiliarSeedVersion);
         }
         let understood = matches!(
             kind,
@@ -79,7 +80,7 @@ impl SessionEvidence {
         );
         if !understood {
             if !self.seeded {
-                return Err("session work has no seed".into());
+                return Err(EvidenceError::WorkWithoutSeed);
             }
             if kind == "session.status.changed.1" {
                 self.close_process_loss_execution(session, &data);
@@ -94,20 +95,20 @@ impl SessionEvidence {
             return Ok(());
         }
         if data.get("sessionID").and_then(Value::as_str) != Some(session.as_str()) {
-            return Err("session payload identity differs from its aggregate".into());
+            return Err(EvidenceError::SessionIdentityMismatch);
         }
         if kind.starts_with("session.execution.") {
             return self.execution(session, kind, data);
         }
         let name = kind
             .strip_suffix(".1")
-            .ok_or("unsupported lifecycle version")?;
+            .ok_or(EvidenceError::UnsupportedLifecycleVersion)?;
         let event = SessionEvent::decode(name, 1, &data)
-            .map_err(|error| error.to_string())?
-            .ok_or("unsupported lifecycle event")?;
+            .map_err(EvidenceError::decoded)?
+            .ok_or(EvidenceError::UnsupportedLifecycleEvent)?;
         if let SessionEvent::Created { info, .. } = event {
             if self.seeded || seq != 0 {
-                return Err("duplicate or misplaced session seed".into());
+                return Err(EvidenceError::DuplicateOrMisplacedSeed);
             }
             self.parent = parent(&info)?;
             validate_seed(session, &info)?;
@@ -117,7 +118,7 @@ impl SessionEvidence {
                     .and_then(|time| time.get(field))
                     .and_then(Value::as_i64)
                     .filter(|stamp| *stamp >= 0)
-                    .ok_or("missing or invalid seed timestamp")?;
+                    .ok_or(EvidenceError::MissingOrInvalidSeedTimestamp)?;
                 if stamp >= cutoff {
                     self.retain(RetentionReason::NotOld);
                 }
@@ -127,17 +128,22 @@ impl SessionEvidence {
                 self.retain(RetentionReason::Family);
             }
         } else if !self.seeded {
-            return Err("session lifecycle update has no seed".into());
+            return Err(EvidenceError::LifecycleWithoutSeed);
         }
         Ok(())
     }
 
-    fn execution(&mut self, session: &SessionId, kind: &str, data: Value) -> Result<(), String> {
-        let data: ExecutionData =
-            serde_json::from_value(data).map_err(|error| error.to_string())?;
-        let execution = ExecutionId::new(data.execution).ok_or("empty execution identity")?;
+    fn execution(
+        &mut self,
+        session: &SessionId,
+        kind: &str,
+        data: Value,
+    ) -> Result<(), EvidenceError> {
+        let data: ExecutionData = serde_json::from_value(data).map_err(EvidenceError::decoded)?;
+        let execution =
+            ExecutionId::new(data.execution).ok_or(EvidenceError::EmptyExecutionIdentity)?;
         if !self.seeded || data.session != session.as_str() {
-            return Err("execution has no matching session seed".into());
+            return Err(EvidenceError::ExecutionWithoutSeed);
         }
         let failed = kind == "session.execution.failed.1";
         let interrupted = kind == "session.execution.interrupted.1";
@@ -151,19 +157,19 @@ impl SessionEvidence {
                 .as_deref()
                 .is_some_and(|reason| !matches!(reason, "user" | "shutdown" | "superseded"))
         {
-            return Err("execution terminal payload is malformed".into());
+            return Err(EvidenceError::MalformedExecutionTerminal);
         }
         if kind == "session.execution.started.1" {
             if self.open_execution.is_some() || !self.executions.insert(execution.clone()) {
-                return Err("overlapping or duplicated execution start".into());
+                return Err(EvidenceError::OverlappingOrDuplicateExecutionStart);
             }
             self.open_execution = Some(execution);
         } else if self.open_execution.as_ref() != Some(&execution) {
-            return Err("execution terminal has no matching open execution".into());
+            return Err(EvidenceError::ExecutionTerminalWithoutStart);
         } else {
             self.open_execution = None;
             self.work
-                .execution_settled(self.seq.ok_or("execution has no sequence")?);
+                .execution_settled(self.seq.ok_or(EvidenceError::ExecutionWithoutSequence)?);
         }
         Ok(())
     }
@@ -193,49 +199,50 @@ impl SessionEvidence {
     }
 }
 
-fn parent(info: &Value) -> Result<Option<SessionId>, String> {
+fn parent(info: &Value) -> Result<Option<SessionId>, EvidenceError> {
     info.get("parentID")
         .map(|raw| {
             raw.as_str()
-                .ok_or_else(|| "invalid session parent identity".to_owned())?
+                .ok_or(EvidenceError::InvalidSessionParent)?
                 .parse()
-                .map_err(|error| format!("invalid session parent: {error}"))
+                .map_err(EvidenceError::ParentSessionId)
         })
         .transpose()
 }
 
-fn validate_seed(session: &SessionId, info: &Value) -> Result<(), String> {
+fn validate_seed(session: &SessionId, info: &Value) -> Result<(), EvidenceError> {
     let string = |field| {
         info.get(field)
             .and_then(Value::as_str)
-            .ok_or("missing seed field")
+            .ok_or(EvidenceError::MissingSeedField)
     };
     if string("id")? != session.as_str() {
-        return Err("seed info.id differs from its aggregate".into());
+        return Err(EvidenceError::SeedIdentityMismatch);
     }
-    let project = ProjectId::new(string("projectID")?).ok_or("invalid seed project")?;
+    let project = ProjectId::new(string("projectID")?).ok_or(EvidenceError::InvalidSeedProject)?;
     let mut seed = SessionSeed::new(project, string("directory")?, string("title")?)
-        .map_err(|error| error.to_string())?;
+        .map_err(EvidenceError::decoded)?;
     if let Some(workspace) = info.get("workspaceID") {
-        let workspace = WorkspaceId::new(workspace.as_str().ok_or("invalid workspace")?)
-            .ok_or("empty workspace identity")?;
+        let workspace =
+            WorkspaceId::new(workspace.as_str().ok_or(EvidenceError::InvalidWorkspace)?)
+                .ok_or(EvidenceError::EmptyWorkspaceIdentity)?;
         seed = seed
             .with_workspace(workspace)
-            .map_err(|error| error.to_string())?;
+            .map_err(EvidenceError::decoded)?;
     }
     if let Some(slug) = info.get("slug") {
         seed = seed
-            .with_slug(slug.as_str().ok_or("invalid slug")?)
-            .map_err(|error| error.to_string())?;
+            .with_slug(slug.as_str().ok_or(EvidenceError::InvalidSlug)?)
+            .map_err(EvidenceError::decoded)?;
     }
     if let Some(agent) = info.get("agent") {
         seed = seed
-            .with_agent(agent.as_str().ok_or("invalid agent")?)
-            .map_err(|error| error.to_string())?;
+            .with_agent(agent.as_str().ok_or(EvidenceError::InvalidAgent)?)
+            .map_err(EvidenceError::decoded)?;
     }
     if let Some(model) = info.get("model") {
         seed.with_model(model.clone())
-            .map_err(|error| error.to_string())?;
+            .map_err(EvidenceError::decoded)?;
     }
     Ok(())
 }

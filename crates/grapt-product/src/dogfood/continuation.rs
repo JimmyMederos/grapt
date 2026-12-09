@@ -50,8 +50,8 @@ mod summary_owner;
 mod test_support;
 mod unknown_effects;
 mod user_input;
-pub(in crate::dogfood) use artifact_reads::read_text;
 use artifact_reads::{fetch_bytes, fetch_bytes_bounded, tool_artifact_read_bound, OutputReads};
+pub(in crate::dogfood) use artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
 pub(super) use compaction::{CompactionAuthorities, ProductCompactor, REFUSED_SUMMARY};
 #[cfg(test)]
 use history_tool::history;
@@ -59,7 +59,7 @@ use history_tool::history;
 use history_tool::stored_outputs;
 #[cfg(test)]
 use history_tool::tool_projection;
-pub(super) use history_tool::{history_snapshot, project_tool};
+pub(super) use history_tool::{history_snapshot, project_tool, ToolHistoryError};
 use history_tool::{stored_calls, stored_calls_for, stored_outputs_for, stored_outputs_projected};
 #[cfg(test)]
 pub(super) use test_support::promote_test_input;
@@ -107,7 +107,8 @@ struct StoredOutput {
     error: Option<String>,
 }
 
-pub(super) type ToolProjections = HashMap<ToolCallId, Result<ToolProjection, String>>;
+pub(super) type ToolProjections =
+    HashMap<ToolCallId, Result<ToolProjection, history_tool::ToolHistoryError>>;
 
 #[derive(Debug)]
 pub(super) struct ToolProjection {
@@ -332,7 +333,10 @@ impl DurableContinuation {
     pub(in crate::dogfood) fn operation_mail(
         &self,
         step: grapt_types::StepNumber,
-    ) -> Result<Option<grapt_session::inbox::operation_mail::OperationMailBatch>, String> {
+    ) -> Result<
+        Option<grapt_session::inbox::operation_mail::OperationMailBatch>,
+        super::agent_mail::AgentMailError,
+    > {
         super::agent_mail::prepare(&self.gateway, &self.session, step)
     }
 
@@ -380,17 +384,17 @@ pub(in crate::dogfood) fn se_summary_notice(text: &str) -> String {
 pub(in crate::dogfood) fn provider_compaction_notice(
     artifacts: &FilesystemArtifactStore,
     descriptor: &grapt_types::CompactionDescriptor,
-) -> Result<String, String> {
+) -> Result<String, ProviderCompactionNoticeError> {
     let grapt_types::RetainedHistory::DeterministicSelection {
         descriptor: selection,
     } = descriptor.retained()
     else {
-        return Err("provider compaction has no deterministic selection".to_owned());
+        return Err(ProviderCompactionNoticeError::MissingSelection);
     };
     if selection.length() > retained::MAX_SELECTION_BYTES {
-        return Err("provider compaction selection exceeds its bound".to_owned());
+        return Err(ProviderCompactionNoticeError::SelectionTooLarge);
     }
-    let text = read_text(
+    let text = read_artifact_text(
         artifacts,
         selection,
         CaptureDisposition::Complete,
@@ -406,7 +410,9 @@ pub(in crate::dogfood) fn provider_compaction_notice(
             items,
             (input_tokens, output_tokens),
         )),
-        _ => Err("provider compaction has no committed record".to_owned()),
+        Some(retained::ServerOutcome::Fallback { .. }) | None => {
+            Err(ProviderCompactionNoticeError::MissingCommittedRecord)
+        }
     }
 }
 
@@ -464,7 +470,7 @@ fn permission_calls(
     session: &SessionId,
     from: Option<grapt_types::EventSeq>,
     until: Option<grapt_types::EventSeq>,
-) -> Result<Vec<PermissionCall>, String> {
+) -> Result<Vec<PermissionCall>, history_tool::ToolHistoryError> {
     let reused = history_tool::ReusedCalls::read(store, session)?;
     permission_calls_for(
         store,
@@ -484,7 +490,7 @@ fn permission_calls_for(
     target: Option<&ToolCallId>,
     max_rows: usize,
     reused: &history_tool::ReusedCalls,
-) -> Result<Vec<PermissionCall>, String> {
+) -> Result<Vec<PermissionCall>, history_tool::ToolHistoryError> {
     let rows = scoped_rows(
         store,
         session,
@@ -511,7 +517,7 @@ fn permission_calls_for(
 /// completed exchange is reading history, not authorising a call, so a server
 /// that has since disappeared or been reconfigured must not change what this
 /// history says happened. Nothing here consults the registry.
-fn tool_name(action: &str, call: &ToolCallId) -> Result<ToolName, String> {
+fn tool_name(action: &str, call: &ToolCallId) -> Result<ToolName, history_tool::ToolHistoryError> {
     let name = match action {
         "read" => READ_TOOL,
         "write" | "fs.modify" => EDIT_TOOL,
@@ -519,36 +525,41 @@ fn tool_name(action: &str, call: &ToolCallId) -> Result<ToolName, String> {
         "shell" => SHELL_TOOL,
         recorded => recorded,
     };
-    ToolName::new(name).ok_or_else(|| format!("tool {call} has unusable durable action {action:?}"))
+    ToolName::new(name).ok_or_else(|| history_tool::ToolHistoryError::InvalidAction {
+        call: call.clone(),
+        action: action.to_owned(),
+    })
 }
 
-fn tool_source(value: &serde_json::Value) -> Result<Option<(MessageId, ToolCallId)>, String> {
+fn tool_source(
+    value: &serde_json::Value,
+) -> Result<Option<(MessageId, ToolCallId)>, history_tool::ToolHistoryError> {
     let object = value
         .as_object()
-        .ok_or_else(|| "permission source is not an object".to_owned())?;
+        .ok_or(history_tool::ToolHistoryError::SourceNotObject)?;
     let kind = object
         .get("type")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "permission source type is absent".to_owned())?;
+        .ok_or(history_tool::ToolHistoryError::MissingSourceType)?;
     if kind != "tool" {
         return Ok(None);
     }
     if object.len() != 3 {
-        return Err("tool permission source has unknown or missing fields".to_owned());
+        return Err(history_tool::ToolHistoryError::InvalidSourceFields);
     }
     let message = object
         .get("messageID")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "permission source messageID is absent".to_owned())?
+        .ok_or(history_tool::ToolHistoryError::MissingSourceMessage)?
         .parse::<MessageId>()
-        .map_err(|_| "permission source messageID is invalid".to_owned())?;
+        .map_err(history_tool::ToolHistoryError::InvalidSourceMessage)?;
     let call = ToolCallId::new(
         object
             .get("callID")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "permission source callID is absent".to_owned())?,
+            .ok_or(history_tool::ToolHistoryError::MissingSourceCall)?,
     )
-    .ok_or_else(|| "permission source callID is invalid".to_owned())?;
+    .ok_or(history_tool::ToolHistoryError::InvalidSourceCall)?;
     Ok(Some((message, call)))
 }
 
@@ -570,7 +581,7 @@ fn tool_identities(
     target: Option<&ToolCallId>,
     max_rows: usize,
     reused: &history_tool::ReusedCalls,
-) -> Result<Vec<ToolIdentity>, String> {
+) -> Result<Vec<ToolIdentity>, history_tool::ToolHistoryError> {
     let mut identities = Vec::new();
     for (version, kind) in [
         (1, "session.tool.input.started.1"),
@@ -610,62 +621,54 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How one projection carrier records a reader-pool failure. Every carrier
 /// states it: exhausted reader capacity is a wait where the carrier has one,
 /// never a detail string that later reads as a terminal refusal.
-pub(in crate::dogfood) trait ReadFailure: From<String> {
-    /// This carrier's typed capacity wait, or `None` when it has no wait form.
-    fn capacity_busy() -> Option<Self>;
+pub(in crate::dogfood) trait ReadFailure {
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self;
+}
 
-    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
-        use grapt_store::gateway::GatewayError;
-        match error {
-            GatewayError::Busy | GatewayError::StorageStalled => {
-                Self::capacity_busy().unwrap_or_else(|| Self::from(error.to_string()))
-            }
-            GatewayError::Closed
-            | GatewayError::WriterReentry
-            | GatewayError::Panicked
-            | GatewayError::ExclusivePanicked
-            | GatewayError::LeftOpen
-            | GatewayError::OutcomeUnknown
-            | GatewayError::Storage(_)
-            | GatewayError::SqliteStorage(_)
-            | GatewayError::WriterStopped(_)
-            | GatewayError::Close(_)
-            | GatewayError::Read(_)
-            | GatewayError::Start(_) => Self::from(error.to_string()),
-        }
+fn planning_read_failure<E: From<String>>(
+    error: grapt_store::gateway::GatewayError,
+    capacity_busy: impl FnOnce() -> E,
+) -> E {
+    use grapt_store::gateway::GatewayError;
+    match error {
+        GatewayError::Busy | GatewayError::StorageStalled => capacity_busy(),
+        GatewayError::Closed
+        | GatewayError::WriterReentry
+        | GatewayError::Panicked
+        | GatewayError::ExclusivePanicked
+        | GatewayError::LeftOpen
+        | GatewayError::OutcomeUnknown
+        | GatewayError::Storage(_)
+        | GatewayError::SqliteStorage(_)
+        | GatewayError::WriterStopped(_)
+        | GatewayError::Close(_)
+        | GatewayError::Read(_)
+        | GatewayError::Start(_) => E::from(error.to_string()),
     }
 }
 
 impl ReadFailure for grapt_runtime::PlanRefusal {
-    fn capacity_busy() -> Option<Self> {
-        Some(Self::capacity_busy())
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        planning_read_failure(error, Self::capacity_busy)
     }
 }
 
 impl ReadFailure for grapt_runtime::provider_source::ContextAdmissionRefusal {
-    fn capacity_busy() -> Option<Self> {
-        Some(Self::CapacityBusy)
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        planning_read_failure(error, || Self::CapacityBusy)
     }
 }
 
-// The remaining carriers have no wait form: their callers either run nested
-// inside a typed planning or admission read (which already holds the reader,
-// so no checkout happens) or report the read failure as their own failure.
+#[cfg(test)]
 impl ReadFailure for String {
-    fn capacity_busy() -> Option<Self> {
-        None
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        error.to_string()
     }
 }
 
 impl ReadFailure for ContextError {
-    fn capacity_busy() -> Option<Self> {
-        None
-    }
-}
-
-impl ReadFailure for summarization::PreparationError {
-    fn capacity_busy() -> Option<Self> {
-        None
+    fn read_failed(error: grapt_store::gateway::GatewayError) -> Self {
+        Self::GatewayFailed(error)
     }
 }
 
@@ -857,3 +860,17 @@ impl ContinuationRead<'_, '_> {
 
 #[cfg(test)]
 pub(in crate::dogfood) mod tests;
+
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood) enum ProviderCompactionNoticeError {
+    #[error("provider compaction has no deterministic selection")]
+    MissingSelection,
+    #[error("provider compaction selection exceeds its bound")]
+    SelectionTooLarge,
+    #[error("provider compaction has no committed record")]
+    MissingCommittedRecord,
+    #[error("{0}")]
+    ArtifactUnreadable(#[from] artifact_reads::ArtifactReadError),
+    #[error("{0}")]
+    InvalidSelection(#[from] retained::SelectionDecodeError),
+}

@@ -106,12 +106,32 @@ pub struct PublishTurn {
     pub nesting: Option<TurnNesting>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PublishTurnError {
+    #[error("the idempotency key is not 1 to 128 printable ASCII bytes")]
+    InvalidIdempotencyKey,
+    #[error("cost_usd is not a finite number")]
+    NonFiniteCost,
+    #[error("occurred_at_us is outside 0 through the end of year 9999")]
+    OccurrenceOutOfRange,
+    #[error("the diff names more than 256 paths")]
+    TooManyPaths,
+    #[error("a nesting depth is not 1 to 64")]
+    NestingDepthOutOfRange,
+    #[error("the decision and paths together exceed 64 KiB")]
+    DecisionAndPathsTooLarge,
+    #[error("the body, decision and paths together exceed 1 MiB")]
+    ProseTooLarge,
+    #[error("{0}")]
+    ProseEncoding(#[from] serde_json::Error),
+}
+
 impl PublishTurn {
     /// Why the host would refuse this turn, checked before it is sent.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), PublishTurnError> {
         let key = self.idempotency_key.0.as_bytes();
         if key.is_empty() || key.len() > MAX_KEY_BYTES || !key.iter().all(u8::is_ascii_graphic) {
-            return Err("the idempotency key is not 1 to 128 printable ASCII bytes".into());
+            return Err(PublishTurnError::InvalidIdempotencyKey);
         }
         if self
             .usage
@@ -119,24 +139,24 @@ impl PublishTurn {
             .and_then(|usage| usage.cost_usd)
             .is_some_and(|cost| !cost.is_finite())
         {
-            return Err("cost_usd is not a finite number".into());
+            return Err(PublishTurnError::NonFiniteCost);
         }
         if !(0..=MAX_OCCURRED_AT_US).contains(&self.occurred_at_us) {
-            return Err("occurred_at_us is outside 0 through the end of year 9999".into());
+            return Err(PublishTurnError::OccurrenceOutOfRange);
         }
         let paths = self
             .diff_summary
             .as_ref()
             .map_or(&[][..], |diff| diff.paths.as_slice());
         if paths.len() > MAX_PATHS {
-            return Err("the diff names more than 256 paths".into());
+            return Err(PublishTurnError::TooManyPaths);
         }
         if self
             .nesting
             .as_ref()
             .is_some_and(|nesting| !(1..=MAX_NESTING_DEPTH).contains(&nesting.depth))
         {
-            return Err("a nesting depth is not 1 to 64".into());
+            return Err(PublishTurnError::NestingDepthOutOfRange);
         }
         let mut prose = StoredProse {
             decision: self.decision.as_ref(),
@@ -144,11 +164,11 @@ impl PublishTurn {
             text: None,
         };
         if !prose.within(MAX_DECISION_AND_PATHS_BYTES)? {
-            return Err("the decision and paths together exceed 64 KiB".into());
+            return Err(PublishTurnError::DecisionAndPathsTooLarge);
         }
         prose.text = self.body_text.as_deref();
         if !prose.within(MAX_PROSE_BYTES)? {
-            return Err("the body, decision and paths together exceed 1 MiB".into());
+            return Err(PublishTurnError::ProseTooLarge);
         }
         Ok(())
     }
@@ -169,12 +189,12 @@ struct StoredProse<'a> {
 impl StoredProse<'_> {
     /// Whether the object fits in `limit` bytes, counted without buffering
     /// and abandoned at the first byte past it.
-    fn within(&self, limit: usize) -> Result<bool, String> {
+    fn within(&self, limit: usize) -> Result<bool, serde_json::Error> {
         let mut counter = ByteCounter { bytes: 0, limit };
         match serde_json::to_writer(&mut counter, self) {
             Ok(()) => Ok(true),
             Err(_) if counter.bytes > limit => Ok(false),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error),
         }
     }
 }

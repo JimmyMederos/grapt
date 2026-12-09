@@ -517,49 +517,11 @@ impl PermissionToolRunner {
                 )
                 .await;
         }
-        let preparation = if self.ephemeral {
-            ephemeral::prepare(
-                &self.root,
-                self.plugins.service_root(),
-                &tool,
-                &input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-        } else if tool == terminal::WRITE_STDIN {
-            self.terminals
-                .prepare_stdin(&self.root, &self.session, &input)
-                .await
-        } else if tool == EXECUTE_TOOL {
-            codemode::prepare(&self.published, &input, nested)
-        } else if matches!(
-            tool.as_str(),
-            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
-        ) {
-            shell_environment::prepare_session(
-                &self.root,
-                self.plugins.service_root(),
-                &tool,
-                &input,
-                &self.credential_environment,
-                &self.session,
-                lock(&self.permissions).msys_session_granted(&self.session),
-            )
-        } else {
-            prepare_effect_with_plugins(
-                &self.root,
-                &tool,
-                &input,
-                &self.published,
-                &self.plugins,
-                self.plugin_generation.as_deref(),
-                &self.credential_environment,
-            )
-        };
+        let preparation = self.prepare_for_call(&tool, &input, nested).await;
         let mut prepared = match preparation {
             Ok(prepared) => prepared,
-            Err(error) => {
+            Err(failure) => {
+                let error = failure.detail;
                 if options.hook.input.is_some() {
                     return self.rejected_hook_input(&tool, &error).await;
                 }
@@ -585,6 +547,56 @@ impl PermissionToolRunner {
         }
         self.authorize_with_hooks(attempt, call, tool, input, options, prepared)
             .await
+    }
+
+    async fn prepare_for_call(
+        &self,
+        tool: &str,
+        input: &BoundedToolInput,
+        nested: Option<grapt_runtime::NestedTools>,
+    ) -> Result<PreparedEffect, mcp_call::EffectFailure> {
+        if self.ephemeral {
+            ephemeral::prepare(
+                &self.root,
+                self.plugins.service_root(),
+                tool,
+                input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+        } else if tool == terminal::WRITE_STDIN {
+            self.terminals
+                .prepare_stdin(&self.root, &self.session, input)
+                .await
+                .map_err(mcp_call::EffectFailure::from)
+        } else if tool == EXECUTE_TOOL {
+            codemode::prepare(&self.published, input, nested).map_err(mcp_call::EffectFailure::from)
+        } else if matches!(
+            tool,
+            SHELL_TOOL | terminal::EXEC_COMMAND | sandbox_access::TOOL
+        ) {
+            shell_environment::prepare_session(
+                &self.root,
+                self.plugins.service_root(),
+                tool,
+                input,
+                &self.credential_environment,
+                &self.session,
+                lock(&self.permissions).msys_session_granted(&self.session),
+            )
+            .map_err(mcp_call::EffectFailure::from)
+        } else {
+            prepare_effect_with_plugins(
+                &self.root,
+                tool,
+                input,
+                &self.published,
+                &self.plugins,
+                self.plugin_generation.as_deref(),
+                &self.credential_environment,
+            )
+        }
     }
 
     async fn authorize_with_hooks(
@@ -633,6 +645,7 @@ impl PermissionToolRunner {
                         alias.as_deref(),
                     )
                     .await
+                    .map_err(|error| error.to_string())
             }
             .await;
             match decision {
@@ -883,7 +896,8 @@ async fn announce_wait(
         Some(hooks) => hooks
             .fire(crate::dogfood::hooks::Event::WaitingForInput, session, None)
             .await
-            .map(drop),
+            .map(drop)
+            .map_err(|error| error.to_string()),
         None => Ok(()),
     }
 }

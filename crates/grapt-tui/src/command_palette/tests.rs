@@ -1,8 +1,13 @@
 use super::*;
-use crate::{backend::Command, ui::ActiveModal};
+use crate::{
+    actions,
+    backend::Command,
+    ui::{ActiveModal, Ui},
+};
 
 #[test]
-fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> Result<(), String> {
+fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft(
+) -> crate::test_support::Result {
     let (backend, commands, _ready) = crate::test_support::backend();
     let mut ui = Ui::new(false);
     ui.composer.insert_str("keep this draft");
@@ -45,7 +50,7 @@ fn palette_and_help_use_real_keys_without_submitting_or_replacing_a_draft() -> R
 #[test]
 fn aliases_are_searchable_and_colliding_custom_commands_keep_an_explicit_name() {
     let ui = Ui::new(false);
-    let offered = entries(&ui, "/models");
+    let offered = ui.palette_entries("/models");
     assert!(offered
         .iter()
         .any(|r| matches!(r.target, Target::Action(Action::Models))));
@@ -71,7 +76,8 @@ fn aliases_are_searchable_and_colliding_custom_commands_keep_an_explicit_name() 
 }
 
 #[test]
-fn action_routing_passes_a_command_burst_and_transfers_question_focus() -> Result<(), String> {
+fn action_routing_passes_a_command_burst_and_transfers_question_focus(
+) -> crate::test_support::Result {
     let (backend, commands, _ready) = crate::test_support::backend();
     crate::burst(&backend)?;
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);

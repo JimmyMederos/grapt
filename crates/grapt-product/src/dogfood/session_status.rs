@@ -22,7 +22,7 @@ use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{ClockAuthority, EventId, IdAuthority, SessionId};
 
 mod active;
-pub(in crate::dogfood) use active::LiveActiveExecutions;
+pub(in crate::dogfood) use active::{ActiveExecutionError, LiveActiveExecutions};
 mod feedback;
 mod hydration;
 mod journal;
@@ -35,7 +35,7 @@ pub(crate) use lifecycle::project as lifecycle_event;
 pub(crate) use owner::ConfirmationError;
 pub(crate) use read::fields as state_fields;
 mod retry;
-pub(crate) use journal::{wire as state_wire, Presentation};
+pub(crate) use journal::{wire as state_wire, Presentation, StatusError};
 
 /// The ruling's last-known cap: 256 sessions, LRU.
 const LAST_KNOWN_CAP: usize = 256;
@@ -330,19 +330,20 @@ impl SessionStatusEmitter {
         &self,
         session: &SessionId,
         snapshot: Snapshot,
-        present: impl Fn(&Snapshot) -> Result<Presentation, String>,
-    ) -> Result<(), String> {
+        present: impl Fn(&Snapshot) -> Result<Presentation, StatusError>,
+    ) -> Result<(), StatusError> {
         let presentation = present(&snapshot)?;
         let data = SessionStatusData::new(
-            WireId::parse(session.as_str().to_owned()).ok_or("session status identity refused")?,
+            WireId::parse(session.as_str().to_owned()).ok_or(StatusError::SessionId)?,
             presentation.status.clone(),
         )
         .with_phase(presentation.phase)
         .with_state(state_wire(snapshot.clone())?);
         let id = format!("evt_{}", self.ids.mint().as_str());
         let event = DogfoodEvent::SessionStatus(LiveEvent::new(
-            WireId::parse(id).ok_or("session status event identity refused")?,
-            FiniteF64::try_new(self.clock.now().as_millis() as f64)?,
+            WireId::parse(id).ok_or(StatusError::EventId)?,
+            FiniteF64::try_new(self.clock.now().as_millis() as f64)
+                .map_err(StatusError::Timestamp)?,
             data,
         ));
         let Some(journal) = &self.journal else {
@@ -355,7 +356,7 @@ impl SessionStatusEmitter {
                     present(&snapshot).is_ok_and(|current| current == presentation)
                 })
                 .map(drop)
-                .map_err(|error| error.to_string())
+                .map_err(StatusError::Publication)
         })
     }
 

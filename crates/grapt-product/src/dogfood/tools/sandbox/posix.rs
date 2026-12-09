@@ -2,6 +2,7 @@
 //! streams and process lifetime remain with the existing effect owner.
 //! Apache-2.0); bounded private.
 //! policy handoff replaces command-line policy and retains Grapt receipts.
+use super::scratch::{combine_errors, Cause, Compound, ScratchError};
 use super::*;
 use crate::dogfood::process_control::SandboxSettleError;
 use grapt_sandbox::{Bwrap, ContainedShellSpawner, ShellRequest};
@@ -27,6 +28,106 @@ struct Request {
     write_targets: Vec<PathBuf>,
 }
 
+/// Why the private policy handoff could not be prepared.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum PrepareError {
+    #[error("sandbox timeout exceeds native bound")]
+    TimeoutBound(#[source] std::num::TryFromIntError),
+    #[error("sandbox environment name is not Unicode")]
+    EnvironmentName,
+    #[error("sandbox environment value is not Unicode")]
+    EnvironmentValue,
+    #[error("sandbox request could not be encoded")]
+    Encode(#[source] serde_json::Error),
+    #[error("sandbox request exceeds 1 MiB")]
+    RequestBound,
+    #[error("sandbox IPC entropy unavailable")]
+    Entropy,
+    #[error("{0}")]
+    Directory(#[source] grapt_sandbox::SandboxError),
+    #[error("sandbox IPC needs the runtime")]
+    Runtime(#[source] tokio::runtime::TryCurrentError),
+    #[error("sandbox IPC unavailable")]
+    Bind(#[source] std::io::Error),
+    #[error("sandbox IPC identity unavailable")]
+    Identity(#[source] std::io::Error),
+    #[error("sandbox IPC permissions unavailable")]
+    Permissions(#[source] std::io::Error),
+}
+
+/// Why the helper's start could not be confirmed over its channel.
+#[derive(Debug, thiserror::Error)]
+enum ExchangeError {
+    #[error("sandbox helper did not connect")]
+    Accept(#[source] std::io::Error),
+    #[error("sandbox IPC peer identity unavailable")]
+    PeerIdentity(#[source] std::io::Error),
+    #[error("sandbox IPC peer is not the launched helper")]
+    ForeignPeer,
+    #[error("sandbox policy handoff failed")]
+    Handoff(#[source] std::io::Error),
+    #[error("{0}")]
+    Pins(#[from] grants::PinSendError),
+    #[error("sandbox helper exited without a receipt")]
+    NoReceipt(#[source] std::io::Error),
+    #[error("sandbox helper receipt exceeds bound")]
+    ReceiptBound,
+    #[error("sandbox helper receipt is incomplete")]
+    ReceiptIncomplete(#[source] std::io::Error),
+    #[error("sandbox helper receipt is malformed")]
+    ReceiptMalformed(#[source] serde_json::Error),
+    #[error("sandbox helper startup timed out")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    #[error("sandbox helper receipt names no native enforcement")]
+    NoNativeEnforcement,
+}
+
+/// Why the installed helper did not run the command it was handed.
+#[derive(Debug, thiserror::Error)]
+enum HelperError {
+    #[error("sandbox helper arguments are malformed")]
+    Arguments,
+    #[error("{0}")]
+    Interrupts(#[source] std::io::Error),
+    #[error("sandbox helper could not reach its owner")]
+    Connect(#[source] std::io::Error),
+    #[error("sandbox IPC deadline unavailable")]
+    Deadline(#[source] std::io::Error),
+    #[error("sandbox policy is absent")]
+    PolicyAbsent(#[source] std::io::Error),
+    #[error("sandbox policy exceeds bound")]
+    PolicyBound,
+    #[error("sandbox policy is incomplete")]
+    PolicyIncomplete(#[source] std::io::Error),
+    #[error("sandbox policy is malformed")]
+    PolicyMalformed(#[source] serde_json::Error),
+    #[error("sandbox helper image unavailable")]
+    Image(#[source] std::io::Error),
+    #[error("{0}")]
+    Scratch(#[from] ScratchError),
+    #[error("{0}")]
+    Pins(#[from] grants::PinReceiveError),
+    #[error("sandbox receipt was not delivered")]
+    Receipt(#[source] std::io::Error),
+    #[error("sandbox process observation failed: {0}")]
+    Observation(#[source] std::io::Error),
+    #[error("sandbox kill failed: {0}")]
+    Kill(#[source] std::io::Error),
+    #[error("sandbox reap failed: {0}")]
+    Reap(#[source] std::io::Error),
+    #[error("{0}")]
+    Compound(#[source] Compound),
+}
+
+/// Why a command line could not be quoted for the helper shell.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::dogfood::tools) enum CommandLineError {
+    #[error("sandbox argument is not Unicode")]
+    NotUnicode,
+    #[error("sandbox argument contains NUL")]
+    ContainsNul,
+}
+
 pub(in crate::dogfood::tools) struct Pending {
     listener: tokio::net::UnixListener,
     request: Vec<u8>,
@@ -43,13 +144,11 @@ impl Pending {
         directory: PathBuf,
         environment: &super::super::shell_environment::Environment,
         timeout_ms: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PrepareError> {
         let request = Request {
             command_line,
             directory,
-            timeout_ms: timeout_ms
-                .try_into()
-                .map_err(|_| "sandbox timeout exceeds native bound")?,
+            timeout_ms: timeout_ms.try_into().map_err(PrepareError::TimeoutBound)?,
             plan: plan.clone(),
             write_targets: environment
                 .write_targets()
@@ -61,22 +160,17 @@ impl Pending {
                 .map(|(name, value)| {
                     Ok(format!(
                         "{}={}",
-                        name.to_str()
-                            .ok_or("sandbox environment name is not Unicode")?,
-                        value
-                            .to_str()
-                            .ok_or("sandbox environment value is not Unicode")?
+                        name.to_str().ok_or(PrepareError::EnvironmentName)?,
+                        value.to_str().ok_or(PrepareError::EnvironmentValue)?
                     ))
                 })
-                .collect::<Result<_, &str>>()?,
+                .collect::<Result<_, PrepareError>>()?,
         };
-        let request =
-            serde_json::to_vec(&request).map_err(|_| "sandbox request could not be encoded")?;
+        let request = serde_json::to_vec(&request).map_err(PrepareError::Encode)?;
         if request.len() > MAX_REQUEST {
-            return Err("sandbox request exceeds 1 MiB".into());
+            return Err(PrepareError::RequestBound);
         }
-        let entropy =
-            grapt_store::OsEntropy::draw_256().map_err(|_| "sandbox IPC entropy unavailable")?;
+        let entropy = grapt_store::OsEntropy::draw_256().map_err(|_| PrepareError::Entropy)?;
         let suffix = entropy
             .expose()
             .iter()
@@ -87,15 +181,12 @@ impl Pending {
         // and prevents another contained command from replacing the listener.
         // No policy or environment content enters its name or process arguments.
         let path = Bwrap::ipc_directory(&plan.profile_scope_name())
-            .map_err(|error| error.to_string())?
+            .map_err(PrepareError::Directory)?
             .join(suffix);
-        let runtime =
-            tokio::runtime::Handle::try_current().map_err(|_| "sandbox IPC needs the runtime")?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(PrepareError::Runtime)?;
         let _entered = runtime.enter();
-        let listener =
-            tokio::net::UnixListener::bind(&path).map_err(|_| "sandbox IPC unavailable")?;
-        let metadata =
-            std::fs::symlink_metadata(&path).map_err(|_| "sandbox IPC identity unavailable")?;
+        let listener = tokio::net::UnixListener::bind(&path).map_err(PrepareError::Bind)?;
+        let metadata = std::fs::symlink_metadata(&path).map_err(PrepareError::Identity)?;
         let result = Self {
             listener,
             request,
@@ -105,7 +196,7 @@ impl Pending {
             targets: environment.write_targets().to_vec(),
         };
         std::fs::set_permissions(&result.path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| "sandbox IPC permissions unavailable")?;
+            .map_err(PrepareError::Permissions)?;
         Ok(result)
     }
 
@@ -120,57 +211,50 @@ impl Pending {
     pub(in crate::dogfood::tools) async fn finish(
         mut self,
         expected_pid: u32,
-    ) -> Result<RealizedEnforcement, String> {
+    ) -> Result<RealizedEnforcement, StartFailure> {
         match tokio::time::timeout(START_BOUND, self.exchange(expected_pid)).await {
             Ok(result) => result,
-            Err(_) => Err(failure(
-                &degraded("sandbox helper startup timed out"),
-                "sandbox helper startup timed out",
-                None,
-            )),
+            Err(elapsed) => Err(StartFailure::observed(ExchangeError::Timeout(elapsed))),
         }
     }
 
-    async fn exchange(&mut self, expected_pid: u32) -> Result<RealizedEnforcement, String> {
+    async fn exchange(&mut self, expected_pid: u32) -> Result<RealizedEnforcement, StartFailure> {
         let exchange = async {
             let (mut channel, _) = self
                 .listener
                 .accept()
                 .await
-                .map_err(|_| "sandbox helper did not connect")?;
-            let peer = channel
-                .peer_cred()
-                .map_err(|_| "sandbox IPC peer identity unavailable")?;
+                .map_err(ExchangeError::Accept)?;
+            let peer = channel.peer_cred().map_err(ExchangeError::PeerIdentity)?;
             if peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(expected_pid) {
-                return Err("sandbox IPC peer is not the launched helper");
+                return Err(ExchangeError::ForeignPeer);
             }
             channel
                 .write_all(&(self.request.len() as u32).to_le_bytes())
                 .await
-                .map_err(|_| "sandbox policy handoff failed")?;
+                .map_err(ExchangeError::Handoff)?;
             channel
                 .write_all(&self.request)
                 .await
-                .map_err(|_| "sandbox policy handoff failed")?;
+                .map_err(ExchangeError::Handoff)?;
             grants::send(&channel, &self.targets).await?;
             let length = channel
                 .read_u32_le()
                 .await
-                .map_err(|_| "sandbox helper exited without a receipt")?
-                as usize;
+                .map_err(ExchangeError::NoReceipt)? as usize;
             if length == 0 || length > MAX_ACK {
-                return Err("sandbox helper receipt exceeds bound");
+                return Err(ExchangeError::ReceiptBound);
             }
             let mut bytes = vec![0; length];
             channel
                 .read_exact(&mut bytes)
                 .await
-                .map_err(|_| "sandbox helper receipt is incomplete")?;
+                .map_err(ExchangeError::ReceiptIncomplete)?;
             serde_json::from_slice::<serde_json::Value>(&bytes)
-                .map_err(|_| "sandbox helper receipt is malformed")
+                .map_err(ExchangeError::ReceiptMalformed)
         }
         .await
-        .map_err(|reason| failure(&degraded(reason), reason, None))?;
+        .map_err(StartFailure::observed)?;
         match (
             exchange["enforcement"]["kind"].as_str(),
             exchange["enforcement"]["backend"].as_str(),
@@ -180,12 +264,8 @@ impl Pending {
                     backend: "bwrap".into(),
                 })
             }
-            (Some("degraded"), Some("bwrap")) => Err(exchange.to_string()),
-            _ => Err(failure(
-                &degraded("sandbox helper receipt names no native enforcement"),
-                "sandbox helper receipt names no native enforcement",
-                None,
-            )),
+            (Some("degraded"), Some("bwrap")) => Err(StartFailure::reported(exchange)),
+            _ => Err(StartFailure::observed(ExchangeError::NoNativeEnforcement)),
         }
     }
 }
@@ -207,7 +287,7 @@ pub(crate) fn helper_main(arguments: &[String]) -> Option<i32> {
     }
     let result = match arguments {
         [_, path] => run(path),
-        _ => Err("sandbox helper arguments are malformed".into()),
+        _ => Err(HelperError::Arguments),
     };
     Some(result.unwrap_or_else(|reason| {
         eprintln!("{reason}");
@@ -215,7 +295,7 @@ pub(crate) fn helper_main(arguments: &[String]) -> Option<i32> {
     }))
 }
 
-pub(super) fn ensure_protected_scratch_anchor(anchor: Option<&Path>) -> Result<(), String> {
+pub(super) fn ensure_protected_scratch_anchor(anchor: Option<&Path>) -> Result<(), ScratchError> {
     // Only create/verify the exact scratch anchor planned by the host;
     // never scan policy.protected_paths by basename.
     if let Some(parent) = anchor.and_then(Path::parent) {
@@ -224,31 +304,30 @@ pub(super) fn ensure_protected_scratch_anchor(anchor: Option<&Path>) -> Result<(
     Ok(())
 }
 
-fn run(path: &str) -> Result<i32, String> {
-    let mut interrupts = grapt_sandbox::LinuxInterrupts::new().map_err(|e| e.to_string())?;
-    let mut channel = std::os::unix::net::UnixStream::connect(path)
-        .map_err(|_| "sandbox helper could not reach its owner")?;
+fn run(path: &str) -> Result<i32, HelperError> {
+    let mut interrupts = grapt_sandbox::LinuxInterrupts::new().map_err(HelperError::Interrupts)?;
+    let mut channel =
+        std::os::unix::net::UnixStream::connect(path).map_err(HelperError::Connect)?;
     channel
         .set_read_timeout(Some(START_BOUND))
         .and_then(|()| channel.set_write_timeout(Some(START_BOUND)))
-        .map_err(|_| "sandbox IPC deadline unavailable")?;
+        .map_err(HelperError::Deadline)?;
     let mut length = [0; 4];
     channel
         .read_exact(&mut length)
-        .map_err(|_| "sandbox policy is absent")?;
+        .map_err(HelperError::PolicyAbsent)?;
     let length = u32::from_le_bytes(length) as usize;
     if length == 0 || length > MAX_REQUEST {
-        return Err("sandbox policy exceeds bound".into());
+        return Err(HelperError::PolicyBound);
     }
     let mut bytes = vec![0; length];
     channel
         .read_exact(&mut bytes)
-        .map_err(|_| "sandbox policy is incomplete")?;
-    let request: Request =
-        serde_json::from_slice(&bytes).map_err(|_| "sandbox policy is malformed")?;
+        .map_err(HelperError::PolicyIncomplete)?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(HelperError::PolicyMalformed)?;
     let mut policy = request.plan.policy();
     let mut environment = request.environment;
-    let helper_exe = std::env::current_exe().map_err(|_| "sandbox helper image unavailable")?;
+    let helper_exe = std::env::current_exe().map_err(HelperError::Image)?;
     let scratch =
         super::scratch::PrivateScratch::attach(&request.plan, &mut policy, &mut environment)?;
     // When private_temp_parent is disabled because a write target overlaps the
@@ -262,7 +341,10 @@ fn run(path: &str) -> Result<i32, String> {
         Ok(targets) => targets,
         Err(reason) => {
             let cleanup_err = super::scratch::cleanup_after_stop(scratch, true);
-            return Err(super::scratch::combine_errors(reason, [cleanup_err]));
+            return Err(compound(
+                HelperError::Pins(reason),
+                [cleanup_err.map(Cause::from)],
+            ));
         }
     };
     let request = ShellRequest {
@@ -284,24 +366,24 @@ fn run(path: &str) -> Result<i32, String> {
                 (!error.effects_possible).then_some(false),
             )
             .err();
-            return Err(super::scratch::combine_errors(
-                error.reason,
-                [receipt_err, cleanup_err],
+            return Err(compound(
+                error,
+                [receipt_err.map(Cause::from), cleanup_err.map(Cause::from)],
             ));
         }
     };
     if let Err(reason) = send(&mut channel, &child.enforcement(), Some(true)) {
         let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
         let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
-        return Err(super::scratch::combine_errors(
+        return Err(compound(
             reason,
-            [kill_err, reap_err, cleanup_err],
+            after_stop(kill_err, reap_err, cleanup_err),
         ));
     }
     drop(channel);
     let status = interrupts
         .wait(&mut child)
-        .map_err(|error| format!("sandbox process observation failed: {error}"));
+        .map_err(HelperError::Observation);
     match status {
         Ok(code) => {
             drop(child);
@@ -309,7 +391,7 @@ fn run(path: &str) -> Result<i32, String> {
             let (exit_code, diagnostic) = super::scratch::finish_with_exit_code(code, cleanup);
             if let Some(reason) = diagnostic {
                 if code == 0 {
-                    return Err(reason);
+                    return Err(reason.into());
                 }
                 eprintln!("{reason}");
             }
@@ -318,29 +400,41 @@ fn run(path: &str) -> Result<i32, String> {
         Err(wait_reason) => {
             let (kill_err, reap_err, stopped) = stop_and_reap_child(child);
             let cleanup_err = super::scratch::cleanup_after_stop(scratch, stopped);
-            Err(super::scratch::combine_errors(
+            Err(compound(
                 wait_reason,
-                [kill_err, reap_err, cleanup_err],
+                after_stop(kill_err, reap_err, cleanup_err),
             ))
         }
     }
 }
 
+/// A helper failure with the secondary failures it left behind.
+fn compound<const N: usize>(primary: impl Into<Cause>, extras: [Option<Cause>; N]) -> HelperError {
+    HelperError::Compound(combine_errors(primary, extras))
+}
+
+/// The secondary failures of stopping a child and releasing its scratch.
+fn after_stop(
+    kill: Option<HelperError>,
+    reap: Option<HelperError>,
+    cleanup: Option<ScratchError>,
+) -> [Option<Cause>; 3] {
+    [
+        kill.map(Cause::from),
+        reap.map(Cause::from),
+        cleanup.map(Cause::from),
+    ]
+}
+
 fn stop_and_reap_child(
     mut child: grapt_sandbox::ContainedShell,
-) -> (Option<String>, Option<String>, bool) {
+) -> (Option<HelperError>, Option<HelperError>, bool) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         drop(child);
         return (None, None, true);
     }
-    let kill_err = child
-        .kill()
-        .err()
-        .map(|error| format!("sandbox kill failed: {error}"));
-    let reap_err = child
-        .wait()
-        .err()
-        .map(|error| format!("sandbox reap failed: {error}"));
+    let kill_err = child.kill().err().map(HelperError::Kill);
+    let reap_err = child.wait().err().map(HelperError::Reap);
     let stopped = reap_err.is_none();
     drop(child);
     (kill_err, reap_err, stopped)
@@ -350,7 +444,7 @@ fn send(
     channel: &mut std::os::unix::net::UnixStream,
     enforcement: &RealizedEnforcement,
     ran: Option<bool>,
-) -> Result<(), String> {
+) -> Result<(), HelperError> {
     let bytes = serde_json::json!({"enforcement":value(enforcement),"ran":ran})
         .to_string()
         .into_bytes();
@@ -358,7 +452,7 @@ fn send(
         .write_all(&(bytes.len() as u32).to_le_bytes())
         .and_then(|()| channel.write_all(&bytes))
         .and_then(|()| channel.flush())
-        .map_err(|_| "sandbox receipt was not delivered".into())
+        .map_err(HelperError::Receipt)
 }
 
 pub(in crate::dogfood::tools) fn failed_cleanup(reason: &str, cleanup: &str) -> String {
@@ -408,19 +502,18 @@ pub(in crate::dogfood::tools) async fn settle(plan: &Plan) -> Result<(), Sandbox
 pub(in crate::dogfood::tools) fn command_line(
     program: &std::ffi::OsStr,
     arguments: &[OsString],
-) -> Result<String, String> {
+) -> Result<String, CommandLineError> {
     std::iter::once(program)
         .chain(arguments.iter().map(OsString::as_os_str))
         .map(|arg| {
-            let arg = arg.to_str().ok_or("sandbox argument is not Unicode")?;
+            let arg = arg.to_str().ok_or(CommandLineError::NotUnicode)?;
             if arg.contains('\0') {
-                return Err("sandbox argument contains NUL");
+                return Err(CommandLineError::ContainsNul);
             }
             Ok(format!("'{}'", arg.replace('\'', "'\\''")))
         })
-        .collect::<Result<Vec<_>, &str>>()
+        .collect::<Result<Vec<_>, _>>()
         .map(|parts| format!("exec {}", parts.join(" ")))
-        .map_err(str::to_owned)
 }
 
 #[cfg(test)]
@@ -449,7 +542,8 @@ mod tests {
             root,
             &environment,
             1000,
-        )?;
+        )
+        .map_err(|e| e.to_string())?;
         let path = pending.path.clone();
         let peer = tokio::spawn(async move {
             let channel = tokio::net::UnixStream::connect(path)
@@ -468,7 +562,16 @@ mod tests {
             .await
             .err()
             .ok_or("unrelated peer was trusted")?;
-        assert!(refusal.contains("not the launched helper"), "{refusal}");
+        assert!(
+            refusal.to_string().contains("not the launched helper"),
+            "{refusal}"
+        );
+        assert!(
+            std::error::Error::source(&refusal)
+                .and_then(|cause| cause.downcast_ref::<ExchangeError>())
+                .is_some_and(|cause| matches!(cause, ExchangeError::ForeignPeer)),
+            "the refusal lost its peer cause"
+        );
         assert!(
             peer.await.map_err(|e| e.to_string())??.is_empty(),
             "policy reached an unrelated process"

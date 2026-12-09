@@ -230,8 +230,9 @@ impl Dispatch {
                     Err(reason) => Err(reason.into()),
                 }
             }
-            _ => coding::run(&self.root, expected, &call.input)
-                .map_err(mcp_call::EffectFailure::from),
+            _ => coding::run(&self.root, expected, &call.input).map_err(|error| {
+                mcp_call::EffectFailure::from_source(ToolFailureReason::EffectFailed, error)
+            }),
         };
         if self.ephemeral && mutation {
             output.and_then(coding::checkpoints::without_undo)
@@ -446,6 +447,6 @@ impl Dispatch {
             offset,
         )
         .await
-        .map_err(mcp_call::EffectFailure::from)
+        .map_err(|error| mcp_call::EffectFailure::from(error.to_string()))
     }
 }

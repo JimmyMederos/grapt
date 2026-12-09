@@ -15,13 +15,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grapt_cli::{
-    ApiClient, CliHost, ExitClass, Finished, HostFailure, HostFuture, HostedTerminal, ServiceStart,
-    StartPurpose, TerminalStart,
+    ApiClient, CliHost, CommandFailure, ExitClass, Finished, HostFailure, HostFuture,
+    HostedTerminal, ServiceStart, StartPurpose, TerminalStart,
 };
 use grapt_product::embed::{self, EmbedMode};
 
 use crate::client::client;
-use crate::hosts::Hosts;
+use crate::hosts::{DrainError, Hosts};
 use crate::interface::Interface;
 use crate::process_log::{Destination, ProcessLog};
 
@@ -37,7 +37,7 @@ pub(crate) struct AppHost {
 impl AppHost {
     /// Stop whatever is still running once the command line has returned.
     /// Its `finish` normally left nothing. Call it off the runtime.
-    pub(crate) fn drain(&self) -> Result<usize, String> {
+    pub(crate) fn drain(&self) -> Result<usize, DrainError> {
         self.hosts.drain()
     }
 }
@@ -97,24 +97,23 @@ impl CliHost for AppHost {
         Some(Box::pin(async move {
             let hosts = Arc::clone(&self.hosts);
             // Unregistered: the drain joins every registered thread.
-            let drained = match crate::hosts::spawn("embedded host stop", move || hosts.drain()) {
+            let failure = match crate::hosts::spawn("embedded host stop", move || hosts.drain()) {
                 Ok((_thread, answer)) => match answer.await {
-                    Ok(drained) => drained,
+                    Ok(drained) => drained
+                        .err()
+                        .map(|error| CommandFailure::caused_by(ExitClass::Child, error)),
                     Err(_) => {
                         self.hosts.detach();
-                        Err(crate::hosts::panicked("embedded host stop").message)
+                        let failure = crate::hosts::panicked("embedded host stop");
+                        Some((failure.class, failure.message).into())
                     }
                 },
                 // Nothing stopped the hosts; they may still run at exit.
                 Err(failure) => {
                     self.hosts.detach();
-                    Err(failure.message)
+                    Some((failure.class, failure.message).into())
                 }
             };
-            let failure = drained.err().map(|message| HostFailure {
-                class: ExitClass::Child,
-                message,
-            });
             Finished::new(failure, self.hosts.detached())
         }))
     }

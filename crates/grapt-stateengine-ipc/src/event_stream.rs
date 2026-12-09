@@ -144,12 +144,11 @@ impl<S: AsyncRead + Unpin> EventStream<S> {
             IpcResult::Error(error) => return Err(IpcError::Refused(error)),
         };
         if output.schema != STREAM_SCHEMA {
-            return Err(IpcError::Malformed(format!(
-                "a stream frame has schema {:?}",
-                output.schema
+            return Err(IpcError::Malformed(crate::FrameError::StreamSchema(
+                output.schema,
             )));
         }
-        let frame = frame(output.value).map_err(|error| IpcError::Malformed(error.to_string()))?;
+        let frame = frame(output.value).map_err(|error| IpcError::Malformed(error.into()))?;
         match &frame {
             StreamFrame::Event(event) => self.resume = Some(event.cursor.clone()),
             StreamFrame::Heartbeat { head_cursor } => self.resume = Some(head_cursor.clone()),
