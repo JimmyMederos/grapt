@@ -122,7 +122,7 @@
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/execution/plugin.rs": {
-      "super::super": 14
+      "super::super": 11
     },
     "crates/grapt-product/src/dogfood/execution/principals.rs": {
       "super::super": 4
