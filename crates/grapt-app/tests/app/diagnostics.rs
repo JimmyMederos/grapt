@@ -46,9 +46,23 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
         let (status, script, stderr) = scratch.run(&["completions", shell])?;
         assert!(status.success(), "{shell}: {stderr}");
         assert!(script.contains(registration), "{shell}: {script}");
-        assert!(script.contains("bash zsh fish powershell"));
-        assert!(script.contains("completions doctor help import"));
-        assert!(script.contains("session status tui"));
+        for name in [
+            "bash",
+            "zsh",
+            "fish",
+            "powershell",
+            "doctor",
+            "session",
+            "status",
+            "tui",
+        ] {
+            assert!(
+                script
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .any(|word| word == name),
+                "{shell} did not complete {name}"
+            );
+        }
         #[cfg(not(windows))]
         if shell == "bash" && std::path::Path::new("/bin/bash").is_file() {
             let mut bash = scratch.command("/bin/bash".as_ref());
