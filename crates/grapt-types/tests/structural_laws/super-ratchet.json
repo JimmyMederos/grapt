@@ -109,9 +109,6 @@
     "crates/grapt-product/src/dogfood/execution/ephemeral.rs": {
       "super::super": 1
     },
-    "crates/grapt-product/src/dogfood/execution/hook_events.rs": {
-      "super::super": 1
-    },
     "crates/grapt-product/src/dogfood/execution/live_sink.rs": {
       "super::super": 2
     },
@@ -122,7 +119,7 @@
       "super::super": 1
     },
     "crates/grapt-product/src/dogfood/execution/plugin.rs": {
-      "super::super": 6
+      "super::super": 5
     },
     "crates/grapt-product/src/dogfood/execution/principals.rs": {
       "super::super": 4

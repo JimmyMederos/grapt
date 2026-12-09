@@ -377,6 +377,18 @@ impl Parsed {
                 path_value(arguments, index, "--worktree")?,
                 "--worktree",
             )?,
+            _ => return self.read_permission_option(option, arguments, index),
+        }
+        Ok(())
+    }
+
+    fn read_permission_option(
+        &mut self,
+        option: &str,
+        arguments: &[String],
+        index: &mut usize,
+    ) -> Result<(), CommandError> {
+        match option {
             "--plan" => assign(
                 &mut self.session_mode,
                 grapt_types::SessionMode::Plan,

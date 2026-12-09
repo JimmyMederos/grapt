@@ -45,15 +45,7 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         CliCommand::Import(command) => import::execute(command, limits).await,
         CliCommand::FocusedHelp(topic) => print_text(topic.text(), limits),
         CliCommand::Help => print_text(USAGE, limits),
-        CliCommand::Version => {
-            // Report the attested build alongside the crate version.
-            let version = format!(
-                "grapt {}\n{}",
-                env!("CARGO_PKG_VERSION"),
-                crate::build_identity::of_running_binary()
-            );
-            print_text(&version, limits)
-        }
+        CliCommand::Version => print_text(&version_text(), limits),
         CliCommand::SessionProvision(command) => crate::seat::execute(command).await,
         CliCommand::Connections(command) => connections::execute(command, limits, host).await,
         CliCommand::SessionRename {
@@ -138,6 +130,15 @@ pub async fn execute_with(command: CliCommand, host: &Host) -> u8 {
         }
         CliCommand::Acp { connection } => acp::execute(connection, limits, host).await,
     }
+}
+
+/// Report the attested build alongside the crate version.
+fn version_text() -> String {
+    format!(
+        "grapt {}\n{}",
+        env!("CARGO_PKG_VERSION"),
+        crate::build_identity::of_running_binary()
+    )
 }
 
 async fn service_status(
