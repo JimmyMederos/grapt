@@ -98,7 +98,7 @@ pub(super) fn run(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum MissingReadError {
+pub(in crate::dogfood::tools) enum MissingReadError {
     #[error("read path is not UTF-8")]
     PathNotUtf8,
     #[error("read parent escaped workspace")]

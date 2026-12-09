@@ -61,7 +61,7 @@ pub(super) fn read_lines(
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ReadLinesError {
+pub(in crate::dogfood::tools) enum ReadLinesError {
     #[error("{0}")]
     RelativePath(#[from] RelativePathError),
     #[error("{0}")]
